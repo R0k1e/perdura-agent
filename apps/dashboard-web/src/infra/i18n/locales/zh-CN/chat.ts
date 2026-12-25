@@ -29,24 +29,6 @@ export const zhCNChat = {
         "operations": "外部影响",
         "unrecorded": "未记录"
       }
-    },
-    "spawn": {
-      "label": "创建了 {contextLabel}",
-      "openContextAffordance": "前往这个 Context"
-    },
-    "eventFiring": {
-      "label": "{subscriptionLabel} 触发了",
-      "openDetailAffordance": "打开这次触发",
-      "outcome": {
-        "succeeded": "成功",
-        "failed": "失败",
-        "timedOut": "超时",
-        "cancelled": "已取消",
-        "outcomeUnknown": "结果未知"
-      },
-      "folded": {
-        "summary": "{subscriptionLabel} 触发了 {count} 次 · {start} – {end}"
-      }
     }
   },
   "channelThread": {

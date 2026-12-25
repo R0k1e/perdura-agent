@@ -7,34 +7,7 @@
   container-name: chatsurface;
   background: var(--paper);
 }
-.agent-chat-head {
-  position: relative;
-  flex: 0 0 auto;
-}
-.agent-chat-head.is-identity {
-  width: calc(100% + 1.75 * var(--spacing-loose));
-  align-self: center;
-  min-height: 44px;
-  padding: 0 var(--spacing-loose);
-  border-bottom: 1px solid var(--line);
-}
 
-.agent-chat-surface:has(> .agent-chat-head.is-identity) {
-  padding-block-start: calc(var(--spacing-tight) / 2);
-  row-gap: var(--spacing-tight);
-}
-
-.agent-chat-heading {
-  grid-template-columns: minmax(0, 1fr);
-  flex: 1 1 12ch;
-  min-width: min(100%, 12ch);
-}
-
-.agent-chat-heading .text-field-inline {
-  min-width: 0;
-}
-
-.agent-chat-heading .text-field-inline__text,
 .approval-decision-object,
 .approval-check-text,
 .plugin-row-desc,
@@ -44,15 +17,6 @@
 .personal-workspace-overview > span {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-chat-heading strong {
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: var(--role-pane-title-size);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-tight);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -166,10 +130,6 @@
 }
 
 @container chatsurface (max-width: 720px) {
-  .agent-chat-body[data-reply-layout="sibling"] > .agent-thread-viewport {
-    display: none;
-  }
-
   .reply-thread-panel {
     flex: 1 1 auto;
     border-left: 0;
@@ -1448,63 +1408,6 @@ button:focus-visible .fgo {
   flex: 1;
   height: 1px;
   background: var(--line-soft);
-}
-.flow-spawn-row {
-  align-self: flex-start;
-  justify-self: start;
-  flex-wrap: wrap;
-  max-width: 94%;
-  border: 1px solid var(--line-soft);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  padding: var(--spacing-normal) var(--spacing-normal);
-  background: var(--paper);
-  transition: background var(--dur-fast) var(--ease);
-}
-
-.flow-event-firing-row {
-  flex-wrap: wrap;
-  width: 100%;
-  border-radius: var(--radius-sm);
-  padding: var(--spacing-normal) var(--spacing-normal);
-  background: color-mix(in srgb, var(--slate) 6%, transparent);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--slate) 40%, transparent);
-}
-
-button.flow-spawn-row:hover,
-button.flow-event-firing-row:hover {
-  background: var(--content-hover-bg);
-}
-
-button.flow-spawn-row:focus-visible,
-button.flow-event-firing-row:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring) inset;
-}
-
-.flow-spawn-row-time,
-.flow-event-firing-row-time {
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.flow-event-firing-row-label {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.flow-event-firing-row-outcome {
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-}
-
-.flow-event-firing-row-outcome[data-outcome="failed"] {
-  color: var(--status-error);
 }
 .personal-agent-window .agent-message-composer { border: 0; background: transparent; }
 .personal-agent-window .task-chat-compose-row { padding: var(--spacing-normal); background: var(--composer-fill); border-radius: var(--radius-md); }

@@ -256,10 +256,6 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   }
   const jumpCodeRun = (codeRun: DashboardCodeRunRefOutput) => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, inferenceId: codeRun.inference_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id });
   const openFlowDestination = (destination: FlowRowDestination) => {
-    if (destination.kind === "context") {
-      onNavigate({ connectionId: target.connectionId, contextId: destination.contextId, inferenceId: null }, "progress");
-      return;
-    }
     if (destination.focus.kind === "code_run" && destination.codeRun !== undefined) {
       jumpCodeRun(destination.codeRun);
       return;
@@ -280,7 +276,6 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       takeStarterPrompt={takeStarterPrompt}
       conversationOwner={owner} resetKey={owner ?? ""}
       composer={{ canAttach: context.data?.lifecycle === "open", disabled: !takesMessages(context.data), draftScope: owner ?? "", error: send.error, onSend: (snapshot) => send.mutateAsync(snapshot), placeholder: "", sending: send.isPending, target: { connectionId: target.connectionId, contextId: target.contextId, channelId: channel.channel_id } }}
-      heading={null}
       density={density}
       onDensityChange={setDensity}
       extraFlowRows={extraFlowRows}

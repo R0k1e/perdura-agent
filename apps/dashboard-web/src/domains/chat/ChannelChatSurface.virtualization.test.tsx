@@ -65,13 +65,11 @@ function isViewport(element: Element): boolean {
   return element.classList.contains("agent-thread-viewport");
 }
 
-// The scrolled content is as tall as the one box inside the viewport that
-// states its own height; nothing else in jsdom has one.
+// The scrolled content is as tall as the window inside the viewport, which
+// states its own height. Every scroll read asks for it, so it is found by name.
 function contentHeight(viewport: Element): number {
-  const sized = Array.from(viewport.querySelectorAll<HTMLElement>("[style]")).find(
-    (element) => element.style.height.endsWith("px"),
-  );
-  return sized === undefined ? 0 : Number.parseFloat(sized.style.height);
+  const sized = viewport.querySelector<HTMLElement>(".chat-flow-window");
+  return sized === null ? 0 : Number.parseFloat(sized.style.height);
 }
 
 const scrollTops = new WeakMap<Element, number>();
@@ -474,7 +472,6 @@ function surfaceProps(overrides: Partial<SurfaceProps>): SurfaceProps {
     conversationOwner: `connection-1:${overrides.resetKey ?? "job-1:task-1"}`,
     emptyState: <p>Empty thread.</p>,
     events: [],
-    heading: null,
     historyExhausted: false,
     interactionContext,
     loading: false,
@@ -846,7 +843,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
   it("LCR-S6 locates rows outside the window from the conversation, not the page", async () => {
     const onLoadOlder = vi.fn().mockResolvedValue(undefined);
     const onMessageLocated = vi.fn();
-    const onMessageNotFound = vi.fn();
     const conversation = [
       ...messages("s6-a", 5, 1),
       pendingApprovalEvent("s6-ask", 100),
@@ -858,7 +854,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
         hasOlder: true,
         onLoadOlder,
         onMessageLocated,
-        onMessageNotFound,
         resetKey: "s6",
         ...overrides,
       });
@@ -892,7 +887,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     // Not loaded yet: older pages load first; it is found once one holds it.
     await rerender(harness, props({ scrollToMessageId: "s6-older" }));
     expect(onLoadOlder).toHaveBeenCalled();
-    expect(onMessageNotFound).not.toHaveBeenCalled();
     const withOlder = [messageEvent("s6-older", 0), ...conversation];
     await rerender(
       harness,
@@ -901,19 +895,6 @@ describe("ChannelChatSurface — a long conversation renders what is visible", (
     expect(isFullyVisible(container, requireMessageRow(container, "s6-older"))).toBe(true);
     expect(onMessageLocated).toHaveBeenCalledWith("s6-older");
     await rerender(harness, props({ events: withOlder, hasOlder: false, scrollToMessageId: null }));
-
-    // Missing, and reported missing only once history is exhausted.
-    await rerender(
-      harness,
-      props({ events: withOlder, hasOlder: false, scrollToMessageId: "s6-gone" }),
-    );
-    expect(onMessageNotFound).not.toHaveBeenCalled();
-    await rerender(
-      harness,
-      props({ events: withOlder, hasOlder: false, historyExhausted: true, scrollToMessageId: "s6-gone" }),
-    );
-    expect(onMessageNotFound).toHaveBeenCalledTimes(1);
-    expect(onMessageNotFound).toHaveBeenCalledWith("s6-gone");
 
     await unmount(harness);
   });

@@ -15,14 +15,12 @@ import { FailureNote } from "@/infra/platform/failurePresentation";
 export function ChannelComposer({
   composer,
   controller,
-  hideComposer,
   labelledBy,
   onSelectReplyAnchor,
   replyAnchor,
 }: {
   composer: ChannelComposerModel;
   controller: ChannelComposerController;
-  hideComposer: boolean;
   // The element naming whom the message goes to; it is the field's name when given.
   labelledBy?: string;
   onSelectReplyAnchor?: (anchor: ReplyQuoteView | null) => void;
@@ -60,8 +58,7 @@ export function ChannelComposer({
   } = controller;
   return (
     <>
-      {!hideComposer ? (
-        <Grid columns="implicit" gap="normal"
+      <Grid columns="implicit" gap="normal"
         className={`agent-message-composer${dropActive ? " is-drop-active" : ""}`}
         onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
@@ -260,8 +257,7 @@ export function ChannelComposer({
           </Cluster>
         </ComposerControls>
         <FailureNote failure={composer.error} />
-        </Grid>
-      ) : null}
+      </Grid>
       <AppDialog
         bodyClassName="task-chat-preview-dialog-body"
         kicker="dialog.attachment-preview"

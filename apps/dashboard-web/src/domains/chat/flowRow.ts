@@ -5,7 +5,6 @@ import type {
   DashboardCodeRunRefOutput,
   DashboardCodeRunStatus,
   DashboardCodeRunWakeKind,
-  OperationOutcomeOutput,
 } from "@/generated/ui/schemas";
 import type { ContextFocus } from "@/app/contextTarget";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
@@ -21,8 +20,6 @@ export type FlowRowKind =
   | "message"
   | "interaction"
   | "interaction_reply"
-  | "spawn"
-  | "event_firing"
   | "code_run";
 
 // A message-shaped row is not re-typed here: whether one Message reads as
@@ -89,69 +86,6 @@ export type ChannelFlowMessageShapedRow =
   | ChannelFlowMessageRow
   | ChannelFlowInteractionRow
   | ChannelFlowInteractionReplyRow;
-
-// A Context spawning another Context. `originatingCodeRun` is the CodeRun that
-// issued the spawn, when one is known.
-export type ChannelFlowSpawnRow = {
-  kind: "spawn";
-  id: string;
-  sentAt: number;
-  sentAtLabel: string;
-  orderKey?: number;
-  spawnedContextId: string;
-  spawnedContextLabel: string;
-  originatingCodeRun: DashboardCodeRunRefOutput | null;
-};
-
-// A single recorded event firing, not yet folded into a recurring
-// subscription's run.
-export type ChannelFlowEventFiringDetailRow = {
-  kind: "event_firing";
-  folded: false;
-  id: string;
-  // This one fire's own identity, and the id its detail focus is addressed by.
-  // Its own field rather than a substring of `id`: the row id is a rendering
-  // key this domain composes, and re-parsing an identity back out of a composed
-  // key is how the two come apart.
-  activityId: string;
-  sentAt: number;
-  sentAtLabel: string;
-  orderKey?: number;
-  subscriptionId: string;
-  subscriptionLabel: string;
-  sourceLabel?: string;
-  actionLabel?: string;
-  outcome: OperationOutcomeOutput | null;
-  // Whether this firing is one occurrence of a fixed-interval subscription.
-  cadence: boolean;
-};
-
-// `foldCadenceFlowEventFirings` replaces every group of two or more
-// `ChannelFlowEventFiringDetailRow`s sharing one `cadence` subscription with
-// exactly one of these, carrying the group's real count and span. `kind` stays
-// "event_firing": folding is a rendering state of the row, not a separate row
-// kind.
-export type ChannelFlowFoldedEventFiringsRow = {
-  kind: "event_firing";
-  folded: true;
-  id: string;
-  // The group's most recent fire — where the folded row sits in the flow's
-  // recorded-time order.
-  sentAt: number;
-  sentAtLabel: string;
-  orderKey?: number;
-  subscriptionId: string;
-  subscriptionLabel: string;
-  foldedFiringCount: number;
-  // The group's earliest fire, so the folded row can state the span it stands
-  // in for ("N times, <start> – <end>") rather than only its own instant.
-  spanStartAt: number;
-  spanStartAtLabel: string;
-};
-
-export type ChannelFlowEventFiringRow =
-  | ChannelFlowEventFiringDetailRow
-  | ChannelFlowFoldedEventFiringsRow;
 
 // The five classes a CodeRun's own change can fall into: namespace additions or
 // changes (variables, functions, handles), internal/read-only operation calls
@@ -233,8 +167,6 @@ export type ChannelFlowCodeRunRow =
 // takes them as props and never fetches.
 export type ChannelFlowRow =
   | ChannelFlowMessageShapedRow
-  | ChannelFlowSpawnRow
-  | ChannelFlowEventFiringRow
   | ChannelFlowCodeRunRow;
 
 export function flowRowSentAt(row: ChannelFlowRow): number {
@@ -267,9 +199,11 @@ export function flowRowId(row: ChannelFlowRow): string {
 //
 // Both are URL-addressable, so an activated row is linkable, survives a reload
 // and is reached by Back.
-export type FlowRowDestination =
-  | { kind: "focus"; focus: ContextFocus; codeRun?: DashboardCodeRunRefOutput }
-  | { kind: "context"; contextId: string };
+export type FlowRowDestination = {
+  kind: "focus";
+  focus: ContextFocus;
+  codeRun?: DashboardCodeRunRefOutput;
+};
 
 // The single mapping from a row to a destination. No renderer decides it and no
 // host re-derives it: a row is activatable exactly when this returns a
@@ -285,17 +219,6 @@ export type FlowRowDestination =
 export function flowRowDestination(row: ChannelFlowRow): FlowRowDestination | null {
   if (row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply") {
     return null;
-  }
-  // "Created Context X" names Context X, so that is where activating it goes.
-  // Nothing is substituted for the Context, and no focus kind is invented to
-  // hold a scope.
-  if (row.kind === "spawn") {
-    return { kind: "context", contextId: row.spawnedContextId };
-  }
-  if (row.kind === "event_firing") {
-    return row.folded
-      ? null
-      : { kind: "focus", focus: { kind: "event", eventId: row.subscriptionId, activityId: row.activityId } };
   }
   return row.folded
     ? null
@@ -362,71 +285,6 @@ export function foldSilentFlowCodeRuns(
   }
   flush();
   return result;
-}
-
-// Groups every `event_firing` row whose own subscription is a bare
-// fixed-interval timer (`ChannelFlowEventFiringDetailRow.cadence`) by
-// `subscriptionId` and collapses each group of two or more into one
-// `ChannelFlowFoldedEventFiringsRow` stating the group's real count and span.
-// A lone fire of a cadence subscription, and every fire of a `cron`, `webhook`
-// or `file` subscription (`cadence: false`) — each a distinct real occurrence a
-// reader may be hunting for, never a restatement of the same interval — is left
-// exactly as it arrived, still its own row.
-//
-// Unlike `foldSilentFlowCodeRuns`, a group's members do not need to be
-// consecutive: an unrelated message or spawn row landing between two fires of
-// the same heartbeat subscription must not let the second fire escape folding
-// just because something else happened to interleave. The rows this function
-// returns are re-sorted by recorded time afterwards, since a folded row
-// replaces several original positions with one.
-export function foldCadenceFlowEventFirings(
-  rows: readonly ChannelFlowRow[],
-): ChannelFlowRow[] {
-  const bySubscription = new Map<string, ChannelFlowEventFiringDetailRow[]>();
-  const passthrough: ChannelFlowRow[] = [];
-  for (const row of rows) {
-    if (row.kind !== "event_firing" || row.folded || !row.cadence) {
-      passthrough.push(row);
-      continue;
-    }
-    const group = bySubscription.get(row.subscriptionId);
-    if (group === undefined) {
-      bySubscription.set(row.subscriptionId, [row]);
-    } else {
-      group.push(row);
-    }
-  }
-  const resolved: ChannelFlowRow[] = [...passthrough];
-  for (const group of bySubscription.values()) {
-    if (group.length === 1) {
-      resolved.push(group[0]!);
-      continue;
-    }
-    const sorted = [...group].sort((left, right) => left.sentAt - right.sentAt);
-    const first = sorted[0]!;
-    const last = sorted[sorted.length - 1]!;
-    resolved.push({
-      kind: "event_firing",
-      folded: true,
-      id: `folded_event_firing:${last.subscriptionId}:${last.id}`,
-      sentAt: last.sentAt,
-      sentAtLabel: last.sentAtLabel,
-      orderKey: last.orderKey,
-      subscriptionId: last.subscriptionId,
-      subscriptionLabel: last.subscriptionLabel,
-      foldedFiringCount: sorted.length,
-      spanStartAt: first.sentAt,
-      spanStartAtLabel: first.sentAtLabel,
-    });
-  }
-  return resolved.sort((left, right) => {
-    const timeDiff = flowRowSentAt(left) - flowRowSentAt(right);
-    if (timeDiff !== 0) return timeDiff;
-    const leftOrder = flowRowOrderKey(left);
-    const rightOrder = flowRowOrderKey(right);
-    if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
-    return 0;
-  });
 }
 
 function firstErrorLine(error: string | null | undefined): string | null {
@@ -515,7 +373,7 @@ export function filterFlowRowsByDensity(
         row.folded ||
         (row.origin !== "maintenance" && row.wakeKind !== "maintenance"),
     );
-    return foldCadenceFlowEventFirings(foldSilentFlowCodeRuns(visibleRows));
+    return foldSilentFlowCodeRuns(visibleRows);
   }
-  return rows.filter((row) => row.kind !== "code_run" && row.kind !== "event_firing");
+  return rows.filter((row) => row.kind !== "code_run");
 }

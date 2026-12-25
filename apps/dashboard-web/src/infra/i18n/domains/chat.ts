@@ -29,26 +29,6 @@ export const chat = {
         unrecorded: "Not recorded",
       },
     },
-    spawn: {
-      label: "Created {contextLabel}",
-      // A move, not a layer: this row's destination is the spawned Context itself,
-      // so the wording says going rather than opening.
-      openContextAffordance: "Go to this Context",
-    },
-    eventFiring: {
-      label: "{subscriptionLabel} fired",
-      openDetailAffordance: "Open this firing",
-      outcome: {
-        succeeded: "Succeeded",
-        failed: "Failed",
-        timedOut: "Timed out",
-        cancelled: "Cancelled",
-        outcomeUnknown: "Outcome unknown",
-      },
-      folded: {
-        summary: "{subscriptionLabel} fired {count} times · {start} – {end}",
-      },
-    },
   },
   channelThread: {
     you: "You",

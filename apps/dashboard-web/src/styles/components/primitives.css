@@ -1363,22 +1363,6 @@ details[open] > summary .perdura-disclosure-caret {
   align-items: normal;
 }
 
-.rail-detail-surface[data-layout="conversation"][data-detail-open="true"] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 42%);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-
-@container chatsurface (max-width: 720px) {
-  .rail-detail-surface[data-layout="conversation"][data-detail-open="true"] {
-    display: flex;
-    border-inline: 0;
-    border-radius: 0;
-  }
-}
-
 .rail-detail-pane {
   min-width: 0;
   min-height: 0;
@@ -1583,8 +1567,7 @@ details[open] > summary .perdura-disclosure-caret {
 .tree-node-label,
 .sidebar-row-label,
 .sidebar-group-label-text,
-.fs .fint,
-.flow-spawn-row-label {
+.fs .fint {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;

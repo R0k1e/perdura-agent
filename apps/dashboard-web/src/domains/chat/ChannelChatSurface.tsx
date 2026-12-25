@@ -56,12 +56,10 @@ export function ChannelChatSurface({
   extraFlowRows = EMPTY_EXTRA_FLOW_ROWS,
   orderKeyByMessageId,
   flowNotes = EMPTY_FLOW_NOTES,
-  heading,
   historyExhausted,
   interactionContext,
   loading,
   loadingOlder = false,
-  hideComposer = false,
   onJumpToOriginatingCodeRun,
   onOpenReceivingInference,
   onJumpToWorkItem,
@@ -70,7 +68,6 @@ export function ChannelChatSurface({
   onOpenDestination,
   onOpenReplyThread,
   onMessageLocated,
-  onMessageNotFound,
   onMessageSeen,
   onSelectReplyAnchor,
   processingState = "idle",
@@ -83,7 +80,6 @@ export function ChannelChatSurface({
   hasOlder = false,
   onLoadOlder,
   thread,
-  threadPlacement = "replace",
   unread,
 }: {
   composer: ChannelComposerModel;
@@ -116,33 +112,21 @@ export function ChannelChatSurface({
   // even when newer Messages follow. While its Message is not among the drawn
   // rows (an older page, or no Message is named), a note follows the newest row.
   flowNotes?: readonly FlowNote[];
-  // `null` renders no identity band at all — not an empty one. The Task's own
-  // 经过 view (`WorkbenchAgentChannel.tsx`) passes `null`: its title, state,
-  // lifecycle action, content filter and "详情" toggle are all drawn one
-  // level up, by `WorkbenchTaskHead`, so this surface has nothing left to head
-  // with. The Channel-scope caller
-  // (`ChannelsRouteView.tsx`) still needs this slot for its own rename
-  // control, so it stays shared rather than becoming a second, Task-only prop.
-  heading: ReactNode | null;
   historyExhausted: boolean;
   interactionContext?: InteractionContext;
   loading: boolean;
   loadingOlder?: boolean;
-  hideComposer?: boolean;
   onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
   onOpenReceivingInference?: (contextId: string, inferenceId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onJumpToSenderFile?: (origin: DashboardCodeRunRefOutput, workdirPath: string) => void;
   onJumpToSenderContext?: (contextId: string) => void;
-  // Reaches whatever an activated row names — one item's detail, or the Task
-  // the row names. Which of the two it is comes from `flowRowDestination`
-  // (flowRow.ts); this surface only carries the callback through. A caller that
-  // leaves it out is stating that it can reach neither, and every row there
-  // renders as not activatable.
+  // Reaches whatever an activated row names — one item's detail. Which item
+  // comes from `flowRowDestination` (flowRow.ts); this surface only carries
+  // the callback through.
   onOpenDestination?: (destination: FlowRowDestination) => void;
   onOpenReplyThread?: (messageId: string) => void;
   onMessageLocated?: (messageId: string) => void;
-  onMessageNotFound?: (messageId: string) => void;
   // A Message the reader has had in view for the dwell (`useSeenMessages`).
   // Being mounted, rendered or scrolled past is not seeing it.
   onMessageSeen?: (messageId: string) => void;
@@ -163,7 +147,6 @@ export function ChannelChatSurface({
   hasOlder?: boolean;
   onLoadOlder?: () => Promise<void> | void;
   thread?: ReplyThreadPanelState;
-  threadPlacement?: "replace" | "sibling";
 }) {
   const recipientId = useId();
   const [unreadJump, setUnreadJump] = useState<{ key: string; id: string } | null>(null);
@@ -175,8 +158,7 @@ export function ChannelChatSurface({
   }, [onMessageLocated, unreadJumpId]);
   const handleMessageNotFound = useCallback((messageId: string) => {
     if (messageId === unreadJumpId) setUnreadJump(null);
-    else onMessageNotFound?.(messageId);
-  }, [onMessageNotFound, unreadJumpId]);
+  }, [unreadJumpId]);
   const {
     flowContentRef,
     flowRows,
@@ -222,12 +204,12 @@ export function ChannelChatSurface({
   const { confirmedMessageId, dispatching, dispatchSend, failedSend, setDraft, composerTextareaRef } = composerController;
   useEffect(() => {
     const textarea = composerTextareaRef.current;
-    if (hideComposer || composer.disabled || textarea === null) return;
+    if (composer.disabled || textarea === null) return;
     const prompt = takeStarterPrompt?.();
     if (prompt === undefined) return;
     setDraft(draft => draft.trim() === "" ? prompt : `${draft}\n\n${prompt}`);
     textarea.focus();
-  }, [composer.disabled, hideComposer, takeStarterPrompt, setDraft, composerTextareaRef]);
+  }, [composer.disabled, takeStarterPrompt, setDraft, composerTextareaRef]);
 
   // Stable across renders, so a keystroke does not re-render every row the
   // flow holds only to hand them a new copy of the same callback.
@@ -241,8 +223,7 @@ export function ChannelChatSurface({
   function handleReplyFromThreadPanel(event: ChannelChatEventViewModel) {
     onSelectReplyAnchor?.(replyQuoteFromEvent(event));
     // This panel replaced the conversation, so binding a parent has to hand the
-    // conversation back. A panel placed beside a conversation stays open, and
-    // its host does not route Reply through here.
+    // conversation back.
     thread?.onClose();
   }
 
@@ -263,7 +244,7 @@ export function ChannelChatSurface({
   // before a canonical Message has arrived.
   const isEmpty = flowRows.length === 0 && !hasPendingRow;
   const showIntroduction = composerIntroduction !== undefined && isEmpty && historyExhausted && !loading;
-  const hasActionRail = (hideComposer && pendingCount > 0) || !isPinnedToBottom || unreadBoundary !== null;
+  const hasActionRail = !isPinnedToBottom || unreadBoundary !== null;
   const processingCopy = processingIndicatorLabel(processingState);
   const workingAnnouncement = processingAnnouncement(processingState, processingLabel);
   const pendingAction = pendingCount > 0 ? (
@@ -285,16 +266,10 @@ export function ChannelChatSurface({
 
   return (
     <Row gap="loose" className="agent-chat-surface" data-first-use={showIntroduction} data-empty={isEmpty}>
-      {heading !== null ? (
-        <Cluster gap="normal" className="agent-chat-head is-identity">
-          <Grid columns="implicit" gap="tight" className="agent-chat-heading">{heading}</Grid>
-        </Cluster>
-      ) : null}
       <SplitSurface
         className="agent-chat-body"
         layout="conversation"
-        detailOpen={thread !== undefined && threadPlacement === "sibling"}
-        data-reply-layout={thread === undefined ? "closed" : threadPlacement}
+        data-reply-layout={thread === undefined ? "closed" : "replace"}
       >
         <Stack gap="0"
           className="agent-thread-viewport"
@@ -359,7 +334,7 @@ export function ChannelChatSurface({
                   onOpenDestination={onOpenDestination}
                   onOpenReplyThread={onOpenReplyThread}
                   onReplyMessage={handleReplyMessage}
-                  canReply={!hideComposer && composer.target !== null && !composer.disabled}
+                  canReply={composer.target !== null && !composer.disabled}
                   processingState="idle"
                   unread={unread}
                   window={flowWindow}
@@ -399,13 +374,12 @@ export function ChannelChatSurface({
                 target,
               });
             }}
-            canReply={!hideComposer && composer.target !== null && !composer.disabled}
+            canReply={composer.target !== null && !composer.disabled}
             state={thread}
           />
         ) : null}
         {hasActionRail ? (
           <Grid align="center" columns="implicit" className="agent-chat-action-rail">
-            {hideComposer ? pendingAction : null}
             {unreadBoundary === null ? null : (
               <Button
                 aria-label={t("chat.flow.jumpToUnread")}
@@ -429,7 +403,7 @@ export function ChannelChatSurface({
           </Grid>
         ) : null}
       </SplitSurface>
-      {!hideComposer ? <div className="chat-composer-status">
+      <div className="chat-composer-status">
         {!dispatching && confirmedMessageId === null && failedSend === null ? pendingAction : null}
         {dispatching || confirmedMessageId !== null ? <Row as="p" align="center" gap="normal" className="perdura-text-metadata chat-send-status" role="status">{t(dispatching ? "chat.channelChatSurface.dispatchingStatus" : "chat.channelChatSurface.confirmedStatus")}</Row> : failedSend !== null || pendingCount > 0 ? null : processingCopy === null ? null : <Inline align="center" gap="normal" className={`perdura-text-metadata perdura-text-semibold ${`agent-processing-indicator is-${processingState}`}`} role="status"><span>{processingCopy}</span></Inline>}
         {workingAnnouncement === null ? null : <p className="sr-only" role="status">{workingAnnouncement}</p>}
@@ -437,14 +411,13 @@ export function ChannelChatSurface({
                 <span>{t("chat.channelChatSurface.unknownSendStatus")}</span>
                 <Button variant="ghost" disabled={dispatching} onClick={() => { void dispatchSend(failedSend).catch(() => undefined); }}>{t("personal.retry")}</Button>
               </Row> : null}
-      </div> : null}
+      </div>
       <FailureNote className="agent-composer-error" failure={surfaceError} />
       {showIntroduction ? composerIntroduction : null}
-      {!hideComposer && composerRecipient !== undefined ? <Text as="p" role="metadata" id={recipientId} className="channel-composer-recipient sr-only">{t("personal.messageRecipient", { recipient: composerRecipient })}</Text> : null}
+      {composerRecipient !== undefined ? <Text as="p" role="metadata" id={recipientId} className="channel-composer-recipient sr-only">{t("personal.messageRecipient", { recipient: composerRecipient })}</Text> : null}
       <ChannelComposer
         composer={composer}
         controller={composerController}
-        hideComposer={hideComposer}
         labelledBy={composerRecipient === undefined ? undefined : recipientId}
         onSelectReplyAnchor={onSelectReplyAnchor}
         replyAnchor={replyAnchor}

@@ -12,8 +12,6 @@ import type { ChannelSendSnapshot } from "./channelComposerModel";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 import type {
   ChannelFlowCodeRunDetailRow,
-  ChannelFlowEventFiringDetailRow,
-  ChannelFlowSpawnRow,
 } from "./flowRow";
 import type { ReplyQuoteView } from "./ReplyQuote";
 
@@ -142,15 +140,23 @@ function requireViewport(container: HTMLElement): HTMLElement {
   return viewport;
 }
 
-function spawnFlowRow(id: string, sentAt: number): ChannelFlowSpawnRow {
+function codeRunFlowRow(id: string, sentAt: number): ChannelFlowCodeRunDetailRow {
   return {
-    kind: "spawn",
+    kind: "code_run",
+    folded: false,
     id,
+    number: 1,
     sentAt,
     sentAtLabel: "09:12",
-    spawnedContextId: `task-${id}`,
-    spawnedContextLabel: "Collect the changed files",
-    originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "step-1" },
+    title: "Collect the changed files",
+    headCallLabel: "files.list()",
+    executionMs: 120,
+    status: "succeeded",
+    origin: "inference",
+    wakeKind: "code",
+    changes: [{ changeClass: "variables", count: 1 }],
+    namespaceChangesRecorded: true,
+    codeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: id },
   };
 }
 
@@ -334,7 +340,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer({ draftScope })}
           emptyState={<p>Empty conversation.</p>}
           events={[]}
-          heading={null}
           historyExhausted={true}
           loading={false}
           processingState="idle"
@@ -370,7 +375,7 @@ describe("ChannelChatSurface", () => {
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
     const onSend = vi.fn();
-    await act(async () => root.render(<ControlledChatSurface composer={buildComposer({ onSend })} composerRecipient="Research workspace" takeStarterPrompt={() => "Compare the sources"} emptyState={null} events={[]} heading={null} historyExhausted loading={false} resetKey="starter-recipient" />));
+    await act(async () => root.render(<ControlledChatSurface composer={buildComposer({ onSend })} composerRecipient="Research workspace" takeStarterPrompt={() => "Compare the sources"} emptyState={null} events={[]} historyExhausted loading={false} resetKey="starter-recipient" />));
     expect(container.querySelector(".channel-composer-recipient")?.textContent).toContain("Research workspace");
     expect(container.querySelector(".channel-composer-recipient")?.classList.contains("sr-only")).toBe(true);
     expect(container.querySelector<HTMLTextAreaElement>(".task-chat-textarea")?.value).toBe("Compare the sources");
@@ -385,7 +390,7 @@ describe("ChannelChatSurface", () => {
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
     try {
-      await act(async () => root.render(<ControlledChatSurface composer={buildComposer({ onSend: vi.fn() })} composerRecipient="Perdura" emptyState={null} events={[]} heading={null} historyExhausted loading={false} resetKey="zh-recipient" />));
+      await act(async () => root.render(<ControlledChatSurface composer={buildComposer({ onSend: vi.fn() })} composerRecipient="Perdura" emptyState={null} events={[]} historyExhausted loading={false} resetKey="zh-recipient" />));
       const textarea = container.querySelector<HTMLTextAreaElement>(".task-chat-textarea");
       const labels = (textarea?.getAttribute("aria-labelledby") ?? "").split(" ").filter(Boolean).map(id => document.getElementById(id)?.textContent);
       expect(textarea?.hasAttribute("aria-label")).toBe(false);
@@ -397,7 +402,7 @@ describe("ChannelChatSurface", () => {
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
     const composer = buildComposer();
-    const view = (mode: "visible" | "hidden") => <Activity mode={mode}><ControlledChatSurface composer={composer} emptyState="Empty" events={[messageEvent("anchor")]} heading={null} historyExhausted loading={false} resetKey="retained" /></Activity>;
+    const view = (mode: "visible" | "hidden") => <Activity mode={mode}><ControlledChatSurface composer={composer} emptyState="Empty" events={[messageEvent("anchor")]} historyExhausted loading={false} resetKey="retained" /></Activity>;
     await act(async () => root.render(view("visible")));
     const input = container.querySelector<HTMLInputElement>('input[type="file"]');
     Object.defineProperty(input, "files", { configurable: true, value: [new File(["image"], "retained.png", { type: "image/png" })] });
@@ -425,7 +430,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading
           processingState="idle"
@@ -461,7 +465,7 @@ describe("ChannelChatSurface", () => {
       await act(async () => {
         root.render(
           <ControlledChatSurface composer={buildComposer()} emptyState={<p>Empty thread.</p>} events={[messageEvent("message-1")]}
-            heading={<strong>Default channel</strong>} historyExhausted={false} loading={false} onMessageSeen={onMessageSeen} processingState="idle" resetKey="job-1:task-1" />,
+            historyExhausted={false} loading={false} onMessageSeen={onMessageSeen} processingState="idle" resetKey="job-1:task-1" />,
         );
       });
       const observer = observed.at(-1);
@@ -481,35 +485,6 @@ describe("ChannelChatSurface", () => {
     }
   });
 
-  it("omits the composer for an archived read-only channel", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Retained history is empty.</p>}
-          events={[]}
-          heading={<strong>Archived channel</strong>}
-          historyExhausted={false}
-          hideComposer
-          loading={false}
-          processingState="idle"
-          resetKey="archived-job:task-1"
-        />,
-      );
-    });
-
-    expect(container.querySelector(".agent-message-composer")).toBeNull();
-    expect(container.querySelector(".task-chat-textarea")).toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
   it("queues attachments, opens preview, closes preview, and removes pending files", async () => {
     const composer = buildComposer();
     const container = document.createElement("div");
@@ -522,7 +497,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -601,7 +575,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -646,7 +619,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -723,7 +695,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -779,7 +750,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -808,7 +778,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("committed-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -838,7 +807,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -887,7 +855,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -934,7 +901,7 @@ describe("ChannelChatSurface", () => {
     const onSend = vi.fn(() => new Promise<{ message_id: string }>((resolve, reject) => { complete = resolve; fail = reject; }));
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container);
-    const view = (owner: string) => <ControlledChatSurface composer={buildComposer({ onSend, draftScope: owner })} emptyState="Empty" events={[]} heading={null} historyExhausted loading={false} resetKey={owner} />;
+    const view = (owner: string) => <ControlledChatSurface composer={buildComposer({ onSend, draftScope: owner })} emptyState="Empty" events={[]} historyExhausted loading={false} resetKey={owner} />;
     try {
       await act(async () => root.render(view("first-owner")));
       await typeDraft(container, "First owner send");
@@ -962,7 +929,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1019,7 +985,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("parent-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onOpenReplyThread={onOpenReplyThread}
@@ -1069,7 +1034,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("parent-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1110,7 +1074,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[{ ...messageEvent("root-1"), replySummaryCount: 3 }]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onOpenReplyThread={onOpenReplyThread}
@@ -1145,7 +1108,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("conversation-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onOpenReplyThread={onOpenReplyThread}
@@ -1195,7 +1157,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[pendingApprovalEvent()]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           interactionContext={interactionContext}
           loading={false}
@@ -1252,7 +1213,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={events}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           interactionContext={{ ...interactionContext, api: { ...interactionContext.api, fetch } }}
           loading={false}
@@ -1349,7 +1309,6 @@ describe("ChannelChatSurface", () => {
             composer={buildComposer()}
             emptyState={<p>Empty thread.</p>}
             events={events}
-            heading={<strong>Default channel</strong>}
             historyExhausted={false}
             interactionContext={liveContext}
             loading={false}
@@ -1604,7 +1563,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("message-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1636,7 +1594,6 @@ describe("ChannelChatSurface", () => {
         composer={buildComposer()}
         emptyState={<p>Empty thread.</p>}
         events={events}
-        heading={<strong>Default channel</strong>}
         historyExhausted={false}
         loading={false}
         processingState="idle"
@@ -1678,7 +1635,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[pendingApprovalEvent()]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1712,7 +1668,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("message-1"), messageEvent("message-2")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1771,7 +1726,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={conversation}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1791,10 +1745,10 @@ describe("ChannelChatSurface", () => {
       root.render(
         <ControlledChatSurface
           composer={buildComposer()}
+          density="full_activity"
           emptyState={<p>Empty thread.</p>}
           events={conversation}
-          extraFlowRows={[spawnFlowRow("flow-spawn-1", 2_000)]}
-          heading={<strong>Default channel</strong>}
+          extraFlowRows={[codeRunFlowRow("flow-cr-1", 2_000)]}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1807,7 +1761,7 @@ describe("ChannelChatSurface", () => {
       deliverFlowResize(container);
     });
 
-    expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).not.toBeNull();
     expect(viewport.scrollTop).toBe(1_400);
 
     await act(async () => {
@@ -1827,7 +1781,6 @@ describe("ChannelChatSurface", () => {
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={conversation}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1854,10 +1807,10 @@ describe("ChannelChatSurface", () => {
       root.render(
         <ControlledChatSurface
           composer={buildComposer()}
+          density="full_activity"
           emptyState={<p>Empty thread.</p>}
           events={[...conversation, messageEvent("message-2")]}
-          extraFlowRows={[spawnFlowRow("flow-spawn-1", 2_000)]}
-          heading={<strong>Default channel</strong>}
+          extraFlowRows={[codeRunFlowRow("flow-cr-1", 2_000)]}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1870,7 +1823,7 @@ describe("ChannelChatSurface", () => {
       deliverFlowResize(container);
     });
 
-    expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).not.toBeNull();
     expect(viewport.scrollTop).toBe(readerScrollTop);
     expect(container.querySelector(".agent-scroll-bottom-button")).not.toBeNull();
 
@@ -1891,7 +1844,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("message-1")]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1939,7 +1891,6 @@ describe("ChannelChatSurface", () => {
           })}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -1966,7 +1917,6 @@ describe("ChannelChatSurface", () => {
           })}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -2003,7 +1953,6 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("newer")]}
           hasOlder
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onLoadOlder={onLoadOlder}
@@ -2028,7 +1977,6 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("first-unread"), messageEvent("newer")]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onLoadOlder={onLoadOlder}
@@ -2057,69 +2005,20 @@ describe("ChannelChatSurface", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     const onMessageLocated = vi.fn();
-    const onMessageNotFound = vi.fn();
     const render = (events: ChannelChatEventViewModel[], loading: boolean) => root.render(
       <ControlledChatSurface composer={buildComposer()} emptyState={<p>Empty thread.</p>}
-        events={events} heading={<strong>Default channel</strong>} loading={loading}
+        events={events} loading={loading}
         historyExhausted hasOlder={false} resetKey="loading-target"
-        onMessageLocated={onMessageLocated} onMessageNotFound={onMessageNotFound}
+        onMessageLocated={onMessageLocated}
         scrollToMessageId="arriving-target" />,
     );
     await act(async () => { render([], true); });
-    expect(onMessageNotFound).not.toHaveBeenCalled();
+    expect(onMessageLocated).not.toHaveBeenCalled();
     await act(async () => { render([messageEvent("arriving-target")], false); });
     expect(onMessageLocated).toHaveBeenCalledWith("arriving-target");
     expect(container.querySelector('[data-chat-message-id="arriving-target"]')?.classList.contains("is-jump-target")).toBe(true);
     await act(async () => { root.unmount(); });
     viewportHeight.mockRestore();
-  });
-
-  it("reports a missing message only after its owner marks history exhausted", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const onMessageNotFound = vi.fn();
-
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Empty thread.</p>}
-          events={[]}
-          heading={<strong>Default channel</strong>}
-          historyExhausted={false}
-          loading={false}
-          onMessageNotFound={onMessageNotFound}
-          resetKey="job-1:task-1"
-          scrollToMessageId="missing-message"
-        />,
-      );
-    });
-
-    expect(onMessageNotFound).not.toHaveBeenCalled();
-
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Empty thread.</p>}
-          events={[]}
-          heading={<strong>Default channel</strong>}
-          historyExhausted
-          loading={false}
-          onMessageNotFound={onMessageNotFound}
-          resetKey="job-1:task-1"
-          scrollToMessageId="missing-message"
-        />,
-      );
-    });
-
-    expect(onMessageNotFound).toHaveBeenCalledTimes(1);
-    expect(onMessageNotFound).toHaveBeenCalledWith("missing-message");
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   // Attention's pending target is always an interaction request — it is the only
@@ -2131,7 +2030,6 @@ describe("ChannelChatSurface", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     const onMessageLocated = vi.fn();
-    const onMessageNotFound = vi.fn();
 
     await act(async () => {
       root.render(
@@ -2140,18 +2038,15 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[pendingApprovalEvent()]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           onMessageLocated={onMessageLocated}
-          onMessageNotFound={onMessageNotFound}
           resetKey="job-1:task-1"
           scrollToMessageId="request-msg-1"
         />,
       );
     });
 
-    expect(onMessageNotFound).not.toHaveBeenCalled();
     expect(onMessageLocated).toHaveBeenCalledWith("request-msg-1");
 
     await act(async () => {
@@ -2172,7 +2067,6 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("plain-msg-1"), pendingApprovalEvent()]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-1"
@@ -2230,7 +2124,6 @@ describe("ChannelChatSurface", () => {
           events={[earlyMessage, lateMessage]}
           extraFlowRows={[codeRunRow]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-cr"
@@ -2251,7 +2144,6 @@ describe("ChannelChatSurface", () => {
           events={[earlyMessage, lateMessage]}
           extraFlowRows={[codeRunRow]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-cr"
@@ -2275,133 +2167,14 @@ describe("ChannelChatSurface", () => {
     });
   });
 
-  it("full activity interleaves a firing with messages by recorded time; conversation-only still hides it", async () => {
+  // The flow is the union of the rows it draws, not the Messages among them.
+  it("draws the flow for a Task that recorded CodeRun rows but exchanged no Message", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    const earlyMessage: ChannelChatEventViewModel = {
-      ...messageEvent("interleave-early"),
-      sentAt: 1_000,
-    };
-    const lateMessage: ChannelChatEventViewModel = {
-      ...messageEvent("interleave-late"),
-      sentAt: 3_000,
-    };
-    const firingRow: ChannelFlowEventFiringDetailRow = {
-      kind: "event_firing", folded: false, id: "flow-firing-interleave", activityId: "flow-firing-interleave", sentAt: 2_000, sentAtLabel: "12:45",
-      subscriptionId: "sub-1", subscriptionLabel: "Nightly rebuild", outcome: "succeeded", cadence: false,
-    };
+    const codeRunRow = codeRunFlowRow("flow-cr-only", 2_000);
 
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Empty thread.</p>}
-          events={[earlyMessage, lateMessage]}
-          extraFlowRows={[firingRow]}
-          hasOlder={false}
-          heading={<strong>Default channel</strong>}
-          historyExhausted={false}
-          loading={false}
-          resetKey="job-1:task-1"
-        />,
-      );
-    });
-
-    // Conversation-only (the default density): the firing is absent while both
-    // messages still render.
-    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).toBeNull();
-    expect(container.querySelector('[data-chat-message-id="interleave-early"]')).not.toBeNull();
-    expect(container.querySelector('[data-chat-message-id="interleave-late"]')).not.toBeNull();
-
-    // `density` is a fully controlled prop:
-    // this surface renders no switch of its own, so the caller re-renders
-    // with the new position exactly the way `WorkbenchTaskHead`'s own switch
-    // (over `WorkbenchWorkspaceProvider`'s `useScopeContentFilter` state)
-    // would drive it in production.
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          density="full_activity"
-          emptyState={<p>Empty thread.</p>}
-          events={[earlyMessage, lateMessage]}
-          extraFlowRows={[firingRow]}
-          hasOlder={false}
-          heading={<strong>Default channel</strong>}
-          historyExhausted={false}
-          loading={false}
-          resetKey="job-1:task-1"
-        />,
-      );
-    });
-
-    // Full activity: the firing appears, interleaved by recorded time between
-    // the two messages — not appended after them, and not hidden.
-    const rows = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"),
-    );
-    const order = rows.map((row) => row.dataset.chatMessageId ?? row.dataset.flowRowKind);
-    const earlyIndex = order.indexOf("interleave-early");
-    const firingIndex = order.indexOf("event_firing");
-    const lateIndex = order.indexOf("interleave-late");
-    expect(earlyIndex).toBeGreaterThanOrEqual(0);
-    expect(firingIndex).toBeGreaterThan(earlyIndex);
-    expect(lateIndex).toBeGreaterThan(firingIndex);
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
-  // The flow is the union of the rows it draws, not the Messages among them. A
-  // Task that recorded firings and spawns and exchanged no Message has a flow,
-  // and asking `events.length` whether to draw one answered about the wrong
-  // list: every `extraFlowRows` row was discarded behind the empty state.
-  it("draws the flow for a Task that recorded rows but exchanged no Message", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    const spawnRow: ChannelFlowSpawnRow = {
-      kind: "spawn",
-      id: "flow-spawn-only",
-      sentAt: 1_000,
-      sentAtLabel: "09:12",
-      spawnedContextId: "task-2",
-      spawnedContextLabel: "Collect the changed files",
-      originatingCodeRun: { context_id: "job-1", inference_id: "task-1", code_run_id: "step-1" },
-    };
-    const firingRow: ChannelFlowEventFiringDetailRow = {
-      kind: "event_firing", folded: false, id: "flow-firing-only", activityId: "flow-firing-only", sentAt: 2_000, sentAtLabel: "09:13",
-      subscriptionId: "sub-1", subscriptionLabel: "Nightly rebuild", outcome: "succeeded", cadence: false,
-    };
-
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Empty thread.</p>}
-          events={[]}
-          extraFlowRows={[spawnRow, firingRow]}
-          hasOlder={false}
-          heading={<strong>Default channel</strong>}
-          historyExhausted={false}
-          loading={false}
-          resetKey="job-1:task-1"
-        />,
-      );
-    });
-
-    // Conversation-only, the default: the spawn is interaction and renders
-    // here; the firing does not, exactly as it would beside a Message. What must not happen is the empty state standing in
-    // for the whole flow.
-    expect(container.textContent).not.toContain("Empty thread.");
-    expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
-    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).toBeNull();
-
-    // Fully controlled `density` (see the interleave test above for why).
     await act(async () => {
       root.render(
         <ControlledChatSurface
@@ -2409,9 +2182,8 @@ describe("ChannelChatSurface", () => {
           density="full_activity"
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          extraFlowRows={[spawnRow, firingRow]}
+          extraFlowRows={[codeRunRow]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-1"
@@ -2420,8 +2192,7 @@ describe("ChannelChatSurface", () => {
     });
 
     expect(container.textContent).not.toContain("Empty thread.");
-    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).not.toBeNull();
-    expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).not.toBeNull();
 
     await act(async () => {
       root.unmount();
@@ -2442,7 +2213,6 @@ describe("ChannelChatSurface", () => {
           events={[]}
           extraFlowRows={[]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-1"
@@ -2457,7 +2227,7 @@ describe("ChannelChatSurface", () => {
     });
   });
 
-  it("renders no density switch of its own, for a heading and non-empty flow", async () => {
+  it("renders no density switch of its own when onDensityChange is omitted", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -2469,7 +2239,6 @@ describe("ChannelChatSurface", () => {
           emptyState={<p>Empty thread.</p>}
           events={[messageEvent("identity-head-msg")]}
           hasOlder={false}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           resetKey="job-1:task-1"
@@ -2478,32 +2247,6 @@ describe("ChannelChatSurface", () => {
     });
 
     expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
-  it("renders no identity band at all when heading is null", async () => {
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <ControlledChatSurface
-          composer={buildComposer()}
-          emptyState={<p>Empty thread.</p>}
-          events={[messageEvent("headless-msg")]}
-          hasOlder={false}
-          heading={null}
-          historyExhausted={false}
-          loading={false}
-          resetKey="job-1:task-1"
-        />,
-      );
-    });
-
     expect(container.querySelector(".agent-chat-head")).toBeNull();
 
     await act(async () => {
@@ -2529,7 +2272,6 @@ describe("ChannelChatSurface", () => {
           composer={composer}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          heading={<strong>Default channel</strong>}
           historyExhausted={false}
           loading={false}
           processingState="idle"
@@ -2610,7 +2352,7 @@ it("removes first-use content through local send, confirmation and canonical del
   const root = createRoot(container);
   let confirmSend: ((receipt: { message_id: string }) => void) | undefined;
   const composer = buildComposer({ onSend: vi.fn(() => new Promise<{ message_id: string }>(resolve => { confirmSend = resolve; })) });
-  const view = (events: ChannelChatEventViewModel[]) => <ChannelChatSurface composer={composer} composerIntroduction={<h1>First conversation</h1>} events={events} emptyState={null} heading={null} historyExhausted loading={false} resetKey="first-use-send" />;
+  const view = (events: ChannelChatEventViewModel[]) => <ChannelChatSurface composer={composer} composerIntroduction={<h1>First conversation</h1>} events={events} emptyState={null} historyExhausted loading={false} resetKey="first-use-send" />;
   try {
     await act(async () => root.render(view([])));
     expect(container.querySelectorAll("h1")).toHaveLength(1);
@@ -2633,7 +2375,7 @@ it("prefills editable starter drafts once and preserves unfinished text without 
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
   const composer = buildComposer();
-  const view = (takeStarterPrompt: () => string, disabled = false) => <ChannelChatSurface composer={{ ...composer, disabled }} composerIntroduction={<div className="personal-first-use-guide"><h1>What would you like to work on?</h1></div>} takeStarterPrompt={takeStarterPrompt} events={[]} emptyState={null} heading={null} historyExhausted loading={false} resetKey="starter-owner" />;
+  const view = (takeStarterPrompt: () => string, disabled = false) => <ChannelChatSurface composer={{ ...composer, disabled }} composerIntroduction={<div className="personal-first-use-guide"><h1>What would you like to work on?</h1></div>} takeStarterPrompt={takeStarterPrompt} events={[]} emptyState={null} historyExhausted loading={false} resetKey="starter-owner" />;
   try {
     const firstPrompt = () => "Summarize these files";
     await act(async () => root.render(view(firstPrompt, true)));

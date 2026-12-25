@@ -206,98 +206,6 @@ describe("ChannelFlow — conversation-only parity", () => {
     expect(markup).toContain("eu-west");
   });
 
-  it("keeps a spawned Context in conversation-only and leaves the firing out of it", () => {
-    const rows: ChannelFlowRow[] = [
-      toChannelFlowMessageShapedRow(eventBase({ id: "m-1", body: "Hello" })),
-      {
-        kind: "spawn",
-        id: "spawn-1",
-        sentAt: 5,
-        sentAtLabel: "10:05",
-        spawnedContextId: "task-2",
-        spawnedContextLabel: "Verify contract",
-        originatingCodeRun: null,
-      },
-      {
-        kind: "event_firing",
-        folded: false,
-        id: "ef-1",
-        activityId: "act-1",
-        sentAt: 6,
-        sentAtLabel: "10:06",
-        subscriptionId: "sub-1",
-        subscriptionLabel: "Nightly rebuild",
-        outcome: "succeeded",
-        cadence: false,
-      },
-    ];
-    const markup = renderToStaticMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
-    expect(markup).toContain('data-flow-row-kind="spawn"');
-    expect(markup).toContain("Created Verify contract");
-    expect(markup).toContain("Verify contract");
-    expect(markup).not.toContain("Task");
-    // A subscription reaching its hour is the clock, not a correspondent.
-    expect(markup).not.toContain('data-flow-row-kind="event_firing"');
-    expect(markup).not.toContain("Nightly rebuild");
-  });
-
-  // The defect this collapsing closes: a five-minute heartbeat firing twenty
-  // times must not render as twenty identical rows burying everything else
-  // (`foldCadenceFlowEventFirings`, flowRow.ts). Firings only appear in full
-  // activity now, so that is the density this has to hold in.
-  it("collapses a recurring subscription's fires into one folded row stating the real count", () => {
-    const rows: ChannelFlowRow[] = [
-      toChannelFlowMessageShapedRow(eventBase({ id: "m-1", body: "Hello" })),
-      ...Array.from({ length: 20 }, (_, index) => ({
-        kind: "event_firing" as const,
-        folded: false as const,
-        id: `ef-${index}`,
-        activityId: `act-${index}`,
-        sentAt: index * 300_000,
-        sentAtLabel: `10:${String(index).padStart(2, "0")}`,
-        subscriptionId: "sub-heartbeat",
-        subscriptionLabel: "定时: 每 5m",
-        outcome: "succeeded" as const,
-        cadence: true,
-      })),
-    ];
-    const markup = fullActivityMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
-    expect(markup.match(/data-flow-row-kind="event_firing"/g)?.length).toBe(1);
-    expect(markup).toContain('class="fold"');
-    expect(markup).toContain("20");
-  });
-
-  it("does not collapse a non-cadence subscription's repeated fires in full activity — each stays its own row", () => {
-    const rows: ChannelFlowRow[] = [
-      {
-        kind: "event_firing",
-        folded: false,
-        id: "ef-1",
-        activityId: "act-1",
-        sentAt: 1,
-        sentAtLabel: "10:00",
-        subscriptionId: "cron-1",
-        subscriptionLabel: "Nightly rebuild",
-        outcome: "succeeded",
-        cadence: false,
-      },
-      {
-        kind: "event_firing",
-        folded: false,
-        id: "ef-2",
-        activityId: "act-2",
-        sentAt: 2,
-        sentAtLabel: "10:01",
-        subscriptionId: "cron-1",
-        subscriptionLabel: "Nightly rebuild",
-        outcome: "succeeded",
-        cadence: false,
-      },
-    ];
-    const markup = fullActivityMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
-    expect(markup.match(/data-flow-row-kind="event_firing"/g)?.length).toBe(2);
-  });
-
   it("excludes code_run rows from conversation-only", () => {
     const rows: ChannelFlowRow[] = [
       toChannelFlowMessageShapedRow(eventBase({ id: "m-1", body: "Hello" })),
@@ -339,28 +247,6 @@ describe("ChannelFlow — conversation-only parity", () => {
 });
 
 describe("ChannelFlow — full activity", () => {
-  // Full activity is the whole account, and a run that repeats is stated
-  // once with its count rather than transcribed.
-  it("folds a recurring run into one row in full activity", () => {
-    const rows: ChannelFlowRow[] = Array.from({ length: 5 }, (_, index) => ({
-      kind: "event_firing" as const,
-      folded: false as const,
-      id: `ef-${index}`,
-      activityId: `act-${index}`,
-      sentAt: index * 300_000,
-      sentAtLabel: `10:0${index}`,
-      subscriptionId: "sub-heartbeat",
-      subscriptionLabel: "定时: 每 5m",
-      outcome: "succeeded" as const,
-      cadence: true,
-    }));
-    const markup = fullActivityMarkup(<ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} rows={rows} />);
-    expect(markup.match(/data-flow-row-kind="event_firing"/g)?.length).toBe(1);
-    // Folded, and saying so: the count is what replaces the five rows.
-    expect(markup).toContain('class="fold"');
-    expect(markup).toContain("5");
-  });
-
   it("groups adjacent executions under one ExecutionGroup header, collapsed by default, mounting zero rows until opened", () => {
     const rows: ChannelFlowRow[] = [
       codeRunFixture({ codeRunId: "cr-1", sentAt: 1, title: "First step", groupDurationMs: 650 }),
@@ -809,12 +695,12 @@ describe("ChannelFlow processing status", () => {
 });
 
 describe("FlowDensitySwitch", () => {
-  const firing: ChannelFlowRow = { kind: "event_firing", folded: false, id: "ef-1", activityId: "act-1", sentAt: 6, sentAtLabel: "10:06", subscriptionId: "sub-1", subscriptionLabel: "Nightly rebuild", outcome: "succeeded", cadence: false };
+  const codeRun: ChannelFlowRow = codeRunFixture({ codeRunId: "cr-switch", title: "Inspect status" });
 
   it("is a single sliding control, not a pair of buttons, and toggles both densities", async () => {
     const rows: ChannelFlowRow[] = [
       toChannelFlowMessageShapedRow(eventBase({ id: "m-1", body: "Hello" })),
-      firing,
+      codeRun,
     ];
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -827,14 +713,14 @@ describe("FlowDensitySwitch", () => {
     // Exactly one control carries the density state — never a second element (a
     // pair of toggle buttons) standing in for the other position.
     expect(container.querySelectorAll("[data-density]").length).toBe(1);
-    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).toBeNull();
     expect(switches[0].getAttribute("aria-checked")).toBe("false");
 
     await act(async () => {
       (switches[0] as HTMLButtonElement).click();
     });
 
-    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).not.toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="code_run"]')).not.toBeNull();
     expect(container.querySelectorAll('[role="switch"]')[0].getAttribute("aria-checked")).toBe(
       "true",
     );
@@ -854,61 +740,9 @@ describe("ChannelFlow — a row opens what it names", () => {
         <ChannelFlow interactionContext={interactionContext} hideOwnDensitySwitch={false} onOpenDestination={onOpenDestination} rows={rows} />,
       );
     });
-    // Event-firing rows are absent from conversation-only, so this reads the
-    // flow at the density a reader switches it to before any of them is there.
     pressDensitySwitch(container);
     return { container, root };
   }
-
-  const firingRow: ChannelFlowRow = {
-    kind: "event_firing",
-    folded: false,
-    id: "event_firing:act-1",
-    activityId: "act-1",
-    sentAt: 6,
-    sentAtLabel: "10:06",
-    subscriptionId: "sub-1",
-    subscriptionLabel: "Nightly rebuild",
-    outcome: "succeeded",
-    cadence: false,
-  };
-
-  const spawnRowFixture: ChannelFlowRow = {
-    kind: "spawn",
-    id: "spawn:task-2",
-    sentAt: 5,
-    sentAtLabel: "10:05",
-    spawnedContextId: "task-2",
-    spawnedContextLabel: "Verify contract",
-    originatingCodeRun: null,
-  };
-
-  it("opens the fire the event row names, by its own activity id", () => {
-    const onOpenDestination = vi.fn();
-    const { container, root } = render([firingRow], onOpenDestination);
-    const row = container.querySelector<HTMLButtonElement>('[data-flow-row-kind="event_firing"]');
-    expect(row?.tagName).toBe("BUTTON");
-    act(() => {
-      row?.click();
-    });
-    expect(onOpenDestination).toHaveBeenCalledWith({ kind: "focus", focus: { kind: "event", eventId: "sub-1", activityId: "act-1" } });
-    act(() => root.unmount());
-  });
-
-  // A spawn row names a Task, so activating it hands back that Task — a scope
-  // to move to, not a focus to open over the page.
-  it("hands back the spawned Task itself when the spawn row is activated", () => {
-    const onOpenDestination = vi.fn();
-    const { container, root } = render([spawnRowFixture], onOpenDestination);
-    const row = container.querySelector<HTMLButtonElement>('[data-flow-row-kind="spawn"]');
-
-    expect(row?.tagName).toBe("BUTTON");
-    act(() => {
-      row?.click();
-    });
-    expect(onOpenDestination).toHaveBeenCalledWith({ kind: "context", contextId: "task-2" });
-    act(() => root.unmount());
-  });
 
   it("opens a CodeRun by its focus key without any list having to hold it", () => {
     const onOpenDestination = vi.fn();
@@ -936,21 +770,16 @@ describe("ChannelFlow — a row opens what it names", () => {
 
   it("shows the one affordance on every openable kind, and on no other", () => {
     const { container, root } = render(
-      [codeRunFixture({ codeRunId: "cr-aff" }), firingRow, spawnRowFixture],
+      [codeRunFixture({ codeRunId: "cr-aff" })],
       () => {},
     );
-    for (const kind of ["code_run", "event_firing", "spawn"]) {
-      expect(
-        container.querySelector(`[data-flow-row-kind="${kind}"] [data-flow-row-affordance]`),
-      ).not.toBeNull();
-    }
+    expect(
+      container.querySelector('[data-flow-row-kind="code_run"] [data-flow-row-affordance]'),
+    ).not.toBeNull();
     act(() => root.unmount());
   });
 
-  // INV-FRD-004: absence of the affordance is the state. A folded row stands in
-  // for several recorded entities and names none of them, so there is nothing to
-  // open and nothing to promise.
-  it("renders a folded CodeRun run and a folded firing group as not-controls with no affordance", () => {
+  it("renders a folded CodeRun run as not-controls with no affordance", () => {
     const { container, root } = render(
       [
         {
@@ -963,18 +792,6 @@ describe("ChannelFlow — a row opens what it names", () => {
           sentAtLabel: "10:00",
           foldedCodeRunCount: 3,
         },
-        {
-          kind: "event_firing",
-          folded: true,
-          id: "folded_event_firing:sub-1:ef-9",
-          sentAt: 11,
-          sentAtLabel: "10:01",
-          subscriptionId: "sub-1",
-          subscriptionLabel: "Heartbeat",
-          foldedFiringCount: 4,
-          spanStartAt: 1,
-          spanStartAtLabel: "09:00",
-        },
       ],
       () => {},
     );
@@ -983,20 +800,16 @@ describe("ChannelFlow — a row opens what it names", () => {
     act(() => root.unmount());
   });
 
-  // FRD-010: a host that cannot open a detail renders no dead control. Passing no
-  // callback is that host's whole statement.
   it("renders every row as not-a-control when the host cannot open a detail", () => {
-    const { container, root } = render([firingRow, spawnRowFixture]);
+    const { container, root } = render([codeRunFixture({ codeRunId: "cr-no-cb" })]);
     expect(container.querySelectorAll("button[data-flow-row-kind]")).toHaveLength(0);
-    expect(container.querySelectorAll("[data-flow-row-kind]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-flow-row-kind]")).toHaveLength(1);
     expect(container.querySelector("[data-flow-row-affordance]")).toBeNull();
     act(() => root.unmount());
   });
 
-  // A control inside a control is unreachable in the order a reader expects, and
-  // HTML forbids the nesting outright.
   it("nests no second control inside an openable row", () => {
-    const { container, root } = render([firingRow, spawnRowFixture], () => {});
+    const { container, root } = render([codeRunFixture({ codeRunId: "cr-nested" })], () => {});
     for (const row of container.querySelectorAll("button[data-flow-row-kind]")) {
       expect(row.querySelector("button")).toBeNull();
     }

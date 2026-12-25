@@ -15,7 +15,6 @@ import { processingIndicatorLabel, type ChannelProcessingState } from "./channel
 import { ExecutionGroupHead, executionGroupStatus } from "./ExecutionGroup";
 import { FlowCodeRunRow } from "./FlowCodeRunRow";
 import { FlowDensitySwitch } from "./FlowDensitySwitch";
-import { FlowEventFiringRow } from "./FlowEventFiringRow";
 import {
   filterFlowRowsByDensity,
   flowRowDestination,
@@ -27,7 +26,6 @@ import {
   type FlowRowDestination,
 } from "./flowRow";
 import { FlowRowRetentionContext } from "./flowRowRetention";
-import { FlowSpawnRow } from "./FlowSpawnRow";
 import { formatMeasuredWallTime } from "@/domains/workbench/format";
 import { t } from "@/infra/i18n/t";
 
@@ -543,12 +541,6 @@ function FlowRow({
       : () => onOpenDestination(destination);
   if (row.kind === "message" || row.kind === "interaction" || row.kind === "interaction_reply") {
     return renderMessageThreadRow(row.event, context);
-  }
-  if (row.kind === "spawn") {
-    return <FlowSpawnRow onOpenSpawnedContext={activate} row={row} />;
-  }
-  if (row.kind === "event_firing") {
-    return <FlowEventFiringRow onOpenDetail={activate} row={row} />;
   }
   return <FlowCodeRunRow connectsToNextRow={connectsToNextRow} onOpenDetail={activate} row={row} />;
 }

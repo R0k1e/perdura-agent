@@ -102,7 +102,6 @@ describe("ChannelChatSurface rendering", () => {
           }}
           emptyState={<p>Empty thread.</p>}
           events={events}
-          heading={null}
           historyExhausted={false}
           loading={false}
           onSelectReplyAnchor={onSelectReplyAnchor}
