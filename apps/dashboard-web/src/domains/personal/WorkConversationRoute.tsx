@@ -289,7 +289,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       flowNotes={flowNotes}
       surfaceError={activeFeed.error}
       emptyState={null}
-      events={events} loading={activeFeed.isPending} loadingOlder={activeFeed.isFetchingNextPage} historyExhausted={activeFeed.isSuccess && !activeFeed.isPlaceholderData && !activeFeed.hasNextPage} hasOlder={activeFeed.hasNextPage} onLoadOlder={() => { void activeFeed.fetchNextPage(); }}
+      events={events} loading={activeFeed.isPending} loadingOlder={activeFeed.isFetchingNextPage} historyExhausted={activeFeed.isSuccess && !activeFeed.isPlaceholderData && !activeFeed.hasNextPage} hasOlder={activeFeed.hasNextPage && !activeFeed.isFetchNextPageError} onLoadOlder={() => { void activeFeed.fetchNextPage(); }}
       interactionContext={{ contextId: target.contextId, api }}
       processingState={send.isPending ? "sending" : processingStateOf(presented)}
       processingLabel={presented?.label}

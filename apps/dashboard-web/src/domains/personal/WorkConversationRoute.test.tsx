@@ -1211,3 +1211,336 @@ it("continues automatically across empty has_more activity pages on open and whe
     expect(messageIds).toEqual(["m-old", "m-new"]);
   } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
 });
+
+it("fills an unfilled conversation view across sparse has_more activity pages without scrolling, stopping when filled or at the end", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  // IntersectionObserver never fires on its own here: nothing can be scrolled when 2 items do not fill the view.
+  class InertIntersectionObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.stubGlobal("IntersectionObserver", InertIntersectionObserverStub);
+
+  const VIEWPORT_HEIGHT = 600;
+  const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-flow-item-key") ? 96 : 0;
+  });
+  const clientHeightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("agent-thread-viewport") ? VIEWPORT_HEIGHT : 0;
+  });
+  const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (!this.classList.contains("agent-thread-viewport")) return 0;
+    const windowEl = this.querySelector<HTMLElement>(".chat-flow-window");
+    const height = windowEl ? Number.parseInt(windowEl.style.height, 10) || 0 : 0;
+    return Math.max(VIEWPORT_HEIGHT, height);
+  });
+
+  const msg = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+  const makeRun = (id: string, orderKey: number, recordedAt: number, title: string) => ({
+    kind: "code_run" as const,
+    order_key: orderKey,
+    recorded_at: recordedAt,
+    group_duration_ms: null,
+    code_run: {
+      context_id: "owner",
+      code_run_id: id,
+      inference_id: "inf-sparse",
+      number: orderKey,
+      origin: "inference" as const,
+      wake_kind: "code" as const,
+      status: "succeeded" as const,
+      title,
+      head_call: `${id}()`,
+      submitted_at: recordedAt,
+      started_at: recordedAt,
+      settled_at: recordedAt + 0.1,
+      execution_ms: 100,
+      operations: [],
+      work_item_transitions: [],
+      namespace_change_counts: { variables: 1, functions: 0, handles: 0 },
+    },
+  });
+
+  const mTop = msg("m-top", "Newest prompt", 100);
+  const mMid = msg("m-mid", "Second sparse prompt", 80);
+  const fillerMessages = Array.from({ length: 6 }, (_, idx) =>
+    msg(`m-fill-${idx}`, `Filler message ${idx}`, 60 - idx * 5),
+  );
+  const mShortEnd = msg("m-short-end", "Short history end", 50);
+
+  const cursorsByContext = new Map<string, (string | null)[]>();
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    const ctxMatch = /\/contexts\/([^/]+)/.exec(url.pathname);
+    const ctxId = ctxMatch?.[1] ?? "owner";
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [mTop], has_more: false, next_cursor: null, stream_cursor: "10" });
+    }
+    if (url.pathname.endsWith("/activity")) {
+      const cursor = url.searchParams.get("cursor");
+      const list = cursorsByContext.get(ctxId) ?? [];
+      list.push(cursor);
+      cursorsByContext.set(ctxId, list);
+      if (ctxId === "owner-short") {
+        if (cursor === null) {
+          return Response.json({
+            items: [
+              { kind: "message", order_key: 100, recorded_at: 100, message: mTop },
+              makeRun("cr-short-1", 95, 95, "Short run 1"),
+            ],
+            has_more: true,
+            next_cursor: "short:1",
+            stream_cursor: "10",
+          });
+        }
+        return Response.json({
+          items: [
+            makeRun("cr-short-2", 60, 60, "Short run 2"),
+            { kind: "message", order_key: 50, recorded_at: 50, message: mShortEnd },
+          ],
+          has_more: false,
+          next_cursor: null,
+          stream_cursor: "10",
+        });
+      }
+      if (cursor === null) {
+        return Response.json({
+          items: [
+            { kind: "message", order_key: 100, recorded_at: 100, message: mTop },
+            makeRun("cr-1", 95, 95, "First sparse run"),
+          ],
+          has_more: true,
+          next_cursor: "scan:1",
+          stream_cursor: "10",
+        });
+      }
+      if (cursor === "scan:1") {
+        return Response.json({
+          items: [
+            { kind: "message", order_key: 80, recorded_at: 80, message: mMid },
+            makeRun("cr-2", 75, 75, "Second sparse run"),
+          ],
+          has_more: true,
+          next_cursor: "scan:2",
+          stream_cursor: "10",
+        });
+      }
+      if (cursor === "scan:2") {
+        return Response.json({
+          items: fillerMessages.map((m, idx) => ({
+            kind: "message",
+            order_key: 60 - idx * 5,
+            recorded_at: 60 - idx * 5,
+            message: m,
+          })),
+          has_more: true,
+          next_cursor: "scan:3",
+          stream_cursor: "10",
+        });
+      }
+      return Response.json({
+        items: [{ kind: "message", order_key: 1, recorded_at: 1, message: msg("m-never", "Should not prefetch past full view", 1) }],
+        has_more: false,
+        next_cursor: null,
+        stream_cursor: "10",
+      });
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: ctxId, cursor: "1", observed_at: 100, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: ctxId, layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Sparse autofill", lifecycle: "open", revision: 1, cursor: "1", observed_at: 100, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    // Part A: fills up to a filled view (> 600px) without scrolling, then stops before scan:3.
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner-fill", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Newest prompt"), untilObserved); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Filler message 0"), untilObserved);
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(cursorsByContext.get("owner-fill")).toEqual([null, "scan:1", "scan:2"]);
+    expect(container.textContent).not.toContain("Should not prefetch past full view");
+
+    // Part B: stops cleanly at the end of history when all pages combined remain shorter than the viewport.
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner-short", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Newest prompt"), untilObserved); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Short history end"), untilObserved);
+    });
+    expect(cursorsByContext.get("owner-short")).toEqual([null, "short:1"]);
+  } finally {
+    offsetHeightSpy.mockRestore();
+    clientHeightSpy.mockRestore();
+    scrollHeightSpy.mockRestore();
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+  }
+});
+
+it("stops auto-filling sparse activity pages when the page is hidden or the conversation changes", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  class EventSourceStub { addEventListener() {} removeEventListener() {} close() {} }
+  class InertIntersectionObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.stubGlobal("IntersectionObserver", InertIntersectionObserverStub);
+
+  const VIEWPORT_HEIGHT = 600;
+  const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-flow-item-key") ? 96 : 0;
+  });
+  const clientHeightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("agent-thread-viewport") ? VIEWPORT_HEIGHT : 0;
+  });
+  const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (!this.classList.contains("agent-thread-viewport")) return 0;
+    const windowEl = this.querySelector<HTMLElement>(".chat-flow-window");
+    const height = windowEl ? Number.parseInt(windowEl.style.height, 10) || 0 : 0;
+    return Math.max(VIEWPORT_HEIGHT, height);
+  });
+  let visibilityState: DocumentVisibilityState = "visible";
+  const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibilityState);
+
+  const msg = (id: string, text: string, createdAt: number) => ({
+    channel: "channel",
+    message_id: id,
+    created_at: createdAt,
+    data: { kind: "text", text },
+    attachments: [],
+    inference_inbox_deliveries: [],
+    meta: {
+      name: "message.text",
+      origin: null,
+      sender_endpoint_id: "operator",
+      sender_name: "User",
+      sender_is_user: true,
+      sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true },
+    },
+  });
+
+  let releasePageTwoVis: (() => void) | null = null;
+  let releasePageTwoSwitch: (() => void) | null = null;
+  const cursorsByContext = new Map<string, (string | null)[]>();
+
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    const ctxMatch = /\/contexts\/([^/]+)/.exec(url.pathname);
+    const ctxId = ctxMatch?.[1] ?? "owner-vis";
+    if (url.pathname.endsWith("/seen")) return Response.json({ channel_id: "channel", last_seen_info_message_id: null });
+    if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
+    if (url.pathname.endsWith("/messages")) {
+      return Response.json({ messages: [msg(`m-top-${ctxId}`, `Head ${ctxId}`, 100)], has_more: false, next_cursor: null, stream_cursor: "10" });
+    }
+    if (url.pathname.endsWith("/activity")) {
+      const cursor = url.searchParams.get("cursor");
+      const list = cursorsByContext.get(ctxId) ?? [];
+      list.push(cursor);
+      cursorsByContext.set(ctxId, list);
+      if (cursor === null) {
+        return Response.json({
+          items: [{ kind: "message", order_key: 100, recorded_at: 100, message: msg(`m-top-${ctxId}`, `Head ${ctxId}`, 100) }],
+          has_more: true,
+          next_cursor: "scan:1",
+          stream_cursor: "10",
+        });
+      }
+      if (cursor === "scan:1") {
+        await new Promise<void>((resolve) => {
+          if (ctxId === "owner-vis") releasePageTwoVis = resolve;
+          else releasePageTwoSwitch = resolve;
+        });
+        return Response.json({
+          items: [{ kind: "message", order_key: 80, recorded_at: 80, message: msg(`m-mid-${ctxId}`, `Page two ${ctxId}`, 80) }],
+          has_more: true,
+          next_cursor: "scan:2",
+          stream_cursor: "10",
+        });
+      }
+      return Response.json({
+        items: [{ kind: "message", order_key: 60, recorded_at: 60, message: msg(`m-end-${ctxId}`, `Page three ${ctxId}`, 60) }],
+        has_more: false,
+        next_cursor: null,
+        stream_cursor: "10",
+      });
+    }
+    if (url.pathname.endsWith("/progress")) return Response.json({ context_id: ctxId, cursor: "1", observed_at: 100, pending_requests: [], attention_inference_id: null, continuation_conditions: [], plan_counts: null, work_items: [], inferences: [] });
+    if (/\/contexts\/[^/]+$/.test(url.pathname)) return Response.json({ context_id: ctxId, layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Stop test", lifecycle: "open", revision: 1, cursor: "1", observed_at: 100, application_count: 0, responsible: null });
+    return Response.json({});
+  })));
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  try {
+    // Part A: hiding the page stops auto-fill after the in-flight page lands; becoming visible resumes it.
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner-vis", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Head owner-vis"), untilObserved); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(cursorsByContext.get("owner-vis")).toEqual([null, "scan:1"]), untilObserved);
+    });
+    visibilityState = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      releasePageTwoVis?.();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(container.textContent).toContain("Page two owner-vis");
+    expect(cursorsByContext.get("owner-vis")).toEqual([null, "scan:1"]);
+
+    visibilityState = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(container.textContent).toContain("Page three owner-vis"), untilObserved);
+    });
+    expect(cursorsByContext.get("owner-vis")).toEqual([null, "scan:1", "scan:2"]);
+
+    // Part B: switching conversations while a sparse page is in flight stops auto-fill for the old conversation.
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner-switch-a", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Head owner-switch-a"), untilObserved); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')?.click(); });
+    await act(async () => {
+      await vi.waitFor(() => expect(cursorsByContext.get("owner-switch-a")).toEqual([null, "scan:1"]), untilObserved);
+    });
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkConversationRoute target={{ connectionId: "native", contextId: "owner-switch-b", inferenceId: null }} focus={null} onNavigate={vi.fn()} /></QueryClientProvider>));
+    await act(async () => {
+      releasePageTwoSwitch?.();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Head owner-switch-b"), untilObserved); });
+    expect(cursorsByContext.get("owner-switch-a")).toEqual([null, "scan:1"]);
+  } finally {
+    visibilitySpy.mockRestore();
+    offsetHeightSpy.mockRestore();
+    clientHeightSpy.mockRestore();
+    scrollHeightSpy.mockRestore();
+    await act(async () => root.unmount());
+    container.remove();
+    client.clear();
+  }
+});

@@ -284,9 +284,11 @@ export function useChannelFlowViewport({
     // surface's lifetime, so it is not a dependency of this callback.
   }, [onLoadOlder]);
   const olderSentinelRef = useAutoLoadOlder({
+    contentSize: totalSize,
     hasMore: hasOlder && onLoadOlder !== undefined,
     loading: loadingOlder,
     onLoad: loadOlderMessages,
+    resetKey,
     rootRef: viewportRef,
   });
 
