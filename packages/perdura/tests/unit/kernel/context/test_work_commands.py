@@ -18,21 +18,20 @@ from perdura.kernel.context.work.commands import (
     UPDATE_WORK,
 )
 from perdura.kernel.context.work.models import (
+    CancelWorkItem,
     CompleteWorkItem,
     CreateWorkItem,
+    StartWorkItem,
     UpdateWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.messaging.command_refusal import CommandDecisionRefused
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
-    RunId,
-    StepId,
     WorkItemId,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 
 def _creation(context: LivedContext, identity: str, **fields: object) -> CreateWorkItem:
@@ -108,25 +107,21 @@ def test_work_creation_requires_explicit_references() -> None:
     assert [row["loc"] for row in error.value.errors()] == [("initial_refs",)]
 
 
-@pytest.mark.anyio
-async def test_work_creation_refuses_foreign_provenance(tmp_path: Path) -> None:
-    context = await open_lived_context(tmp_path / "work.db")
-    try:
-        untouched = await context.store.everything()
-        with pytest.raises(CommandDecisionRefused) as refusal:
-            await context.happens(
-                CREATE_WORK,
-                _creation(
-                    context,
-                    "foreign",
-                    run_id=RunId("foreign"),
-                    step_id=StepId("foreign"),
-                ),
-            )
-        assert isinstance(refusal.value.__cause__, ValidationError)
-        assert await context.store.everything() == untouched
-    finally:
-        await context.close()
+@pytest.mark.parametrize(
+    "model",
+    (CreateWorkItem, StartWorkItem, UpdateWorkItem, CompleteWorkItem, CancelWorkItem),
+)
+@pytest.mark.parametrize("field", ("run_id", "step_id"))
+def test_a_work_command_refuses_foreign_provenance(
+    model: type[BaseModel], field: str
+) -> None:
+    """The Context knows which code asked; a Command cannot claim another."""
+
+    with pytest.raises(ValidationError) as error:
+        model.model_validate({field: "foreign"})
+    assert (field,) in [
+        row["loc"] for row in error.value.errors() if row["type"] == "extra_forbidden"
+    ]
 
 
 @pytest.mark.anyio

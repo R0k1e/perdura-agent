@@ -132,7 +132,7 @@ class _Decision:
                     command.files,
                     message_id=command.message_id,
                     occurred_at=command.occurred_at,
-                    run_id=command.run_id,
+                    run_id=None,
                     title=command.title or work.require(command.work_item_id).goal,
                     work_item_id=command.work_item_id,
                 )

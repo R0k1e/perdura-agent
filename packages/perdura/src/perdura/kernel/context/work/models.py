@@ -40,7 +40,7 @@ from pydantic import (
 
 
 class WorkExecutionTrace(BaseModel):
-    """Explicit execution provenance; operator writes carry neither identity."""
+    """The Run and Step a stored fact names. No Command states them."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     run_id: RunId | None = None
@@ -53,7 +53,7 @@ class WorkExecutionTrace(BaseModel):
         return self
 
 
-class CreateWorkItem(WorkExecutionTrace):
+class CreateWorkItem(BaseModel):
     """Request one WorkItem, stating which producer is asking for it.
 
     `origin` carries no default for the same reason `WorkItemDefinition.origin`
@@ -80,14 +80,14 @@ class CreateWorkItem(WorkExecutionTrace):
         return validate_claim(value)
 
 
-class StartWorkItem(WorkExecutionTrace):
+class StartWorkItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     work_item_id: WorkItemId
     message_id: MessageId
     occurred_at: OccurredAt
 
 
-class UpdateWorkItem(WorkExecutionTrace):
+class UpdateWorkItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     work_item_id: WorkItemId
     goal: str | None = None
@@ -128,7 +128,7 @@ class WorkResultVersion(WorkResultInput):
     done_when: tuple[str, ...] | None
 
 
-class CompleteWorkItem(WorkExecutionTrace):
+class CompleteWorkItem(BaseModel):
     """Complete an active commitment and atomically record its optional result."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -145,7 +145,7 @@ class CompleteWorkItem(WorkExecutionTrace):
     occurred_at: OccurredAt
 
 
-class CancelWorkItem(WorkExecutionTrace):
+class CancelWorkItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     work_item_id: WorkItemId
     reason: WorkCancellationReason

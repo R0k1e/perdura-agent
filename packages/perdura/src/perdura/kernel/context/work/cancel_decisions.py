@@ -34,8 +34,6 @@ def decide_cancel_work_item(
     require_phase(item, "cancel", call="cancel")
     _require_cancel_note(item, command)
     return WorkCancelled(
-        run_id=command.run_id,
-        step_id=command.step_id,
         work_item_id=command.work_item_id,
         reason=command.reason,
         result=command.result,

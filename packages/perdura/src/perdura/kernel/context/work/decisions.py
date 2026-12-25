@@ -43,8 +43,6 @@ def decide_create_work_item(
         raise WorkTransitionError("initial WorkItem refs require unique MessageIds")
     return WorkCreated(
         work_item=WorkItemDefinition(
-            created_by_run_id=command.run_id,
-            created_from_step_id=command.step_id,
             work_item_id=command.work_item_id,
             context_id=command.context_id,
             goal=command.goal,
@@ -81,8 +79,6 @@ def decide_start_work_item(command: StartWorkItem, state: WorkState) -> WorkStar
     item = state.require(command.work_item_id)
     _require_phase(item, "start", call="reopen")
     return WorkStarted(
-        run_id=command.run_id,
-        step_id=command.step_id,
         work_item_id=command.work_item_id,
     )
 
@@ -97,8 +93,6 @@ def decide_update_work_item(command: UpdateWorkItem, state: WorkState) -> WorkUp
             trigger="update",
         )
     return WorkUpdated(
-        run_id=command.run_id,
-        step_id=command.step_id,
         work_item_id=item.work_item_id,
         goal=command.goal,
         done_when=command.done_when,
@@ -146,8 +140,6 @@ def decide_complete_work_item(
                 trigger="complete",
             ) from None
     return WorkCompleted(
-        run_id=command.run_id,
-        step_id=command.step_id,
         work_item_id=command.work_item_id,
         returned=command.returned,
         sources=command.sources,
