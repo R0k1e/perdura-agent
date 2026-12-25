@@ -764,7 +764,9 @@ full: one shared by several items adds its time, tokens and cost to each of
 their receipts, without an estimated division. Workspace totals and global
 statistics count each once from the Context's own rows and never add
 item rows; the unattributed figures hold executions with no item and the time
-no item held. No total is stored: one pass over the figures of the turns and
+no item held. Work side by side counts once in active time: a Context has the
+union of its intervals, an item the union of those that served it, and the
+unattributed part what no item covers. No total is stored: one pass over the figures of the turns and
 CodeRuns answers every item of a page.
 
 ## Held variables and open Handles

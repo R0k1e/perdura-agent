@@ -4,10 +4,12 @@ One question reads the figures of every model answer and every CodeRun of the
 Context, one query for each kind and no row body. Nothing is kept between two questions, and no Command writes a figure for a receipt.
 
 A CodeRun that served several items counts in full toward each of them; the
-Context counts it once. Time side by side counts once in active time. Elapsed
-time follows the order in which work ended: an interval belongs to the items its
-CodeRun served, and the gap before it to the items it shares with the CodeRun
-that ended before it.
+Context counts it once. Active time is the length of a union of intervals: of all
+work for the Context, of the work that served it for an item, and of the first
+without every item's for the work that served none. So items at work at once can
+add up to more than the Context, and time no item covers is never counted twice.
+Elapsed time adds the pauses: the gap between work that ended and the next
+belongs to the items both served.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import inf
 
 from perdura.app.code_run_facts import code_ms
@@ -140,6 +142,22 @@ def merged(spans: Iterable[Span]) -> tuple[Span, ...]:
     return tuple(joined)
 
 
+def _without(spans: tuple[Span, ...], covered: tuple[Span, ...]) -> tuple[Span, ...]:
+    """The parts of merged spans that no other merged span covers."""
+
+    left: list[Span] = []
+    for start, end in spans:
+        first = bisect_right(covered, start, key=lambda span: span[1])
+        last = bisect_left(covered, end, key=lambda span: span[0])
+        for held_from, held_to in covered[first:last]:
+            if start < held_from:
+                left.append((start, held_from))
+            start = held_to
+        if start < end:
+            left.append((start, end))
+    return tuple(left)
+
+
 def _overlap(spans: tuple[Span, ...], since: float, until: float) -> float:
     if since >= until:
         return 0.0
@@ -194,6 +212,8 @@ class ReceiptSums:
     """The settled work of one Context by group, with the code that still runs."""
 
     groups: Mapping[Group, _GroupSums]
+    # When any item was at work.
+    owned: tuple[Span, ...]
     live: tuple[WorkFact, ...]
     # First and last CodeRun of each item, the running ones included.
     bounds: Mapping[WorkItemId, tuple[CodeRunRef, CodeRunRef]]
@@ -235,32 +255,33 @@ class ReceiptSums:
                     part.settled.append(fact.ended_at)
                 if fact.answered_at is not None:
                     part.charges.append((fact.answered_at, fact.calls))
-                if group != ():
-                    part.active.append(
-                        (
-                            fact.started_at,
-                            min(fact.ended_at, fact.started_at + fact.measured_seconds),
-                        )
+                part.active.append(
+                    (
+                        fact.started_at,
+                        min(fact.ended_at, fact.started_at + fact.measured_seconds),
                     )
-            start = max(fact.started_at, through)
-            end = max(start, fact.ended_at)
+                )
             if fact.scope:
                 carried = tuple(owner for owner in fact.scope if owner in last_scope)
-                if carried:
+                if carried and through < fact.started_at:
                     for group in (None, *((owner,) for owner in carried)):
-                        parts[group].elapsed.append((through, start))
+                        parts[group].elapsed.append((through, fact.started_at))
                 for group in (None, *own):
-                    parts[group].elapsed.append((start, end))
-            else:
-                # Work of no item takes only time no other work already took.
-                parts[()].active.append(
-                    (start, min(end, start + fact.measured_seconds))
-                )
-            through = end
+                    parts[group].elapsed.append((fact.started_at, fact.ended_at))
+            through = fact.ended_at
             if fact.code_run_id is not None:
                 last_scope, latest_settled = fact.scope, fact.ended_at
+        groups = {group: part.sums() for group, part in parts.items()}
+        owned = merged(
+            span for group, sums in groups.items() if group for span in sums.active
+        )
+        if () in groups:
+            groups[()] = replace(
+                groups[()], active=_without(groups[None].active, owned)
+            )
         return cls(
-            groups={group: part.sums() for group, part in parts.items()},
+            groups=groups,
+            owned=owned,
             live=tuple(live),
             bounds=bounds,
             inference_scopes=scopes,
@@ -310,30 +331,41 @@ class ReceiptMeasures:
         """Time the group was at work; what runs side by side counts once."""
 
         spans = self.sums.group(self.group).active
+        if self.group == ():
+            # An item whose code runs covers every instant from its start on.
+            until = min(
+                (until, *(fact.started_at for fact in self.sums.live if fact.scope))
+            )
         if not self.live:
             return _overlap(spans, since, until)
         start = max(since, min(fact.started_at for fact in self.live))
-        if self.group == ():
-            start = max(start, self.sums.latest_at)
         if start >= until:
             return _overlap(spans, since, until)
         # Code that runs covers every instant from its start on.
-        return _overlap(spans, since, start) + (until - start)
+        running = until - start
+        if self.group == ():
+            running = _overlap(
+                _without(((start, until),), self.sums.owned), start, until
+            )
+        return _overlap(spans, since, start) + running
 
     def elapsed(self, since: float, until: float) -> float:
         """Time the group's items were held; for the Context, any item."""
 
-        total = _overlap(self.sums.group(self.group).elapsed, since, until)
+        spans = self.sums.group(self.group).elapsed
+        total = _overlap(spans, since, until)
         held = tuple(fact for fact in self.live if self.group or fact.scope)
         if not held:
             return total
         through = self.sums.latest_at
         owners = self.group or tuple(owner for fact in held for owner in fact.scope)
-        carried = any(owner in self.sums.last_scope for owner in owners)
-        start = (
-            through if carried else max(through, min(fact.started_at for fact in held))
-        )
-        return total + max(0.0, until - max(start, since))
+        start = min(fact.started_at for fact in held)
+        if any(owner in self.sums.last_scope for owner in owners):
+            start = min(start, through)
+        start = max(start, since)
+        if start >= until:
+            return total
+        return _overlap(spans, since, start) + (until - start)
 
     def usage(self, since: float, until: float) -> UsageTally:
         tally = UsageTally()

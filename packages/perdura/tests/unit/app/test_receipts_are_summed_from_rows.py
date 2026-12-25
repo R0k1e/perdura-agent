@@ -2,9 +2,18 @@
 
 from pathlib import Path
 
+import pytest
 from helpers.context_store import open_context_store
+from hypothesis import given
+from hypothesis import strategies as st
 from perdura.abi.plugin.provider import CostBasis, ProviderErrorCode, UsageMetrics
-from perdura.app.receipt_sums import ReceiptMeasures, ReceiptSums, work_facts
+from perdura.app.receipt_sums import (
+    Group,
+    ReceiptMeasures,
+    ReceiptSums,
+    WorkFact,
+    work_facts,
+)
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunRecord,
@@ -172,3 +181,152 @@ async def test_code_that_ended_replaces_the_figures_of_its_run(tmp_path: Path) -
         measures = ReceiptMeasures(sums, group)
         assert measures.code_run_count(0, _FOREVER) == 1
         assert measures.seconds(0, _FOREVER) == 20
+
+
+type _Work = tuple[float, float | None, tuple[WorkItemId, ...]]
+_GROUPS: tuple[Group, ...] = (None, (), (REPORT,), (INDEX,))
+
+
+def _sums_of(work: tuple[_Work, ...]) -> ReceiptSums:
+    """The sums of code that began, ended and served what each entry says."""
+
+    facts = [
+        WorkFact(
+            code_run_id=f"code-{number}",
+            number=number,
+            inference_id=None,
+            scope=scope,
+            started_at=began,
+            ended_at=ended,
+            measured_seconds=0.0 if ended is None else ended - began,
+            answered_at=None,
+            calls=(),
+        )
+        for number, (began, ended, scope) in enumerate(work)
+    ]
+    return ReceiptSums.of(
+        tuple(
+            sorted(
+                facts,
+                key=lambda fact: (
+                    _FOREVER if fact.ended_at is None else fact.ended_at,
+                    fact.number,
+                ),
+            )
+        )
+    )
+
+
+def _active(work: tuple[_Work, ...], since: float, until: float) -> list[float]:
+    sums = _sums_of(work)
+    return [ReceiptMeasures(sums, group).seconds(since, until) for group in _GROUPS]
+
+
+@pytest.mark.parametrize(
+    ("work", "whole", "unattributed", "report", "index"),
+    [
+        pytest.param(
+            ((0, 100, ()), (50, 51, ())), 100, 100, 0, 0, id="answer-beside-code"
+        ),
+        pytest.param(
+            ((0, 100, (REPORT,)), (50, 51, ())), 100, 0, 100, 0, id="answer-beside-item"
+        ),
+        pytest.param(
+            ((0, 100, ()), (50, 51, (REPORT,))), 100, 99, 1, 0, id="item-beside-code"
+        ),
+        pytest.param(
+            ((0, 100, ()), (10, 90, (REPORT,)), (20, 30, (INDEX,)), (40, 50, ())),
+            100,
+            20,
+            80,
+            10,
+            id="nested",
+        ),
+        pytest.param(
+            ((0, 60, ()), (20, 60, (REPORT,)), (40, 60, ())),
+            60,
+            20,
+            40,
+            0,
+            id="equal-ends",
+        ),
+        pytest.param(
+            ((0, None, ()), (50, 60, (REPORT,)), (70, 80, ())),
+            200,
+            190,
+            10,
+            0,
+            id="open-code-of-no-item",
+        ),
+        pytest.param(
+            ((0, 40, ()), (30, None, (REPORT,)), (50, None, ())),
+            200,
+            30,
+            170,
+            0,
+            id="open-code-of-an-item",
+        ),
+        pytest.param(
+            ((0, 100, (REPORT,)), (40, 120, (INDEX,)), (110, 130, ())),
+            130,
+            10,
+            100,
+            80,
+            id="another-item-while-code-runs",
+        ),
+        pytest.param(
+            ((0, 10, (REPORT, INDEX)),), 10, 0, 10, 10, id="shared-by-two-items"
+        ),
+    ],
+)
+def test_time_side_by_side_counts_once(
+    work: tuple[_Work, ...],
+    whole: float,
+    unattributed: float,
+    report: float,
+    index: float,
+) -> None:
+    assert _active(work, 0, 200) == [whole, unattributed, report, index]
+
+
+def test_an_item_is_held_through_all_of_its_code() -> None:
+    settled = _sums_of(((0, 100, (REPORT,)), (50, 51, ()), (60, 70, (INDEX,))))
+    running = _sums_of(((0, None, (REPORT,)), (50, 51, ())))
+
+    held = [
+        ReceiptMeasures(settled, group).elapsed(0, 200)
+        for group in (None, (REPORT,), (INDEX,))
+    ]
+    assert held == [100, 100, 10]
+    assert ReceiptMeasures(running, (REPORT,)).elapsed(0, 200) == 200
+
+
+_SCOPES = st.sampled_from(((), (REPORT,), (INDEX,), (REPORT, INDEX)))
+_WORK = st.tuples(st.integers(0, 30), st.none() | st.integers(0, 15), _SCOPES).map(
+    lambda drawn: (
+        drawn[0],
+        None if drawn[1] is None else drawn[0] + drawn[1],
+        drawn[2],
+    )
+)
+
+
+@given(st.lists(_WORK, max_size=7).map(tuple), st.integers(0, 50), st.integers(0, 50))
+def test_active_time_equals_a_count_of_its_seconds(
+    work: tuple[_Work, ...], one: int, other: int
+) -> None:
+    since, until = sorted((one, other))
+    counted = dict.fromkeys(_GROUPS, 0)
+    for second in range(since, until):
+        scopes = [
+            scope
+            for began, ended, scope in work
+            if began <= second and (ended is None or second < ended)
+        ]
+        served = {owner for scope in scopes for owner in scope}
+        counted[None] += bool(scopes)
+        counted[()] += bool(scopes) and not served
+        for owner in served:
+            counted[(owner,)] += 1
+
+    assert _active(work, since, until) == list(counted.values())
