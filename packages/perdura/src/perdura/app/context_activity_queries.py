@@ -824,7 +824,7 @@ class _ScopedFacts:
         )
         return interaction_request_lifecycle(
             communication=self.state.communication,
-            delivery=self.state.delivery,
+            operations=self.state.current_operations,
             request_message_id=message_id,
             owning_run_phase=phase,
             owned_without_run=run_id is None,

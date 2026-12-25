@@ -22,7 +22,6 @@ from perdura.kernel.communication.endpoint_commands import (
     decide_register_endpoint,
 )
 from perdura.kernel.communication.message_commands import (
-    DeliveryRequestDraft,
     PostCommunicationMessage,
     decide_post_message,
 )
@@ -64,14 +63,6 @@ def import_history_message_ids(
         derive_message_id(command_id, index)
         for index in range(_FACT_PREFIX_COUNT + count)
     )
-
-
-def _no_provider_deliveries(
-    command: PostCommunicationMessage,
-    state: CommunicationState,
-) -> tuple[DeliveryRequestDraft, ...]:
-    del command, state
-    return ()
 
 
 class ImportedHistoryMessage(BaseModel):
@@ -181,7 +172,7 @@ def decide_import_channel_history(
     endpoint_by_role = dict(zip(roles, endpoints, strict=True))
     empty_resources = ResourceState(scope=ResourceScope.CONTEXT)
     for index, item in enumerate(validated_command.messages, start=_FACT_PREFIX_COUNT):
-        batch = decide_post_message(
+        posted = decide_post_message(
             PostCommunicationMessage(
                 channel_id=validated_command.channel_id,
                 sender_endpoint_id=endpoint_by_role[item.role].endpoint_id,
@@ -199,15 +190,9 @@ def decide_import_channel_history(
             reduced,
             resources=empty_resources,
             resource_validator=validate_registered_context_resources,
-            delivery_planner=_no_provider_deliveries,
         )
-        if len(batch) != 1:
-            raise ValueError(
-                "decide_import_channel_history: ambient import must not create "
-                f"provider deliveries; role={item.role.value!r}"
-            )
-        emitted.extend(batch)
-        reduced = reduce_communication(reduced, batch[0])
+        emitted.append(posted)
+        reduced = reduce_communication(reduced, posted)
     return validated_batch(validated_state(state), tuple(emitted))
 
 

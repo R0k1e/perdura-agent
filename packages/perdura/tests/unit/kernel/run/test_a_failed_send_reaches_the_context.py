@@ -15,7 +15,9 @@ from helpers.communication_state import with_messages
 from helpers.dashboard_queries import StateReceipts, dashboard_queries
 from helpers.long_context_reads import call_context
 from helpers.native_work import CONTEXT_ID, SOURCE, folded, opened_context
+from helpers.outbound_sends import outbound_send, outbound_sends
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.notice.message import Message, MessageMeta
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
@@ -33,27 +35,20 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.delivery.attention import mark_failed_send_notices
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
-from perdura.kernel.delivery.models import (
-    DeliveryAbandonReason,
-    DeliveryError,
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-)
+from perdura.kernel.delivery.models import DeliveryError
+from perdura.kernel.delivery.notices import mark_failed_sends_read
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.syscall.messages import SYSCALL_FAILED, SyscallSettledInError
 from perdura.primitive.identities import (
     ChannelId,
-    DeliveryId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     StepId,
 )
 
 _SENT = MessageId("weekly-report")
-_DELIVERY = DeliveryId("weekly-report-delivery")
 _NOTICE = MessageId("weekly-report-abandoned")
 
 
@@ -77,11 +72,11 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
             context_id=CONTEXT_ID, run_id=RunId("prior"), step_id=StepId("prior-step")
         ),
     )
-    delivery = DeliveryRecord(
-        delivery_id=_DELIVERY,
+    send = outbound_send(
+        context_id=CONTEXT_ID,
         message_id=_SENT,
         endpoint_id=context_endpoint_id(CONTEXT_ID),
-        provider_target=ImDeliveryTarget(
+        target=ImDeliveryTarget(
             kind=DeliveryTargetKind.IM,
             provider="test-provider",
             chat_id="im-chat",
@@ -89,12 +84,7 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
             profile_owner=None,
             binding=HostControlDeliveryBinding(),
         ),
-        phase=DeliveryPhase.RETRY_WAIT,
-        completed_attempts=1,
-        last_error=DeliveryError(
-            category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="chat closed"
-        ),
-    )
+    ).model_copy(update={"phase": OperationPhase.EXECUTING})
     if native:
         # A native send is its CodeRun's, and its outcome the CodeRun's input.
         posted = posted.model_copy(update={"code_run_id": "r_weekly", "origin": None})
@@ -108,23 +98,25 @@ def _sent_by_ended_execution(*, native: bool = False) -> ContextState:
             "communication": with_messages(
                 state.communication, (*state.communication.all_messages(), posted)
             ),
-            "delivery": DeliveryState(deliveries=(delivery,)),
+            "operations": outbound_sends(*state.operations.operations, send),
         }
     )
 
 
-def _abandon(state: ContextState) -> ContextState:
+def _fail(state: ContextState) -> ContextState:
     notice = Message(
         meta=MessageMeta(
-            id=_NOTICE, name=DELIVERY_ABANDONED, source=SOURCE, at=OccurredAt(7)
+            id=_NOTICE,
+            name=SYSCALL_FAILED,
+            source=SOURCE,
+            at=OccurredAt(7),
+            caused_by=MessageId("send-1-requested"),
         ),
-        data=DeliveryAbandoned(
-            delivery_id=_DELIVERY,
-            message_id=_SENT,
-            reason=DeliveryAbandonReason.TERMINAL_FAILURE,
+        data=SyscallSettledInError(
+            operation_id=OperationId("send-1"),
             error=DeliveryError(
                 category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="chat closed"
-            ),
+            ).recorded(),
         ),
     )
     return folded(state, (notice,))
@@ -166,7 +158,7 @@ async def test_a_failed_send_of_a_recorded_run_is_shown_to_the_person() -> None:
     """A send a Run recorded before native execution made is no input of the
     Context, so nothing reads its failure: the person sees it."""
 
-    failed = _abandon(_sent_by_ended_execution())
+    failed = _fail(_sent_by_ended_execution())
     assert state_inputs(failed) == ()
 
     (alert,) = await _alerts(failed)
@@ -177,7 +169,7 @@ async def test_a_failed_send_of_a_recorded_run_is_shown_to_the_person() -> None:
 async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it() -> None:
     """The notice of code's send is the Context's input until it is read."""
 
-    failed = _abandon(_sent_by_ended_execution(native=True))
+    failed = _fail(_sent_by_ended_execution(native=True))
     assert state_inputs(failed) == ((_NOTICE, False),)
 
     (alert,) = await _alerts(failed)
@@ -185,7 +177,7 @@ async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it() -> Non
 
     notice = failed.inbox.live(_NOTICE)
     assert notice is not None
-    claimed = mark_failed_send_notices(
+    claimed = mark_failed_sends_read(
         failed.model_copy(
             update={
                 "inbox": failed.inbox.replaced(

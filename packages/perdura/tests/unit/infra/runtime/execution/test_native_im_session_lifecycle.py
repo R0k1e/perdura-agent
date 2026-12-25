@@ -11,6 +11,7 @@ from helpers.im_delivery import require_fixture_im_account
 from helpers.native_active_run import admit_active_run
 from helpers.native_im_run import NativeIMRuntime, native_im_run
 from helpers.native_run_operation_boundary import NativeProviderContext
+from helpers.outbound_sends import OnePolicy, no_secrets
 from helpers.prepared_communication import prepared_channel, prepared_provider_call
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import (
@@ -60,18 +61,15 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.handle_ready import IMActivationDelivery, IMActivationIdentity
 from perdura.app.context_permission_rules import materialize_permission_rules
-from perdura.app.delivery_executor import (
-    ContextDeliveryResourceReader,
-    DurableDeliveryExecutor,
-)
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     normalize_im_event,
 )
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.app.im_delivery_use_cases import IMDeliveryUseCases
-from perdura.app.native_delivery_reference import NativeDeliveryReference
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
+from perdura.app.provider_request import ContextDeliveryResourceReader, SendAttempt
+from perdura.infra.runtime.outbound_sends import OutboundSends
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
@@ -88,7 +86,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import messages_for_channel
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
-from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.delivery.sends import sends
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
@@ -128,15 +126,9 @@ def _account():
     )
 
 
-def _session_policy(provider, *, state, target):
-    if provider not in {"dashboard", _PLATFORM}:
-        raise ValueError(f"This session test did not install provider: {provider}")
-    return _DELIVERY_POLICY
-
-
 @asynccontextmanager
 async def _scenario(root):
-    async with native_im_run(root, delivery_policies=_session_policy) as runtime:
+    async with native_im_run(root) as runtime:
         await _grant_session_authority(runtime)
         yield runtime
 
@@ -333,8 +325,8 @@ def _greeting_deliveries(runtime, channel_id):
         message.message_id for message in _messages_posted_by_run(runtime, channel_id)
     }
     return tuple(
-        record.phase
-        for record in runtime.context.delivery.deliveries
+        record.progress
+        for record in sends(runtime.context.operations).values()
         if record.message_id in posted
     )
 
@@ -345,14 +337,6 @@ async def _post_owned_message(runtime, *, call, channel_id, identity, text):
     )
 
 
-async def _prepared(state, target):
-    """Tests start the provider adapter explicitly."""
-
-
-async def _no_secrets(state, run_id):
-    raise AssertionError("Greeting cases carry no secret references")
-
-
 async def _settle_deliveries(runtime, transport):
     spec = IMProviderSpec(
         platform=_PLATFORM,
@@ -361,16 +345,15 @@ async def _settle_deliveries(runtime, transport):
         connect_signature="",
         delivery_policy=_DELIVERY_POLICY,
     )
-    await DurableDeliveryExecutor(
+    await OutboundSends(
         runtime=runtime,
         providers=ProductionProviderDeliveryPortResolver(
             im=transport, email=_UnusedEmail(), gateway_specs=(spec,)
         ),
         resources=ContextDeliveryResourceReader(runtime),
-        delivery_policies=_session_policy,
-        prepare_delivery=_prepared,
-        secret_resolvers=_no_secrets,
-    ).catch_up(runtime.context_id)
+        transports=OnePolicy(_DELIVERY_POLICY),
+        secret_resolvers=no_secrets,
+    ).reconcile(runtime.context_id)
 
 
 class _UnusedEmail:
@@ -536,9 +519,7 @@ async def test_a_first_activation_states_the_greeting_delivery_as_pending(
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         result = await _activate_main_profile(runtime, suffix="first")
         posted = _messages_posted_by_run(runtime, result.delivery.channel_id)
-        assert _greeting_deliveries(runtime, result.delivery.channel_id) == (
-            DeliveryPhase.PENDING,
-        )
+        assert _greeting_deliveries(runtime, result.delivery.channel_id) == ("pending",)
         operation = runtime.context.operations.require(result.operation_id)
         assert operation.outcome is None
         assert operation.result is None
@@ -669,7 +650,7 @@ async def test_activation_is_connected_once_the_provider_acknowledged_the_greeti
         await _settle_deliveries(runtime, transport)
         second = await _activate_main_profile(runtime, call=call)
         assert _greeting_deliveries(runtime, first.delivery.channel_id) == (
-            DeliveryPhase.SUCCEEDED,
+            "succeeded",
         )
         assert (
             runtime.context.operations.require(first.operation_id).outcome
@@ -700,29 +681,27 @@ async def test_an_abandoned_greeting_is_reported_with_its_cause_and_retried(
         transport = _GreetingTransport(runtime, failure="provider is down")
         first = await _activate_main_profile(runtime, suffix="first")
         await _settle_deliveries(runtime, transport)
-        abandoned = runtime.context.delivery.deliveries[0]
+        abandoned = next(iter(sends(runtime.context.operations).values()))
         second = await _activate_main_profile(runtime, suffix="second")
-        assert abandoned.phase is DeliveryPhase.ABANDONED
-        assert abandoned.last_error is not None
+        assert abandoned.progress == "abandoned"
+        assert abandoned.error is not None
         original = runtime.context.operations.require(first.operation_id)
         assert original.outcome is OperationOutcome.FAILED
         assert original.error is not None
         assert (
             original.error.details["verification_error_type"]
-            == abandoned.last_error.category.value
+            == abandoned.error.category.value
         )
-        assert (
-            original.error.details["verification_error"] == abandoned.last_error.detail
-        )
+        assert original.error.details["verification_error"] == abandoned.error.detail
         assert (
             original.error.details["verification_possibly_delivered"]
-            is abandoned.last_error.possibly_delivered
+            is abandoned.error.possibly_delivered
         )
         assert runtime.context.operations.require(second.operation_id).outcome is None
         assert second.delivery.message_id != first.delivery.message_id
         assert set(_greeting_deliveries(runtime, first.delivery.channel_id)) == {
-            DeliveryPhase.ABANDONED,
-            DeliveryPhase.PENDING,
+            "abandoned",
+            "pending",
         }
         assert len(_messages_posted_by_run(runtime, first.delivery.channel_id)) == 2
         transport.failure = ""
@@ -927,10 +906,6 @@ class _GreetingTransport:
         self.failure = failure
         self.possibly_delivered = possibly_delivered
 
-    def supports_idempotency(self, provider: str) -> bool:
-        del provider
-        return False
-
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -942,7 +917,7 @@ class _GreetingTransport:
         request_message_id: str,
         profile_id,
         profile_owner,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> IMSendResult:
         del endpoint_id, interaction
         require_fixture_im_account(expected_account, _IDENTITY)

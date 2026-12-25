@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
-
+from perdura.abi.notice.message import Message
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
-from perdura.kernel.communication.message_commands import (
-    DeliveryRequestDraft,
-    PostCommunicationMessage,
-)
+from perdura.kernel.communication.command_support import runtime_message
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     EmailDeliveryTarget,
@@ -19,9 +16,16 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.delivery.models import OutboundDelivery
+from perdura.kernel.delivery.requests import send_request
 from perdura.kernel.resource.errors import ResourceNotRegistered, ResourceScopeMismatch
 from perdura.kernel.resource.models import ResourceScope, ResourceState
-from perdura.primitive.identities import DeliveryId, EndpointId, MessageId, ResourceId
+from perdura.kernel.syscall.messages import SYSCALL_REQUESTED
+from perdura.primitive.identities import (
+    ContextId,
+    EndpointId,
+    ResourceId,
+)
 
 
 def validate_registered_context_resources(
@@ -54,12 +58,15 @@ def validate_registered_context_resources(
 def plan_provider_deliveries(
     command: PostCommunicationMessage,
     state: CommunicationState,
-) -> tuple[DeliveryRequestDraft, ...]:
-    """Plan durable obligations for non-Task members of the target Channel."""
+) -> tuple[OutboundDelivery, ...]:
+    """The external recipients a Message goes out to.
+
+    A Dashboard reads the committed Message itself, so nothing is sent to it.
+    """
 
     if command.code_run_id is not None:
         _require_checked_accounts(command, state)
-    drafts: list[DeliveryRequestDraft] = []
+    planned: list[OutboundDelivery] = []
     if command.delivery_targets:
         for direct_target in command.delivery_targets:
             state.endpoint(direct_target.endpoint_id)
@@ -80,12 +87,14 @@ def plan_provider_deliveries(
                         f"channel_id={command.channel_id!r} endpoint_id={endpoint_id!r}"
                     )
         return tuple(
-            _draft(
-                message_id=command.message_id,
-                endpoint_id=target.endpoint_id,
-                provider_target=target.provider_target,
+            OutboundDelivery(
+                endpoint_id=target.endpoint_id, provider_target=target.provider_target
             )
             for target in command.delivery_targets
+            if not (
+                isinstance(target.provider_target, ImDeliveryTarget)
+                and target.provider_target.provider == DASHBOARD_PLATFORM
+            )
         )
     for membership in state.memberships:
         if (
@@ -95,14 +104,16 @@ def plan_provider_deliveries(
             continue
         endpoint = state.endpoint(membership.endpoint_id).endpoint
         descriptor = endpoint.descriptor
-        if not isinstance(descriptor, ImEndpointDescriptor):
+        if (
+            not isinstance(descriptor, ImEndpointDescriptor)
+            or descriptor.platform == DASHBOARD_PLATFORM
+        ):
             continue
         if descriptor.setup_person and descriptor.session is None:
             continue
         target = descriptor.session or descriptor.connection
-        drafts.append(
-            _draft(
-                message_id=command.message_id,
+        planned.append(
+            OutboundDelivery(
                 endpoint_id=endpoint.endpoint_id,
                 provider_target=ImDeliveryTarget(
                     kind=DeliveryTargetKind.IM,
@@ -114,7 +125,29 @@ def plan_provider_deliveries(
                 ),
             )
         )
-    return tuple(drafts)
+    return tuple(planned)
+
+
+def requested_sends(
+    command: PostCommunicationMessage,
+    state: CommunicationState,
+    context_id: ContextId,
+) -> tuple[Message, ...]:
+    """Request each send of a Message, in the commit that posts it."""
+
+    return tuple(
+        runtime_message(
+            message_id=fact_id,
+            name=SYSCALL_REQUESTED,
+            occurred_at=command.occurred_at,
+            payload=request,
+            caused_by=command.message_id,
+        )
+        for delivery in plan_provider_deliveries(command, state)
+        for fact_id, request in (
+            send_request(context_id, command.message_id, delivery),
+        )
+    )
 
 
 def _require_checked_accounts(
@@ -149,25 +182,6 @@ def _require_checked_accounts(
             )
 
 
-def _draft(
-    *,
-    message_id: MessageId,
-    endpoint_id: EndpointId,
-    provider_target: ProviderTarget,
-) -> DeliveryRequestDraft:
-    delivery_identity = _digest("delivery", message_id, endpoint_id)
-    return DeliveryRequestDraft(
-        fact_message_id=MessageId(_digest("delivery-fact", delivery_identity)),
-        delivery_id=DeliveryId(delivery_identity),
-        endpoint_id=endpoint_id,
-        provider_target=provider_target,
-    )
-
-
-def _digest(domain: str, *parts: str) -> str:
-    return sha256("\x00".join((domain, *parts)).encode("utf-8")).hexdigest()
-
-
 def _provider_endpoint_ids(target: ProviderTarget) -> tuple[EndpointId, ...]:
     if isinstance(target, EmailDeliveryTarget):
         return (
@@ -179,4 +193,8 @@ def _provider_endpoint_ids(target: ProviderTarget) -> tuple[EndpointId, ...]:
     return ()
 
 
-__all__ = ["plan_provider_deliveries", "validate_registered_context_resources"]
+__all__ = [
+    "plan_provider_deliveries",
+    "requested_sends",
+    "validate_registered_context_resources",
+]

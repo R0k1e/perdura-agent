@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import MessageOperationOrigin, OperationPhase
 from perdura.app.im_activation_completion import has_im_activation_delivery
 from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_evidence
 from perdura.app.syscall_reconciliation import (
@@ -50,6 +50,9 @@ class RecordedOperationRecovery:
             if self.owns_live_operation(operation_id):
                 continue
             operation = operations.require(operation_id)
+            if isinstance(operation.origin, MessageOperationOrigin):
+                # The loop that sends it also ends an attempt that was cut off.
+                continue
             if operation.phase is OperationPhase.EXECUTING and (
                 has_im_activation_delivery(state, operation)
             ):

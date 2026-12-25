@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "released-inputs-settle-from-stored-json"
+
+[change.source]
+kind = "human_direction"
+summary = "Follow-up within the architecture consolidation plan approved 2026-12-23/24: one form per fact, by replacement. The conversion settles released inputs without the engine it replaces, so that the old engine can be deleted."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized the core to keep one form per fact, by replacement and with no feature lost, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "49de6871240bedf8879db92336a6a4abb79e4da6" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The upgrade settles a released input from the stored JSON of the Inbox and the Inference admissions, without a ContextState and without a function that reads legacy Runs."
+acceptance = ["Each released capture settles the same inputs as before.", "A claim kind or a waiting CodeRun that a released build cannot hold is refused by name.", "The step runs before the partitions merge and does not reseal the store."]
+
+[change.contract.autonomy]
+allowed = ["Choose the shapes the step reads"]
+requires_confirmation = ["Settling an input that the earlier rule kept live, or keeping live one that it settled"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Replace settled_inbox.py by a step that reads the stored records with its own shapes, and prove on the captures that it settles the same inputs."

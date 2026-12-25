@@ -2,11 +2,12 @@
 
 The released v0.1.4 Host was stopped while a Task waited for a person: once
 for the approval of a command, once paused with the message it was working
-on. The stores upgrade when the Host opens them. The card no longer waits,
-and an answer to it is refused, since the Task that asked has ended; the
-Agent still answers the next message with what that Task did. The paused
-Agent resumes when the person resumes it, and reads the message it held.
-Code that reads a card a released Task kept learns it is unanswerable.
+on. The stores upgrade when the Host opens them. The Task that waited goes
+on, as it went on after a restart of the released build: its code was
+interrupted by the upgrade, which its next model turn reads once. The card
+no longer waits, and an answer to it is refused. The paused Agent resumes
+when the person resumes it, and reads the message it held. Code that reads a
+card a released Task kept learns it is unanswerable.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _ASKED = "Add up the ledger."
+# How the model reads a released Step the Host stopped while its code ran.
+_STOPPED_STEP = "It stopped while its code ran"
 
 
 def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId]:
@@ -74,6 +77,12 @@ def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
     return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
+def _ended(state: ContextView) -> bool:
+    """Whether every Inference of the Context has ended."""
+
+    return all(_phase(item) is not InferencePhase.QUEUED for item in _inferences(state))
+
+
 def _phase(admission: InferenceAdmission) -> InferencePhase | None:
     return None if admission.lifecycle is None else admission.lifecycle.phase
 
@@ -82,7 +91,7 @@ def _reads(request: dict[str, object], text: str) -> bool:
     return text in json.dumps(request, ensure_ascii=False)
 
 
-async def test_a_card_a_released_task_left_waiting_is_closed(
+async def test_a_task_that_waited_for_a_card_goes_on_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, context = _released(tmp_path, "awaiting_approval")
@@ -92,11 +101,25 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
             opened = await _reached(
                 server,
                 context_id=context,
-                predicate=parked,
-                what="the upgraded Agent to open",
+                predicate=lambda state: _ended(state) and parked(state),
+                what="the upgraded Task to go on and end",
             )
             (released,) = _inferences(opened)
-            assert _phase(released) is InferencePhase.FAILED
+            assert _phase(released) is InferencePhase.SUCCEEDED
+            assert released.continued_from is None
+            # It went on with one model turn, which read why its code stopped.
+            (went_on,) = inference.received_payloads
+            assert _reads(went_on, _STOPPED_STEP)
+            (stopped,) = (
+                item
+                for item in opened.code_run_ends
+                if item.outcome is CodeRunOutcome.INTERRUPTED
+            )
+            shown = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/code-runs/{stopped.claim.code_run_id}"
+            )
+            assert shown.status_code == 200, shown.text
+            assert shown.json()["code_run"]["status"] == "interrupted"
             (card,) = (
                 message
                 for message in opened.recent_messages
@@ -115,7 +138,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
                 headers=headers("answer-released-card", "answer-released-card"),
             )
             assert answer.status_code == 409, answer.text
-            assert inference.request_count == 0
+            assert inference.request_count == 1
             await post_directed_message(host, context, "What happened?")
             answered = await _reached(
                 server,
@@ -124,7 +147,7 @@ async def test_a_card_a_released_task_left_waiting_is_closed(
                 what="the Agent to answer the next message",
             )
     assert answered.latest_phase is RunPhase.SUCCEEDED
-    (request,) = inference.received_payloads
+    _, request = inference.received_payloads
     assert _reads(request, "What happened?")
     assert _reads(request, "Mark the ledger.")
 
@@ -216,3 +239,35 @@ async def test_code_reads_a_card_a_released_task_kept_as_unanswerable(
         and message.content.text.startswith("card: ")
     )
     assert '"unanswerable"' in sent, sent
+
+
+@pytest.mark.parametrize(
+    ("scenario", "interrupted"),
+    [
+        ("stopped_between_steps", False),
+        ("killed_effect", False),
+        ("goal_revised", True),
+    ],
+)
+async def test_a_task_a_released_host_stopped_goes_on_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, interrupted: bool
+) -> None:
+    # A plain restart of the released build went on with the Task; the upgrade
+    # does the same, with one model turn and no alarm for the person.
+    root, context = _released(tmp_path, scenario)
+    async with scripted_inference(root, monkeypatch, ["Done."] * 4) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            ended = await _reached(
+                server,
+                context_id=context,
+                predicate=lambda state: _ended(state) and parked(state),
+                what="the upgraded Task to go on and end",
+            )
+            attention = await host.http.get("/ui-api/v1/attention")
+            assert attention.status_code == 200, attention.text
+            assert attention.json()["pending_requests"] == []
+    (went_on,) = _inferences(ended)
+    assert _phase(went_on) is InferencePhase.SUCCEEDED
+    (request,) = inference.received_payloads
+    assert _reads(request, _STOPPED_STEP) is interrupted

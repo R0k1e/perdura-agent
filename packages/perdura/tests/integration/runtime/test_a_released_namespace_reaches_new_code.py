@@ -57,9 +57,9 @@ _LISTS_NAMES = execute_python_turn(
 )
 # What may make an Agent of a released store ask its model after the upgrade:
 # the person's message or resume in this test, or work 0.1.4 left open that a
-# plain restart of 0.1.4 would have gone on with. `child_published` holds the
-# one such case: its workspace completed a WorkItem and was killed before the
-# build told Personal, which reads the told result.
+# plain restart of 0.1.4 would have gone on with: a released Run with a restart
+# left goes on as the Inference it became, and Personal reads a result its
+# workspace delivered.
 _RELEASED_WAKES = frozenset({"context.result_delivered"})
 # Every released store whose Agents kept a namespace, and one whose Agent never
 # wrote one.
@@ -155,13 +155,17 @@ def _input_name(state: ContextView, admission: InferenceAdmission) -> str:
     return str(input_id)
 
 
-def _listed(state: ContextView) -> frozenset[str] | None:
-    listed = [
+def _listings(state: ContextView) -> list[str]:
+    return [
         message.content.text
         for message in state.recent_messages
         if isinstance(message.content, TextMessageContent)
         and message.content.text.startswith("names: ")
     ]
+
+
+def _listed(state: ContextView) -> frozenset[str] | None:
+    listed = _listings(state)
     if not listed:
         return None
     return frozenset(json.loads(listed[-1].removeprefix("names: ")))
@@ -195,6 +199,14 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     assert read is not None, context_id
                 if state.record.lifecycle is not ContextLifecycle.OPEN:
                     continue
+                # A released Run that goes on ends first; then the Agent is asked.
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context_id,
+                    predicate=lambda current: parked(current) or current.record.paused,
+                    what=f"the Agent of {context_id} to end what it did",
+                )
+                before = len(_listings(state))
                 if state.record.paused:
                     shown = await host.http.get(
                         f"/ui-api/v1/contexts/{context_id}/state"
@@ -213,7 +225,8 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 listed = await wait_for_context_state(
                     server,
                     context_id=context_id,
-                    predicate=lambda current: _listed(current) is not None
+                    predicate=lambda current, before=before: len(_listings(current))
+                    > before
                     and parked(current),
                     what=f"the Agent of {context_id} to list its names",
                 )
@@ -236,5 +249,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     and item.lifecycle.settled_at is not None
                     and item.lifecycle.settled_at >= opened_at
                     and item.continued_from is None
+                    # A released Run that went on was open in 0.1.4.
+                    and item.origin.run_id is None
                 } - {"the person"}
                 assert woken <= _RELEASED_WAKES, (context_id, woken)

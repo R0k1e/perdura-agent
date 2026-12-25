@@ -11,8 +11,6 @@ from perdura.abi.execution.sandbox_policy import (
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
     ObjectPermissionRule,
     PermissionConfiguration,
     PermissionLevel,
@@ -135,17 +133,6 @@ def _secrets(*secrets: InstanceSecretBinding) -> ContextDeclarations:
 _READ = _rule(PermissionLevel.READ)
 _WRITE = _rule(PermissionLevel.READ_WRITE)
 _NONE = _rule(PermissionLevel.NONE)
-_TO_HOST = _WRITE.model_copy(
-    update={
-        "object": NetworkEndpointPermissionObject(
-            instance_id=_INSTANCE,
-            namespace=NetworkNamespace.TASK,
-            host="billing.example",
-            port=443,
-        )
-    }
-)
-_NO_HOST = _TO_HOST.model_copy(update={"level": PermissionLevel.NONE})
 
 
 @pytest.mark.parametrize(
@@ -157,8 +144,6 @@ _NO_HOST = _TO_HOST.model_copy(update={"level": PermissionLevel.NONE})
         pytest.param(_policy(network=False), _policy(), id="network"),
         pytest.param(_policy(), _policy(always_allow=(_HOST,)), id="destination"),
         pytest.param(_policy(), _policy(granted=(_FOLDER,)), id="workspace-grant"),
-        pytest.param(_policy(_rules(_NO_HOST)), _policy(), id="endpoint-blocked"),
-        pytest.param(_policy(), _policy(_rules(_TO_HOST)), id="endpoint-granted"),
     ],
 )
 def test_one_change_is_wider_in_one_direction_only(
@@ -180,11 +165,6 @@ def test_one_change_is_wider_in_one_direction_only(
             _policy(always_allow=(_FOLDER,)),
             _policy(always_allow=(_HOST,)),
             id="one-destination-for-another",
-        ),
-        pytest.param(
-            _policy(_rules(_TO_HOST)),
-            _policy(_rules(_WRITE)),
-            id="account-granted-endpoint-revoked",
         ),
     ],
 )

@@ -13,9 +13,16 @@ now, or removes them where nothing replaces them:
   raises `NeedsDecision` with the text, so each firing still hands the model
   the text and the event; the Runtime's own instruction watches lose their
   action and wake the model with the event;
-- a live subscription with a `spawn` or `code` action has no current form. It
-  is cancelled with its pending timer, and its action becomes a function that
-  prints the original, from which the running Context tells the Agent once;
+- a subscription with a `spawn` action gets a function that runs the same
+  command with the same arguments through `shell.spawn`, and fails when the
+  command does. It keeps its name, source, counts and next time; one v0.1.4
+  paused stays paused. A firing v0.1.4 selected and had not started runs once,
+  as a v0.1.4 restart ran it; one whose command had started is not run again,
+  and the subscription is paused, as a v0.1.4 restart paused it;
+- a live subscription with a `code` action has no current form: no released
+  build ran one. It is cancelled with its pending timer, and its action becomes
+  a function that prints the original, from which the running Context tells the
+  Agent once;
 - an inbox frame's payload takes the current shape of its Message. A frame
   about a retired wait is removed with its deliveries, and the settlement of
   an event `spawn` command is no longer a conversation input.
@@ -35,11 +42,13 @@ from hashlib import sha256
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.events import SubscriptionHoldReason
+from perdura.abi.tool.shell_arguments import DEFAULT_SHELL_TIMEOUT_SECONDS
 from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     RETIRED_SCHEDULE_PURPOSES,
-    is_retired_fact,
+    is_retired_wait_or_action,
     without_retired_boundary,
 )
 from perdura.primitive.identities import SchemaVersion
@@ -54,7 +63,6 @@ type _Payload = JsonObject
 type _Rewrite = Callable[[_Payload], _Payload | None]
 
 _RETIRED_INDEX = "idx_message_log_admission_wait_time"
-_RETIRED_ACTION_KINDS = frozenset({"spawn", "code"})
 _RETIRED_SUBSCRIPTION_FIELDS = (
     "pending_spawn_fire_id",
     "pending_spawn_fired_at",
@@ -63,6 +71,15 @@ _RETIRED_SUBSCRIPTION_FIELDS = (
     "spawn_failure_streak",
 )
 _KEPT_HOLDS = frozenset({"no_progress"})
+# Why v0.1.4 paused a command (`spawn_hold`), as the reason it stays paused for.
+# This revision pauses a subscription for one reason only.
+_RELEASED_HOLDS = {
+    "consecutive_failures": SubscriptionHoldReason.NO_PROGRESS.value,
+    "outcome_unknown": SubscriptionHoldReason.NO_PROGRESS.value,
+}
+_OUTCOME_UNKNOWN = "outcome_unknown"
+# The end of a failed command's error output that its failure states.
+_FAILURE_CHARS = 2000
 # The length a NeedsDecision reason may have, and the part of a webhook
 # delivery that is printed beside it.
 _REASON_CHARS = 2000
@@ -76,15 +93,17 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
     ).fetchone()
     if scope is not None and scope[0] == "context":
         # Read before the rewrite takes the actions away.
+        started = _started_commands(connection)
         cancelled = _cancelled_subscriptions(connection)
+        _carry_selected_firings(connection, started)
         retired_frames, spawn_inputs = _retired_inputs(connection)
         rewrites: tuple[tuple[RetiredPartition, _Rewrite], ...] = (
-            (RetiredPartition.EVENT_SUBSCRIPTION, _subscription),
+            (RetiredPartition.EVENT_SUBSCRIPTION, partial(_subscription, started)),
             (RetiredPartition.WORK_ITEM, _work_item),
             (RetiredPartition.RUN, _run),
             (RetiredPartition.STEP, _step),
             (RetiredPartition.CURRENT_STEP, _step),
-            (RetiredPartition.SCHEDULE, partial(_schedule, cancelled)),
+            (RetiredPartition.SCHEDULE, partial(_schedule, cancelled | started)),
             (RetiredPartition.OPERATION, _operation),
             (RetiredPartition.CURRENT_OPERATION, _operation),
             (RetiredPartition.RUN_INBOX_FRAME, _inbox_frame),
@@ -101,14 +120,16 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
             _rewrite_partition(connection, partition, rewrite)
 
 
-def _subscription(record: _Payload) -> _Payload | None:
+def _subscription(started: frozenset[str], record: _Payload) -> _Payload | None:
     subscription = record.get("subscription")
     if not isinstance(subscription, dict):
         return record
     action = subscription.get("action")
     kind = action.get("kind") if isinstance(action, dict) else None
     hold = record.get("spawn_hold")
-    cancels = _loses_its_command(record)
+    if subscription.get("subscription_id") in started:
+        hold = _OUTCOME_UNKNOWN
+    cancels = _loses_its_code(record)
     if (
         kind is None
         and "spawn_hold" not in record
@@ -125,41 +146,81 @@ def _subscription(record: _Payload) -> _Payload | None:
             **subscription,
             "action": _cancelled_command(record)
             if cancels
+            else _command_function(subscription)
+            if kind == "spawn"
             else _current_action(subscription),
         }
     if cancels:
         rewritten["cancelled"] = True
+    elif isinstance(hold, str) and hold in _RELEASED_HOLDS:
+        rewritten["hold"] = _RELEASED_HOLDS[hold]
     elif hold in _KEPT_HOLDS:
         rewritten["hold"] = hold
     return rewritten
 
 
-def _loses_its_command(record: _Payload) -> bool:
-    """Whether this subscription would still run a command nothing runs now.
+def _command_function(subscription: _Payload) -> _Payload:
+    """The function that runs a `spawn` action's command, as v0.1.4 ran it.
 
-    One already cancelled, or with every firing used and its last command
-    ended, has nothing left to lose.
+    It calls `shell.spawn` with the same argv, timeout, environment and input,
+    under the permissions in force when it runs. A command that exits with
+    another status than 0 fails its firing, which tells the Agent, as v0.1.4
+    told the owner.
+    """
+
+    action = subscription["action"]
+    call = action.get("call") if isinstance(action, dict) else None
+    if not isinstance(call, dict) or not isinstance(call.get("command"), list):
+        raise ValueError("A stored `spawn` action requires its command")
+    identity = str(subscription["subscription_id"]).encode("utf-8")
+    name = f"released_command_{sha256(identity).hexdigest()[:12]}"
+    arguments = [
+        repr(list(call["command"])),
+        f"timeout={call.get('timeout', DEFAULT_SHELL_TIMEOUT_SECONDS)!r}",
+    ]
+    environment = call.get("env") or []
+    if not isinstance(environment, list):
+        raise ValueError("A stored `spawn` action requires its environment pairs")
+    if environment:
+        arguments.append(f"env={dict(environment)!r}")
+    if call.get("input") is not None:
+        arguments.append(f"input={call['input']!r}")
+    body = (
+        f"    finished = await shell.spawn({', '.join(arguments)})\n"
+        "    if finished['stdout']:\n"
+        "        print(finished['stdout'])\n"
+        "    if finished['exit_code'] != 0:\n"
+        "        raise RuntimeError(\n"
+        "            'The command exited with ' + str(finished['exit_code']) + ': '\n"
+        f"            + str(finished['stderr'])[-{_FAILURE_CHARS}:]\n"
+        "        )\n"
+    )
+    return {"name": name, "code": f"async def {name}(event):\n{body}"}
+
+
+def _loses_its_code(record: _Payload) -> bool:
+    """Whether this subscription still holds a `code` action nothing runs.
+
+    One already cancelled, or with every firing used, has nothing left to lose.
     """
 
     subscription = record["subscription"]
     if not isinstance(subscription, dict) or record.get("cancelled"):
         return False
     action, source = subscription.get("action"), subscription.get("source")
-    if not isinstance(action, dict) or action.get("kind") not in _RETIRED_ACTION_KINDS:
+    if not isinstance(action, dict) or action.get("kind") != "code":
         return False
     if not isinstance(source, dict) or source.get("kind") != "timer":
         return True
     limit = 1 if source.get("schedule") == "at" else source.get("max_fires")
     fired, missed = record.get("fire_count", 0), record.get("missed_count", 0)
     if not (
-        isinstance(limit, int) and isinstance(fired, int) and isinstance(missed, int)
+        (limit is None or isinstance(limit, int))
+        and isinstance(fired, int)
+        and isinstance(missed, int)
     ):
         raise ValueError("A stored event subscription requires its firing counts")
-    return (
-        record.get("pending_spawn_fire_id") is not None
-        or record.get("active_spawn_operation_id") is not None
-        or not (fired >= limit or (limit == 1 and missed > 0))
-    )
+    return limit is None or not (fired >= limit or (limit == 1 and missed > 0))
 
 
 def _cancelled_command(record: _Payload) -> _Payload:
@@ -253,28 +314,112 @@ def _step(record: _Payload) -> _Payload | None:
     return {**record, "terminal": {**terminal, "error": current}}
 
 
+def _subscription_records(connection: sqlite3.Connection) -> list[_Payload]:
+    return [
+        json.loads(unpack_record_payload(payload_json))
+        for (payload_json,) in connection.execute(
+            "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+            (RetiredPartition.EVENT_SUBSCRIPTION.value,),
+        )
+    ]
+
+
+def _started_commands(connection: sqlite3.Connection) -> frozenset[str]:
+    """Name the subscriptions whose command was running when v0.1.4 stopped.
+
+    A v0.1.4 restart settled such a command as of unknown outcome and paused
+    its subscription. One recorded but not started was cancelled unrun, and
+    the subscription went on.
+    """
+
+    active = {
+        record["active_spawn_operation_id"]: record["subscription"]["subscription_id"]
+        for record in _subscription_records(connection)
+        if record.get("active_spawn_operation_id") is not None
+        and not record.get("cancelled")
+    }
+    if not active:
+        return frozenset()
+    started: set[str] = set()
+    for (payload_json,) in connection.execute(
+        "SELECT payload_json FROM actor_state_record WHERE partition = ?",
+        (RetiredPartition.OPERATION.value,),
+    ):
+        operation = json.loads(unpack_record_payload(payload_json))
+        subscription_id = active.get(operation.get("operation_id"))
+        if subscription_id is not None and operation.get("phase") != (
+            "request_committed"
+        ):
+            started.add(subscription_id)
+    return frozenset(started)
+
+
 def _cancelled_subscriptions(connection: sqlite3.Connection) -> frozenset[str]:
     """Name the live subscriptions whose action has no current form."""
 
-    names: set[str] = set()
-    for (payload_json,) in connection.execute(
-        "SELECT payload_json FROM actor_state_record WHERE partition = ?",
-        (RetiredPartition.EVENT_SUBSCRIPTION.value,),
-    ):
-        record = json.loads(unpack_record_payload(payload_json))
-        if _loses_its_command(record):
-            names.add(record["subscription"]["subscription_id"])
-    return frozenset(names)
+    return frozenset(
+        record["subscription"]["subscription_id"]
+        for record in _subscription_records(connection)
+        if _loses_its_code(record)
+    )
 
 
-def _schedule(cancelled: frozenset[str], record: _Payload) -> _Payload | None:
+def _carry_selected_firings(
+    connection: sqlite3.Connection, started: frozenset[str]
+) -> None:
+    """Keep the firings v0.1.4 selected for a command and had not started.
+
+    They wait in a temporary table that the step keeping pending firings reads
+    on the same connection.
+
+    A v0.1.4 restart ran each such firing once, when its Context was open and
+    not paused; a subscription paused here loses it, as v0.1.4's pause did.
+    """
+
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS temp.released_command_firing "
+        "(message_id TEXT PRIMARY KEY)"
+    )
+    connection.executemany(
+        "INSERT INTO temp.released_command_firing (message_id) VALUES (?)",
+        (
+            (record["pending_spawn_fire_id"],)
+            for record in _subscription_records(connection)
+            if record.get("pending_spawn_fire_id") is not None
+            and not record.get("cancelled")
+            and record.get("spawn_hold") is None
+            and record["subscription"]["subscription_id"] not in started
+        ),
+    )
+
+
+def carried_command_firings(connection: sqlite3.Connection) -> frozenset[str]:
+    """The firings of a released command that still run once, read once."""
+
+    exists = connection.execute(
+        "SELECT 1 FROM temp.sqlite_master WHERE type = 'table' AND name = ?",
+        ("released_command_firing",),
+    ).fetchone()
+    if exists is None:
+        return frozenset()
+    carried = frozenset(
+        message_id
+        for (message_id,) in connection.execute(
+            "SELECT message_id FROM temp.released_command_firing"
+        )
+    )
+    connection.execute("DROP TABLE temp.released_command_firing")
+    return carried
+
+
+def _schedule(stopped: frozenset[str], record: _Payload) -> _Payload | None:
     if record.get("purpose") in RETIRED_SCHEDULE_PURPOSES:
         return None
     target = record.get("target")
     if (
         record.get("phase") == "pending"
         and isinstance(target, dict)
-        and target.get("subscription_id") in cancelled
+        and target.get("subscription_id") in stopped
     ):
         return {**record, "phase": "cancelled", "cancel_reason": "owner_cancelled"}
     return record
@@ -299,7 +444,7 @@ def _retired_inputs(
         (RetiredPartition.RUN_INBOX_FRAME.value,),
     ):
         frame = json.loads(unpack_record_payload(payload_json))
-        if is_retired_fact(frame["meta"]["name"], frame["payload"]):
+        if is_retired_wait_or_action(frame["meta"]["name"], frame["payload"]):
             retired.add(frame["message_id"])
         elif frame["payload"].get("spawn_notice") is not None:
             spawned.add(frame["message_id"])
@@ -324,7 +469,7 @@ def _inbox_frame(record: _Payload) -> _Payload | None:
         and isinstance(version, int)
     ):
         return record
-    if is_retired_fact(name, payload):
+    if is_retired_wait_or_action(name, payload):
         return None
     chain = CONTEXT_MESSAGE_MIGRATIONS.get(parse_message_name(name))
     if chain is None or version == chain.current:
@@ -360,4 +505,4 @@ def _rewrite_partition(
     delete_records(connection, partition.value, removed)
 
 
-__all__ = ["retire_waits_and_event_actions"]
+__all__ = ["carried_command_firings", "retire_waits_and_event_actions"]

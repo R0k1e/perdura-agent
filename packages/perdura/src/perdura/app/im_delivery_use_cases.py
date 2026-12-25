@@ -15,26 +15,25 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
-from perdura.app.native_delivery_reference import NativeDeliveryReference
+from perdura.app.provider_request import SendAttempt
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
 )
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.delivery.models import DeliveryRecord
 from perdura.primitive.identities import ContextId
 
 type IMDeliveryAuthorizer = Callable[
-    [ContextId, MessagingAccountPermissionObject, str, NativeDeliveryReference | None],
+    [ContextId, MessagingAccountPermissionObject, str, SendAttempt | None],
     Awaitable[None],
 ]
 
 
 class IMDeliveryLineagePort(Protocol):
     def current_delivery(
-        self, reference: NativeDeliveryReference
-    ) -> AbstractAsyncContextManager[tuple[DeliveryRecord, ContextLineage]]: ...
+        self, reference: SendAttempt
+    ) -> AbstractAsyncContextManager[ContextLineage]: ...
 
     def current_lineage(
         self, context_id: ContextId
@@ -50,7 +49,7 @@ class IMDeliveryUseCases:
         context_id: ContextId,
         account: MessagingAccountPermissionObject,
         counterpart_id: str,
-        native_delivery: NativeDeliveryReference | None = None,
+        native_delivery: SendAttempt | None = None,
     ) -> None:
         """Resolve the sender's current lineage, without replacing any target."""
         requirements = (
@@ -72,10 +71,10 @@ class IMDeliveryUseCases:
                     self.configurations.current_lineage(context_id)
                 )
             else:
-                record, lineage = await release.enter_async_context(
+                lineage = await release.enter_async_context(
                     self.configurations.current_delivery(native_delivery)
                 )
-                target = record.provider_target
+                target = native_delivery.provider_target
                 if (
                     native_delivery.context_id != context_id
                     or not isinstance(target, ImDeliveryTarget)

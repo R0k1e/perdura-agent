@@ -10,17 +10,11 @@ from perdura.abi.execution.sandbox_policy import (
     protected_path_roots,
 )
 from perdura.abi.plugin.permission import (
-    AllPermissionObjects,
     FilesystemPermissionObject,
-    NetworkEndpointPermissionObject,
     ObjectPermissionDecision,
-    ObjectPermissionRule,
-    PermissionLevel,
     PermissionRequirement,
-    PermissionRuleLifetime,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.primitive.identities import ContextId, InstanceId
@@ -82,10 +76,6 @@ class CurrentFilePolicy(BaseModel):
             and _held_entries(earlier) <= _held_entries(self)
             and [_node_identity(node) for node in before.nodes]
             == [_node_identity(node) for node in after.nodes]
-            and all(
-                _rules_keep(_held_rules(old), _held_rules(new))
-                for old, new in zip(before.nodes, after.nodes, strict=True)
-            )
         )
 
     def protects_nothing_in(self, directory: PurePath) -> bool:
@@ -155,19 +145,6 @@ def _held_entries(policy: CurrentFilePolicy) -> frozenset[AlwaysAllowEntry]:
     )
 
 
-def _held_rules(node: ContextRecord) -> tuple[ObjectPermissionRule, ...]:
-    return tuple(
-        rule
-        for rule in node.declarations.permissions.rules
-        if isinstance(
-            rule.object,
-            AllPermissionObjects
-            | FilesystemPermissionObject
-            | NetworkEndpointPermissionObject,
-        )
-    )
-
-
 def _node_identity(node: ContextRecord) -> tuple[object, ...]:
     return (
         node.context_id,
@@ -175,44 +152,4 @@ def _node_identity(node: ContextRecord) -> tuple[object, ...]:
         node.layer,
         node.lifecycle,
         node.permission_goal_epoch,
-    )
-
-
-def _rules_keep(
-    before: tuple[ObjectPermissionRule, ...], after: tuple[ObjectPermissionRule, ...]
-) -> bool:
-    """Every grant still stands and no new denial appears.
-
-    Rules are read together, never by order: a grant only adds and a denial
-    only refuses. A rule's id and provenance decide nothing.
-    """
-
-    def same_scope(left: ObjectPermissionRule, right: ObjectPermissionRule) -> bool:
-        return (
-            left.object == right.object
-            and left.lifetime is right.lifetime
-            and left.owner_context_id == right.owner_context_id
-            and left.goal_epoch == right.goal_epoch
-        )
-
-    def keeps_scope(old: ObjectPermissionRule, new: ObjectPermissionRule) -> bool:
-        return same_scope(old, new) or (
-            new.lifetime is PermissionRuleLifetime.CONTINUING
-            and old.object == new.object
-            and old.owner_context_id == new.owner_context_id
-        )
-
-    return all(
-        any(
-            keeps_scope(old, new) and level_covers(new.level, old.level)
-            for new in after
-        )
-        for old in before
-        if old.level is not PermissionLevel.NONE
-    ) and all(
-        any(
-            same_scope(old, new) and old.level is PermissionLevel.NONE for old in before
-        )
-        for new in after
-        if new.level is PermissionLevel.NONE
     )

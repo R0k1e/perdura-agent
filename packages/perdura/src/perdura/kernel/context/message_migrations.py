@@ -7,7 +7,8 @@ the current shape, and each chain reads version 1 as version 2. The stored
 bytes never change, so raw history still shows what was recorded.
 
 Some version 1 facts are about a retired mechanism and nothing else, so they
-have no current form. `is_retired_fact` names them. They stay readable as raw
+have no current form. `is_retired_fact` names them: those waits and actions, and
+the deliveries that were kept beside the Operations. They stay readable as raw
 history, and typed readers pass over them.
 """
 
@@ -45,6 +46,15 @@ _RETIRED_FACTS = frozenset(
         "work.wait.reply_refused",
         "work.wait.resolved",
         "work.wait.withdrawn",
+    }
+)
+_RETIRED_DELIVERY_FACTS = frozenset(
+    {
+        "communication.delivery_abandoned",
+        "communication.delivery_attempted",
+        "communication.delivery_failed",
+        "communication.delivery_requested",
+        "communication.delivery_succeeded",
     }
 )
 RETIRED_SCHEDULE_PURPOSES = frozenset({"work_deadline", "suspend_deadline"})
@@ -96,6 +106,20 @@ def without_retired_boundary(error: JsonObject) -> JsonObject:
 def is_retired_fact(name: str, payload: object) -> bool:
     """Whether a recorded fact is about a retired mechanism and nothing else."""
 
+    return (
+        name in _RETIRED_DELIVERY_FACTS
+        or (
+            name == "schedule.registered"
+            and isinstance(payload, dict)
+            and payload.get("purpose") == "delivery_retry"
+        )
+        or is_retired_wait_or_action(name, payload)
+    )
+
+
+def is_retired_wait_or_action(name: str, payload: object) -> bool:
+    """Whether a recorded fact is about a WorkItem wait or an event action only."""
+
     if name in _RETIRED_FACTS:
         return True
     if not isinstance(payload, dict):
@@ -114,7 +138,7 @@ def is_retired_fact(name: str, payload: object) -> bool:
 def may_be_retired_fact(name: str) -> bool:
     """Whether `is_retired_fact` can hold for a Message of this name."""
 
-    return name in _RETIRED_FACTS or name in _PAYLOAD_DECIDES
+    return name in _RETIRED_FACTS | _RETIRED_DELIVERY_FACTS | _PAYLOAD_DECIDES
 
 
 def _is_wait_line(line: object) -> bool:
@@ -232,6 +256,7 @@ __all__ = [
     "RETIRED_SCHEDULE_PURPOSES",
     "context_message_version",
     "is_retired_fact",
+    "is_retired_wait_or_action",
     "may_be_retired_fact",
     "without_retired_action",
     "without_retired_boundary",

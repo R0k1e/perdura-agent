@@ -94,8 +94,8 @@ from perdura.kernel.communication.message_commands import (
     DirectDeliveryTarget,
     PostCommunicationMessage,
 )
+from perdura.kernel.communication.messages import ImDeliveryTarget
 from perdura.kernel.communication.models import (
-    ImEndpointDescriptor,
     InteractionRequestContent,
     InteractionResponseContent,
     MessageContentKind,
@@ -496,13 +496,7 @@ class RunInteractionOperations:
         rendered = render_interaction_request(request)
         if not isinstance(request, ApprovalRequest):
             for draft in plan_provider_deliveries(post, state.communication):
-                descriptor = state.communication.endpoint(
-                    draft.endpoint_id
-                ).endpoint.descriptor
-                if (
-                    isinstance(descriptor, ImEndpointDescriptor)
-                    and descriptor.platform != "dashboard"
-                ):
+                if isinstance(draft.provider_target, ImDeliveryTarget):
                     self.interaction_support.require_interaction_supported(
                         endpoint_id=draft.endpoint_id, interaction=rendered
                     )
@@ -1162,7 +1156,7 @@ class RunInteractionOperations:
         run = None if owner is None else run_unless_converted(state, owner)
         lifecycle = interaction_request_lifecycle(
             communication=state.communication,
-            delivery=state.delivery,
+            operations=state.current_operations,
             request_message_id=message_id,
             owning_run_phase=None if run is None else run.phase,
             owned_without_run=owner is None,

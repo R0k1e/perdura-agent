@@ -150,8 +150,9 @@ async def _reached(
 def _answered(state: ContextView) -> bool:
     """No Inference is open, and no code waits to run.
 
-    The upgrade ended each old Run as the Inference it became; the stop wakes
-    nothing, so only a later message admits another.
+    An old Run with a restart left goes on as the Inference it became, as a
+    restart of the release went on with it; only a later message admits
+    another.
     """
 
     return (
@@ -173,6 +174,16 @@ def _stopped_run(state: ContextView) -> InferenceAdmission:
     assert run.origin.run_id is not None
     assert run.lifecycle is not None
     assert run.lifecycle.phase is InferencePhase.FAILED
+    return run
+
+
+def _run_that_went_on(state: ContextView) -> InferenceAdmission:
+    """The one Inference the old Run became, which went on and answered."""
+
+    run = state.inferences[0]
+    assert run.origin.run_id is not None
+    assert run.lifecycle is not None
+    assert run.lifecycle.phase is InferencePhase.SUCCEEDED
     return run
 
 
@@ -258,10 +269,11 @@ async def test_a_call_awaiting_approval_ends_without_starting(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id)
-            assert not inference.received_payloads
+            # The Task went on once, without the call it waited on.
+            assert len(inference.received_payloads) == 1
             await converse(host, context_id, "Where are you?")
         request = _last(inference)
-    _stopped_run(state)
+    _run_that_went_on(state)
     (external,) = _external_calls(state)
     assert external.outcome is OperationOutcome.CANCELLED
     assert "Mark the ledger." in request
@@ -296,13 +308,14 @@ async def test_interrupted_code_is_answered_without_running_again(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _settled(host, context_id)
-            assert not inference.received_payloads
+            # The Task went on once and read that its code was interrupted.
+            assert len(inference.received_payloads) == 1
             await converse(host, context_id, "Where are you?")
             state = await _settled(host, context_id)
         request = _last(inference)
-    run = _stopped_run(stopped)
+    run = _run_that_went_on(stopped)
     assert len(_code_of(state, run)) == 1
-    assert len(inference.received_payloads) == 1
+    assert len(inference.received_payloads) == 2
     assert _marks(store) == "x"
     assert "Add up the ledger." in request
     assert _CUTS[cut].splitlines()[-1] in request
@@ -322,10 +335,10 @@ async def test_a_run_between_two_steps_is_answered_from_its_own_input(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _settled(host, context_id)
-            assert not inference.received_payloads
             await converse(host, context_id, "Where are you?")
-        (request,) = map(_request_text, inference.received_payloads)
-    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
+        # The Task went on once from its own input, then answered the message.
+        request, _ = map(_request_text, inference.received_payloads)
+    assert len(_code_of(stopped, _run_that_went_on(stopped))) == 1
     assert "Add up the ledger." in request
     assert "the first part is done" in request
 
@@ -339,10 +352,11 @@ async def test_a_step_whose_model_never_answered_is_answered_natively(
     async with scripted_inference(store, monkeypatch, ("Noted.",) * 8) as inference:
         async with open_lane_host(store) as host:
             stopped = await _settled(host, context_id)
-            assert not inference.received_payloads
+            # The Task went on and asked its model again.
+            assert len(inference.received_payloads) == 1
             await converse(host, context_id, "Where are you?")
         assert "Add up the ledger." in _last(inference)
-    assert len(_code_of(stopped, _stopped_run(stopped))) == 1
+    assert len(_code_of(stopped, _run_that_went_on(stopped))) == 1
 
 
 @pytest.mark.parametrize(

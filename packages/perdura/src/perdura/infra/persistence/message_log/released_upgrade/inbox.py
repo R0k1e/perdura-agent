@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
+from hashlib import sha256
 
 from perdura.abi.execution.run_inbox_delivery import (
     InputClaim,
@@ -30,13 +31,10 @@ from perdura.abi.execution.run_inbox_delivery import (
     RunInboxDeliveryPhase,
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.kernel.context.partitions.delivery import CONTEXT_DELIVERY
 from perdura.kernel.context.partitions.inbox import (
     CONTEXT_INBOX_ENTRY,
     CONTEXT_INBOX_SETTLED,
 )
-from perdura.kernel.delivery.messages import DELIVERY_ABANDONED
-from perdura.kernel.delivery.models import DeliveryRecord
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry, RunDelivery
 from perdura.kernel.legacy.stored_execution import STORED_SETTLED_RUN_PHASES
@@ -48,14 +46,17 @@ from perdura.primitive.identities import (
     MessageId,
     RunId,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
-from .retired import captured_payload, drop_retired, stored_under, write_retired
+from .retired import drop_retired, write_retired
 
 # Inputs consumed by awaiting code before the consumer was recorded.
 _UNRECORDED_CODE_CONSUMER = "unrecorded"
+
+_DELIVERIES = "context.delivery"
+_DELIVERY_ABANDONED = "communication.delivery_abandoned"
 
 
 class ContextConversationInput(BaseModel):
@@ -200,12 +201,12 @@ def build_inbox(connection: sqlite3.Connection) -> None:
         {
             entry.message_id: _failure_read(entry, settled_runs)
             for entry, _ in (*entries, *ended)
-            if entry.name == DELIVERY_ABANDONED
+            if entry.name == _DELIVERY_ABANDONED
         },
         {
-            message_id: frame
+            message_id: frame.payload
             for message_id, (frame, _) in frames.items()
-            if frame.meta.name == DELIVERY_ABANDONED
+            if frame.meta.name == _DELIVERY_ABANDONED
         },
     )
     write_retired(
@@ -306,14 +307,12 @@ def _failure_read(entry: InboxEntry, settled_runs: frozenset[RunId]) -> bool:
 def _mark_failed_sends(
     connection: sqlite3.Connection,
     read: dict[MessageId, bool],
-    notices: dict[MessageId, RunInboxFrame],
+    notices: dict[MessageId, JsonValue],
 ) -> None:
     if not notices:
         return
-    partition = stored_under(CONTEXT_DELIVERY)
     updates = []
-    for message_id, frame in notices.items():
-        payload = frame.payload
+    for message_id, payload in notices.items():
         delivery_id = payload.get("delivery_id") if isinstance(payload, dict) else None
         if not isinstance(delivery_id, str):
             continue
@@ -321,20 +320,17 @@ def _mark_failed_sends(
         row = connection.execute(
             "SELECT payload_json FROM actor_state_record "
             "WHERE partition = ? AND record_key = ?",
-            (partition, key),
+            (_DELIVERIES, key),
         ).fetchone()
         if row is None:
             continue
-        record = DeliveryRecord.model_validate_json(unpack_record_payload(row[0]))
-        marked = record.model_copy(
-            update={
-                "abandoned_at": record.abandoned_at or frame.meta.at,
-                # A notice that is no input any more was read by no one.
-                "failure_read": read.get(message_id, False),
-            }
+        # A notice that is no input any more was read by no one.
+        text = json.dumps(
+            json.loads(unpack_record_payload(row[0]))
+            | {"failure_read": read.get(message_id, False)}
         )
-        text, digest = captured_payload(marked)
-        updates.append((pack_record_payload(text), digest, partition, key))
+        digest = sha256(text.encode("utf-8")).hexdigest()
+        updates.append((pack_record_payload(text), digest, _DELIVERIES, key))
     connection.executemany(
         "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
         "WHERE partition = ? AND record_key = ?",

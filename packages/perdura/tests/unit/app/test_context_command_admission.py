@@ -27,7 +27,6 @@ from perdura.app.context_command_admission import (
     ContextCommandActorPort,
     ContextCommandAdmission,
 )
-from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
@@ -85,7 +84,6 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
     admission = ContextCommandAdmission(
         actors=actors,
         coordinator=ContextAdmissionCoordinator(),
-        transports=Mock(spec=ContextTransportPreparation),
     )
     command = Command(
         command_id=CommandId("change-title"),

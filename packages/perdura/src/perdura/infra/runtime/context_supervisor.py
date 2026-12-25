@@ -27,7 +27,6 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
-from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.runtime_diagnostics import (
     RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
@@ -102,7 +101,6 @@ from perdura.kernel.context.partitions.configuration import (
     CONTEXT_RUN_CONFIGURATION_PART,
 )
 from perdura.kernel.context.partitions.declaration import (
-    CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
@@ -880,29 +878,6 @@ class ContextSupervisor:
             CONTEXT_RUN_CONFIGURATION.payloads(materialization),
             CONTEXT_RUN_CONFIGURATION_PART.payloads(materialization),
         )
-
-    async def read_stored_permission_rules(
-        self, context_id: ContextId
-    ) -> tuple[ContextMetadata, tuple[ObjectPermissionRule, ...]]:
-        self._group()
-        entry = self._entry(context_id)
-        materialization = await to_thread.run_sync(
-            partial(
-                read_current_state_partitions,
-                context_store_path(self._instance_root, context_id),
-                scope=MessageScope.CONTEXT,
-                partitions=(
-                    CONTEXT_METADATA.partition,
-                    CONTEXT_PERMISSION_RULE.partition,
-                ),
-            )
-        )
-        metadata = read_context_metadata(materialization)
-        require_context_metadata_owner(metadata, entry)
-        rules = CONTEXT_PERMISSION_RULE.payloads(materialization)
-        if any(rule.owner_context_id != metadata.context_id for rule in rules):
-            raise ValueError("Persisted permission rule belongs to another Context")
-        return metadata, rules
 
     async def read_stored_state(self, context_id: ContextId) -> CurrentContextState:
         """Read intact current state without opening executable contributions.

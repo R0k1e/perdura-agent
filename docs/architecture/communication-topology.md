@@ -102,7 +102,7 @@ carries the canonical request MessageId. A Telegram button carries only its
 action and value, within the callback-data budget enforced by the Telegram
 adapter: the press states the card message it was pressed on, and ingress
 resolves that provider message id to the request through the request's
-succeeded `DeliveryRecord` on that Endpoint, the same receipt match that
+accepted send on that Endpoint, the same receipt match that
 threads a provider reply. The reference is Context state, so a press after a
 restart resolves; a press on a message no delivery recorded is refused as
 `unknown_request`. Each Telegram button answers in the intent of the request
@@ -264,8 +264,8 @@ They carry commands, ids, and cursors but never durable message copies. A
 private socketpair is used only across the host/sandbox process boundary.
 
 Provider delivery retry is explicit policy. Each delivery-capable provider
-declares its finite timeout and attempt schedule; scheduled retry facts are
-persisted before execution. Provider adapters do not hide independent delivery
+declares its finite timeout and attempts; the time of the next attempt is
+recorded on the send's Operation before the wait. Provider adapters do not hide independent delivery
 retry loops.
 
 The detailed communication and delivery Message lifecycle belongs to

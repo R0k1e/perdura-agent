@@ -262,7 +262,7 @@ async def test_approval_never_is_not_pending_attention_or_a_waiting_operation(
     assert boundary.state.runs[-1].phase is RunPhase.RUNNING
     lifecycle = interaction_request_lifecycle(
         communication=communication,
-        delivery=boundary.state.delivery,
+        operations=boundary.state.operations,
         request_message_id=posted.message_id,
         owning_run_phase=boundary.state.runs[-1].phase,
     )

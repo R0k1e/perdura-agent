@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "outgoing-messages-are-operations"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact. This member does the outbound sends of STEP-003 of the change a-call-is-one-operation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation; this record narrows its scope to messages sent to IM and email and adds none. Drafts of the code were written in a clone before this record was committed."
+
+[change.contract]
+version = 1
+approved_base = "fd72781384cac88ee4a025b994f5765cbdc8fca9" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A message to IM or email that still has to be sent is an open Operation from the commit that posts it until its final outcome."
+acceptance = ["A Host killed after that commit and before the send finds the row and sends once.", "A send between two attempts stays open."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Nothing is sent again after an outcome that may have been a delivery."
+acceptance = ["A send that was started and not answered ends as unknown and its sender reads that once.", "This holds for a gateway that declares itself idempotent too."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The delivery records, their commands, schedules and stored circuit breakers are gone, and the public gateway interface keeps its fields."
+acceptance = ["No second record of attempts or outcomes is left.", "The change removes more product lines than it adds."]
+
+[change.contract.autonomy]
+allowed = ["Replace the delivery state and its commands by Operations", "Delete tests that only state the replaced internals and port tests of behavior"]
+requires_confirmation = ["Losing any user-visible feature", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Run each send as the Operation of its Message, delete the delivery state, and run the conversion of released deliveries with it."

@@ -33,13 +33,11 @@ from helpers.queued_inference import (
 from helpers.subprocess_environment import host_subprocess_environment
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
+    ContextPermissionObject,
+    McpServerPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,
     PermissionRuleLifetime,
@@ -52,6 +50,7 @@ from perdura.contracts.dashboard.context_permissions import (
 )
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
@@ -1002,8 +1001,6 @@ initial = await tracked.complete(
                 current_permissions = DashboardContextPermissionsView.model_validate(
                     permission_response.json()
                 )
-                selected_directory = tmp_path / "review-artifacts"
-                selected_directory.mkdir()
                 authored_permissions = PermissionRulesDraft(
                     rules=(
                         *(
@@ -1016,22 +1013,21 @@ initial = await tracked.complete(
                             for rule in current_permissions.local_permissions.rules
                         ),
                         ObjectPermissionRuleDraft(
-                            object=FilesystemPermissionObject(
+                            object=ContextPermissionObject(
                                 instance_id=LOCAL_INSTANCE_ID,
-                                namespace=FilesystemNamespace.HOST,
-                                owner_context_id=None,
-                                path=str(selected_directory.resolve()),
-                                extent=FilesystemObjectExtent.DIRECTORY,
+                                context_id=ContextId(stress.json()["context_id"]),
                             ),
                             level=PermissionLevel.READ,
                             lifetime=PermissionRuleLifetime.CONTINUING,
                         ),
                         ObjectPermissionRuleDraft(
-                            object=NetworkEndpointPermissionObject(
+                            object=McpServerPermissionObject(
                                 instance_id=LOCAL_INSTANCE_ID,
-                                namespace=NetworkNamespace.TASK,
-                                host="api.example.com",
-                                port=443,
+                                owner=IMProfileOwner.context(
+                                    ContextId(str(completed.context_id))
+                                ),
+                                name="review-tools",
+                                endpoint_identity="https://api.example.com/mcp",
                             ),
                             level=PermissionLevel.READ_WRITE,
                             lifetime=PermissionRuleLifetime.CONTINUING,

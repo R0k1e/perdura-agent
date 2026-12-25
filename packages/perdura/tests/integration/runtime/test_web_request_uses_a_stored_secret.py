@@ -28,7 +28,6 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
-    network_endpoint_rule,
     read_written_json_object,
 )
 from perdura.abi.context import ContextExecutionStatus
@@ -62,7 +61,6 @@ from perdura.sdk import (
     ContextId as SdkContextId,
 )
 from perdura.sdk._generated.models import (
-    NetworkNamespace,
     PermissionLevel,
 )
 from returns.result import Success
@@ -241,9 +239,6 @@ report = {
 async def _configure_secret_owner(
     dashboard: httpx.AsyncClient,
     state: HostServerState,
-    *,
-    port: int,
-    redirect_port: int,
 ) -> ContextId:
     personal = await dashboard.get("/ui-api/v1/personal-context")
     assert personal.status_code == 200, personal.text
@@ -280,23 +275,6 @@ async def _configure_secret_owner(
     )
     rules = PermissionRulesDraft(
         rules=[
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_ORIGIN_HOST,
-                port=port,
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
-            network_endpoint_rule(
-                instance_id=str(LOCAL_INSTANCE_ID),
-                namespace=NetworkNamespace.TASK,
-                host=_ORIGIN_HOST,
-                port=redirect_port,
-                # A followed hop is Agent-directed HTTP; no method lowers it.
-                level=PermissionLevel.READ_WRITE,
-                lifetime=PermissionRuleLifetime.CONTINUING,
-            ),
             ObjectPermissionRuleDraft(
                 object=SecretBindingPermissionObject.model_validate(
                     secret_object.model_dump(mode="json")
@@ -375,9 +353,7 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                         token=http_app_token(app),
                     ) as client,
                 ):
-                    context_id = await _configure_secret_owner(
-                        dashboard, state, port=origin.port, redirect_port=elsewhere.port
-                    )
+                    context_id = await _configure_secret_owner(dashboard, state)
                     sent = await client.channels.send_message(
                         SdkContextId(context_id),
                         ChannelId(str(operator_channel_id(context_id))),

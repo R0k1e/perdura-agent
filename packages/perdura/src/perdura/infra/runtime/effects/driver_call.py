@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -29,6 +30,8 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.abi.plugin.permission import PermissionCancelledError
+from perdura.abi.plugin.security import SecretMaskedError
+from perdura.abi.plugin.shell_runtime import ShellCommandOutcomeUnknown
 from perdura.infra.runtime.effects.outcomes import (
     CallableDocumentationLike,
     cancelled_authorization_error,
@@ -37,6 +40,7 @@ from perdura.infra.runtime.effects.outcomes import (
     normalize_vfs_error,
     request_call_label,
     syscall_guard_error,
+    unknown_command_error,
     work_timed_out_error,
 )
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
@@ -100,6 +104,15 @@ class DriverCall:
             if isinstance(request.arguments, dict):
                 replacements = operations.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, self.context, entry)
+        except asyncio.CancelledError as cancelled:
+            task = asyncio.current_task()
+            if task is None or task.cancelling():
+                raise
+            # Something the driver waited for was cancelled, not this call. Its
+            # caller would otherwise wait for an end that never comes.
+            raise RuntimeError(
+                "The call lost something it was waiting for"
+            ) from cancelled
         except HandleWorkFailed as failed:
             if entry is not None and failed.shell_execution is not None:
                 entry.measured(failed.shell_execution)
@@ -151,6 +164,21 @@ class DriverCall:
                 )
             return RecordedSyscallOutcomeUnknown(error=error)
         except Exception as error:
+            cause = error
+            while isinstance(cause, SecretMaskedError):
+                cause = cause.error
+            if isinstance(cause, ShellCommandOutcomeUnknown):
+                # Its start or its end got no answer: it may have run.
+                return RecordedSyscallOutcomeUnknown(
+                    error=redact_syscall_error(
+                        unknown_command_error(
+                            cause,
+                            operation_id=operation_id,
+                            call=request_call_label(request, replacements),
+                        ),
+                        replacements,
+                    )
+                )
             normalized_error = normalize_vfs_error(
                 error,
                 type(self.dispatcher).__name__,

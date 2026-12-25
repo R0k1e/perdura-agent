@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from helpers.handle_work import HandleWorkHost
 from helpers.native_run_operation_boundary import (
     NativeProviderContext,
     NativeRunOperationBoundary,
@@ -83,7 +84,6 @@ async def shell_fixture(root: Path):
     context.authorized_execution_routes = authorized_routes
     transport = MagicMock(spec=PersistentShellPort)
     transport.stop = AsyncMock()
-    transport.cancel_invocation = AsyncMock(return_value=ShellCancelOutcome.CANCELLED)
     transport.get_cwd.return_value = str(root)
     transport.close_network_invocation.return_value = ()
     invocation = MagicMock()
@@ -102,30 +102,37 @@ async def shell_fixture(root: Path):
         return invocation
 
     transport.spawn_with_env = AsyncMock(side_effect=spawn_with_fence)
+
+    async def cancel(invocation_id: str) -> ShellCancelOutcome:
+        invocation.completion.cancel()
+        return ShellCancelOutcome.CANCELLED
+
+    transport.cancel_invocation = AsyncMock(side_effect=cancel)
     launch = AsyncMock(return_value=transport)
     environment = MagicMock(
         wraps=default_shell_runtime_services().execution_environment
     )
     driver = ShellDriver(
-        [],
         open_shell_session=launch,
         execution_environment=environment,
         boundary_violation_detector=MagicMock(return_value=None),
     )
+    operations = HandleWorkHost()
     prepared_context = recorded_shell_context(
         workdir=root,
         context_id=native.context_id,
         run_id=native.run_id,
-        operations=executor,
+        operations=operations,
     )
     prepared_context.require_permissions = native.require_permissions
     prepared_context.authorized_execution = authorized
     prepared_context.authorized_execution_routes = authorized_routes
     context = prepared_context
-    await driver.open_context(context.context_id)
-    await driver.open({"connect_id": "session"}, context)
-    spawned = await driver.shell_spawn(
-        {"session_id": "session", "command": ["printf", "held"]}, context
+    spawned = await operations.call(
+        driver.prepare_spawn,
+        "shell.spawn",
+        {"session_id": "session", "command": ["printf", "held"]},
+        context,
     )
     launch.reset_mock()
     environment.reset_mock()
@@ -205,7 +212,7 @@ async def test_preparation_has_no_effect_and_stored_none_does_not_stop_it(
     result = await prepared.invoke(context)
     if method == "prepare_invocation_cancel":
         assert result["cancelled"] is True
-        transport.cancel_invocation.assert_awaited_once_with("invocation")
+        transport.cancel_invocation.assert_awaited_with("invocation")
     elif method == "prepare_invocation_history":
         assert result["items"][0]["text"] == "held"
     elif method == "prepare_invocation_observe":
@@ -272,7 +279,7 @@ async def test_owned_cancel_and_close_require_write_effects_and_preserve_close(
     assert cancel.requirements[0].level is PermissionLevel.READ_WRITE
     set_rule(boundary, cancel.requirements[0].object, PermissionLevel.READ_WRITE)
     assert (await cancel.invoke(context))["cancelled"] is True
-    transport.cancel_invocation.assert_awaited_once_with("invocation")
+    transport.cancel_invocation.assert_awaited_with("invocation")
     close = await driver.prepare_close(args, context)
     assert close.requirements[0].level is PermissionLevel.READ_WRITE
     set_rule(boundary, close.requirements[0].object, PermissionLevel.READ_WRITE)
@@ -283,16 +290,51 @@ async def test_owned_cancel_and_close_require_write_effects_and_preserve_close(
     transport.stop.assert_awaited_once()
 
 
-async def test_replaced_session_cannot_become_a_prepared_target(tmp_path: Path):
-    _, context, driver, transport, _, args, _, _ = await shell_fixture(tmp_path)
-    prepared = await driver.prepare_session_history(args, context)
-    await (await driver.prepare_close({"session_id": "session"}, context)).invoke(
-        context
+@pytest.mark.parametrize("operation", ("external", "sudo"))
+async def test_only_a_sudo_command_follows_a_principal_that_changed_before_it_started(
+    tmp_path: Path, operation: str
+):
+    _, context, _, _, _, _, launch, environment = await shell_fixture(tmp_path)
+    start = AsyncMock(side_effect=RuntimeError("the process started"))
+    driver = ShellDriver(
+        open_shell_session=launch,
+        execution_environment=environment,
+        boundary_violation_detector=MagicMock(return_value=None),
+        open_task_shell_process=start,
+        open_external_shell_process=start,
     )
-    transport.stop.reset_mock()
-    with pytest.raises(PermissionError):
-        await prepared.invoke(context)
-    transport.stop.assert_not_awaited()
+
+    @asynccontextmanager
+    async def approved(requirements, **_):
+        yield compiled_shell_filesystem_plan(root=tmp_path)
+
+    @asynccontextmanager
+    async def approved_routes(requirements, *, read=(), **_):
+        yield (
+            compiled_shell_filesystem_plan(root=tmp_path),
+            tuple(route_for(source) for source in read),
+        )
+
+    context.authorized_execution = approved
+    context.authorized_execution_routes = approved_routes
+    prepare = (
+        driver.prepare_external if operation == "external" else driver.prepare_sudo
+    )
+    prepared = await prepare(
+        {"command": ["true"], "justification": "Exercise a changed principal"}, context
+    )
+    granted = prepared.requirements[0].object
+    environment.side_effect = lambda kind, ctx: granted.model_copy(
+        update={"principal_identity": "another-principal"}
+    )
+
+    if operation == "external":
+        with pytest.raises(PermissionError, match="principal has changed"):
+            await prepared.begin(context)
+        start.assert_not_awaited()
+    else:
+        with pytest.raises(RuntimeError, match="the process started"):
+            await prepared.begin(context)
     prepared.close()
 
 

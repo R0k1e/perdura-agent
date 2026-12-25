@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import secrets
-import socket
 import urllib.parse
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -16,6 +15,7 @@ import httpx
 from perdura.abi.execution.agent_failure import (
     FailureClause,
     OperationRefused,
+    exception_text,
     stated_text_sentence,
 )
 from perdura.abi.execution.context import StepKernelCtx
@@ -986,6 +986,7 @@ class WebRequestDriver:
             url=prepared.url,
         )
         timeout_seconds = prepared.timeout.total_seconds
+        limits = prepared.timeout.stated()
         directory = await destination.acquire(ctx)
 
         async def run() -> JsonValue:
@@ -999,21 +1000,12 @@ class WebRequestDriver:
                     remaining_seconds=timeout_seconds,
                     implementations=self._implementations,
                 )
-            except (
-                NetworkEgressDenied,
-                PermissionDeniedError,
-                PermissionUnavailableError,
-                PermissionRequiredError,
-            ):
-                raise
-            except Exception as failure:
+            except WebRequestFailed as failure:
                 raise HandleWorkFailed(
                     _request_error(
                         SyscallErrorCategory.EXTERNAL,
                         "web_request_failed",
-                        str(failure)
-                        if isinstance(failure, WebRequestFailed)
-                        else _request_failure_text(failure, identity.url),
+                        str(failure),
                         identity,
                     )
                 ) from failure
@@ -1031,7 +1023,7 @@ class WebRequestDriver:
             return _request_error(
                 SyscallErrorCategory.TIMEOUT,
                 "web_request_timed_out",
-                f"web.request ran out of time after {timeout_seconds:g} seconds",
+                f"web.request ran out of time; its limits were {limits}",
                 identity,
                 {"timeout_seconds": timeout_seconds},
             )
@@ -1095,19 +1087,6 @@ class WebRequestDriver:
         self, data: dict[str, object], ctx: StepKernelCtx
     ) -> dict[str, object]:
         raise RuntimeError("Web requests execute only a prepared effect")
-
-
-def _request_failure_text(error: Exception, url: str) -> str:
-    cause: BaseException | None = error
-    while cause is not None:
-        if isinstance(cause, socket.gaierror):
-            return f"web.request failed: could not resolve host {urllib.parse.urlsplit(url).hostname}."
-        cause = cause.__cause__
-    if isinstance(error, httpx.TimeoutException):
-        return (
-            "web.request timed out; inspect the destination before repeating an effect."
-        )
-    return f"web.request failed: {error}. Inspect the destination and request before retrying."
 
 
 def _request_error(
@@ -1771,7 +1750,7 @@ class WebDownloadDriver(ResourceDriver):
         except Exception as exception:
             error_summary = (
                 f"Web download {identity.download_id!r} failed: "
-                f"{type(exception).__name__}: {exception}"
+                f"{exception_text(exception, named=True)}"
             )
             status = OperationOutcome.FAILED
             category = SyscallErrorCategory.EXTERNAL
@@ -2018,7 +1997,7 @@ async def _run_download(
         )
     except Exception as exc:
         return _WebDownloadResult(
-            error=f"web.download failed: url={url!r}, download_id={download_id!r}, target_path='', content_type='application/octet-stream', bytes_written=0, reason={type(exc).__name__}: {resolved.mask.text(str(exc))}"
+            error=f"web.download failed: url={url!r}, download_id={download_id!r}, target_path='', content_type='application/octet-stream', bytes_written=0, reason={resolved.mask.text(exception_text(exc, named=True))}"
         )
     finally:
         directory.close()
@@ -2823,7 +2802,7 @@ class WebSearchDriver:
             error = _search_error(
                 SyscallErrorCategory.EXTERNAL,
                 "web_search_failed",
-                f"web.search failed: {type(failure).__name__}: {failure}",
+                f"web.search failed: {exception_text(failure, named=True)}",
                 identity,
             )
         else:

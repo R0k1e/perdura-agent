@@ -26,7 +26,7 @@ from perdura.abi.plugin.messaging_identity import (
     email_account_from_profile,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.app.delivery_executor import restore_email_connections
+from perdura.app.email_connection_restore import restore_email_connections
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.infra.runtime.gateway.email_operation_port import (

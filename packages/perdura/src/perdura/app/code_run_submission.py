@@ -4,7 +4,7 @@ import ast
 from dataclasses import dataclass
 from typing import Protocol, Self
 
-from perdura.abi.execution.canonical_code import parse_agent_code
+from perdura.abi.execution.canonical_code import ParseResult, parse_agent_code
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message import (
@@ -173,6 +173,25 @@ def calls_not_run(completion: ModelCompletion) -> int:
     return max(0, len(completion.tool_calls) + len(completion.additional_calls) - 1)
 
 
+_SCRIPT_IN_A_COMMAND_REMEDY = (
+    "Do a few lines of Python in the code itself; write a longer script to a "
+    "file with open() and run that file through the Shell session, not as a "
+    "heredoc or an inline script body inside a command."
+)
+
+
+def _unreadable_code(source: str, parsed: ParseResult) -> str:
+    """The syntax error, and the way out when a command holds the script.
+
+    Such a script's own quotes end the string that carries it, so reading its
+    line breaks as escapes does not make the code parse.
+    """
+
+    if parsed.unrepaired_quoted_line_breaks and ("<<" in source or "-lc" in source):
+        return f"Nothing ran: {parsed.error}. {_SCRIPT_IN_A_COMMAND_REMEDY}"
+    return f"Nothing ran: {parsed.error}"
+
+
 def read_code_call(completion: ModelCompletion) -> CodeCall:
     """The code call an answer makes, or `ModelAnswerRejected` with its error."""
 
@@ -199,7 +218,7 @@ def read_code_call(completion: ModelCompletion) -> CodeCall:
         ) from error
     parsed = parse_agent_code(arguments.source)
     if parsed.error is not None:
-        raise ModelAnswerRejected(f"Nothing ran: {parsed.error}")
+        raise ModelAnswerRejected(_unreadable_code(arguments.source, parsed))
     if parsed.tree is None or not parsed.tree.body:
         raise ModelAnswerRejected("Nothing ran: the code holds no statement.")
     return CodeCall(

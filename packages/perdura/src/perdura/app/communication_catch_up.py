@@ -3,18 +3,22 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OccurredAt
 
 
-class CommunicationCatchUpPort(Protocol):
+class InboundCatchUp(Protocol):
     async def catch_up(self, context_id: ContextId) -> None: ...
+
+
+class OutboundReconciler(Protocol):
+    async def reconcile(self, context_id: ContextId) -> OccurredAt | None: ...
 
 
 @dataclass(frozen=True)
 class CommunicationCatchUp:
-    inbound: CommunicationCatchUpPort
-    outbound: CommunicationCatchUpPort
+    inbound: InboundCatchUp
+    outbound: OutboundReconciler
 
-    async def catch_up(self, context_id: ContextId) -> None:
+    async def reconcile(self, context_id: ContextId) -> OccurredAt | None:
         await self.inbound.catch_up(context_id)
-        await self.outbound.catch_up(context_id)
+        return await self.outbound.reconcile(context_id)

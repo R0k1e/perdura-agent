@@ -24,6 +24,7 @@ from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.persistence.context.layout import context_plugin_data_root
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.gateway.email_operation_port import (
     StandardEmailOperationPort,
 )
@@ -109,6 +110,7 @@ def compose_context_scheduler(
     runtime: InstanceLifecycle,
     context: ContextServices,
     python_runtime: CodeHostServices,
+    running: RunningEffects,
 ) -> ContextScheduler:
     code_runtime_factory = ContextCodeRuntimeFactory(
         python_runtime,
@@ -118,6 +120,7 @@ def compose_context_scheduler(
         ),
         context.execution_authorities.creation,
         CodeRunDownloads(host.bootstrap),
+        running,
     )
     code_windows = CodeWindows()
     return ContextScheduler(
