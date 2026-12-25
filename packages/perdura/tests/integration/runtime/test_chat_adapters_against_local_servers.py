@@ -242,6 +242,28 @@ async def _ingress_addressing(
         await runtime.aclose()
 
 
+def _recorded_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record what the running loop sleeps, without waiting for it.
+
+    The worker's Host may run on a loop of its own, whose sleeps stay real.
+    """
+
+    waits: list[float] = []
+    own = asyncio.get_running_loop()
+    sleep = asyncio.sleep
+
+    async def record(seconds: float) -> None:
+        if asyncio.get_running_loop() is not own:
+            await sleep(seconds)
+            return
+        waits.append(seconds)
+        if len(waits) > 10:
+            raise AssertionError(f"unexpected retry loop: {waits}")
+
+    monkeypatch.setattr(asyncio, "sleep", record)
+    return waits
+
+
 @pytest.mark.anyio
 async def test_telegram_v014_behaviours_against_local_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -386,16 +408,9 @@ async def test_telegram_v014_behaviours_against_local_server(
             {"ok": False, "description": f"unexpected {route}"}, status=404
         )
 
-    waits: list[float] = []
+    waits = _recorded_waits(monkeypatch)
     tg_next_poll = threading.Event()
     tg_release_poll = threading.Event()
-
-    async def record_sleep(seconds: float) -> None:
-        waits.append(seconds)
-        if len(waits) > 10:
-            raise AssertionError(f"unexpected retry loop: {waits}")
-
-    monkeypatch.setattr(asyncio, "sleep", record_sleep)
 
     with _loopback_http_server(respond) as origin:
         egress = configured_transport_egress(_LoopbackRedirectTransport(origin))
@@ -670,14 +685,7 @@ async def test_weixin_v014_behaviours_against_local_server(
             return _json_reply({"ret": 0})
         return _json_reply({"ret": -1, "errmsg": f"unexpected {route}"}, status=404)
 
-    waits: list[float] = []
-
-    async def record_sleep(seconds: float) -> None:
-        waits.append(seconds)
-        if len(waits) > 10:
-            raise AssertionError(f"unexpected retry loop: {waits}")
-
-    monkeypatch.setattr(asyncio, "sleep", record_sleep)
+    waits = _recorded_waits(monkeypatch)
 
     with _loopback_http_server(respond) as origin:
         origin_holder.append(origin)
