@@ -85,7 +85,6 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_root,
     context_store_root,
     core_dump_root,
-    sandbox_boot_path,
     sandbox_patch_config_path,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
@@ -479,15 +478,6 @@ async def test_buffered_crash_snippet_survives_child_exit_before_handshake(
 
     assert "bwrap: No permissions to create new namespace" in str(failure.value)
     assert "See https://deb.li/bubblewrap" in str(failure.value)
-    boot_state = json.loads(
-        sandbox_boot_path(
-            context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
-            _TASK_ID,
-        ).read_text(encoding="utf-8")
-    )
-    bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
-    assert "bwrap: No permissions to create new namespace" in bounded_stderr
-    assert "See https://deb.li/bubblewrap" in bounded_stderr
 
 
 async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
@@ -514,16 +504,7 @@ async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
 
     assert failure.value.returncode == 7
     assert "bwrap: No permissions to create new namespace" in str(failure.value)
-    boot_state = json.loads(
-        sandbox_boot_path(
-            context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
-            _TASK_ID,
-        ).read_text(encoding="utf-8")
-    )
-    assert boot_state["boot_error"]["child_returncode"] == 7
-    bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
-    assert "bwrap: No permissions to create new namespace" in bounded_stderr
-    assert "See https://deb.li/bubblewrap" in bounded_stderr
+    assert "See https://deb.li/bubblewrap" in str(failure.value)
 
 
 async def test_expected_termination_is_orderly_and_keeps_pending_work_alive(

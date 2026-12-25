@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "sandbox-start-has-one-record"
+
+[change.source]
+kind = "human_direction"
+summary = "Member D4c (runtime internals: sandbox process and IPC) of the architecture consolidation plan approved 2026-12-23/24, in the sandbox line the plan records on 2026-12-25: one mechanism per need. A sandbox start is recorded in a state machine, two status fields, an error model, a file and a span; keep the span."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized simplifying the sandbox process and its protocol without a user-visible change, as part of the approved architecture consolidation plan."
+
+[change.contract]
+version = 1
+approved_base = "05826dc31c6121ae96c39a11d24657e7bfa6e05a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The `sandbox.boot` span is the one record of a sandbox start. No boot state file, no status field beside the lifecycle state and no reader of that file exists."
+acceptance = ["A failed start still raises the same error with the child's exit status and its stderr.", "The span of a failed start names the reason, the exit status and the stderr.", "The diagnostic bundle no longer reports a boot state it can never find."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A start that fails, a start that is cancelled and a Host stop during a start release the process as before."
+acceptance = ["The existing cleanup and Host stop tests pass."]
+
+[change.contract.autonomy]
+allowed = ["Delete tests whose only subject is the boot state file or a status field", "Replace a test that read the file with one that reads the span or the raised error"]
+requires_confirmation = ["Any lost feature", "Any wider access for Agent code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Delete the boot state file with its models, writers and readers, and reduce the start to the states that code reads."

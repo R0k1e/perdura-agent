@@ -627,19 +627,6 @@ class SuspendSignal(BaseException):
         self.mailbox_match = normalized_match
 
 
-class SandboxStartProfile(BaseModel, frozen=True):
-    """Host-observed timings for one sandbox process startup."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    bootstrap_entry_ms: float = 0.0
-    pre_main_ms: float = 0.0
-    module_import_ms: float = 0.0
-    spawn_ms: float = 0.0
-    connected_wait_ms: float = 0.0
-    ready_wait_ms: float = 0.0
-
-
 class ISandboxCtx(Protocol):
     """Sandbox execution context injected into Tool.setup().
 

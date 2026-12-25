@@ -21,7 +21,6 @@ from itertools import count as _count
 from pathlib import Path
 from typing import (
     Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
-    TypedDict,
 )
 
 import anyio
@@ -38,7 +37,6 @@ from perdura.abi.execution.network import (
     TaskSessionNetworkRoutes,
 )
 from perdura.abi.execution.process_boundary import (
-    LandlockApplicationOutcome,
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
     SandboxMode,
@@ -56,7 +54,6 @@ from perdura.abi.execution.python_value import (
 from perdura.abi.execution.sandbox import (
     OnSyscallCallback,
     SandboxProfile,
-    SandboxStartProfile,
     SyscallHandlerStepAbort,
 )
 from perdura.abi.execution.sandbox_submission import (
@@ -97,7 +94,6 @@ from perdura.abi.tool.documentation_snapshot import (
     parse_tool_docs_snapshot,
 )
 from perdura.infra.persistence.context.layout import (
-    sandbox_boot_path,
     sandbox_patch_config_path,
     sandbox_profile_path,
 )
@@ -232,7 +228,7 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import TypeAdapter
 from returns.result import Failure, Result, Success
 from transitions import Machine, MachineError
 
@@ -293,10 +289,6 @@ def _validate_namespace_observation(
         )
     normalized["flat_handle_container_public_paths"] = frozenset(flat_containers)
     return AgentDataPlaneNamespaceObservation.model_validate(normalized)
-
-
-_SANDBOX_BOOT_SCHEMA_VERSION = 4
-_SANDBOX_CLEANUP_DEADLINE_S = 5.0
 
 
 def _ceiling_key(field_name: str) -> str:
@@ -376,243 +368,58 @@ class _UnfinishedBootOwnership:
 
 class SandboxProcessState(StrEnum):
     NEW = "new"
-    PREPARING = "preparing"
-    SPAWNED = "spawned"
-    AWAITING_CONNECTION = "awaiting_connection"
+    STARTING = "starting"
     CONNECTED = "connected"
     FAILED = "failed"
     CLOSING = "closing"
     CLOSED = "closed"
 
 
-class SandboxBootErrorCode(StrEnum):
-    RENDER_FAILED = "sandbox_render_failed"
-    SPAWN_FAILED = "sandbox_spawn_failed"
-    EXITED_BEFORE_CONNECTION = "sandbox_exited_before_connection"
-    CONNECTION_TIMED_OUT = "sandbox_connection_timed_out"
-    READY_TIMED_OUT = "sandbox_ready_timed_out"
-    EXITED_BEFORE_READY = "sandbox_exited_before_ready"
-    BOOT_CANCELLED = "sandbox_boot_cancelled"
-    CLEANUP_FAILED = "sandbox_cleanup_failed"
-
-
-class SandboxSpawnStatus(StrEnum):
-    NOT_STARTED = "not_started"
-    SPAWNED = "spawned"
-    FAILED = "failed"
-
-
-class SandboxHandshakeStatus(StrEnum):
-    NOT_STARTED = "not_started"
-    AWAITING_CONNECTION = "awaiting_connection"
-    CONNECTED = "connected"
-    TIMED_OUT = "timed_out"
-    EXITED_BEFORE_CONNECTION = "exited_before_connection"
-    EXITED_BEFORE_READY = "exited_before_ready"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-
-
-class SandboxCleanupStatus(StrEnum):
-    NOT_STARTED = "not_started"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-
-
-class SandboxBootDurations(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    spawn: float = 0.0
-    connection_wait: float = 0.0
-    ready_wait: float = 0.0
-
-
-class SandboxBootError(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    code: SandboxBootErrorCode
-    location: str
-    reason: str
-    task_id: str
-    backend: str
-    lifecycle_state: SandboxProcessState
-    expected_condition: str
-    observed_condition: str
-    connection_deadline_seconds: float
-    cleanup_deadline_seconds: float
-    bounded_stderr: str | None = None
-    child_returncode: int | None = None
-    cleanup_failure: str | None = None
-
-
-class SandboxBootState(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    schema_version: int
-    task_id: str
-    backend: str
-    semantic_guarantees: tuple[str, ...]
-    # The real, per-process outcome this Task's own sandbox process reported
-    # over the boot handshake -- UNKNOWN until a ready payload is actually
-    # received (see LandlockApplicationOutcome). Never inferred from
-    # `semantic_guarantees` alone, which states only what the Host's
-    # capability probe found possible.
-    landlock_outcome: LandlockApplicationOutcome = LandlockApplicationOutcome.UNKNOWN
-    lifecycle_state: SandboxProcessState
-    spawn_status: SandboxSpawnStatus
-    handshake_status: SandboxHandshakeStatus
-    connection_deadline_seconds: float
-    cleanup_status: SandboxCleanupStatus
-    cleanup_deadline_seconds: float
-    bounded_durations_ms: SandboxBootDurations
-    compute_ceilings: SandboxComputeCeilings
-    boot_error: SandboxBootError | None = None
-
-
-class _SandboxTransition(TypedDict):
-    event: str
-    source: SandboxProcessState
-    dest: SandboxProcessState
-
-
 class SandboxProcessLifecycle:
     """Finite-state authority for one sandbox subprocess boot lifetime."""
 
-    _TRANSITIONS: tuple[_SandboxTransition, ...] = (
-        {
-            "event": "prepare",
-            "source": SandboxProcessState.NEW,
-            "dest": SandboxProcessState.PREPARING,
-        },
-        {
-            "event": "spawn_child",
-            "source": SandboxProcessState.PREPARING,
-            "dest": SandboxProcessState.SPAWNED,
-        },
-        {
-            "event": "await_connected",
-            "source": SandboxProcessState.SPAWNED,
-            "dest": SandboxProcessState.AWAITING_CONNECTION,
-        },
-        {
-            "event": "receive_connected",
-            "source": SandboxProcessState.AWAITING_CONNECTION,
-            "dest": SandboxProcessState.CONNECTED,
-        },
-        {
-            "event": "fail",
-            "source": SandboxProcessState.PREPARING,
-            "dest": SandboxProcessState.FAILED,
-        },
-        {
-            "event": "fail",
-            "source": SandboxProcessState.SPAWNED,
-            "dest": SandboxProcessState.FAILED,
-        },
-        {
-            "event": "fail",
-            "source": SandboxProcessState.AWAITING_CONNECTION,
-            "dest": SandboxProcessState.FAILED,
-        },
-        {
-            "event": "fail",
-            "source": SandboxProcessState.CONNECTED,
-            "dest": SandboxProcessState.FAILED,
-        },
-        {
-            "event": "fail",
-            "source": SandboxProcessState.CLOSING,
-            "dest": SandboxProcessState.FAILED,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.NEW,
-            "dest": SandboxProcessState.CLOSED,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.PREPARING,
-            "dest": SandboxProcessState.CLOSING,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.SPAWNED,
-            "dest": SandboxProcessState.CLOSING,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.AWAITING_CONNECTION,
-            "dest": SandboxProcessState.CLOSING,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.CONNECTED,
-            "dest": SandboxProcessState.CLOSING,
-        },
-        {
-            "event": "close",
-            "source": SandboxProcessState.FAILED,
-            "dest": SandboxProcessState.CLOSING,
-        },
-        {
-            "event": "cleanup_complete",
-            "source": SandboxProcessState.CLOSING,
-            "dest": SandboxProcessState.CLOSED,
-        },
-    )
-
     def __init__(self) -> None:
-        self._state_name = SandboxProcessState.NEW.value
+        state = SandboxProcessState
+        self.state = state.NEW
         self._machine = Machine(
             model=self,
-            states=[state.value for state in SandboxProcessState],
-            initial=SandboxProcessState.NEW.value,
-            ignore_invalid_triggers=False,
+            states=state,
+            initial=state.NEW,
             auto_transitions=False,
-            model_attribute="_state_name",
+            transitions=[
+                ["_fsm_begin", state.NEW, state.STARTING],
+                ["_fsm_connect", state.STARTING, state.CONNECTED],
+                [
+                    "_fsm_fail",
+                    [state.STARTING, state.CONNECTED, state.CLOSING],
+                    state.FAILED,
+                ],
+                ["_fsm_close", state.NEW, state.CLOSED],
+                [
+                    "_fsm_close",
+                    [state.STARTING, state.CONNECTED, state.FAILED],
+                    state.CLOSING,
+                ],
+                ["_fsm_cleanup_complete", state.CLOSING, state.CLOSED],
+            ],
         )
-        for transition in self._TRANSITIONS:
-            self._machine.add_transition(
-                f"_fsm_{transition['event']}",
-                transition["source"].value,
-                transition["dest"].value,
-            )
 
-    @property
-    def state(self) -> SandboxProcessState:
-        return SandboxProcessState(self._state_name)
+    def begin(self) -> None:
+        self._machine.dispatch("_fsm_begin")
 
-    def _trigger(self, event: str) -> None:
-        if not self._machine.dispatch(f"_fsm_{event}"):
-            raise MachineError(
-                "sandbox lifecycle transition rejected "
-                f"event={event!r} state={self.state.value!r}"
-            )
-
-    def prepare(self) -> None:
-        self._trigger("prepare")
-
-    def spawn_child(self) -> None:
-        self._trigger("spawn_child")
-
-    def await_connected(self) -> None:
-        self._trigger("await_connected")
-
-    def receive_connected(self) -> None:
-        self._trigger("receive_connected")
+    def connect(self) -> None:
+        self._machine.dispatch("_fsm_connect")
 
     def fail(self) -> None:
-        if self.state is SandboxProcessState.FAILED:
-            return
-        self._trigger("fail")
+        if self.state is not SandboxProcessState.FAILED:
+            self._machine.dispatch("_fsm_fail")
 
     def close(self) -> None:
-        if self.state is SandboxProcessState.CLOSED:
-            return
-        self._trigger("close")
+        if self.state is not SandboxProcessState.CLOSED:
+            self._machine.dispatch("_fsm_close")
 
     def cleanup_complete(self) -> None:
-        self._trigger("cleanup_complete")
+        self._machine.dispatch("_fsm_cleanup_complete")
 
 
 class SandboxControlProtocolError(RuntimeError):
@@ -1022,16 +829,9 @@ class SandboxProcess:
         self._exit_watcher_task: asyncio.Task[None] | None = None
         self._handshake_exit_task: asyncio.Task[int | None] | None = None
         self._expected_process_exit_reason: str | None = None
-        self._startup_profile = SandboxStartProfile()
         self._stderr_lines: list[str] = []
-        self._boot_spawn_status = SandboxSpawnStatus.NOT_STARTED
-        self._boot_handshake_status = SandboxHandshakeStatus.NOT_STARTED
-        self._boot_cleanup_status = SandboxCleanupStatus.NOT_STARTED
-        self._boot_spawn_ms = 0.0
-        self._boot_connected_wait_ms = 0.0
-        self._boot_ready_wait_ms = 0.0
-        self._boot_error: SandboxBootError | None = None
-        self._landlock_outcome = LandlockApplicationOutcome.UNKNOWN
+        # What the span of the current start says besides its two times.
+        self._boot_attributes: dict[str, float] = {}
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -1235,149 +1035,30 @@ class SandboxProcess:
                 f"task_id={self._runtime_identity}: {exc}"
             )
 
-    def _reset_boot_state(self) -> None:
-        self._boot_spawn_status = SandboxSpawnStatus.NOT_STARTED
-        self._boot_handshake_status = SandboxHandshakeStatus.NOT_STARTED
-        self._boot_cleanup_status = SandboxCleanupStatus.NOT_STARTED
-        self._boot_spawn_ms = 0.0
-        self._boot_connected_wait_ms = 0.0
-        self._boot_ready_wait_ms = 0.0
-        self._boot_error = None
-        self._landlock_outcome = LandlockApplicationOutcome.UNKNOWN
-
-    def _record_landlock_outcome(self, ready_payload: dict[str, Any]) -> None:
-        """Carry this Task's own real Landlock outcome back from the sandbox.
-
-        Reuses the existing `sandbox_ready` boot handshake payload rather than
-        opening a second channel. A missing or unrecognised value -- an older
-        sandbox build that predates this field -- stays `UNKNOWN` rather than
-        being read as either `APPLIED` or `FAILED`; nothing here assumes an
-        answer it was not given.
-        """
-        raw_outcome = ready_payload.get("landlock_outcome")
-        try:
-            outcome = (
-                LandlockApplicationOutcome(raw_outcome)
-                if isinstance(raw_outcome, str)
-                else LandlockApplicationOutcome.UNKNOWN
-            )
-        except ValueError:
-            outcome = LandlockApplicationOutcome.UNKNOWN
-        self._landlock_outcome = outcome
-
-    def _boot_state(self) -> SandboxBootState:
-        boundary = self._process_boundary
-        backend = boundary.kind.value if boundary is not None else "unknown"
-        guarantees = (
-            tuple(guarantee.value for guarantee in boundary.guarantees)
-            if boundary is not None
-            else ()
-        )
-        return SandboxBootState(
-            schema_version=_SANDBOX_BOOT_SCHEMA_VERSION,
-            task_id=self._runtime_identity,
-            backend=backend,
-            semantic_guarantees=guarantees,
-            landlock_outcome=self._landlock_outcome,
-            lifecycle_state=self._lifecycle.state,
-            spawn_status=self._boot_spawn_status,
-            handshake_status=self._boot_handshake_status,
-            connection_deadline_seconds=self._silence_timeout,
-            cleanup_status=self._boot_cleanup_status,
-            cleanup_deadline_seconds=_SANDBOX_CLEANUP_DEADLINE_S,
-            bounded_durations_ms=SandboxBootDurations(
-                spawn=self._boot_spawn_ms,
-                connection_wait=self._boot_connected_wait_ms,
-                ready_wait=self._boot_ready_wait_ms,
-            ),
-            compute_ceilings=self._compute_ceilings,
-            boot_error=self._boot_error,
-        )
-
-    def _write_boot_state(self) -> None:
-        if self._storage_available is not None and not self._storage_available():
-            return
-        boot_path = sandbox_boot_path(
-            self._runtime_artifacts_root, self._runtime_identity
-        )
-        temporary_path = boot_path.with_suffix(".json.tmp")
-        try:
-            make_directories(boot_path.parent)
-            temporary_path.write_text(
-                self._boot_state().model_dump_json(indent=2) + "\n",
-                encoding="utf-8",
-            )
-            temporary_path.replace(boot_path)
-        except OSError as exc:
-            logger.debug(
-                "[sandbox] failed to persist sandbox boot state "
-                f"task_id={self._runtime_identity}: {exc}"
-            )
-
-    def _record_boot_error(
-        self,
-        *,
-        code: SandboxBootErrorCode,
-        reason: str,
-        observed_condition: str,
-        bounded_stderr: str | None = None,
-        child_returncode: int | None = None,
+    def _emit_boot_span(
+        self, started_at_ns: int, failure: BaseException | None
     ) -> None:
-        boundary = self._process_boundary
-        self._boot_error = SandboxBootError(
-            code=code,
-            location="perdura.infra.runtime.sandbox.process.SandboxProcess.start",
-            reason=reason,
-            task_id=self._runtime_identity,
-            backend=boundary.kind.value if boundary is not None else "unknown",
-            lifecycle_state=self._lifecycle.state,
-            expected_condition="the sandbox process connects before the deadline",
-            observed_condition=observed_condition,
-            connection_deadline_seconds=self._silence_timeout,
-            cleanup_deadline_seconds=_SANDBOX_CLEANUP_DEADLINE_S,
-            bounded_stderr=bounded_stderr,
-            child_returncode=child_returncode,
-        )
-        self._write_boot_state()
+        """Record one start, successful or failed, as a span with explicit times."""
 
-    def _emit_boot_span(self, started_at_ns: int) -> None:
-        """Record one span covering this boot, successful or failed.
-
-        AOP seam: the boot timings and the child's own startup profile were
-        written to a state file that each boot overwrites, so there was no
-        history to compare a slow or failing boot against. The span is emitted
-        with explicit timestamps at the two exits of `start`, which keeps the
-        boot control flow untouched.
-        """
-        profile = self._startup_profile
         attributes: dict[str, str | int | float] = {
             "perdura.runtime_identity": self._runtime_identity,
-            "sandbox.spawn_ms": self._boot_spawn_ms,
-            "sandbox.connected_wait_ms": self._boot_connected_wait_ms,
-            "sandbox.spawn_status": self._boot_spawn_status.value,
-            "sandbox.handshake_status": self._boot_handshake_status.value,
-            "sandbox.bootstrap_entry_ms": profile.bootstrap_entry_ms,
-            "sandbox.pre_main_ms": profile.pre_main_ms,
-            "sandbox.module_import_ms": profile.module_import_ms,
-            "sandbox.ready_wait_ms": profile.ready_wait_ms,
+            **self._boot_attributes,
         }
         if self._run_id is not None:
             attributes["perdura.run_id"] = str(self._run_id)
             attributes["perdura.context_id"] = str(self._context_id)
-        boot_error = self._boot_error
-        if boot_error is not None:
-            attributes["sandbox.boot_error_code"] = boot_error.code.value
-            if boot_error.child_returncode is not None:
-                attributes["sandbox.child_returncode"] = boot_error.child_returncode
-            if boot_error.bounded_stderr:
-                attributes["sandbox.child_stderr"] = boot_error.bounded_stderr
+        if isinstance(failure, SandboxCrashError) and failure.returncode is not None:
+            attributes["sandbox.child_returncode"] = failure.returncode
         span = get_tracer().start_span(
             "sandbox.boot",
             start_time=started_at_ns,
             attributes=attributes,
         )
-        if boot_error is not None:
-            span.set_status(StatusCode.ERROR, description=boot_error.reason)
+        if failure is not None:
+            span.set_status(
+                StatusCode.ERROR,
+                description=str(failure) or type(failure).__name__,
+            )
         span.end()
 
     async def start(self) -> None:
@@ -1406,10 +1087,8 @@ class SandboxProcess:
     async def _start_fresh_lifecycle(self, boot_started_at_ns: int) -> None:
         self._closing = False
         self._close_finished = asyncio.Event()
-        self._reset_boot_state()
-        spawn_attempted = [False]
-
-        self._lifecycle.prepare()
+        self._boot_attributes = {}
+        self._lifecycle.begin()
         ownership = _UnfinishedBootOwnership()
         boot_scope = anyio.CancelScope()
         watch_task: asyncio.Task[None] | None = None
@@ -1422,9 +1101,7 @@ class SandboxProcess:
             try:
                 with boot_scope:
                     await self._boot_child(
-                        ownership,
-                        boot_started_at_ns=boot_started_at_ns,
-                        spawn_attempted=spawn_attempted,
+                        ownership, boot_started_at_ns=boot_started_at_ns
                     )
                 if boot_scope.cancelled_caught and not ownership.finished:
                     self._cancel_unfinished_boot(
@@ -1435,11 +1112,7 @@ class SandboxProcess:
             finally:
                 await self._finish_host_stop_watch(watch_task, ownership)
         except BaseException as exc:
-            await self._handle_boot_failure(
-                exc,
-                spawn_attempted=spawn_attempted[0],
-                boot_started_at_ns=boot_started_at_ns,
-            )
+            await self._handle_boot_failure(exc, boot_started_at_ns=boot_started_at_ns)
             raise
 
     async def _boot_child(
@@ -1447,7 +1120,6 @@ class SandboxProcess:
         ownership: _UnfinishedBootOwnership,
         *,
         boot_started_at_ns: int,
-        spawn_attempted: list[bool],
     ) -> None:
         logger.debug(f"[sandbox] building env task_id={self._runtime_identity}")
         env = self._make_sandbox_env()
@@ -1462,13 +1134,10 @@ class SandboxProcess:
             f"[sandbox] spawning subprocess task_id={self._runtime_identity} cmd[0]={cmd[0]!r}"
         )
         spawn_started_at = time.monotonic()
-        spawn_attempted[0] = True
         proc = await self._spawn_bootstrap(cmd, env)
-        self._lifecycle.spawn_child()
-        spawn_ms = (time.monotonic() - spawn_started_at) * 1000.0
-        self._boot_spawn_status = SandboxSpawnStatus.SPAWNED
-        self._boot_spawn_ms = spawn_ms
-        self._write_boot_state()
+        self._boot_attributes["sandbox.spawn_ms"] = (
+            time.monotonic() - spawn_started_at
+        ) * 1000.0
 
         logger.debug(
             f"[sandbox] subprocess spawned pid={proc.pid} task_id={self._runtime_identity}"
@@ -1493,9 +1162,6 @@ class SandboxProcess:
         # anywhere cancels it through the one path that cancels every
         # other task this process owns.
         self._handshake_exit_task = exit_task
-        self._lifecycle.await_connected()
-        self._boot_handshake_status = SandboxHandshakeStatus.AWAITING_CONNECTION
-        self._write_boot_state()
         timeout = self._silence_timeout if self._silence_timeout > 0 else None
         if timeout is None:
             logger.warning(
@@ -1509,25 +1175,15 @@ class SandboxProcess:
         )
         boot_deadline = None if timeout is None else time.monotonic() + timeout
 
-        connection_payload, connected_wait_ms = await self._await_boot_connected(
-            channel.connected, exit_task, boot_deadline
-        )
-        ready_payload = await self._await_boot_ready(
-            channel.ready, exit_task, boot_deadline
-        )
+        await self._await_boot_connected(channel.connected, exit_task, boot_deadline)
+        await self._await_boot_ready(channel.ready, exit_task, boot_deadline)
         if not ownership.claim_completion():
             self._cancel_unfinished_boot(
                 observed_condition=(
                     "shared host stop marked before the sandbox boot finished"
                 )
             )
-        self._finish_boot(
-            connection_payload=connection_payload,
-            ready_payload=ready_payload,
-            spawn_ms=spawn_ms,
-            connected_wait_ms=connected_wait_ms,
-            boot_started_at_ns=boot_started_at_ns,
-        )
+        self._finish_boot(boot_started_at_ns)
 
     async def _watch_host_stop(
         self,
@@ -1573,16 +1229,9 @@ class SandboxProcess:
             raise error
 
     def _cancel_unfinished_boot(self, *, observed_condition: str) -> None:
-        if self._boot_error is None:
-            if self._boot_spawn_status is not SandboxSpawnStatus.NOT_STARTED:
-                self._boot_handshake_status = SandboxHandshakeStatus.CANCELLED
-            self._record_boot_error(
-                code=SandboxBootErrorCode.BOOT_CANCELLED,
-                reason=_HOST_STOP_BOOT_REASON,
-                observed_condition=observed_condition,
-            )
         raise SandboxCrashError(
-            f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
+            f"{_HOST_STOP_BOOT_REASON}: {observed_condition} "
+            f"task_id={self._runtime_identity!r}"
         )
 
     async def _wait_boot_or_host_stop[T](
@@ -1840,16 +1489,6 @@ class SandboxProcess:
         # The stderr logger starts only after the export. The child's report is
         # still unread in its pipe.
         stderr_snippet = await bootstrap.read_stderr_snippet()
-        self._record_boot_error(
-            code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
-            reason=(
-                "Sandbox subprocess exited before exporting its bootstrap "
-                f"view with rc={returncode}"
-            ),
-            observed_condition="child process exited before exporting its bootstrap view",
-            bounded_stderr=stderr_snippet or None,
-            child_returncode=returncode,
-        )
         script = self._bootstrap_script
         if returncode == RUNTIME_UNIMPORTABLE_EXIT_CODE or (
             script is not None and not await anyio.Path(script).is_file()
@@ -2012,14 +1651,15 @@ class SandboxProcess:
         connection_task: asyncio.Future[_SandboxBootPayload],
         exit_task: asyncio.Task[int | None],
         boot_deadline: float | None,
-    ) -> tuple[_SandboxBootPayload, float]:
+    ) -> None:
         connection_wait_started_at = time.monotonic()
         done, pending, stop_won = await self._wait_boot_or_host_stop(
             [connection_task, exit_task],
             boot_deadline,
         )
-        connected_wait_ms = (time.monotonic() - connection_wait_started_at) * 1000.0
-        self._boot_connected_wait_ms = connected_wait_ms
+        self._boot_attributes["sandbox.connected_wait_ms"] = (
+            time.monotonic() - connection_wait_started_at
+        ) * 1000.0
         if exit_task not in done and connection_task not in done and stop_won:
             # The stop won before CONNECTED. This is not a transport timeout,
             # and the owner close reaps the child the boot already spawned.
@@ -2030,19 +1670,6 @@ class SandboxProcess:
             )
         if not done:
             stderr_snippet = await self._stop_stderr_logger_and_read()
-            self._boot_handshake_status = SandboxHandshakeStatus.TIMED_OUT
-            self._record_boot_error(
-                code=SandboxBootErrorCode.CONNECTION_TIMED_OUT,
-                reason=(
-                    f"sandbox transport connection timed out after "
-                    f"{self._silence_timeout}s"
-                ),
-                observed_condition=(
-                    "the deadline expired before the sandbox connected "
-                    "while child remained alive"
-                ),
-                bounded_stderr=stderr_snippet or None,
-            )
             raise SandboxCrashError(
                 f"Sandbox transport connection timed out after "
                 f"{self._silence_timeout}s\n"
@@ -2051,16 +1678,6 @@ class SandboxProcess:
         if exit_task in done:
             returncode = exit_task.result()
             stderr_snippet = await self._stop_stderr_logger_and_read()
-            self._boot_handshake_status = (
-                SandboxHandshakeStatus.EXITED_BEFORE_CONNECTION
-            )
-            self._record_boot_error(
-                code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
-                reason=f"Sandbox subprocess exited before CONNECTED with rc={returncode}",
-                observed_condition="child process exited before it connected",
-                bounded_stderr=stderr_snippet or None,
-                child_returncode=returncode,
-            )
             if returncode == RUNTIME_UNIMPORTABLE_EXIT_CODE:
                 raise TaskEnvironmentUnavailable(
                     "the sandbox runtime could not import its bootstrap; "
@@ -2078,29 +1695,29 @@ class SandboxProcess:
             *(task for task in pending if task is not exit_task),
             return_exceptions=True,
         )
-        connection_payload_raw = connection_task.result()
-        connection_payload = (
-            connection_payload_raw if isinstance(connection_payload_raw, dict) else {}
-        )
-        self._lifecycle.receive_connected()
+        payload = connection_task.result()
+        for name in ("bootstrap_entry_ms", "pre_main_ms", "module_import_ms"):
+            self._boot_attributes[f"sandbox.{name}"] = float(payload.get(name, 0.0))
+        self._lifecycle.connect()
         logger.debug(
             f"[sandbox] transport connected task_id={self._runtime_identity} pid={self.pid}; "
             "awaiting runtime readiness"
         )
-        return connection_payload, connected_wait_ms
 
     async def _await_boot_ready(
         self,
         ready_task: asyncio.Future[_SandboxBootPayload],
         exit_task: asyncio.Task[int | None],
         boot_deadline: float | None,
-    ) -> _SandboxBootPayload:
+    ) -> None:
         ready_wait_started_at = time.monotonic()
         ready_done, ready_pending, stop_won = await self._wait_boot_or_host_stop(
             [ready_task, exit_task],
             boot_deadline,
         )
-        self._boot_ready_wait_ms = (time.monotonic() - ready_wait_started_at) * 1000.0
+        self._boot_attributes["sandbox.ready_wait_ms"] = (
+            time.monotonic() - ready_wait_started_at
+        ) * 1000.0
         if exit_task not in ready_done and ready_task not in ready_done and stop_won:
             self._cancel_unfinished_boot(
                 observed_condition=(
@@ -2110,20 +1727,6 @@ class SandboxProcess:
             )
         if not ready_done:
             stderr_snippet = await self._stop_stderr_logger_and_read()
-            self._boot_handshake_status = SandboxHandshakeStatus.TIMED_OUT
-            self._record_boot_error(
-                code=SandboxBootErrorCode.READY_TIMED_OUT,
-                reason=(
-                    f"sandbox runtime readiness timed out after "
-                    f"{self._silence_timeout}s"
-                ),
-                observed_condition=(
-                    "the sandbox connected but sandbox_ready was not "
-                    "received before the shared boot deadline while child "
-                    "remained alive"
-                ),
-                bounded_stderr=stderr_snippet or None,
-            )
             raise SandboxCrashError(
                 f"Sandbox runtime readiness timed out after "
                 f"{self._silence_timeout}s\n"
@@ -2132,20 +1735,6 @@ class SandboxProcess:
         if exit_task in ready_done:
             returncode = exit_task.result()
             stderr_snippet = await self._stop_stderr_logger_and_read()
-            self._boot_handshake_status = SandboxHandshakeStatus.EXITED_BEFORE_READY
-            self._record_boot_error(
-                code=SandboxBootErrorCode.EXITED_BEFORE_READY,
-                reason=(
-                    "Sandbox subprocess exited after CONNECTED but before "
-                    f"sandbox_ready with rc={returncode}"
-                ),
-                observed_condition=(
-                    "the sandbox connected before its process exited, "
-                    "but sandbox_ready was not received"
-                ),
-                bounded_stderr=stderr_snippet or None,
-                child_returncode=returncode,
-            )
             raise SandboxCrashError(
                 "Sandbox subprocess exited before runtime readiness "
                 f"(rc={returncode})\n"
@@ -2155,23 +1744,10 @@ class SandboxProcess:
         for task in ready_pending:
             task.cancel()
         await asyncio.gather(*ready_pending, return_exceptions=True)
-        ready_payload_raw = ready_task.result()
-        ready_payload = ready_payload_raw if isinstance(ready_payload_raw, dict) else {}
-        return ready_payload
+        ready_task.result()
 
-    def _finish_boot(
-        self,
-        *,
-        connection_payload: _SandboxBootPayload,
-        ready_payload: _SandboxBootPayload,
-        spawn_ms: float,
-        connected_wait_ms: float,
-        boot_started_at_ns: int,
-    ) -> None:
-        self._record_landlock_outcome(ready_payload)
+    def _finish_boot(self, boot_started_at_ns: int) -> None:
         self._handshake_exit_task = None
-        self._boot_handshake_status = SandboxHandshakeStatus.CONNECTED
-        self._write_boot_state()
         logger.debug(f"[sandbox] ready task_id={self._runtime_identity} pid={self.pid}")
         # A context of its own, for the reason stated at the stderr logger:
         # inheriting the starting Step's would report that Step's identity
@@ -2182,48 +1758,13 @@ class SandboxProcess:
             context=contextvars.Context(),
         )
         self._expected_process_exit_reason = None
-        self._startup_profile = SandboxStartProfile(
-            bootstrap_entry_ms=float(connection_payload.get("bootstrap_entry_ms", 0.0)),
-            pre_main_ms=float(connection_payload.get("pre_main_ms", 0.0)),
-            module_import_ms=float(connection_payload.get("module_import_ms", 0.0)),
-            spawn_ms=spawn_ms,
-            connected_wait_ms=connected_wait_ms,
-            ready_wait_ms=self._boot_ready_wait_ms,
-        )
-        self._emit_boot_span(boot_started_at_ns)
+        self._emit_boot_span(boot_started_at_ns, None)
         self._cleanup_patch_config_file()
 
     async def _handle_boot_failure(
-        self,
-        exc: BaseException,
-        *,
-        spawn_attempted: bool,
-        boot_started_at_ns: int,
+        self, exc: BaseException, *, boot_started_at_ns: int
     ) -> None:
-        if self._boot_error is None:
-            if isinstance(exc, asyncio.CancelledError):
-                self._boot_handshake_status = SandboxHandshakeStatus.CANCELLED
-                error_code = SandboxBootErrorCode.BOOT_CANCELLED
-                observed = "sandbox boot owner was cancelled"
-            elif self._boot_spawn_status is SandboxSpawnStatus.NOT_STARTED:
-                self._boot_spawn_status = SandboxSpawnStatus.FAILED
-                if spawn_attempted:
-                    error_code = SandboxBootErrorCode.SPAWN_FAILED
-                    observed = "sandbox child spawn failed"
-                else:
-                    error_code = SandboxBootErrorCode.RENDER_FAILED
-                    observed = "sandbox request rendering failed before spawn"
-            else:
-                self._boot_handshake_status = SandboxHandshakeStatus.FAILED
-                error_code = SandboxBootErrorCode.RENDER_FAILED
-                observed = "sandbox boot failed before the sandbox connected"
-            self._record_boot_error(
-                code=error_code,
-                reason=str(exc),
-                observed_condition=observed,
-            )
         if self._lifecycle.state not in {
-            SandboxProcessState.FAILED,
             SandboxProcessState.CLOSING,
             SandboxProcessState.CLOSED,
         }:
@@ -2231,17 +1772,11 @@ class SandboxProcess:
         try:
             await self.aclose()
         except BaseException as cleanup_exc:
-            self._boot_cleanup_status = SandboxCleanupStatus.FAILED
-            if self._boot_error is not None:
-                self._boot_error = self._boot_error.model_copy(
-                    update={"cleanup_failure": str(cleanup_exc)}
-                )
-            self._write_boot_state()
             logger.exception(
                 "[sandbox] cleanup failed after boot failure "
                 f"task_id={self._runtime_identity}: {cleanup_exc}"
             )
-        self._emit_boot_span(boot_started_at_ns)
+        self._emit_boot_span(boot_started_at_ns, exc)
 
     async def _stop_stderr_logger_and_read(self) -> str:
         if self._stderr_logger_task is not None:
@@ -2309,19 +1844,11 @@ class SandboxProcess:
             SANDBOX_CLOSE_BUDGET_SECONDS, shield=True
         ) as close_scope:
             await self._close_once()
-        if self._boot_spawn_status is SandboxSpawnStatus.NOT_STARTED:
-            # Nothing was booted, so there is no boot to report on. Writing one
-            # would put a boot record on disk for a child that never existed.
-            return
         if (
             not close_scope.cancelled_caught
             and self._lifecycle.state is SandboxProcessState.CLOSED
         ):
-            self._boot_cleanup_status = SandboxCleanupStatus.SUCCEEDED
-            self._write_boot_state()
             return
-        self._boot_cleanup_status = SandboxCleanupStatus.FAILED
-        self._write_boot_state()
         if self._bootstrap is not None and self._bootstrap.is_alive:
             logger.error(
                 "process.py:SandboxProcess.aclose: child exit remains unconfirmed; "
@@ -2347,8 +1874,6 @@ class SandboxProcess:
         except BaseException:
             if self._lifecycle.state is SandboxProcessState.CLOSING:
                 self._lifecycle.fail()
-            self._boot_cleanup_status = SandboxCleanupStatus.FAILED
-            self._write_boot_state()
             raise
         finally:
             self._close_finished.set()
