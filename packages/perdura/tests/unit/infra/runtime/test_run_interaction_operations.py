@@ -362,7 +362,12 @@ async def _approval_answer(context, request_id, decision):
 
 async def _remember_allow_once(context, request_id, grants):
     card = (await requests(context))[request_id]
-    grants.grant(str(context.context_id), await _epoch(context), card.always_allow)
+    grants.grant_once(
+        str(context.context_id),
+        await _epoch(context),
+        str(request_id),
+        card.always_allow,
+    )
 
 
 async def _new_goal(context: CodeCallContext) -> None:

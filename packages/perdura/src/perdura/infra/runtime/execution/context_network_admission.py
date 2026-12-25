@@ -111,7 +111,6 @@ class ContextNetworkAdmission:
                     self.approval_grants,
                     str(self.context_id),
                     state.record.permission_goal_epoch,
-                    workspace=state.workspace_grants,
                 ):
                     note_allow_once(_held_entries(requirements, self.held))
                     decision = await self.live_permissions.resolve(

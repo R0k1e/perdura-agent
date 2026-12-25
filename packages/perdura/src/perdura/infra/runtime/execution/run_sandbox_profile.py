@@ -79,7 +79,11 @@ def _granted_write_roots(
     private = policy.lineage.instance_private_root
     home = policy.home if policy.home is not None else Path.home()
     roots: list[Path] = []
-    for entry in (*policy.lineage.always_allow, *policy.granted):
+    for entry in (
+        *policy.lineage.always_allow,
+        *policy.lineage.workspace_grants,
+        *policy.granted,
+    ):
         if entry.kind is not EscalationKind.WRITE_OUTSIDE or entry.target == "*":
             continue
         path = Path(entry.target)

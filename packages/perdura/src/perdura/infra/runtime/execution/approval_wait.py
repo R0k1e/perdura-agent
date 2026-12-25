@@ -42,9 +42,9 @@ from perdura.kernel.context.operation_source import (
     CodeRunCancelled,
     NonInteractiveCallCannotAsk,
 )
-from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
+from perdura.kernel.context.permissions import note_allow_once
 from perdura.kernel.context.reads import ContextReads, ContextRows
-from perdura.kernel.context.rows import MESSAGE, WORKSPACE_GRANTS
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -115,13 +115,7 @@ def _answer_to(rows: ContextRows, card_id: MessageId) -> _Answer | None:
     elif denied:
         entries = card.request.always_allow
     else:
-        chosen = card.request.sandbox_entries_for(answer)
-        if answer.decision is ApprovalDecision.TASK:
-            held = rows.get(WORKSPACE_GRANTS, "singleton")
-            current = () if held is None else held.entries
-            entries = tuple(item for item in chosen if item in current)
-        else:
-            entries = chosen
+        entries = card.request.sandbox_entries_for(answer)
     return _Answer(
         answer.decision,
         answer.termination,
@@ -146,10 +140,9 @@ async def finish_posted_approvals(
     """Wait outside admission until the pending call may continue.
 
     The admission lock is held only while reading. Allow once admits this
-    call only. A task answer is held by the requesting Host for this
-    Context's current goal. An answer for good grants nothing here: this call
-    and later ones read its entry in Settings, which ``standing`` reads for
-    a card that another answer covers. Deny raises a final refusal that names
+    call only. A task answer and an answer for good grant nothing here: this
+    call and later ones read the Context's row and the entry in Settings,
+    which ``standing`` reads for a card that another answer covers. Deny raises a final refusal that names
     the boundary and carries what the person told the Agent.
 
     A Host stop, or the end of the code that asks (``code_end``, for a call
@@ -232,9 +225,9 @@ async def finish_posted_approvals(
         raise PermissionDeniedError(
             requirements, disclosure=disclosure, refusal=refusal
         )
-    # Allow once admits this call and spends its cards; a task answer admits
-    # the current goal within the scope the person chose. The caller resolves
-    # its requirements again, which reads what Settings allow for good.
+    # Allow once admits this call and spends its cards. The caller resolves
+    # its requirements again, which reads what the Context's row allows for
+    # the task and what Settings allow for good.
     note_allow_once(
         tuple(
             entry
@@ -247,14 +240,6 @@ async def finish_posted_approvals(
             for message_id, answer in answered.items()
             if answer.decision is ApprovalDecision.APPROVE
         ),
-    )
-    note_workspace_grants(
-        tuple(
-            entry
-            for answer in answered.values()
-            if answer.decision is ApprovalDecision.TASK
-            for entry in answer.entries
-        )
     )
 
 

@@ -32,7 +32,6 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import SyscallErrorCategory
-from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -64,8 +63,6 @@ from perdura.kernel.context.permissions import (
     bind_approval_grants,
     grant_scope_options,
     note_allow_once,
-    note_workspace_grants,
-    record_answer_grants,
     registration_allow_once,
     resolve_context_permissions,
 )
@@ -122,6 +119,7 @@ def _lineage(
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST,
     network: bool = True,
     always_allow: tuple[AlwaysAllowEntry, ...] = (),
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = (),
 ) -> ContextLineage:
     nodes = records or (_record(_ROOT, None),)
     return ContextLineage(
@@ -130,6 +128,7 @@ def _lineage(
         approval=approval,
         network=network,
         always_allow=always_allow,
+        workspace_grants=workspace_grants,
         instance_private_root=str(_PRIVATE),
     )
 
@@ -571,32 +570,18 @@ def test_allow_once_and_always_allow_permit_the_leaving(kind: EscalationKind) ->
     assert not after.permits_effect
 
 
-def test_a_workspace_answer_held_on_a_host_reaches_only_its_context_and_epoch() -> None:
+def test_a_task_grant_admits_only_while_the_lineage_states_it() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
-    lineage = _lineage(
-        sandbox=SandboxMode.WORKSPACE_WRITE,
-        approval=ApprovalPolicy.ON_REQUEST,
-    )
+    granted = _lineage(workspace_grants=(entry,))
+    without = _lineage()
 
-    host = HostApprovalGrants()
-    other_host = HostApprovalGrants()
-    with bind_approval_grants(host, "ctx-1", 1):
-        assert not _decide(requirement, lineage).permits_effect
-        note_workspace_grants((entry,))
-        assert _decide(requirement, lineage).permits_effect
-        with bind_approval_grants(other_host, "ctx-1", 1):
-            assert not _decide(requirement, lineage).permits_effect
-        assert _decide(requirement, lineage).permits_effect
-    with bind_approval_grants(host, "ctx-1", 1):
-        assert _decide(requirement, lineage).permits_effect
-    with bind_approval_grants(host, "child", 1):
-        assert not _decide(requirement, lineage).permits_effect
-    with bind_approval_grants(host, "ctx-1", 2):
-        assert not _decide(requirement, lineage).permits_effect
-    host.grant("ctx-1", 1, (entry,))
-    with bind_approval_grants(host, "ctx-1", 1):
-        assert not _decide(requirement, lineage).permits_effect
+    # The Host remembers nothing of it, inside one call or after it.
+    with bind_approval_grants(HostApprovalGrants(), "ctx-1", 1):
+        assert not _decide(requirement, without).permits_effect
+        assert _decide(requirement, granted).permits_effect
+        assert not _decide(requirement, without).permits_effect
+    assert not _decide(requirement, without).permits_effect
 
 
 def test_allow_once_admits_the_one_call_that_takes_it() -> None:
@@ -1449,17 +1434,14 @@ def test_offered_scopes_widen_to_folders_hosts_and_argv_prefixes(
 def test_a_task_grant_of_one_piped_script_does_not_cover_another() -> None:
     first = _command("bash", stdin="echo first\n")
     second = _command("bash", stdin="rm -rf ~/notes\n")
-    lineage = _lineage()
-    host = HostApprovalGrants()
-    with bind_approval_grants(host, "ctx-1", 1):
-        assert not _decide(first, lineage).permits_effect
-        note_workspace_grants((_asked(first),))
-        assert _decide(first, lineage).permits_effect
-        assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
-        refused = _decide(second, lineage)
-        assert not refused.permits_effect
-        assert refused.asks == (_asked(second),)
-        assert not _decide(_command("bash"), lineage).permits_effect
+    assert not _decide(first, _lineage()).permits_effect
+    lineage = _lineage(workspace_grants=(_asked(first),))
+    assert _decide(first, lineage).permits_effect
+    assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
+    refused = _decide(second, lineage)
+    assert not refused.permits_effect
+    assert refused.asks == (_asked(second),)
+    assert not _decide(_command("bash"), lineage).permits_effect
 
 
 def test_a_command_item_names_its_standard_input() -> None:
@@ -1546,14 +1528,7 @@ def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() ->
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
     host = HostApprovalGrants()
-    record_answer_grants(
-        host,
-        "ctx-1",
-        1,
-        message_id="card",
-        decision=ApprovalDecision.APPROVE,
-        entries=(entry,),
-    )
+    host.grant_once("ctx-1", 1, "card", (entry,))
 
     def fire() -> bool:
         with bind_approval_grants(host, "ctx-1", 1):
@@ -1564,22 +1539,12 @@ def test_allow_once_answered_on_a_scheduled_commands_card_covers_one_firing() ->
     assert not fire()
 
 
-@pytest.mark.parametrize("decision", (ApprovalDecision.APPROVE, ApprovalDecision.TASK))
-def test_answer_grants_on_a_scheduled_commands_card_never_carry_to_next_goal(
-    decision: ApprovalDecision,
-) -> None:
+def test_allow_once_on_a_scheduled_commands_card_never_carries_to_next_goal() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
     host = HostApprovalGrants()
-    record_answer_grants(
-        host,
-        "ctx-1",
-        1,
-        message_id="card",
-        decision=decision,
-        entries=(entry,),
-    )
+    host.grant_once("ctx-1", 1, "card", (entry,))
 
     # The next goal epoch evicts the earlier goal's grant and asks again.
     with bind_approval_grants(host, "ctx-1", 2):

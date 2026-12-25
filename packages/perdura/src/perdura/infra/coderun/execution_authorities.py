@@ -53,7 +53,6 @@ from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileReso
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.config import ResidencyConfig
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ContextId, OccurredAt, RunId
 
@@ -124,7 +123,6 @@ def compose_context_execution_authorities(
     folders: WorkspaceFolderPolicy,
     clock: Callable[[], OccurredAt],
     deadline: Callable[[], LocalDeadline],
-    approval_grants: HostApprovalGrants,
     hand_over: Callable[[ContextId, ContextId], Awaitable[None]],
 ) -> ContextExecutionAuthorities:
     filesystems = CurrentRunFilesystem(
@@ -141,7 +139,6 @@ def compose_context_execution_authorities(
         contexts.directories,
         instance,
         profile,
-        approval_grants,
     )
     agent_lifecycle = ContextAgentLifecycle(
         access=access,

@@ -41,6 +41,9 @@ class ContextLineage(BaseModel):
     approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
     network: bool = True
     always_allow: tuple[AlwaysAllowEntry, ...] = ()
+    # What a person allowed the last Context of the lineage for its task, read
+    # from its row with the lineage. No parent's grant counts for a child.
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     instance_private_root: str | None = None
     protected_read_roots: tuple[str, ...] = ()
 

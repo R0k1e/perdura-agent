@@ -43,7 +43,7 @@ from perdura.app.settings_use_cases import SettingsConfig, SettingsUseCases
 from perdura.app.task_permissions import TaskPermissionsRuntime, read_task_permissions
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
-from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CONTEXT,
@@ -211,6 +211,9 @@ class _TaskPermissionRuntime(SettingsRows):
         self._clock = 5000.0
         self.kinds_read: dict[ContextId, list[str]] = {}
 
+    def workspace_grants(self, context_id: ContextId) -> tuple[AlwaysAllowEntry, ...]:
+        return self._by_id[context_id].ask(context_now).workspace_grants
+
     def command_time(self) -> OccurredAt:
         self._clock += 1.0
         return OccurredAt(self._clock)
@@ -291,14 +294,12 @@ class _TaskPermissionRuntime(SettingsRows):
 def _app(
     runtime: _TaskPermissionRuntime,
     *,
-    grants: HostApprovalGrants,
     principal: str | None = "local:operator",
 ) -> FastAPI:
     use_cases = ContextSettingsUseCases(
         cast("ContextSettingsRuntime", runtime),
         cast("SettingsConfig", None),
         settings=cast("SettingsUseCases", None),
-        approval_grants=grants,
     )
 
     class Services:
@@ -320,7 +321,7 @@ def _app(
     return app
 
 
-def _seed_contexts() -> tuple[_TaskPermissionRuntime, HostApprovalGrants]:
+def _seed_contexts() -> _TaskPermissionRuntime:
     personal = held_context(_PERSONAL)
     workspace = held_context(_WORKSPACE, parent_context_id=_PERSONAL)
     workspace.write(
@@ -363,7 +364,7 @@ def _seed_contexts() -> tuple[_TaskPermissionRuntime, HostApprovalGrants]:
         cause=ContextUnavailableCause.OWNER_FAILED,
         failure=ContextOwnerFailure.STORE_FAILED,
     )
-    runtime = _TaskPermissionRuntime(
+    return _TaskPermissionRuntime(
         personal,
         workspace,
         helper,
@@ -375,17 +376,13 @@ def _seed_contexts() -> tuple[_TaskPermissionRuntime, HostApprovalGrants]:
             _BUSY: TimeoutError("database is locked"),
         },
     )
-    grants = HostApprovalGrants()
-    grants.grant(str(_WORKSPACE), 0, (_HOST, _FILE))
-    grants.grant(str(_HELPER), 0, (_CMD,))
-    return runtime, grants
 
 
 async def test_listing_reads_only_grant_rows_omits_closed_and_names_unreadable() -> (
     None
 ):
-    runtime, grants = _seed_contexts()
-    app = _app(runtime, grants=grants)
+    runtime = _seed_contexts()
+    app = _app(runtime)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -431,12 +428,12 @@ async def test_listing_reads_only_grant_rows_omits_closed_and_names_unreadable()
         assert set(kinds) <= {CONTEXT.name, WORKSPACE_GRANTS.name}, (context_id, kinds)
 
 
-async def test_revoke_is_authenticated_idempotent_concurrent_safe_and_clears_cache() -> (
+async def test_revoke_is_authenticated_idempotent_concurrent_safe_and_removes_the_grant() -> (
     None
 ):
-    runtime, grants = _seed_contexts()
-    app = _app(runtime, grants=grants)
-    unauthed = _app(runtime, grants=grants, principal=None)
+    runtime = _seed_contexts()
+    app = _app(runtime)
+    unauthed = _app(runtime, principal=None)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=unauthed), base_url="http://testserver"
@@ -460,7 +457,7 @@ async def test_revoke_is_authenticated_idempotent_concurrent_safe_and_clears_cac
         )
         assert missing_key.status_code == 422
 
-        # Revoke one entry and verify cache is cleared and replay is idempotent.
+        # Revoking one entry leaves the other, and its replay is idempotent.
         first = await client.post(
             f"/api/v1/contexts/{_WORKSPACE}/task-permissions/revoke",
             json={"entry": _HOST.model_dump(mode="json")},
@@ -468,8 +465,7 @@ async def test_revoke_is_authenticated_idempotent_concurrent_safe_and_clears_cac
         )
         assert first.status_code == 200, first.text
         assert first.json()["revoked"] is True
-        assert _HOST not in grants.entries_for(str(_WORKSPACE), 0)
-        assert _FILE in grants.entries_for(str(_WORKSPACE), 0)
+        assert runtime.workspace_grants(_WORKSPACE) == (_FILE,)
 
         replay = await client.post(
             f"/api/v1/contexts/{_WORKSPACE}/task-permissions/revoke",
@@ -528,8 +524,8 @@ async def test_revoke_is_authenticated_idempotent_concurrent_safe_and_clears_cac
 
 
 async def test_public_sdk_lists_and_revokes_task_permissions() -> None:
-    runtime, grants = _seed_contexts()
-    app = _app(runtime, grants=grants)
+    runtime = _seed_contexts()
+    app = _app(runtime)
 
     async with Client.connect(
         "http://testserver",
@@ -568,9 +564,7 @@ async def test_revoke_fails_when_committed_fact_cannot_be_read_back() -> None:
         )
     )
     runtime = _TaskPermissionRuntime(personal, workspace, hide_messages=True)
-    grants = HostApprovalGrants()
-    grants.grant(str(_WORKSPACE), 0, (_HOST,))
-    app = _app(runtime, grants=grants)
+    app = _app(runtime)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://testserver"
@@ -582,7 +576,7 @@ async def test_revoke_fails_when_committed_fact_cannot_be_read_back() -> None:
         )
 
     assert response.status_code == 500, response.text
-    assert _HOST not in grants.entries_for(str(_WORKSPACE), 0)
+    assert runtime.workspace_grants(_WORKSPACE) == ()
 
 
 async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -> None:

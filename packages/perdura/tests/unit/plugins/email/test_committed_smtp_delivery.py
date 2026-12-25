@@ -131,7 +131,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.delivery.notices import notice_of
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.resource.models import (
@@ -267,7 +266,6 @@ async def configured_email(
         host,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     message = EmailOutboundMessage(
         subject="Frozen status",

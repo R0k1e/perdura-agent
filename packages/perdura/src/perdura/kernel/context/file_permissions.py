@@ -46,8 +46,8 @@ class CurrentFilePolicy(BaseModel):
     workspace_root: Path | None = None
     personal_root: Path | None = None
     home: Path | None = None
-    # Grants of the one subscription this policy observes for: the Context's
-    # workspace grants and the Allow once its registration took.
+    # What the one subscription this policy observes for adds to the grants of
+    # its lineage: the Allow once its registration took.
     granted: tuple[AlwaysAllowEntry, ...] = ()
     # The scheduled command this policy launches for. Its process may write
     # the paths outside the writable roots a grant covers for it.
@@ -160,7 +160,11 @@ _HELD_KINDS = frozenset(
 def _held_entries(policy: CurrentFilePolicy) -> frozenset[AlwaysAllowEntry]:
     return frozenset(
         entry
-        for entry in (*policy.lineage.always_allow, *policy.granted)
+        for entry in (
+            *policy.lineage.always_allow,
+            *policy.lineage.workspace_grants,
+            *policy.granted,
+        )
         if entry.kind in _HELD_KINDS
     )
 

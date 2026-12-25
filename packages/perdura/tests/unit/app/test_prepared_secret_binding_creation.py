@@ -140,7 +140,6 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.plugin_commands import (
     BindContextPlugin,
     ConfigureContextPlugin,
@@ -278,7 +277,6 @@ async def _fixture(
             runtime,
             config,
             settings=settings,
-            approval_grants=HostApprovalGrants(),
         )
         ports = HeldPorts(runtime)
         access = LocalContextExecutionAccess(

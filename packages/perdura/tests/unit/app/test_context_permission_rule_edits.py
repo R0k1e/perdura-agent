@@ -36,7 +36,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -69,7 +68,6 @@ def _service(tmp_path: Path):
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     ), runtime
 
 

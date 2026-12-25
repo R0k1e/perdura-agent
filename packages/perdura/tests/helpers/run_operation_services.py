@@ -15,7 +15,6 @@ from perdura.infra.runtime.file_watch_authority import (
     FileWatchAuthority,
     WatchedContexts,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.rows import InstanceRows
 
 from helpers.watch_storage_profile import watch_storage_profile
@@ -43,5 +42,4 @@ def file_watch_authority(
         directories=directories,
         instance=instance,
         profile=watch_storage_profile(directories.instance_root),
-        approval_grants=HostApprovalGrants(),
     )

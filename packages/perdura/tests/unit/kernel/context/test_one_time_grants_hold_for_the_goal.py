@@ -6,11 +6,10 @@ rules, and a grant recorded in that epoch is what admits a network leaving.
 
 from __future__ import annotations
 
-from contextvars import Context
 from pathlib import Path
 
 import pytest
-from helpers.context_store import CONTEXT
+from helpers.context_store import CONTEXT, SOURCE
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.sandbox_policy import (
@@ -29,17 +28,12 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import (
-    HostApprovalGrants,
-    bind_approval_grants,
-    note_workspace_grants,
-)
+from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.context.rows import context_record
+from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.run.failure import RunFailure
-from perdura.primitive.identities import InstanceId, MessageId
+from perdura.primitive.identities import InstanceId, MessageId, OccurredAt
 
 _INSTANCE = InstanceId("one-time-grants-hold-for-the-goal")
 
@@ -80,43 +74,49 @@ async def _watching(path: Path) -> LivedContext:
     return context
 
 
-def _access(record: ContextRecord):
+def _access(now: ContextNow):
+    record = now.record
     return CurrentFilePolicy(
         instance_id=_INSTANCE,
         context_id=record.context_id,
         goal_epoch=record.permission_goal_epoch,
         lineage=ContextLineage(
-            nodes=(record,), network=False, approval=ApprovalPolicy.NEVER
+            nodes=(record,),
+            network=False,
+            approval=ApprovalPolicy.NEVER,
+            workspace_grants=now.workspace_grants,
         ),
     ).resolve((_ALLOWED, _OTHER))
 
 
-def _grant(grants: HostApprovalGrants, record: ContextRecord) -> None:
-    """A person allows the host while one call of this goal waits."""
+async def _grant(context: LivedContext) -> None:
+    """A person allows the host for the task while one call waits."""
 
-    with bind_approval_grants(
-        grants, str(record.context_id), record.permission_goal_epoch
-    ):
-        note_workspace_grants((_ENTRY,))
+    now = await _now(context)
+    await context.happens(
+        GRANT_WORKSPACE,
+        GrantWorkspace(
+            context_id=now.record.context_id,
+            goal_epoch=now.record.permission_goal_epoch,
+            entries=(_ENTRY,),
+            request_message_id=MessageId("card"),
+            message_id=MessageId("granted"),
+            occurred_at=OccurredAt(context.time),
+            source=SOURCE,
+        ),
+    )
 
 
-def _later_access(grants: HostApprovalGrants, record: ContextRecord):
-    with bind_approval_grants(
-        grants, str(record.context_id), record.permission_goal_epoch
-    ):
-        return _access(record)
-
-
-async def _record(context: LivedContext) -> ContextRecord:
-    return await context.store.read(context_record)
+async def _now(context: LivedContext) -> ContextNow:
+    return await context.store.read(context_now)
 
 
 async def test_a_stored_task_rule_alone_admits_no_leaving(tmp_path: Path) -> None:
     context = await _watching(tmp_path / "domain.db")
-    record = await _record(context)
-    assert record.declarations.permissions.rules
+    now = await _now(context)
+    assert now.record.declarations.permissions.rules
 
-    bare = _access(record)
+    bare = _access(now)
 
     assert bare.denied == (_ALLOWED, _OTHER)
     assert bare.missing == bare.asks == ()
@@ -129,9 +129,7 @@ async def test_a_grant_outlives_the_work_it_was_given_in(
 ) -> None:
     context = await _watching(tmp_path / "domain.db")
     inference = await context.answers(await context.hears("Watch the price page."))
-    grants = HostApprovalGrants()
-    # A call has its own context, so a later one reads only what is kept.
-    Context().run(_grant, grants, await _record(context))
+    await _grant(context)
 
     if ending == "answered":
         await context.concludes(inference)
@@ -148,10 +146,11 @@ async def test_a_grant_outlives_the_work_it_was_given_in(
     else:
         await context.is_told("Watch another page.")
 
-    record = await _record(context)
+    now = await _now(context)
+    record = now.record
     assert record.permission_goal_epoch == 0
     assert [rule.id for rule in record.declarations.permissions.rules] == ["approved"]
-    kept = Context().run(_later_access, grants, record)
+    kept = _access(now)
     assert kept.allowed == (_ALLOWED,)
     assert kept.denied == (_OTHER,)
     await context.close()

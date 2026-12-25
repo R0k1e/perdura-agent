@@ -46,7 +46,6 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.settings_commands import ChangeContextSettings
 from perdura.kernel.execution.profile_config import RetryConfig
@@ -118,7 +117,6 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     context_id = ContextId(owner)
     request = ContextSecretDecisionRequest(
@@ -180,7 +178,6 @@ async def test_closed_context_settings_and_secrets_reject_before_any_write(
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     before = {path: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     if operation == "settings":
@@ -228,7 +225,6 @@ async def test_closed_context_settings_read_remains_available(
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     result = await service.read(_call().call, context_id)
     assert not isinstance(result, Failure)
@@ -250,7 +246,6 @@ async def test_run_settings_read_retains_frozen_lineage_after_live_edit(
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     context_id = ContextId("leaf")
     inference = runtime.admit(context_id, "admitted")
@@ -603,7 +598,6 @@ async def test_context_settings_reset_releases_only_named_declaration_and_origin
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     parent = ContextId("parent")
     leaf = ContextId("leaf")
@@ -666,7 +660,6 @@ async def test_context_secret_binding_lifetime_rotates_and_recreates_through_its
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     owner = ContextId("parent")
 

@@ -26,7 +26,6 @@ from perdura.abi.execution.sandbox_policy import (
     path_lies_in,
     protected_path_roots,
 )
-from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
@@ -70,12 +69,6 @@ _allow_once: ContextVar[tuple[AlwaysAllowEntry, ...]] = ContextVar(
 @dataclass
 class _ContextGrants:
     goal_epoch: int
-    # Workspace answers given on this Host, read at once; the Context records
-    # the same grants durably.
-    workspace: tuple[AlwaysAllowEntry, ...] = ()
-    # Workspace entries taken back on this Host for this epoch; cleared if
-    # granted again so an in-flight call cannot reuse a stale bound snapshot.
-    revoked: set[AlwaysAllowEntry] = field(default_factory=set)
     # Allow once answers not yet taken by a call, by their card.
     once: dict[str, tuple[AlwaysAllowEntry, ...]] = field(default_factory=dict)
     # Cards whose Allow once a call took. A later copy of the answer is ignored.
@@ -85,15 +78,14 @@ class _ContextGrants:
 
 
 class HostApprovalGrants:
-    """Approvals one Host holds in memory, never the process.
+    """Allow once answers one Host holds in memory, never the process.
 
     An Allow once grant waits for the one call that takes it, and then holds
     for that call's Step. A file watch the call registers records what it
-    took for itself. A workspace
-    answer given on this Host is held here too, so calls read it before they
-    read the Context's snapshot again; the Context records it durably. A
-    newer epoch retires the prior epoch's grants. A late answer or read of an
-    older epoch cannot revive its authority or clear the newer epoch.
+    took for itself. A newer epoch retires the prior epoch's grants. A late
+    answer or read of an older epoch cannot revive its authority or clear the
+    newer epoch. A grant for the whole task is not held here: the Context's
+    row is the only one, and every decision reads it.
     """
 
     def __init__(self) -> None:
@@ -108,44 +100,6 @@ class HostApprovalGrants:
             self._contexts[context_id] = fresh
             return fresh
         return None
-
-    def entries_for(
-        self, context_id: str, goal_epoch: int
-    ) -> tuple[AlwaysAllowEntry, ...]:
-        current = self._current(context_id, goal_epoch)
-        return () if current is None else current.workspace
-
-    def grant(
-        self,
-        context_id: str,
-        goal_epoch: int,
-        entries: tuple[AlwaysAllowEntry, ...],
-    ) -> None:
-        current = self._current(context_id, goal_epoch)
-        if current is None:
-            return
-        current.revoked.difference_update(entries)
-        current.workspace = tuple(dict.fromkeys((*current.workspace, *entries)))
-
-    def revoke(
-        self,
-        context_id: str,
-        entry: AlwaysAllowEntry,
-    ) -> None:
-        """Remove one workspace grant held on this Host for ``context_id``."""
-        current = self._contexts.get(context_id)
-        if current is None:
-            return
-        current.workspace = tuple(item for item in current.workspace if item != entry)
-        current.revoked.add(entry)
-
-    def revoked_for(
-        self, context_id: str, goal_epoch: int
-    ) -> frozenset[AlwaysAllowEntry]:
-        current = self._contexts.get(context_id)
-        if current is None or current.goal_epoch != goal_epoch:
-            return frozenset()
-        return frozenset(current.revoked)
 
     def grant_once(
         self,
@@ -185,35 +139,11 @@ class HostApprovalGrants:
         return () if current is None else tuple(current.once.items())
 
 
-def record_answer_grants(
-    grants: HostApprovalGrants,
-    context_id: str,
-    goal_epoch: int,
-    *,
-    message_id: str,
-    decision: ApprovalDecision,
-    entries: tuple[AlwaysAllowEntry, ...],
-) -> None:
-    """Hold one answered card's sandbox grants on this Host.
-
-    Allow once waits for the one call that takes it. A workspace answer is
-    held for the current epoch; the Context records it durably as well. An
-    answer for good is an entry in Settings, and removing it there ends it.
-    """
-
-    if decision is ApprovalDecision.APPROVE:
-        grants.grant_once(context_id, goal_epoch, message_id, entries)
-    elif decision is ApprovalDecision.TASK:
-        grants.grant(context_id, goal_epoch, entries)
-
-
 @dataclass(frozen=True)
 class _ApprovalScope:
     grants: HostApprovalGrants
     context_id: str
     goal_epoch: int
-    # The workspace grants the Context's snapshot held when the call bound.
-    workspace: tuple[AlwaysAllowEntry, ...]
     # Allow once grants this call, or its Step, took; every later check of
     # it reads them, and no other call or Step does.
     taken: list[AlwaysAllowEntry]
@@ -250,33 +180,11 @@ def note_allow_once(
         _allow_once.set((*_allow_once.get(), *entries))
 
 
-def note_workspace_grants(entries: tuple[AlwaysAllowEntry, ...]) -> None:
-    """Admit this Context's later calls within the scopes a person chose."""
-    if not entries:
-        return
-    scope = _approval_scope.get()
-    if scope is not None:
-        scope.grants.grant(scope.context_id, scope.goal_epoch, entries)
-        return
-    _allow_once.set((*_allow_once.get(), *entries))
-
-
 def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
-    """The workspace grants and the Allow once grants this call already took."""
+    """The Allow once grants this call already took."""
     scope = _approval_scope.get()
     if scope is not None:
-        revoked = scope.grants.revoked_for(scope.context_id, scope.goal_epoch)
-        workspace = (
-            tuple(entry for entry in scope.workspace if entry not in revoked)
-            if revoked
-            else scope.workspace
-        )
-        return (
-            *workspace,
-            *scope.grants.entries_for(scope.context_id, scope.goal_epoch),
-            *scope.taken,
-            *(scope.held or ()),
-        )
+        return (*scope.taken, *(scope.held or ()))
     return _allow_once.get()
 
 
@@ -309,15 +217,11 @@ def bind_approval_grants(
     context_id: str,
     goal_epoch: int,
     *,
-    workspace: tuple[AlwaysAllowEntry, ...] = (),
     step: str | None = None,
     registers_subscription: bool = False,
 ) -> Iterator[None]:
-    """Project this Context's workspace grants and this Host's Allow once
-    answers into one call.
+    """Project this Host's Allow once answers into one call.
 
-    ``workspace`` is the workspace grants the Context's snapshot holds; a
-    workspace answer this Host records while the call runs is read too.
     An Allow once a call takes is read by every later check of that call.
     When the call names its Step, the Step's later calls read it too: one
     Python action such as a file write reaches the Host as several calls.
@@ -325,12 +229,11 @@ def bind_approval_grants(
     one call took, and its card names that coverage. No other Step and no
     other binding reads it.
     """
-    grants.entries_for(context_id, goal_epoch)
     taken = [] if step is None else grants.taken_by(context_id, goal_epoch, step)
     held: list[AlwaysAllowEntry] | None = [] if registers_subscription else None
     token = _allow_once.set(())
     scope_token = _approval_scope.set(
-        _ApprovalScope(grants, context_id, goal_epoch, workspace, taken, held)
+        _ApprovalScope(grants, context_id, goal_epoch, taken, held)
     )
     try:
         yield
@@ -703,8 +606,9 @@ def resolve_context_permissions(
     """Allow what the sandbox allows. A leaving is missing or denied.
 
     ``goal_epoch`` and ``refusal_aliases`` stay in the signature so callers
-    keep one call. Grants are the instance always-allow list plus the Context's
-    workspace grants and the Allow once entries this call took. Permission rules are not a sandbox authority.
+    keep one call. Grants are the instance always-allow list, the Context's
+    workspace grants, which the lineage states, and the Allow once entries
+    this call took. Permission rules are not a sandbox authority.
     An account or counterpart is a separate authorization object. A positive
     grant of that exact object, or the requesting Context's current
     authenticated setup of that same object, authorizes it. An explicit
@@ -717,7 +621,11 @@ def resolve_context_permissions(
     """
 
     del goal_epoch
-    grants = (*lineage.always_allow, *granted, *current_allow_once())
+    grants = (
+        *lineage.always_allow,
+        *lineage.workspace_grants,
+        *granted,
+    )
     allowed: list[PermissionRequirement] = []
     missing: list[PermissionRequirement] = []
     denied: list[PermissionRequirement] = []
@@ -837,9 +745,9 @@ def resolve_context_permissions(
         entry = escalation_item(kind, requirement)
         if target is not None:
             entry = entry.model_copy(update={"target": target})
-        if any(allow_covers(grant, entry) for grant in grants) or _take_allow_once(
-            entry
-        ):
+        # An Allow once taken for one requirement covers the later ones too.
+        held = (*grants, *current_allow_once())
+        if any(allow_covers(grant, entry) for grant in held) or _take_allow_once(entry):
             allowed.append(requirement)
             continue
         if lineage.approval is ApprovalPolicy.NEVER:

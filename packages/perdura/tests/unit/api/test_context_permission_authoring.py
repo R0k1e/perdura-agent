@@ -32,7 +32,6 @@ from perdura.app.context_settings_use_cases import ContextSettingsUseCases
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.kernel.context.permissions import (
-    HostApprovalGrants,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage
@@ -58,7 +57,6 @@ def _boundary(tmp_path, *, principal="operator"):
             runtime,
             config,
             settings=settings,
-            approval_grants=HostApprovalGrants(),
         )
 
     app = FastAPI()

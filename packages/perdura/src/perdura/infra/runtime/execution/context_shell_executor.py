@@ -143,14 +143,10 @@ class ContextShellExecutor:
                         "The shell's Context authority changed before launch."
                     )
                 leaf = lineage.nodes[-1]
-                held = self._runtime.now_at_once(context_id)
                 with bind_approval_grants(
                     self._approval_grants,
                     str(context_id),
                     leaf.permission_goal_epoch,
-                    workspace=held.workspace_grants
-                    if held.record.permission_goal_epoch == leaf.permission_goal_epoch
-                    else (),
                 ):
                     yield CurrentFilePolicy(
                         instance_id=LOCAL_INSTANCE_ID,

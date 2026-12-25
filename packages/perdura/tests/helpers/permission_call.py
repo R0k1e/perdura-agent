@@ -10,6 +10,7 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
 from perdura.kernel.communication.card_queries import allowed_once_for_call
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.operation_source import CodeRunOperationSource
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
@@ -70,11 +71,13 @@ class CallLineage:
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
         assert context_id == self._held.store.context_id
+        now = await self._held.store.read(context_now)
         return ContextLineage(
-            nodes=(await self._held.store.read(context_record),),
+            nodes=(now.record,),
             sandbox=self._sandbox,
             approval=self._approval,
             network=self._network,
+            workspace_grants=now.workspace_grants,
         )
 
 

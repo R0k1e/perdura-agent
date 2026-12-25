@@ -27,7 +27,6 @@ from perdura.app.context_settings_use_cases import (
 )
 from perdura.app.settings_use_cases import SettingsConfig, SettingsUseCases
 from perdura.kernel.context.now import context_now
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.rows import CONTEXT
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ChannelId, ContextId, InferenceAddress
@@ -42,7 +41,6 @@ def _use_cases(*contexts: HeldContext) -> ContextSettingsUseCases:
         cast("ContextSettingsRuntime", SettingsRows(*contexts)),
         cast("SettingsConfig", None),
         settings=cast("SettingsUseCases", None),
-        approval_grants=HostApprovalGrants(),
     )
 
 

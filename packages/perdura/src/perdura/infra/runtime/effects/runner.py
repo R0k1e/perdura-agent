@@ -717,7 +717,6 @@ class ContextEffects:
                 self.grants,
                 str(self.context_id),
                 now.record.permission_goal_epoch,
-                workspace=now.workspace_grants,
                 registers_subscription=request.name == EventOperation.REGISTER.value,
             ),
             actor_caller(

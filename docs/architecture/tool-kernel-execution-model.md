@@ -152,13 +152,15 @@ subscription's observations and actions read the Context's workspace grants.
 A workspace answer records the chosen scope (and grant timestamp) on the
 requesting Context. It covers that Context's later calls, inferences, CodeRuns
 and subscription firings, whatever its instructions say, across Host restarts
-until the Context closes or the entry is revoked. It is durable Context state,
-recorded through the Context's records and read from its snapshot. Listing
+until the Context closes or the entry is revoked. The Context's row is its only
+authority: every decision reads it with the Context's lineage, and the Host
+keeps no copy. The Host holds only an Allow once whose call has not taken it,
+together with its recorded answer. Listing
 active task permissions reads only the `CONTEXT` and `WORKSPACE_GRANTS` rows of
 each open Context without loading full state or history, naming any unreadable
 Context separately without failing the list. A Context Command revokes one
-exact workspace grant entry idempotently on commit, clears in-memory approval
-caches, advances the Context's permission revision, reconciles file watches,
+exact workspace grant entry idempotently on commit, advances the Context's
+permission revision, reconciles file watches,
 and stops running code and replaces the resident process when held file or
 network authority narrows—matching always-allow revocation. A child Agent
 starts with its parent's workspace grants as they stand at its creation, at

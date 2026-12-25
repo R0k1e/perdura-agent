@@ -82,7 +82,6 @@ from perdura.kernel.context.filesystem_sources import (
     source_binding,
 )
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
@@ -745,7 +744,6 @@ class FileWatchAuthority:
     directories: ContextDirectories
     instance: Callable[[], InstanceRows]
     profile: RunSandboxProfileResolver
-    approval_grants: HostApprovalGrants
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(
         default_factory=dict, init=False
     )
@@ -1174,22 +1172,7 @@ class FileWatchAuthority:
         grant of that folder, in Settings too, covers the entries the watch
         reads below it.
         """
-        recorded = (
-            state.workspace_grants
-            if state.record.permission_goal_epoch == policy.goal_epoch
-            else ()
-        )
-        granted = tuple(
-            dict.fromkeys(
-                (
-                    *recorded,
-                    *self.approval_grants.entries_for(
-                        str(policy.context_id), policy.goal_epoch
-                    ),
-                    *subscription.allowed_once,
-                )
-            )
-        )
+        granted = subscription.allowed_once
         folder = (
             subscription.source.directory
             if isinstance(subscription.source, FileEventSource)
@@ -1197,7 +1180,11 @@ class FileWatchAuthority:
         )
         watched = tuple(
             entry.model_copy(update={"extent": GrantExtent.CONTAINING})
-            for entry in (*policy.lineage.always_allow, *granted)
+            for entry in (
+                *policy.lineage.always_allow,
+                *policy.lineage.workspace_grants,
+                *granted,
+            )
             if entry.kind is EscalationKind.READ_PROTECTED and entry.target == folder
         )
         if not granted and not watched:

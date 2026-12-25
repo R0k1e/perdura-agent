@@ -75,6 +75,7 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import InteractionResponseContent
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
+from perdura.kernel.context.now import context_now
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.rows import (
     MEMBERSHIP,
@@ -307,7 +308,7 @@ _REPORTS = FilesystemPermissionObject(
         (ApprovalDecision.DENY, None, False, False),
     ],
 )
-async def test_a_sandbox_leaving_is_kept_by_the_host_and_is_no_rule(
+async def test_a_sandbox_leaving_is_kept_for_the_task_or_once_and_is_no_rule(
     tmp_path: Path,
     decision: ApprovalDecision,
     call: OperationId | None,
@@ -324,7 +325,8 @@ async def test_a_sandbox_leaving_is_kept_by_the_host_and_is_no_rule(
             await cards.asking.store.read(lambda rows: rows.all(PERMISSION_RULE)) == ()
         )
         goal = (str(CONTEXT), INITIAL_PERMISSION_GOAL_EPOCH)
-        assert grants.entries_for(*goal) == ((_FOLDER,) if kept else ())
+        now = await cards.asking.store.read(context_now)
+        assert now.workspace_grants == ((_FOLDER,) if kept else ())
         assert grants.unspent_once(*goal) == (
             ((str(_CARD), (_FOLDER,)),) if once else ()
         )

@@ -79,7 +79,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.permissions import (
-    HostApprovalGrants,
     rule_applies_to_context,
 )
 from perdura.kernel.context.reads import ContextRows
@@ -269,12 +268,10 @@ class ContextSettingsUseCases:
         config: SettingsConfig,
         *,
         settings: SettingsUseCases,
-        approval_grants: HostApprovalGrants,
     ) -> None:
         self._runtime = runtime
         self._config = config
         self._settings = settings
-        self._approval_grants = approval_grants
 
     async def read(
         self,
@@ -738,11 +735,7 @@ class ContextSettingsUseCases:
     ) -> Result[TaskPermissionRevocation, BoundaryError]:
         return await boundary_result(
             lambda: revoke_context_task_permission(
-                self._runtime,
-                call,
-                context_id,
-                entry,
-                approval_grants=self._approval_grants,
+                self._runtime, call, context_id, entry
             )
         )
 

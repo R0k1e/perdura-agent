@@ -98,7 +98,6 @@ from perdura.kernel.context.models import (
     ContextRecord,
 )
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.email.execution_provider import (
@@ -514,7 +513,6 @@ async def test_owned_email_read_cannot_reconnect_after_its_live_proof_expires(
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     credential = admission.credentials[0]
     original_binding = next(

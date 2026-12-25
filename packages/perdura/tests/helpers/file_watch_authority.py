@@ -29,7 +29,6 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
 )
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import (
     ContextLineage,
     ResolvedContext,
@@ -88,7 +87,9 @@ class _CurrentPolicy(ContextRuntimeQueries):
             instance_id=LOCAL_INSTANCE_ID,
             context_id=state.record.context_id,
             goal_epoch=state.record.permission_goal_epoch,
-            lineage=ContextLineage(nodes=(state.record,)),
+            lineage=ContextLineage(
+                nodes=(state.record,), workspace_grants=state.workspace_grants
+            ),
         )
 
     async def configuration_for_held(
@@ -158,5 +159,4 @@ def file_watch_authority(runtime: WatchRuntime, root: Path) -> FileWatchAuthorit
         ),
         instance=lambda: instance,
         profile=watch_storage_profile(root),
-        approval_grants=HostApprovalGrants(),
     )

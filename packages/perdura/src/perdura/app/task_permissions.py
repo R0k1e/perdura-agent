@@ -26,7 +26,6 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import WORKSPACE_GRANTS
 from perdura.kernel.context.workspace_grants import (
@@ -272,10 +271,12 @@ async def revoke_context_task_permission(
     call: MutationCallContext,
     context_id: ContextId,
     entry: AlwaysAllowEntry,
-    *,
-    approval_grants: HostApprovalGrants,
 ) -> TaskPermissionRevocation:
-    """Commit revocation of one exact workspace grant and clear Host-cached grants."""
+    """Commit revocation of one exact workspace grant.
+
+    The Context's row is the only authority for it, so the commit itself is
+    what takes the permission back.
+    """
 
     authorize_operator_call(call.call)
     command_id = derive_ingress_command_id(call.idempotency_key, REVOKE_WORKSPACE_GRANT)
@@ -296,7 +297,6 @@ async def revoke_context_task_permission(
                 ),
             ),
         )
-        approval_grants.revoke(str(context_id), entry)
         stored_id = stored_message_id(command_id, receipt.message_ids)
         if stored_id is None:
             raise RuntimeError(

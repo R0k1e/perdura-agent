@@ -57,7 +57,6 @@ from perdura.kernel.context.lifecycle_commands import (
     FinalizeContextClose,
 )
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -450,7 +449,6 @@ async def test_operator_resource_grant_patch_commits_to_its_source_context(
                 runtime,
                 config,
                 settings=SettingsUseCases(secret_backend, config),
-                approval_grants=HostApprovalGrants(),
             ),
             opened.bootstrap.context_plugins,
         )
@@ -659,7 +657,6 @@ async def test_declaration_reads_project_actual_lineage_mutability_without_admit
                 runtime,
                 config,
                 settings=SettingsUseCases(backend, config),
-                approval_grants=HostApprovalGrants(),
             ),
             opened.bootstrap.context_plugins,
         )

@@ -471,7 +471,6 @@ def compose_context_services(
         folders=folders,
         clock=runtime.command_time,
         deadline=runtime.new_deadline,
-        approval_grants=host.approval_grants,
         hand_over=library.conversations.forward_messages_held,
     )
     return ContextServices(
@@ -500,7 +499,6 @@ def compose_context_services(
             context_access,
             host.config,
             settings=instance.settings,
-            approval_grants=host.approval_grants,
         ),
         plugins=context_plugins,
         search=context_search,

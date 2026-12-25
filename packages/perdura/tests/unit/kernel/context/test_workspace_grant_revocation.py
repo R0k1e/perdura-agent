@@ -5,21 +5,12 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, SOURCE
 from helpers.lived_context import open_lived_context
-from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
-    ApprovalPolicy,
     CommandSelector,
     EscalationKind,
     GrantExtent,
 )
-from perdura.abi.plugin.permission import (
-    NetworkEndpointPermissionObject,
-    NetworkNamespace,
-    PermissionLevel,
-    PermissionRequirement,
-)
-from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.current_state_records import ContextWorkspaceGrants
 from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
@@ -27,14 +18,6 @@ from perdura.kernel.context.lifecycle_commands import (
     FINALIZE_CONTEXT_CLOSE,
     FinalizeContextClose,
 )
-from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import (
-    HostApprovalGrants,
-    bind_approval_grants,
-    note_workspace_grants,
-    resolve_context_permissions,
-)
-from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.rows import WORKSPACE_GRANTS, ContextTransaction
 from perdura.kernel.context.workspace_grants import (
     CONTEXT_WORKSPACE_GRANT_REVOKED,
@@ -50,7 +33,6 @@ from perdura.kernel.messaging.row_commands import execute_command
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    InstanceId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -289,53 +271,3 @@ async def test_revoke_refuses_closed_or_foreign_context(tmp_path: Path) -> None:
             )
     finally:
         await context.close()
-
-
-def test_host_approval_grants_revoke_clears_cached_and_active_scopes() -> None:
-    instance = InstanceId("inst")
-    record = ContextRecord(
-        context_id=CONTEXT,
-        parent_context_id=None,
-        layer=AgentRole.WORKSPACE,
-        title="Work",
-        instructions="Run",
-    )
-    lineage = ContextLineage(
-        nodes=(record,),
-        sandbox=SandboxMode.WORKSPACE_WRITE,
-        approval=ApprovalPolicy.ON_REQUEST,
-        network=False,
-    )
-    requirement = PermissionRequirement(
-        object=NetworkEndpointPermissionObject(
-            instance_id=instance,
-            namespace=NetworkNamespace.TASK,
-            host="api.example.test",
-            port=443,
-        ),
-        level=PermissionLevel.READ,
-    )
-
-    grants = HostApprovalGrants()
-    with bind_approval_grants(grants, str(CONTEXT), 0, workspace=(_HOST,)):
-        note_workspace_grants((_HOST,))
-        assert resolve_context_permissions(
-            lineage, (requirement,), goal_epoch=0
-        ).permits_effect
-        grants.revoke(str(CONTEXT), _HOST)
-        # Even inside the already-bound scope, the revoked grant no longer admits.
-        assert not resolve_context_permissions(
-            lineage, (requirement,), goal_epoch=0
-        ).permits_effect
-
-    with bind_approval_grants(grants, str(CONTEXT), 0):
-        assert not resolve_context_permissions(
-            lineage, (requirement,), goal_epoch=0
-        ).permits_effect
-
-    # Re-granting the same entry afterwards admits again.
-    grants.grant(str(CONTEXT), 0, (_HOST,))
-    with bind_approval_grants(grants, str(CONTEXT), 0, workspace=(_HOST,)):
-        assert resolve_context_permissions(
-            lineage, (requirement,), goal_epoch=0
-        ).permits_effect

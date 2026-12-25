@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from email.utils import formataddr
 from hashlib import sha256
@@ -46,6 +47,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.app.allow_once_answers import allowed_once_with_the_answer
 from perdura.app.always_allow_settings import (
     AlwaysAllowSettings,
     saved_before_the_answer,
@@ -114,7 +116,6 @@ from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.permission_match import object_covers
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
-    record_answer_grants,
 )
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import ENDPOINT, MEMBERSHIP, MESSAGE, context_of
@@ -1011,15 +1012,8 @@ class CommunicationIngressService:
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
         always_entries: tuple[AlwaysAllowEntry, ...] = ()
-        answered_grants: (
-            tuple[
-                HostApprovalGrants,
-                int,
-                tuple[AlwaysAllowEntry, ...],
-                ApprovalDecision,
-            ]
-            | None
-        ) = None
+        once_entries: tuple[AlwaysAllowEntry, ...] = ()
+        request_epoch = 0
         if isinstance(content, InteractionResponseContent) and isinstance(
             content.response, ApprovalResponse
         ):
@@ -1058,20 +1052,10 @@ class CommunicationIngressService:
                     str(error),
                     request_reference=_request_reference(envelope),
                 ) from error
-            if sandbox_entries and not (
-                response.decision is ApprovalDecision.APPROVE and card.asked_by_code
-            ):
-                grants = self._approval_grants
-                if grants is None:
-                    raise RuntimeError(
-                        "Sandbox approval ingress requires the Host's approval grants"
-                    )
-                answered_grants = (
-                    grants,
-                    request.goal_epoch,
-                    sandbox_entries,
-                    response.decision,
-                )
+            if response.decision is ApprovalDecision.APPROVE and not card.asked_by_code:
+                # A call of code reads its own card's answer from the rows.
+                once_entries = sandbox_entries
+                request_epoch = request.goal_epoch
             if response.decision is ApprovalDecision.ALWAYS and card.answer is None:
                 # A redelivered answer brings back no entry removed since.
                 always_entries = sandbox_entries
@@ -1160,51 +1144,55 @@ class CommunicationIngressService:
                         subscription_id=card.content.subscription_id,
                         applied_digest=applied_digest,
                     )
-            if pending_operation is not None:
-                committed = (
-                    await self._runtime.submit_im_discovery_if_activation_pending(
-                        context_id,
-                        pending_operation,
-                        command,
-                        deadline=self._runtime.new_deadline(),
-                    )
+
+            async def recorded() -> bool:
+                receipt = await self._runtime.read_command_receipt(
+                    context_id, command.command_id
                 )
-                if committed is None:
-                    return CommunicationIngressResult(
-                        endpoint_id=envelope.endpoint_id,
-                        route_count=1,
-                        submitted_effect_count=0,
-                    )
-            elif always_entries:
-                always_allow = self._always_allow
-                if always_allow is None:
-                    raise RuntimeError(
-                        "An answer that allows for good requires the Settings it is saved in"
-                    )
+                return receipt is not None
 
-                async def recorded() -> bool:
-                    receipt = await self._runtime.read_command_receipt(
-                        context_id, command.command_id
+            async with self._allowed_once(
+                context_id, request_epoch, card, once_entries, recorded
+            ):
+                if pending_operation is not None:
+                    committed = (
+                        await self._runtime.submit_im_discovery_if_activation_pending(
+                            context_id,
+                            pending_operation,
+                            command,
+                            deadline=self._runtime.new_deadline(),
+                        )
                     )
-                    return receipt is not None
+                    if committed is None:
+                        return CommunicationIngressResult(
+                            endpoint_id=envelope.endpoint_id,
+                            route_count=1,
+                            submitted_effect_count=0,
+                        )
+                elif always_entries:
+                    always_allow = self._always_allow
+                    if always_allow is None:
+                        raise RuntimeError(
+                            "An answer that allows for good requires the Settings it is saved in"
+                        )
 
-                async with saved_before_the_answer(
-                    always_allow,
-                    always_entries,
-                    seed=str(derive_message_id(command.command_id, 0)),
-                    recorded=recorded,
-                ):
+                    async with saved_before_the_answer(
+                        always_allow,
+                        always_entries,
+                        seed=str(derive_message_id(command.command_id, 0)),
+                        recorded=recorded,
+                    ):
+                        await submit(
+                            context_id,
+                            command,
+                            deadline=self._runtime.new_deadline(),
+                        )
+                else:
                     await submit(
                         context_id,
                         command,
                         deadline=self._runtime.new_deadline(),
                     )
-            else:
-                await submit(
-                    context_id,
-                    command,
-                    deadline=self._runtime.new_deadline(),
-                )
             for writer_id, ancestor in planned:
                 await submit(
                     writer_id,
@@ -1236,20 +1224,33 @@ class CommunicationIngressService:
                 error.agent_sentence,
                 request_reference=_request_reference(envelope),
             ) from error
-        if answered_grants is not None and reply_to is not None:
-            grants, epoch, entries, decision = answered_grants
-            record_answer_grants(
-                grants,
-                str(context_id),
-                epoch,
-                message_id=str(reply_to),
-                decision=decision,
-                entries=entries,
-            )
         return CommunicationIngressResult(
             endpoint_id=envelope.endpoint_id,
             route_count=1,
             submitted_effect_count=1,
+        )
+
+    def _allowed_once(
+        self,
+        context_id: ContextId,
+        goal_epoch: int,
+        card: _Card | None,
+        entries: tuple[AlwaysAllowEntry, ...],
+        recorded: Callable[[], Awaitable[bool]],
+    ) -> AbstractAsyncContextManager[None]:
+        if card is None or not entries:
+            return nullcontext()
+        if self._approval_grants is None:
+            raise RuntimeError(
+                "Sandbox approval ingress requires the Host's approval grants"
+            )
+        return allowed_once_with_the_answer(
+            self._approval_grants,
+            context_id,
+            goal_epoch,
+            request_message_id=card.message_id,
+            entries=entries,
+            recorded=recorded,
         )
 
     async def _state_refused_reply(

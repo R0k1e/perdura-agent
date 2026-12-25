@@ -258,14 +258,20 @@ class ContextRuntimeQueries:
     def resident_configuration(self, context_id: ContextId) -> ResolvedContext:
         """Resolve the committed declarations during a synchronous decision."""
         nodes: list[ContextRecord] = []
+        leaf_grants: tuple[AlwaysAllowEntry, ...] = ()
         current: ContextId | None = context_id
         while current is not None:
             if any(node.context_id == current for node in nodes):
                 raise ValueError("Context configuration lineage contains a cycle")
-            record = self._contexts.now_at_once(current).record
+            now = self._contexts.now_at_once(current)
+            if not nodes:
+                leaf_grants = now.workspace_grants
+            record = now.record
             nodes.append(record)
             current = record.parent_context_id
-        return self.resolve_lineage(self._lineage_from(tuple(reversed(nodes))))
+        return self.resolve_lineage(
+            self._lineage_from(tuple(reversed(nodes)), leaf_grants)
+        )
 
     async def prepared_resident(self, context_id: ContextId) -> BuiltContext:
         """The newest configuration of an open Context, with its view built.
@@ -397,7 +403,6 @@ class ContextRuntimeQueries:
             context_id=state.record.context_id,
             goal_epoch=state.record.permission_goal_epoch,
             lineage=lineage,
-            granted=state.workspace_grants,
             home=Path.home(),
         )
 
@@ -551,9 +556,13 @@ class ContextRuntimeQueries:
             state = await self._current(parent)
             nodes.append(state.record)
             parent = state.record.parent_context_id
-        return self._lineage_from(tuple(reversed(nodes)))
+        return self._lineage_from(tuple(reversed(nodes)), leaf.workspace_grants)
 
-    def _lineage_from(self, nodes: tuple[ContextRecord, ...]) -> ContextLineage:
+    def _lineage_from(
+        self,
+        nodes: tuple[ContextRecord, ...],
+        workspace_grants: tuple[AlwaysAllowEntry, ...],
+    ) -> ContextLineage:
         security = self.security
         return ContextLineage(
             nodes=nodes,
@@ -561,6 +570,7 @@ class ContextRuntimeQueries:
             approval=security.approval,
             network=security.network,
             always_allow=security.always_allow,
+            workspace_grants=workspace_grants,
             instance_private_root=security.instance_private_root,
             protected_read_roots=security.protected_read_roots,
         )

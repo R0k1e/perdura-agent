@@ -270,10 +270,7 @@ class ContextInferenceFacts:
                 for entry in dict.fromkeys(
                     (
                         *policy.lineage.always_allow,
-                        *policy.granted,
-                        *runtime.approval_grants.entries_for(
-                            str(policy.context_id), policy.goal_epoch
-                        ),
+                        *policy.lineage.workspace_grants,
                     )
                 )
             ),

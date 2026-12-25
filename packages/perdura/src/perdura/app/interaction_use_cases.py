@@ -30,6 +30,7 @@ from perdura.abi.plugin.permission import (
     PermissionDisclosure,
     PermissionRuleLifetime,
 )
+from perdura.app.allow_once_answers import allowed_once_with_the_answer
 from perdura.app.always_allow_settings import (
     AlwaysAllowSettings,
     saved_before_the_answer,
@@ -91,7 +92,6 @@ from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
     escalation_item,
-    record_answer_grants,
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import MESSAGE
@@ -387,7 +387,7 @@ class InteractionUseCases:
             )
             sender = command.sender_endpoint_id
             planned: tuple[tuple[ContextId, Command], ...] = ()
-            sandbox_entries: tuple[AlwaysAllowEntry, ...] = ()
+            once_entries: tuple[AlwaysAllowEntry, ...] = ()
             always_entries: tuple[AlwaysAllowEntry, ...] = ()
             if isinstance(content.request, ApprovalRequest) and isinstance(
                 reply.response, ApprovalResponse
@@ -399,6 +399,12 @@ class InteractionUseCases:
                 ):
                     # Repeating a recorded answer brings back no entry removed since.
                     always_entries = sandbox_entries
+                if (
+                    reply.response.decision is ApprovalDecision.APPROVE
+                    and not asked_by_code
+                ):
+                    # A call of code reads its own card's answer from the rows.
+                    once_entries = sandbox_entries
 
                 async def applied_digest(
                     writer_id: ContextId, command_id: CommandId
@@ -436,13 +442,23 @@ class InteractionUseCases:
                 )
                 return receipt is not None
 
-            already_recorded = await recorded()
-
-            async with saved_before_the_answer(
-                self._always_allow,
-                always_entries,
-                seed=str(response_message_id),
-                recorded=recorded,
+            async with (
+                saved_before_the_answer(
+                    self._always_allow,
+                    always_entries,
+                    seed=str(response_message_id),
+                    recorded=recorded,
+                ),
+                allowed_once_with_the_answer(
+                    self._approval_grants,
+                    context_id,
+                    content.request.goal_epoch
+                    if isinstance(content.request, ApprovalRequest)
+                    else 0,
+                    request_message_id=reply.reply_to_message_id,
+                    entries=once_entries,
+                    recorded=recorded,
+                ),
             ):
                 await self._runtime.submit(
                     call_context,
@@ -452,24 +468,6 @@ class InteractionUseCases:
                         name=RESOLVE_INTERACTION,
                         data=command,
                     ),
-                )
-            if (
-                not already_recorded
-                and sandbox_entries
-                and isinstance(content.request, ApprovalRequest)
-                and isinstance(reply.response, ApprovalResponse)
-                and not (
-                    reply.response.decision is ApprovalDecision.APPROVE
-                    and asked_by_code
-                )
-            ):
-                record_answer_grants(
-                    self._approval_grants,
-                    str(context_id),
-                    content.request.goal_epoch,
-                    message_id=str(reply.reply_to_message_id),
-                    decision=reply.response.decision,
-                    entries=sandbox_entries,
                 )
             for writer_id, ancestor in planned:
                 await self._runtime.submit(call_context, writer_id, ancestor)
@@ -676,9 +674,6 @@ class InteractionUseCases:
                             source=source,
                         ),
                     ),
-                )
-                self._approval_grants.grant(
-                    str(context_id), request.goal_epoch, (entry,)
                 )
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,

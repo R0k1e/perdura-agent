@@ -42,7 +42,6 @@ from perdura.kernel.context.models import (
     ContextPluginConfiguration,
     ContextRecord,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
@@ -210,7 +209,6 @@ async def test_configured_search_selects_only_actual_source_binding_metadata(
         runtime,
         config,
         settings=settings,
-        approval_grants=HostApprovalGrants(),
     )
     parent_id, child_id = ContextId("parent"), ContextId("leaf")
     bound = await plugins.binding(

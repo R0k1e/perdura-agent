@@ -51,7 +51,6 @@ from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
 )
 from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.plugins.builtin.mcp.driver import MCPDriver, MCPSessionResource
 from perdura.plugins.builtin.mcp.runtime_settings import (
@@ -78,7 +77,6 @@ async def _actual_secret_fixture(root: Path):
         runtime,
         config,
         settings=SettingsUseCases(backend, config),
-        approval_grants=HostApprovalGrants(),
     )
     return runtime, backend, service
 
