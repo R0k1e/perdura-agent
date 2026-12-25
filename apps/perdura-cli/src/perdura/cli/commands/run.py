@@ -6,6 +6,7 @@ import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -273,6 +274,10 @@ _EXIT_STATUS = {
 }
 
 
+# The outcome of a connected run that a signal ended while its work goes on.
+_INTERRUPTED = "interrupted"
+
+
 @dataclass(frozen=True)
 class _Task:
     """What one run asks for, and of whom."""
@@ -330,6 +335,14 @@ async def _start(client: SessionClient, task: _Task) -> Result[_Started, BaseMod
             message_id=str(receipt.message_id),
         )
     )
+
+
+class _CompletionRow(BaseModel):
+    """What the result repeats of a completion read of either transport."""
+
+    error: JsonObject | None
+    question: JsonObject | None
+    remaining: tuple[JsonObject, ...]
 
 
 class _Sender(BaseModel):
@@ -394,23 +407,32 @@ async def _until_stopped(
         )
 
 
-async def _cancel_on_sigterm(
-    client: SessionClient, context_id: ContextId, waiting: anyio.CancelScope
+async def _end_on_signal(
+    client: SessionClient,
+    context_id: ContextId,
+    waiting: anyio.CancelScope,
+    *,
+    owns_host: bool,
 ) -> None:
-    """Cancel the Context's work and end the wait for it."""
+    """End the wait at Ctrl-C or SIGTERM.
 
-    with anyio.open_signal_receiver(signal.SIGTERM) as signals:
+    A run that opened its own Host takes the work down with it, so it cancels
+    the work first. Work on a connected Host goes on.
+    """
+
+    with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as signals:
         async for _signal_number in signals:
-            cancelled = await client.cancel(
-                context_id, idempotency_key=IdempotencyKey(uuid4().hex)
-            )
-            if isinstance(cancelled, Failure):
-                logger.warning(
-                    "perdura run: SIGTERM could not cancel the Context; "
-                    "context_id={} failure={}",
-                    context_id,
-                    cancelled.failure(),
+            if owns_host:
+                cancelled = await client.cancel(
+                    context_id, idempotency_key=IdempotencyKey(uuid4().hex)
                 )
+                if isinstance(cancelled, Failure):
+                    logger.warning(
+                        "perdura run: a signal could not cancel the Context; "
+                        "context_id={} failure={}",
+                        context_id,
+                        cancelled.failure(),
+                    )
             waiting.cancel()
             return
 
@@ -418,14 +440,18 @@ async def _cancel_on_sigterm(
 async def _observe(
     client: SessionClient, task: _Task, started: _Started, *, owns_host: bool
 ) -> Result[CompletionReading, SessionFailure]:
-    if not owns_host:
-        return await _until_stopped(
-            client, started.context_id, until_question=task.unattended
-        )
     read: Result[CompletionReading, SessionFailure] | None = None
     async with anyio.create_task_group() as watching:
         with anyio.CancelScope() as waiting:
-            watching.start_soon(_cancel_on_sigterm, client, started.context_id, waiting)
+            watching.start_soon(
+                partial(
+                    _end_on_signal,
+                    client,
+                    started.context_id,
+                    waiting,
+                    owns_host=owns_host,
+                )
+            )
             read = await _until_stopped(
                 client, started.context_id, until_question=task.unattended
             )
@@ -464,24 +490,31 @@ async def _run_to_outcome(
     if isinstance(messages, Failure):
         return _refuse(messages.failure(), started)
     completion = read.unwrap()
-    # Only a termination signal reads a Context whose work has not stopped.
-    outcome = ContextStop(completion.stop or ContextStop.CANCELLED)
-    view = completion.model_dump()
+    if completion.stop is not None:
+        outcome = ContextStop(completion.stop)
+    else:
+        # Only a signal ends the wait before the work has stopped.
+        outcome = ContextStop.CANCELLED if owns_host else _INTERRUPTED
+    view = _CompletionRow.model_validate(completion.model_dump())
     typer.echo(
         json.dumps(
             {
                 "context_id": started.context_id,
-                "outcome": outcome.value,
+                "outcome": str(outcome),
                 "answer": _last_answer(messages.unwrap(), started),
-                "error": view["error"],
-                "question": view["question"],
+                "error": view.error,
+                "question": view.question,
+                "remaining": [
+                    {**trigger, "stops_with_run": owns_host}
+                    for trigger in view.remaining
+                ],
             },
             ensure_ascii=False,
             separators=(",", ":"),
         ),
         file=protocol_stdout(),
     )
-    return _EXIT_STATUS[outcome]
+    return _EXIT_STATUS.get(outcome, RUN_PENDING)
 
 
 async def _execute(
@@ -617,12 +650,18 @@ def run_command(
 
     A new workspace runs the task. The run ends when nothing runs in it and
     nothing it started, such as a timer, a background command or delegated
-    work, can still bring it back. The result holds context_id, outcome,
-    answer (the Agent's last message), error and question.
+    work, can still bring it back. A trigger that repeats without an end does
+    not hold the run; the result names it under remaining. The result holds
+    context_id, outcome, answer (the Agent's last message), error, question
+    and remaining.
+
+    A command that never ends keeps the run waiting. Ctrl-C ends the run and
+    prints the result with the answer so far; a local run stops its work, and
+    with --connect the work goes on.
 
     Exit status: 0 completed; 1 failed or closed; 2 not created or not
     readable; 3 stopped before its end: awaiting_answer (--non-interactive
-    only), paused or cancelled.
+    only), paused, cancelled or interrupted.
     """
     dependencies = cli_dependencies(context)
     try:

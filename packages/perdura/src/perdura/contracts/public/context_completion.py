@@ -2,6 +2,7 @@
 
 from enum import StrEnum, unique
 
+from perdura.abi.plugin.events import EventSourceKind
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.primitive.identities import ChannelId, ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,8 +45,21 @@ class ContextOpenQuestion(BaseModel):
     body: str = ""
 
 
+class ContextRemainingTrigger(BaseModel):
+    """A trigger the Agent left that can start the Context again."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: EventSourceKind
+    name: str | None = None
+
+
 class ContextCompletionView(BaseModel):
-    """``stop`` is absent while the Context runs or waits for its own work."""
+    """``stop`` is absent while the Context runs or waits for its own work.
+
+    ``remaining`` names the triggers that hold nothing up: they have no end, or
+    wait for somebody else.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -53,11 +67,13 @@ class ContextCompletionView(BaseModel):
     stop: ContextStop | None = None
     error: ContextFailureView | None = None
     question: ContextOpenQuestion | None = None
+    remaining: tuple[ContextRemainingTrigger, ...] = ()
 
 
 __all__ = [
     "ContextCompletionView",
     "ContextFailureView",
     "ContextOpenQuestion",
+    "ContextRemainingTrigger",
     "ContextStop",
 ]

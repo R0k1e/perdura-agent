@@ -2125,7 +2125,7 @@
       },
       "ContextCompletionView": {
         "additionalProperties": false,
-        "description": "``stop`` is absent while the Context runs or waits for its own work.",
+        "description": "``stop`` is absent while the Context runs or waits for its own work.\n\n``remaining`` names the triggers that hold nothing up: they have no end, or\nwait for somebody else.",
         "properties": {
           "context_id": {
             "minLength": 1,
@@ -2151,6 +2151,14 @@
                 "type": "null"
               }
             ]
+          },
+          "remaining": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ContextRemainingTrigger"
+            },
+            "title": "Remaining",
+            "type": "array"
           },
           "stop": {
             "anyOf": [
@@ -2717,6 +2725,31 @@
         "title": "ContextPermissionObject",
         "type": "object"
       },
+      "ContextRemainingTrigger": {
+        "additionalProperties": false,
+        "description": "A trigger the Agent left that can start the Context again.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EventSourceKind"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "ContextRemainingTrigger",
+        "type": "object"
+      },
       "ContextStop": {
         "description": "Why a Context does nothing more by itself.",
         "enum": [
@@ -2986,6 +3019,17 @@
         ],
         "title": "EventScheduleOccurrenceView",
         "type": "object"
+      },
+      "EventSourceKind": {
+        "enum": [
+          "timer",
+          "webhook",
+          "file",
+          "work_item",
+          "message"
+        ],
+        "title": "EventSourceKind",
+        "type": "string"
       },
       "EventSourceRejectedView": {
         "additionalProperties": false,

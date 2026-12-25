@@ -10,6 +10,7 @@ temporary Host.
 from __future__ import annotations
 
 import json
+import signal
 import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from anyio.abc import ByteReceiveStream
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -51,7 +53,14 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
 
 _PROVIDER_REJECTS_THE_REQUEST = 401
-_RESULT_KEYS = {"context_id", "outcome", "answer", "error", "question"}
+_RESULT_KEYS = {
+    "context_id",
+    "outcome",
+    "answer",
+    "error",
+    "question",
+    "remaining",
+}
 _ASK = (
     "asked = [{'requirements': [{'object': {'kind': 'plugin_binding', "
     "'instance_id': 'local', 'context_id': me.context_id, "
@@ -84,9 +93,13 @@ class _Cli:
         LaunchEffect.PREPARED_RUNTIME,
         reason="Run the prepared perdura CLI against the scratch test Host with a synthetic credential; it issues Public API operations and installs nothing.",
     )
-    async def run(self, *options: str) -> tuple[int, dict[str, object]]:
+    async def run(
+        self, *options: str, interrupt_at: str | None = None
+    ) -> tuple[int, dict[str, object]]:
+        """Run to the end, or to a Ctrl-C once the Agent wrote a file."""
+
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            completed = await anyio.run_process(
+            process = await anyio.open_process(
                 [
                     sys.executable,
                     "-m",
@@ -106,12 +119,27 @@ class _Cli:
                 env=host_subprocess_environment(
                     PERDURA_INSTANCE_DIR=str(self._store_root)
                 ),
-                check=False,
             )
-        assert completed.stdout, completed.stderr.decode("utf-8")[-4000:]
-        result = json.loads(completed.stdout)
+            received: dict[str, bytes] = {}
+
+            async def drain(name: str, stream: ByteReceiveStream | None) -> None:
+                assert stream is not None
+                received[name] = b"".join([part async for part in stream])
+
+            async with process, anyio.create_task_group() as reading:
+                reading.start_soon(drain, "stdout", process.stdout)
+                reading.start_soon(drain, "stderr", process.stderr)
+                if interrupt_at is not None:
+                    while not any(
+                        self._store_root.glob(f"contexts/*/shared/{interrupt_at}")
+                    ):
+                        await anyio.sleep(0.1)
+                    process.send_signal(signal.SIGINT)
+                status = await process.wait()
+        assert received["stdout"], received["stderr"].decode("utf-8")[-4000:]
+        result = json.loads(received["stdout"])
         assert set(result) == _RESULT_KEYS
-        return completed.returncode, result
+        return status, result
 
 
 @asynccontextmanager
@@ -150,6 +178,18 @@ async def _host(
         ),
         (
             (
+                _says(
+                    "Waiting.",
+                    before="await events.subscribe("
+                    "events.source.timer.every(1.0, max_fires=2))\n",
+                ),
+                _says("Once."),
+                _says("Twice."),
+            ),
+            "Twice.",
+        ),
+        (
+            (
                 code_tool_turn(
                     "Build.",
                     "await me.dashboard.send('Building.')\n"
@@ -162,7 +202,7 @@ async def _host(
             "The build is done.",
         ),
     ),
-    ids=("nothing-left", "timer", "background-command"),
+    ids=("nothing-left", "timer", "bounded-timer", "background-command"),
 )
 async def test_a_run_ends_after_the_last_thing_its_agent_waits_for(
     tmp_path: Path,
@@ -176,7 +216,59 @@ async def test_a_run_ends_after_the_last_thing_its_agent_waits_for(
     assert (status, result["outcome"], result["answer"]) == (0, "completed", answer)
     assert result["error"] is None
     assert result["question"] is None
+    assert result["remaining"] == []
     assert repeated == (status, result)
+
+
+async def test_a_trigger_without_an_end_is_named_and_holds_no_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (
+            _says(
+                "Watching.",
+                before="await events.subscribe("
+                "events.source.timer.every(3600), name='Hourly check')\n",
+            ),
+        )
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+        status, result = await cli.run()
+    assert (status, result["outcome"], result["answer"]) == (
+        0,
+        "completed",
+        "Watching.",
+    )
+    assert result["remaining"] == [
+        {"kind": "timer", "name": "Hourly check", "stops_with_run": False}
+    ]
+
+
+async def test_an_interrupted_run_states_the_answer_so_far_and_leaves_the_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        (
+            code_tool_turn(
+                "Serve.",
+                "await me.dashboard.send('Serving.')\n"
+                "(me.agentdir / 'serving').write_text('')\n"
+                "await shell.spawn(['sleep', '3600'])",
+                background=True,
+            ),
+            "The server runs.",
+        )
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        status, result = await cli.run(interrupt_at="serving")
+        left = await sdk.contexts.completion(ContextId(str(result["context_id"])))
+    assert (status, result["outcome"], result["answer"]) == (
+        3,
+        "interrupted",
+        "Serving.",
+    )
+    assert isinstance(left, Success), left
+    assert left.unwrap().stop is None
 
 
 async def test_a_run_ends_after_the_work_its_agent_delegated(

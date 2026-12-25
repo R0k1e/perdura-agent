@@ -2220,6 +2220,20 @@ class ContextOpenQuestion(BaseModel):
     title: Annotated[str, Field(title="Title")]
 
 
+class ContextRemainingTrigger(BaseModel):
+    """
+    A trigger the Agent left that can start the Context again.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    kind: EventSourceKind
+    name: Annotated[str | None, Field(title="Name")] = None
+
+
 class EventCancellation(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2717,6 +2731,9 @@ class CommandAction(BaseModel):
 class ContextCompletionView(BaseModel):
     """
     ``stop`` is absent while the Context runs or waits for its own work.
+
+    ``remaining`` names the triggers that hold nothing up: they have no end, or
+    wait for somebody else.
     """
 
     model_config = ConfigDict(
@@ -2727,6 +2744,9 @@ class ContextCompletionView(BaseModel):
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
     error: ContextFailureView | None = None
     question: ContextOpenQuestion | None = None
+    remaining: Annotated[
+        list[ContextRemainingTrigger], Field(title="Remaining", validate_default=True)
+    ] = Field(default_factory=list)
     stop: ContextStop | None = None
 
 

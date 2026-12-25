@@ -3,8 +3,9 @@
 An Inference ends while its background commands, delegated work and timers go
 on, and each of them wakes the Agent again. A Context has therefore stopped
 only when nothing runs in it and nothing it started can still bring it back.
-A file watch, a webhook or a message subscription waits for somebody else and
-keeps no one waiting. The read decides nothing: a later message or answer
+A trigger that repeats without an end never stops doing so, and a file watch
+or a webhook waits for somebody else: these keep no one waiting and are named
+as remaining. The read decides nothing: a later message or answer
 starts the Context again.
 """
 
@@ -18,8 +19,12 @@ from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.plugin.events import (
     EventSourceKind,
+    EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
+    RuntimeEventSourceSpec,
+    TimerCronSource,
+    TimerEverySource,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.availability import AgentRole
@@ -36,6 +41,7 @@ from perdura.contracts.public.context_completion import (
     ContextCompletionView,
     ContextFailureView,
     ContextOpenQuestion,
+    ContextRemainingTrigger,
     ContextStop,
 )
 from perdura.kernel.communication.models import (
@@ -59,7 +65,6 @@ from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId
 from returns.result import Failure, Result
 
-_SELF_ENDING_SOURCES = frozenset({EventSourceKind.TIMER, EventSourceKind.WORK_ITEM})
 _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED})
 
 
@@ -93,6 +98,32 @@ def _latest_inference(state: ContextState) -> InferenceAdmission | None:
     )
 
 
+def _ends_by_itself(source: RuntimeEventSourceSpec) -> bool:
+    """Whether a trigger is used up without anybody acting on it."""
+
+    if isinstance(source, TimerEverySource | TimerCronSource):
+        return source.max_fires is not None
+    return source.kind in {EventSourceKind.TIMER, EventSourceKind.WORK_ITEM}
+
+
+def _own_triggers(state: ContextState) -> tuple[EventSubscription, ...]:
+    return tuple(
+        record.subscription
+        for record in state.events.subscriptions
+        if record.status is EventSubscriptionStatus.ACTIVE
+        and record.subscription.origin is EventSubscriptionOrigin.AGENT
+    )
+
+
+def _remaining(state: ContextState) -> tuple[ContextRemainingTrigger, ...]:
+    return tuple(
+        ContextRemainingTrigger(kind=trigger.source.kind, name=trigger.name)
+        for trigger in _own_triggers(state)
+        if state.record.layer is AgentRole.PERSONAL
+        or not _ends_by_itself(trigger.source)
+    )
+
+
 def _holds_own_work(state: ContextState) -> bool:
     """Whether something this Context started still runs or will wake it."""
 
@@ -105,12 +136,7 @@ def _holds_own_work(state: ContextState) -> bool:
     return (
         bool(dispatchable_firings(state))
         or any(delegation.outcome is None for delegation in state.delegations)
-        or any(
-            record.status is EventSubscriptionStatus.ACTIVE
-            and record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.subscription.source.kind in _SELF_ENDING_SOURCES
-            for record in state.events.subscriptions
-        )
+        or any(_ends_by_itself(trigger.source) for trigger in _own_triggers(state))
         or any(
             operation.phase is not OperationPhase.SETTLED
             for operation in state.current_operations.operations
@@ -234,6 +260,7 @@ class ContextCompletionUseCases:
                 stop=stop,
                 error=None if failure is None else _failure_view(failure),
                 question=_question(pending[0]) if pending else None,
+                remaining=_remaining(state),
             )
 
         if not wait:
