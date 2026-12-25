@@ -134,7 +134,7 @@ def test_each_field_is_placed_in_the_section_that_carries_it(
 ) -> None:
     patch = instance_settings_scoped_patch_from_fields({field: value})
 
-    stated = patch.model_dump(mode="json", exclude_none=True)
+    stated = patch.model_dump(mode="json", exclude_unset=True)
     assert list(stated) == [section]
     assert list(stated[section]) == [field]
 

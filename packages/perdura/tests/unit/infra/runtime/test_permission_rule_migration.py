@@ -25,7 +25,7 @@ from perdura.infra.runtime.permission_rule_migration import (
 )
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
-from perdura.kernel.instance.settings_models import ChangeInstanceSettings
+from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import ContextId, InstanceId, MessageId, OccurredAt
 
@@ -140,8 +140,8 @@ async def test_a_leaving_rule_is_stored_and_then_cleared(resident: bool) -> None
     assert len(instance.commands) == 1
     stored = instance.commands[0]
     assert isinstance(stored, Command)
-    assert isinstance(stored.data, ChangeInstanceSettings)
-    assert stored.data.patch.always_allow == (
+    assert isinstance(stored.data, ChangeAlwaysAllow)
+    assert stored.data.add == (
         AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/notes.txt"),
     )
     assert len(instance._contexts.commands) == 1
@@ -223,11 +223,10 @@ async def test_a_leaving_migration_keeps_the_account_grant_and_revocation() -> N
     assert cleared.data.permissions.rules == (account, revoked)
     stored = instance.commands[0]
     assert isinstance(stored, Command)
-    assert isinstance(stored.data, ChangeInstanceSettings)
-    assert stored.data.patch.always_allow is not None
+    assert isinstance(stored.data, ChangeAlwaysAllow)
     assert (
         AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/notes.txt")
-        in stored.data.patch.always_allow
+        in stored.data.add
     )
 
 
