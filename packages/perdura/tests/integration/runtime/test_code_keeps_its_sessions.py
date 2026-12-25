@@ -7,6 +7,7 @@ real code on a real Host.
 
 import json
 import os
+import platform
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -47,6 +48,7 @@ from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.infra.runtime.sandbox.task_namespace_entry import ORDINARY_UID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -478,7 +480,8 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 "the command to end",
             )
             # The card is answered once; whether the sandbox let the command
-            # write or not, it ran once and as the Host's own account.
+            # write or not, it ran once and as the Host's own account, which
+            # the user namespace of a confined command on Linux names otherwise.
             assert _asking(ended) == {}
             commands = [
                 operation.model_dump_json()
@@ -492,7 +495,9 @@ async def test_an_approved_command_runs_once_in_the_sandbox_of_that_moment(
                 for item in (*ended.operations, *ended.code_run_ends)
             )
             assert len(commands) == 1, told
-            started = f"command-started-as-{os.getuid()}" in commands[0]
+            confined = after != "full-access" and platform.system() == "Linux"
+            account = ORDINARY_UID if confined and os.getuid() != 0 else os.getuid()
+            started = f"command-started-as-{account}" in commands[0]
             assert started, told
             assert written.exists() is (after == "full-access"), told
 
