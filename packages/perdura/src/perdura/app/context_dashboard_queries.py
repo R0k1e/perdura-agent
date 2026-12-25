@@ -173,6 +173,7 @@ from perdura.kernel.communication.attention_queries import (
     unread_alerts_for_reader,
 )
 from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
     ContextEndpointDescriptor,
     InteractionRequestContent,
     MessageAddressing,
@@ -201,8 +202,12 @@ from perdura.kernel.context.events.projections import (
 )
 from perdura.kernel.context.history_not_loaded import ContextHistoryNotLoaded
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import waits_only_for_reply
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.rows import ENDPOINT, addressed_inference
 from perdura.kernel.context.run_attention import (
     inference_needing_attention,
     latest_inference,
@@ -387,10 +392,16 @@ class ContextDashboardReadPort(Protocol):
         """Current state; a `CurrentContextState` until history is loaded."""
         ...
 
+    async def read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT: ...
     async def applications(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
+        state: ContextNow,
         inference_id: InferenceAddress | None = None,
         *,
         owned_only: bool = False,
@@ -591,6 +602,51 @@ def _personal_delegation_row(
             plugins=plugins,
         ),
     )
+
+
+def _responsible_binding(
+    endpoint: CommunicationEndpoint,
+) -> DashboardResponsibleBindingView:
+    descriptor = endpoint.descriptor
+    if not isinstance(descriptor, ContextEndpointDescriptor):
+        raise ValueError("Context responsible endpoint has another descriptor kind")
+    return DashboardResponsibleBindingView(
+        endpoint_id=endpoint.endpoint_id,
+        display_name=descriptor.display_name,
+        role=descriptor.role,
+        driver=descriptor.driver,
+    )
+
+
+def _who_answers(
+    rows: ContextRows,
+) -> tuple[ContextNow, DashboardResponsibleBindingView | None]:
+    """A Context and the endpoint that speaks for it, once it has opened."""
+
+    now = context_now(rows)
+    owner = now.record.responsible_endpoint_id
+    if owner is None:
+        return now, None
+    known = rows.get(ENDPOINT, str(owner))
+    if known is None:
+        raise LookupError(f"Communication endpoint does not exist: {owner}")
+    return now, _responsible_binding(known.endpoint)
+
+
+def _shown_inference(
+    rows: ContextRows, *, address: InferenceAddress | None
+) -> tuple[ContextNow, InferenceAddress | None]:
+    """A Context and the address its pages show for the Inference asked for."""
+
+    now = context_now(rows)
+    if address is None:
+        return now, None
+    found = addressed_inference(rows, address)
+    if found is None:
+        raise LookupError(
+            f"Inference does not exist in Context {now.record.context_id}: {address}"
+        )
+    return now, inference_public_id(found.origin)
 
 
 class ContextDashboardQueries:
@@ -867,7 +923,7 @@ class ContextDashboardQueries:
             opening = await opening_receipt_item(
                 source,
                 opening_words=await self._originating_requests(call, source),
-                opened_at=await self._created_at(call, source, kept=history),
+                opened_at=await self._created_at(call, source.record, kept=history),
                 instructions_revised=history.instructions_revised,
                 agent_opened=await self._agent_opened(call, source),
                 person_wrote=person_wrote,
@@ -1101,7 +1157,7 @@ class ContextDashboardQueries:
             if state.record.opened_message_id is None
             else await self._port.read_receipt_work(call, state)
         )
-        created_at = await self._created_at(call, state, kept=kept_work)
+        created_at = await self._created_at(call, state.record, kept=kept_work)
         kept_buckets = await self._port.read_receipt_buckets(call, state)
         # The reclaim receipt commits before the workspace closes, so a row
         # cached at the same log position keeps this answer.
@@ -1609,7 +1665,7 @@ class ContextDashboardQueries:
         requests: tuple[PostedCommunicationMessage, ...] | None = None,
     ) -> DashboardContextSummaryView:
         now = self._clock()
-        created_at = await self._created_at(call, state, kept=work)
+        created_at = await self._created_at(call, state.record, kept=work)
         open_ids = frozenset(
             request.message_id for request in await self._pending_requests(call, state)
         )
@@ -2729,17 +2785,17 @@ class ContextDashboardQueries:
         owner = directory.personal_context_id
         if owner is None:
             raise LookupError("Personal Context has not been provisioned")
-        state = await self._snapshot(call, owner)
+        state, responsible = await self._read(call, owner, _who_answers)
         return DashboardPersonalContextView(
             context_id=owner,
             title=context_display_title(state.record),
-            responsible=self._responsible(state),
+            responsible=responsible,
         )
 
     async def detail(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextDetailView:
-        state = await self._snapshot(call, context_id)
+        state, responsible = await self._read(call, context_id, _who_answers)
         applications = await self._port.applications(call, state)
         if any(item.context_id != context_id for item in applications):
             raise ValueError("Application projection contains another Context")
@@ -2752,11 +2808,11 @@ class ContextDashboardQueries:
             instructions=state.record.instructions,
             lifecycle=state.record.lifecycle,
             revision=state.record.revision,
-            cursor=encode_message_log_cursor(state.log_position),
+            cursor=encode_message_log_cursor(state.position),
             observed_at=self._clock(),
-            responsible=self._responsible(state),
+            responsible=responsible,
             application_count=len(applications),
-            created_at=await self._created_at(call, state),
+            created_at=await self._created_at(call, state.record),
             workspace_folder=await self._port.workspace_folder(call, context_id),
             reopens_on_message=state.record.lifecycle is ContextLifecycle.CLOSED
             and await was_reclaimed(
@@ -2770,26 +2826,26 @@ class ContextDashboardQueries:
     async def _created_at(
         self,
         call: BoundaryCallContext,
-        state: ContextState,
+        record: ContextRecord,
         *,
         kept: ReceiptWorkHistory | None = None,
     ) -> OccurredAt | None:
-        opened_id = state.record.opened_message_id
+        opened_id = record.opened_message_id
         if opened_id is None:
             return None
         opening = None if kept is None else kept.opening
         if (
             opening is not None
             and opening.message_id == opened_id
-            and opening.context_id == state.record.context_id
+            and opening.context_id == record.context_id
         ):
             return opening.occurred_at
-        message = await self._port.message(call, state.record.context_id, opened_id)
+        message = await self._port.message(call, record.context_id, opened_id)
         if (
             message.meta.id != opened_id
             or message.meta.name != CONTEXT_OPENED
             or not isinstance(message.data, ContextOpened)
-            or message.data.context_id != state.record.context_id
+            or message.data.context_id != record.context_id
         ):
             raise ValueError(
                 "Context opening reference does not identify its canonical fact"
@@ -2802,16 +2858,9 @@ class ContextDashboardQueries:
         context_id: ContextId,
         inference_id: InferenceAddress | None = None,
     ) -> DashboardContextApplicationListView:
-        state = await self._snapshot(call, context_id)
-        if inference_id is not None:
-            inference_id = state.code_runs.canonical_inference_address(inference_id)
-        if (
-            inference_id is not None
-            and state.code_runs.inference_for_public_id(inference_id) is None
-        ):
-            raise LookupError(
-                f"Inference does not exist in Context {context_id}: {inference_id}"
-            )
+        state, inference_id = await self._read(
+            call, context_id, partial(_shown_inference, address=inference_id)
+        )
         items = self._with_application_seen(
             await self._port.applications(call, state, inference_id)
         )
@@ -2821,7 +2870,7 @@ class ContextDashboardQueries:
             raise ValueError("Application projection contains another Inference")
         return DashboardContextApplicationListView(
             context_id=context_id,
-            cursor=encode_message_log_cursor(state.log_position),
+            cursor=encode_message_log_cursor(state.position),
             observed_at=self._clock(),
             items=items,
         )
@@ -2993,6 +3042,17 @@ class ContextDashboardQueries:
             for application in applications
         )
 
+    async def _read[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[ContextRows], tuple[ContextNow, AnswerT]],
+    ) -> tuple[ContextNow, AnswerT]:
+        answer = await self._port.read(call, context_id, question)
+        if answer[0].record.context_id != context_id:
+            raise ValueError("Navigation read returned another Context")
+        return answer
+
     async def _snapshot(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
@@ -3063,15 +3123,7 @@ class ContextDashboardQueries:
         owner = state.record.responsible_endpoint_id
         if owner is None:
             return None
-        descriptor = state.communication.endpoint(owner).endpoint.descriptor
-        if not isinstance(descriptor, ContextEndpointDescriptor):
-            raise ValueError("Context responsible endpoint has another descriptor kind")
-        return DashboardResponsibleBindingView(
-            endpoint_id=owner,
-            display_name=descriptor.display_name,
-            role=descriptor.role,
-            driver=descriptor.driver,
-        )
+        return _responsible_binding(state.communication.endpoint(owner).endpoint)
 
     @staticmethod
     def _naming_usage(

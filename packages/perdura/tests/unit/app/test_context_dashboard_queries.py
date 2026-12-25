@@ -8,7 +8,6 @@ from helpers.communication_state import complete_communication
 from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.dashboard_queries import StateReceipts, dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.instance_rows import after_commands, instance_rows
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.upgraded_history import upgraded_state
 from helpers.work_result_facts import recorded_result
@@ -66,7 +65,6 @@ from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.contracts.dashboard.contexts import (
-    DashboardContextApplicationView,
     DashboardContextRequestView,
     DashboardContextResultView,
 )
@@ -108,11 +106,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.instance.dashboard_seen import (
-    DashboardSeenRecord,
-    InstanceDashboardSeenState,
-    RecordDashboardSeen,
-)
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -121,18 +114,14 @@ from perdura.kernel.resource.models import (
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DashboardDescriptorId,
     InstanceId,
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
-    PluginName,
-    PluginVersion,
     PrincipalId,
     RequestId,
     ResourceId,
@@ -273,12 +262,9 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
-    detail = await queries.detail(call(), port.owner)
     directory = await queries.directory(call())
-    assert detail.created_at == OccurredAt(4)
-    assert directory.items[0].created_at == detail.created_at
+    assert directory.items[0].created_at == OccurredAt(4)
     assert directory.items[0].latest_activity_at is None
-    assert detail.created_from is None
 
 
 @pytest.mark.anyio
@@ -351,18 +337,6 @@ async def test_directory_projects_the_latest_activity_from_canonical_facts():
 
 
 @pytest.mark.anyio
-async def test_an_untitled_personal_context_displays_perdura():
-    port = ReadPort(title=None)
-    queries = dashboard_queries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-    )
-    assert (await queries.detail(call(), port.owner)).title == "Perdura"
-    assert (await queries.personal(call())).title == "Perdura"
-
-
-@pytest.mark.anyio
 async def test_directory_uses_current_metadata_and_reports_unavailable_without_old_title():
     port = ReadPort()
     queries = dashboard_queries(
@@ -386,8 +360,6 @@ async def test_directory_uses_current_metadata_and_reports_unavailable_without_o
     assert unavailable.items[0].active_work_item_count is None
     assert unavailable.items[0].result_head_count is None
     assert unavailable.items[0].contextual_preview is None
-    with pytest.raises(ContextRuntimeUnavailableError):
-        await queries.detail(call(), port.owner)
 
 
 @pytest.mark.anyio
@@ -679,19 +651,18 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
 
 
 @pytest.mark.anyio
-async def test_personal_is_discovered_and_foreign_or_absent_execution_is_refused():
+async def test_a_foreign_or_absent_execution_is_refused():
     port = ReadPort()
     queries = dashboard_queries(
         port,
         clock=lambda: OccurredAt(10),
         result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
     )
-    assert (await queries.personal(call())).context_id == port.owner
     with pytest.raises(LookupError):
         await queries.inference(call(), port.owner, RunId("absent"))
     port.foreign = True
     with pytest.raises(ValueError, match="another Context"):
-        await queries.detail(call(), port.owner)
+        await queries.inference(call(), port.owner, RunId("absent"))
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.directory(call())
@@ -777,104 +748,6 @@ async def test_a_released_run_reads_the_configuration_it_was_admitted_with():
     port.empty = True
     empty = await queries.inference(call(), port.owner, RunId("execution"))
     assert empty.code_run_count == 0
-
-
-@pytest.mark.anyio
-async def test_application_list_keeps_owner_and_refuses_an_unknown_run_before_loading():
-    class ApplicationPort(ReadPort):
-        def __init__(self):
-            super().__init__()
-            self.loads = 0
-            self.foreign_application = False
-
-        async def applications(self, call, state, run_id=None):
-            self.loads += 1
-            return (
-                DashboardContextApplicationView(
-                    context_id=ContextId("foreign")
-                    if self.foreign_application
-                    else state.record.context_id,
-                    inference_id=run_id,
-                    id=DashboardDescriptorId("reading-desk"),
-                    title="Reading desk",
-                    src="/bridge/v1/contexts/grant/personal/plugins/desk/dashboard/index.html",
-                    content_revision=1,
-                    icon=None,
-                    plugin_name=PluginName("desk"),
-                    plugin_version=PluginVersion("1.0.0"),
-                    bridge=None,
-                    unavailable_reason=None,
-                ),
-            )
-
-    port = ApplicationPort()
-    queries = dashboard_queries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-    )
-    listed = await queries.applications(call(), port.owner)
-    assert listed.context_id == port.owner
-    assert listed.items[0].title == "Reading desk"
-    with pytest.raises(LookupError):
-        await queries.applications(call(), port.owner, RunId("missing"))
-    assert port.loads == 1
-    port.foreign_application = True
-    with pytest.raises(ValueError, match="another Context"):
-        await queries.applications(call(), port.owner)
-
-
-@pytest.mark.anyio
-async def test_an_application_is_unseen_until_its_revision_is_viewed():
-    revision = {"value": 1}
-
-    class ApplicationPort(ReadPort):
-        async def applications(self, call, state, run_id=None, *, owned_only=False):
-            return (
-                DashboardContextApplicationView(
-                    context_id=state.record.context_id,
-                    inference_id=run_id,
-                    id=DashboardDescriptorId("reading-desk"),
-                    title="Reading desk",
-                    src="/bridge/v1/contexts/grant/personal/plugins/desk/index.html",
-                    content_revision=revision["value"],
-                    icon=None,
-                    plugin_name=PluginName("desk"),
-                    plugin_version=PluginVersion("1.0.0"),
-                    bridge=None,
-                    unavailable_reason=None,
-                ),
-            )
-
-    port = ApplicationPort()
-    seen = {"state": InstanceDashboardSeenState()}
-    queries = dashboard_queries(
-        port,
-        clock=lambda: OccurredAt(10),
-        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
-        dashboard_seen=lambda: seen["state"],
-    )
-
-    async def unseen() -> bool:
-        return (await queries.applications(call(), port.owner)).items[0].unseen
-
-    assert await unseen()
-    seen["state"] = after_commands(
-        instance_rows(dashboard_seen=seen["state"]),
-        RecordDashboardSeen(
-            record=DashboardSeenRecord(
-                kind=DashboardSeenKind.APPLICATION,
-                context_id=port.owner,
-                subject="reading-desk",
-                version=1,
-            ),
-            message_id=MessageId("reading-desk-seen"),
-            occurred_at=OccurredAt(1),
-        ),
-    ).dashboard_seen
-    assert not await unseen()
-    revision["value"] = 2
-    assert await unseen()
 
 
 @pytest.mark.anyio
@@ -1400,13 +1273,8 @@ async def test_attention_keeps_canonical_request_attribution_when_a_sibling_is_u
 @pytest.mark.anyio
 async def test_unknown_context_is_a_not_found_application_result():
     class MissingPort(ReadPort):
-        async def current(self, call, context_id):
-            return (await self.snapshot(call, context_id)).current_view()
-
-        async def snapshot(self, call, context_id):
-            if context_id != self.owner:
-                raise ContextNotFoundError(context_id)
-            return await super().snapshot(call, context_id)
+        async def read(self, call, context_id, question):
+            raise ContextNotFoundError(context_id)
 
     port = MissingPort()
     service = ContextUseCases(
