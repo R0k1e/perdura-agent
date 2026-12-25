@@ -9,7 +9,6 @@ reads what is open and never what the Context did before.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.tool.availability import AgentRole
@@ -29,10 +28,11 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
+from pydantic import BaseModel
 
 # What an owner has begun and not ended, or listens for.
-_UNFINISHED: tuple[tuple[RowKind[Any], tuple[str, str] | None], ...] = (
+_UNFINISHED: tuple[tuple[StoredKind[BaseModel], tuple[str, str] | None], ...] = (
     (INFERENCE, ("live", "1")),
     (CODE_RUN, None),
     (OPERATION, ("open", "1")),

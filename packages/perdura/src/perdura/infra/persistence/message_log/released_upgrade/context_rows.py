@@ -15,7 +15,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from perdura.kernel.context import rows as kinds
 from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.rows import ContextTransaction
-from perdura.kernel.messaging.rows import RowKind, RowReader
+from perdura.kernel.messaging.rows import RowReader, StoredKind
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from ..object_rows import SQLiteRows
@@ -108,8 +108,8 @@ class _Rows:
         self._owner = owner
         self.read = RowReader(store)
 
-    def put[RowT: BaseModel](self, kind: RowKind[RowT], body: StoredJson) -> None:
-        self.put_row(kind.adapter.validate_json(json.dumps(body)))
+    def put(self, kind: StoredKind[BaseModel], body: StoredJson) -> None:
+        self.put_row(kind.parse(json.dumps(body)))
 
     def put_row(self, row: BaseModel) -> None:
         kind = kinds.CONTEXT_KINDS.of(row)
