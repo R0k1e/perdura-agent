@@ -17,13 +17,17 @@ from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
     IMEvent,
 )
+from perdura.app.context_actor_access import (
+    ContextOwnerFailure,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressRuntime,
     CommunicationIngressService,
     ingress_rejection_reason,
 )
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
-from perdura.app.refused_inputs import RefusedInputs
+from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.kernel.context.events.models import WebhookEventValue
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.webhook_delivery_state import (
@@ -201,6 +205,19 @@ class CommittedWebhookIngressSaga:
                     deadline=runtime.new_deadline(),
                 )
             except Exception as error:
+                if (
+                    self._refused_inputs is not None
+                    and isinstance(error, ContextRuntimeUnavailableError)
+                    and error.failure is ContextOwnerFailure.RECORDS_INVALID
+                ):
+                    self._refused_inputs.refused(
+                        target.context_id,
+                        RefusedInputKind.WEBHOOK,
+                        "A delivery of the webhook "
+                        f"{endpoint_record.config.name or str(delivery.endpoint_id)} "
+                        "was not taken.",
+                        error,
+                    )
                 await _record_target_outcome(
                     runtime,
                     committed,

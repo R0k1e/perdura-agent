@@ -20,6 +20,7 @@ class RefusedInputKind(StrEnum):
     TIMER = "timer"
     FILE = "file"
     MESSAGE = "message"
+    WEBHOOK = "webhook"
 
 
 class RefusedInputSink(Protocol):

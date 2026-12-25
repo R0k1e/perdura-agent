@@ -186,9 +186,10 @@ is damaged, the input is refused as `records_invalid` and nothing is stored; the
 owner is not quarantined, and a damaged row outside that set blocks nothing. The
 sender reads the reason. An instant message or a mail is dropped, and its
 connection goes on for other Contexts. A timer stays due and a file change stays
-owed until the row reads again. `RefusedInputs` publishes one diagnostic for each
-of these three kinds of input until the Context takes an input again; for a
-message it names the conversation or the connection, never what the message says.
+owed until the row reads again. A webhook delivery is recorded as failed, after
+its sender was answered. `RefusedInputs` publishes one diagnostic for each of
+these four kinds of input until the Context takes an input again. It names the
+conversation, the connection or the webhook, never what the input says.
 
 The
 directory names an unavailable Context by the title its store records, read

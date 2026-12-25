@@ -16,16 +16,19 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import anyio
 import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import permitted_workspace_context, post_directed_message
+from helpers.damaged_rows import captured_refusals, damaged_rows
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
@@ -41,6 +44,8 @@ from perdura.infra.runtime.execution import run_event_operations
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
+from perdura.kernel.context.rows import NOTE
+from perdura.kernel.instance.webhook_delivery_state import WebhookTargetOutcomeStatus
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -188,6 +193,59 @@ async def test_a_watch_code_registered_fires_after_a_restart(
     assert (arrived["path"], arrived["change"]) == ("inbox/one.txt", "created")
 
 
+async def _subscribed(host: LaneHost, context: str) -> None:
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context,
+        predicate=lambda _current: any(
+            target.context_id == ContextId(context)
+            for record in host_server_state(
+                host.app
+            ).services.runtime.state.webhooks.endpoints
+            for target in record.config.targets
+        ),
+        what="the webhook to reach its subscription",
+    )
+
+
+async def _deliver(
+    host: LaneHost, root: Path, state: ContextView, endpoint: dict, order: str
+) -> None:
+    """Post one signed order to the endpoint."""
+
+    context = str(state.record.context_id)
+    binding = next(
+        item
+        for item in state.record.declarations.secret_bindings
+        if item.name == endpoint["secret"]["name"]
+    )
+    secret = build_test_secret_backend(root).resolve(
+        SecretBindingKey(
+            owner_kind=SecretBindingOwnerKind.CONTEXT,
+            owner_id=context,
+            name=binding.name,
+        ),
+        binding.revision,
+    )
+    assert secret is not None
+    body = json.dumps({"order": order}).encode()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=host.app),
+        base_url="http://perdura.test",
+    ) as ingress:
+        delivered = await ingress.post(
+            f"/ingress/v1/webhooks/{endpoint['endpoint_id']}",
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "x-webhook-signature": hmac.new(
+                    secret.encode(), body, hashlib.sha256
+                ).hexdigest(),
+            },
+        )
+    assert delivered.status_code == 200, delivered.text
+
+
 async def test_a_webhook_code_registered_runs_its_function(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -203,50 +261,64 @@ async def test_a_webhook_code_registered_runs_its_function(
             workspace = context_workspace_root(tmp_path, ContextId(context))
             endpoint = json.loads((workspace / "endpoint.json").read_text())
             assert endpoint["url"].startswith(_PUBLIC_BASE)
-            binding = next(
-                item
-                for item in state.record.declarations.secret_bindings
-                if item.name == endpoint["secret"]["name"]
-            )
-            secret = build_test_secret_backend(tmp_path).resolve(
-                SecretBindingKey(
-                    owner_kind=SecretBindingOwnerKind.CONTEXT,
-                    owner_id=context,
-                    name=binding.name,
-                ),
-                binding.revision,
-            )
-            assert secret is not None
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context,
-                predicate=lambda _current: any(
-                    target.context_id == ContextId(context)
-                    for record in host_server_state(
-                        host.app
-                    ).services.runtime.state.webhooks.endpoints
-                    for target in record.config.targets
-                ),
-                what="the webhook to reach its subscription",
-            )
-            body = json.dumps({"order": "42"}).encode()
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=host.app),
-                base_url="http://perdura.test",
-            ) as ingress:
-                delivered = await ingress.post(
-                    f"/ingress/v1/webhooks/{endpoint['endpoint_id']}",
-                    content=body,
-                    headers={
-                        "content-type": "application/json",
-                        "x-webhook-signature": hmac.new(
-                            secret.encode(), body, hashlib.sha256
-                        ).hexdigest(),
-                    },
-                )
-            assert delivered.status_code == 200, delivered.text
+            await _subscribed(host, context)
+            await _deliver(host, tmp_path, state, endpoint, "42")
             await _subscription_ran(host, context, 1, "the delivery to run")
     assert json.loads((workspace / "order.json").read_text()) == {"order": "42"}
+
+
+async def test_a_delivery_refused_for_a_damaged_row_is_stated_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
+    refusals = captured_refusals(monkeypatch)
+    # Without a function, the Agent itself answers each delivery.
+    listen = _LISTEN_FOR_ORDERS.replace(", note_order)", ")")
+    turns = (code_tool_turn("Listen for orders.", listen), "Listening.")
+    async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Listen for orders")
+            await _settled_code(host, context, 1)
+            server = host_server_state(host.app)
+            state = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda current: current.active_inference is None
+                and not current.open_inputs
+                and not current.open_code_runs,
+                what="the Agent to rest",
+            )
+            workspace = context_workspace_root(tmp_path, ContextId(context))
+            endpoint = json.loads((workspace / "endpoint.json").read_text())
+
+            async def outcomes(count: int) -> list[WebhookTargetOutcomeStatus]:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        ended = [
+                            outcome.status
+                            for delivery in server.services.runtime.state.webhooks.deliveries
+                            for outcome in delivery.target_outcomes
+                        ]
+                        if len(ended) >= count:
+                            return ended
+                        await anyio.sleep(0.05)
+
+            await _subscribed(host, context)
+            with damaged_rows(tmp_path, context, NOTE.name):
+                for count, order in enumerate(("secret-one", "secret-two"), start=1):
+                    await _deliver(host, tmp_path, state, endpoint, order)
+                    assert set(await outcomes(count)) == {
+                        WebhookTargetOutcomeStatus.FAILED
+                    }
+            await _deliver(host, tmp_path, state, endpoint, "taken")
+            ended = await outcomes(3)
+            assert ended.count(WebhookTargetOutcomeStatus.SUCCEEDED) == 1
+    (stated,) = refusals
+    assert stated.context_id == context
+    assert "the webhook orders was not taken" in stated.summary
+    assert "a stored record it needs is damaged" in stated.summary
+    assert "secret" not in stated.summary
 
 
 _REGISTER_REFUNDS = """import json
