@@ -1180,7 +1180,16 @@ class HeldProspectiveFilesystemTarget:
                 str(self._path.canonical_path.parent),
             )
         requested = self._path._parent._requested.rstrip("/") + "/" + self._path.name
-        target = self._view.prepare_target(requested, FilesystemObjectExtent.EXACT)
+        if isinstance(self._view, HeldFilesystemView):
+            target = self._view.prepare_target(requested, FilesystemObjectExtent.EXACT)
+        else:
+            # Reopened under the profile its creation was admitted with, which
+            # holds what the person approved; the process's own one does not.
+            target = self._view.prepare_target(
+                requested,
+                FilesystemObjectExtent.EXACT,
+                storage_profile=self._storage_profile,
+            )
         try:
             if target._path._held.identity != _ObjectIdentity.from_stat(
                 os.fstat(descriptor)

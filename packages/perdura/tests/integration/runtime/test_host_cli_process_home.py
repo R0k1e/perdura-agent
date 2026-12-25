@@ -51,6 +51,7 @@ from perdura.abi.execution.sandbox import (
     ProcessMode,
     SandboxProcessHome,
     SandboxProfile,
+    masked_home_view,
     process_home_private_roots,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
@@ -1505,7 +1506,7 @@ async def _tampering_uncovers_nothing(
         (host_home / ".netrc").write_text("invented-secret")
         views = " ".join(
             shlex.quote(view)
-            for view in (str(host_home), *process_home_private_roots(home))
+            for view in (str(host_home), home.merged, masked_home_view(home))
         )
         uncovered = await run(
             f"for view in {views}; do for name in "

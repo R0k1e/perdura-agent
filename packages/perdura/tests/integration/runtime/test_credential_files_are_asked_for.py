@@ -145,6 +145,46 @@ again = attempt(lambda: file.write_text("written without"))
     assert (home / name).read_text(encoding="utf-8") == "written with approval"
 
 
+async def test_a_write_in_a_protected_folder_asks_for_that_file_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    folder = home / ".ssh"
+    folder.mkdir()
+    before = {"config": "invented config", "known_hosts": "invented hosts"}
+    for name, content in before.items():
+        (folder / name).write_text(content, encoding="utf-8")
+
+    def on_the_host() -> dict[str, str]:
+        return {
+            entry.name: entry.read_text(encoding="utf-8") for entry in folder.iterdir()
+        }
+
+    # A new file: one that is there must be read before it is overwritten.
+    write = 'attempt(lambda: (home / ".ssh/added").write_text("from the Agent"))'
+    async with _agent(
+        tmp_path,
+        monkeypatch,
+        first=_report(f"[{write}, {write}]").replace("Report", "First"),
+        later=_report(f"[{write}]").replace("Report", "Later"),
+    ) as (person, agent):
+        await person.write(agent, "first")
+        card = await _asked_for(person, agent, folder / "added")
+        assert on_the_host() == before
+        await person.approve(agent, card, "deny")
+        # The refusal answers the second attempt of the same work: one card.
+        first = await person.told(agent, "First ")
+        assert json.loads(first.removeprefix("First ")) == ["PermissionError 13"] * 2
+        assert on_the_host() == before
+        await person.rests(agent)
+        await person.write(agent, "later")
+        card = await _asked_for(person, agent, folder / "added")
+        assert on_the_host() == before
+        await person.approve(agent, card, "approve")
+        later = await person.told(agent, "Later ")
+        assert json.loads(later.removeprefix("Later ")) == [len("from the Agent")]
+    assert on_the_host() == {**before, "added": "from the Agent"}
+
+
 async def test_always_allow_is_for_one_file_until_it_is_revoked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> None:
