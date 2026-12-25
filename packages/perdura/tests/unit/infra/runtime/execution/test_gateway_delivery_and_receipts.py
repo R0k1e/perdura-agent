@@ -16,6 +16,7 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.context_execution import responsible_descriptor
 from helpers.context_store import open_context_store
 from helpers.context_view import ContextView
+from helpers.conversation_rows import state_facts
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
 from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
@@ -273,40 +274,39 @@ async def test_plain_delivery_targets_the_bound_session_and_broadcast_reaches_ea
     store = await open_context_store(
         tmp_path / "domain.db", *_broadcast_rows(second_endpoint), context_id=_CONTEXT
     )
-    try:
-        for name, targets in (
-            ("broadcast-1", {}),
-            (
-                "plain-1",
-                {
-                    "delivery_targets": (
-                        DirectDeliveryTarget(
-                            endpoint_id=_session_endpoint(),
-                            provider_target=_im_target(),
-                        ),
-                    )
-                },
+    # The reply names a Message that the log already holds.
+    await state_facts(store, "parent-1")
+    for name, targets in (
+        ("broadcast-1", {}),
+        (
+            "plain-1",
+            {
+                "delivery_targets": (
+                    DirectDeliveryTarget(
+                        endpoint_id=_session_endpoint(),
+                        provider_target=_im_target(),
+                    ),
+                )
+            },
+        ),
+    ):
+        await store.run(
+            MESSAGE_COMMANDS,
+            POST_MESSAGE,
+            PostCommunicationMessage(
+                origin=None,
+                channel_id=_CHANNEL,
+                sender_endpoint_id=context_endpoint_id(_CONTEXT),
+                content=TextMessageContent(kind=MessageContentKind.TEXT, text="hi"),
+                attachments=(),
+                message_id=MessageId(name),
+                occurred_at=OccurredAt(2.0),
+                reply_to=MessageId("parent-1"),
+                **targets,
             ),
-        ):
-            await store.run(
-                MESSAGE_COMMANDS,
-                POST_MESSAGE,
-                PostCommunicationMessage(
-                    origin=None,
-                    channel_id=_CHANNEL,
-                    sender_endpoint_id=context_endpoint_id(_CONTEXT),
-                    content=TextMessageContent(kind=MessageContentKind.TEXT, text="hi"),
-                    attachments=(),
-                    message_id=MessageId(name),
-                    occurred_at=OccurredAt(2.0),
-                    reply_to=MessageId("parent-1"),
-                    **targets,
-                ),
-                command_id=name,
-            )
-        view = await store.read(ContextView.of)
-    finally:
-        await store.close()
+            command_id=name,
+        )
+    view = await store.read(ContextView.of)
 
     def recipients(name):
         return tuple(
