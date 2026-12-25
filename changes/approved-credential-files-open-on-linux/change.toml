@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "approved-credential-files-open-on-linux"
+
+[change.source]
+kind = "human_direction"
+summary = "The first Linux run of the new storage core failed at the sandbox: a person's answer never opened a protected credential file for writing, an absent credential file was an unreadable one that stayed behind in the private home, and two tests of approved commands failed."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized one member that repairs the Linux-only sandbox failures of that run without reducing any protection."
+
+[change.contract]
+version = 1
+approved_base = "0897b465874290159aa4132e8072dc77199535c4" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "On Linux a read or a write of a protected credential file asks the person, runs once when approved and is refused as a permission error otherwise."
+acceptance = ["The real Host test of the five credential files passes on Linux, reads and writes, with approval on request and with never."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "On Linux a program in the sandbox meets an absent credential file as absent, and one the person creates later stays closed to it."
+acceptance = ["A command in the sandbox reads an absent file as not found.", "A running command that created and removed the name still does not see the file the person creates afterwards.", "An existing file stays closed, as before."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The masks leave nothing unreadable in the instance directory."
+acceptance = ["Every regular file of a used private home is readable by the Host.", "What the masks need is gone once the private home is released.", "The tests that read every file of an instance pass on Linux."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The tests of an approved command in a narrower sandbox and of a native Shell network approval state what the product does on Linux."
+acceptance = ["Both pass on Linux and keep every fact they checked."]
+
+[change.contract.autonomy]
+allowed = ["Choose how the private home presents an absent credential file", "Correct a test whose scenario or expected identity is wrong on Linux"]
+requires_confirmation = ["Any path a sandboxed command can reach that it could not before", "Any change of the root-owned namespace constructor or its AppArmor profile", "Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Reproduce each failure on Linux, repair its cause and prove it there."
