@@ -100,6 +100,7 @@ class OperationOriginKind(StrEnum):
     CODE_RUN = "code_run"
     APP_PORT = "app_port"
     MESSAGE = "message"
+    HOST = "host"
 
 
 class StepOperationOrigin(BaseModel):
@@ -146,12 +147,21 @@ class MessageOperationOrigin(BaseModel):
     message_id: MessageId
 
 
+class HostOperationOrigin(BaseModel):
+    """Work a person asked of the Host itself, from no code and no App."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[OperationOriginKind.HOST] = OperationOriginKind.HOST
+
+
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
     | CodeRunOperationOrigin
     | AppPortOperationOrigin
-    | MessageOperationOrigin,
+    | MessageOperationOrigin
+    | HostOperationOrigin,
     Field(discriminator="kind"),
 ]
 
@@ -757,6 +767,7 @@ __all__ = [
     "STALE_SOURCE",
     "CodeOperationOrigin",
     "CodeRunOperationOrigin",
+    "HostOperationOrigin",
     "OperationCancelled",
     "OperationFailed",
     "OperationFailure",

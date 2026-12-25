@@ -16,7 +16,10 @@ from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.run_owned_operations import OperationOperation
-from perdura.abi.execution.syscall import CodeRunOperationOrigin
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    HostOperationOrigin,
+)
 from perdura.abi.notice.message import Message, MessageMeta, MessageSource
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import EventFunctionAction
@@ -510,6 +513,11 @@ OPERATION = RowKind(
         "sent": _sent_message,
         "noted_cards_in": _goal_of_noted_cards,
         "connects_to": _connects_to,
+        "host_call": lambda row: (
+            str(row.request.name)
+            if isinstance(row.origin, HostOperationOrigin)
+            else None
+        ),
         "changes_work": changed_work_item,
         "figures": operation_figures,
         # The Operation whose result a call read and returned.

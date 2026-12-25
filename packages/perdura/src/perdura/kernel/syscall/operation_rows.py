@@ -13,6 +13,7 @@ from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeRunOperationOrigin,
+    HostOperationOrigin,
     OperationOutcome,
     OperationPhase,
 )
@@ -200,7 +201,7 @@ def _consume_input(tx: ContextTransaction, operation: NativeOperationRecord) -> 
 def _require_live_caller(
     tx: ContextTransaction, request: RecordSyscallRequest, *, ended: bool
 ) -> None:
-    """Refuse a call that no running code and no App of this Context makes.
+    """Refuse a call that neither the Host nor live code or an App makes.
 
     A call that has ended is recorded for the code that made it, whatever the
     instructions are by now; only one that may still act needs the current ones.
@@ -211,15 +212,20 @@ def _require_live_caller(
         request.context_id == tx.context.context_id
         and request.run_id is None
         and (
-            _app_calls(tx, request, origin)
-            if isinstance(origin, AppPortOperationOrigin)
-            else isinstance(origin, CodeRunOperationOrigin)
-            and _code_calls(tx, request, origin, ended=ended)
+            isinstance(origin, HostOperationOrigin)
+            or (
+                isinstance(origin, AppPortOperationOrigin)
+                and _app_calls(tx, request, origin)
+            )
+            or (
+                isinstance(origin, CodeRunOperationOrigin)
+                and _code_calls(tx, request, origin, ended=ended)
+            )
         )
     ):
         return
     raise ContextCommandRefused(
-        "A call requires the live code or App that makes it; "
+        "A call requires the Host, live code or an App that makes it; "
         f"operation_id={request.operation_id!r} origin={origin!r}"
     )
 
