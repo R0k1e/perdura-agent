@@ -685,6 +685,7 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
 
 .namespace-entry-summary {
   flex: 1;
+  width: 100%;
   min-width: 0;
 }
 
@@ -694,6 +695,11 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
 }
 
 .namespace-entry-head > code {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-primary);
   font-size: var(--role-code-size);
   font-weight: var(--weight-semibold);

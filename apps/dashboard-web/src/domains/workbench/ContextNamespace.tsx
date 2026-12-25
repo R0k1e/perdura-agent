@@ -153,7 +153,7 @@ function VariableRow({
       summary={
         <Grid columns="single" gap="tight" className="namespace-entry-summary">
           <Cluster align="baseline" gap="normal" className="namespace-entry-head">
-            <code>{variable.name}</code>
+            <code title={variable.name}>{variable.name}</code>
             <Text role="metadata" truncate>
               {variable.type_label}
             </Text>
@@ -209,7 +209,7 @@ function HandleRow({ handle }: { handle: DashboardNamespaceHandleViewOutput }) {
       summary={
         <Grid columns="single" gap="tight" className="namespace-entry-summary">
           <Cluster align="baseline" gap="normal" className="namespace-entry-head">
-            <code>{handle.name}</code>
+            <code title={handle.name}>{handle.name}</code>
             <Text role="metadata" truncate>
               {handle.type_label}
             </Text>

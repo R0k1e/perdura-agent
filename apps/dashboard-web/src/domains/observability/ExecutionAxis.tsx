@@ -165,13 +165,13 @@ export function buildExecutionAxis(
 }
 
 const GEOMETRY = {
-  left: 60,
-  right: 16,
+  left: 48,
+  right: 12,
   top: 16,
   bottom: 42,
   height: 204,
-  column: 62,
-  bar: 32,
+  column: 54,
+  bar: 28,
 };
 
 function formatAxisTick(channel: ExecutionChannel, value: number): string {
@@ -314,7 +314,8 @@ export function ExecutionAxis({
               aria-pressed={option === channel}
               key={option}
               onClick={() => onSelectChannel(option)}
-              variant="row"
+              size="sm"
+              variant="chip"
             >
               {t(CHANNEL_LABEL_KEY[option])}
             </Button>

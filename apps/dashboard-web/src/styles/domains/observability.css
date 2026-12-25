@@ -583,7 +583,8 @@ button.observability-target:hover {
 }
 
 .observability-channel-switch .btn[aria-pressed="true"] {
-  background: var(--navigation-selected-bg);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
 }
