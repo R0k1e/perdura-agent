@@ -1171,8 +1171,9 @@ call's own during one; the Shell session's route answers with the Context's
 authority once its call is not live, for as long as any invocation of the
 session still runs. A Shell session shares one network namespace across its
 commands, so that gate is the session's running invocations, not one command's.
-A package command runs in a process of its own after its call has returned. Its
-traffic follows the same rule until that process ends.
+A package command and a `shell.sudo` command each run in a process of their own
+after their call has returned. Their traffic follows the same rule until that
+process ends.
 
 The browser admits HTTP(S) navigation and external requests. Direct non-HTTP
 navigation is refused before dispatch; scheme-targeted request routes abort
