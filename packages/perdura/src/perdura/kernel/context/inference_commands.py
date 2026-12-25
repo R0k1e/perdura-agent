@@ -416,35 +416,35 @@ def claim_code_run(tx: ContextTransaction, data: ClaimCodeRun) -> None:
 
     claim, context = data.claim, tx.context
     submission = open_code_run(tx, claim.code_run_id)
+    record = tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
     if claim.claim_id != data.message_id:
         raise ContextCommandRefused("Claim identity must match its committed message")
     if (
         submission is None
+        or record is None
         or claim.context_id != context.context_id
         or not (
             context.lifecycle is ContextLifecycle.OPEN
             # A closing Context still claims code to cancel it.
             or (
                 context.lifecycle is ContextLifecycle.CLOSING
-                and submission.cancel_reason is not None
+                and record.cancel_reason is not None
             )
         )
         or tx.where(CODE_RUN_CLAIM, "code_run", str(claim.code_run_id))
         or submission.goal_revision != claim.goal_revision
     ):
         raise ContextCommandRefused("Code claim requires its unclaimed submission")
-    tx.put(claim)
-    record = tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
-    if record is not None:
-        tx.put(
-            record.model_copy(
-                update={
-                    "claim_id": claim.claim_id,
-                    "started_at": data.occurred_at,
-                    "limit": claim.limit,
-                }
-            )
-        )
+    tx.put(
+        claim,
+        record.model_copy(
+            update={
+                "claim_id": claim.claim_id,
+                "started_at": data.occurred_at,
+                "limit": claim.limit,
+            }
+        ),
+    )
     tx.fact(
         data.message_id,
         CODE_RUN_CLAIMED,
@@ -458,11 +458,15 @@ def cancel_code_run(tx: ContextTransaction, data: CancelCodeRun) -> None:
     """Ask one unsettled CodeRun to stop; the first reason given stays."""
 
     asked = data.cancellation
-    submission = open_code_run(tx, asked.code_run_id)
-    if asked.context_id != tx.context.context_id or submission is None:
+    record = tx.get(CODE_RUN_RECORD, str(asked.code_run_id))
+    if (
+        asked.context_id != tx.context.context_id
+        or record is None
+        or record.settled_at is not None
+    ):
         raise ContextCommandRefused("Only an unsettled CodeRun can be cancelled")
-    if submission.cancel_reason is None:
-        tx.put(submission.model_copy(update={"cancel_reason": asked.reason}))
+    if record.cancel_reason is None:
+        tx.put(record.model_copy(update={"cancel_reason": asked.reason}))
     tx.fact(
         data.message_id,
         CODE_RUN_CANCEL_REQUESTED,

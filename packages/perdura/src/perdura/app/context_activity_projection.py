@@ -449,13 +449,13 @@ async def _project_code_run(
     position, _, message = positioned
     payload = message.data
     if isinstance(payload, StepStarted):
-        owner, identity = payload.step.context_id, str(payload.step.step_id)
+        if payload.step.context_id != context_id:
+            return None
+        identity = str(payload.step.step_id)
     elif isinstance(payload, CodeRunSubmitted):
-        owner, identity = payload.context_id, str(payload.code_run_id)
+        identity = str(payload.code_run_id)
     else:
         raise ValueError("CodeRun activity requires its typed submission")
-    if owner != context_id:
-        return None
     fact = await facts.code_run(identity)
     if fact is None:
         raise ValueError("A recorded CodeRun is absent from its Context")

@@ -273,7 +273,6 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.call_source import require_live_call
-from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunRecord
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.now import ContextNow, context_now
@@ -295,6 +294,7 @@ from perdura.kernel.context.rows import (
     context_of,
     context_record,
 )
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
     SHOW_FILE_SHOWN,
@@ -772,19 +772,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 raise ContextAccessDenied("The prepared source is absent")
             if prepared.defined_at is not None and defining is None:
                 raise ContextAccessDenied("The defining source is absent")
-            if archived is None:
-                submitted = await self.contexts.get_message(
-                    self.context_id, record.submitted_message_id
-                )
-                payload = None if submitted is None else submitted[2].data
-                if (
-                    not isinstance(payload, CodeRunSubmitted)
-                    or payload.code_run_id != record.code_run_id
-                ):
-                    raise ContextAccessDenied("The submission of this code is absent")
-                code = payload.canonical_code
-            else:
-                code = archived.code
+            code = (
+                await self.read(partial(code_of, code_run_id=record.code_run_id))
+                if archived is None
+                else archived.code
+            )
             return {
                 "code_run_id": str(record.code_run_id),
                 "title": record.title,

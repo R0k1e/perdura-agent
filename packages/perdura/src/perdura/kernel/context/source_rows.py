@@ -33,7 +33,6 @@ from perdura.kernel.context.context_sections import (
     ContextSegment,
     EditSources,
 )
-from perdura.kernel.context.message_entry import shown_entry
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -52,6 +51,7 @@ from perdura.kernel.context.source_basis import (
     is_url,
     maintained_entries,
 )
+from perdura.kernel.context.stored_entries import shown_entry
 from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord

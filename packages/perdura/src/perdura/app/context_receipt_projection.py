@@ -22,7 +22,7 @@ from perdura.contracts.dashboard.activity import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
-    code_run_id_forms,
+    code_run_id_of,
     code_run_public_execution_id,
     event_code_command_id,
 )
@@ -79,10 +79,9 @@ async def receipt_code_run_groups(
     if len(facts) < 2 or index is None:
         return facts, {}
     fired_code_runs = {
-        str(code_run_id): fact.message_id
+        str(code_run_id_of(event_code_command_id(fact.message_id))): fact.message_id
         for fact in facts
         if isinstance(fact, DashboardWorkActivityEventFired)
-        for code_run_id in code_run_id_forms(event_code_command_id(fact.message_id))
     }
     wakers = tuple(
         waker if waker is not None else fired_code_runs.get(str(run.code_run_id))

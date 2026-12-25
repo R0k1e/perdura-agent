@@ -6,6 +6,8 @@ that have not. So each answer costs what is open, however much code has ended.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD
 from perdura.kernel.messaging.rows import RowReader
@@ -30,10 +32,20 @@ def open_code_run(rows: RowReader, code_run_id: CodeRunId) -> CodeRunSubmission 
     return rows.get(CODE_RUN, str(code_run_id))
 
 
+def cancel_reasons(rows: RowReader) -> Mapping[CodeRunId, str]:
+    """Why each CodeRun that has not settled was asked to stop, if it was."""
+
+    return {
+        record.code_run_id: record.cancel_reason
+        for record in rows.where(CODE_RUN_RECORD, "live", "1")
+        if record.cancel_reason is not None
+    }
+
+
 def has_open_code(rows: RowReader) -> bool:
     """Whether any CodeRun has not settled. It reads no row."""
 
     return bool(rows.count(CODE_RUN_RECORD, "live", "1"))
 
 
-__all__ = ["has_open_code", "open_code_run", "open_code_runs"]
+__all__ = ["cancel_reasons", "has_open_code", "open_code_run", "open_code_runs"]

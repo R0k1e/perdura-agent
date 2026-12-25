@@ -1,8 +1,4 @@
-"""A Message as the model reads it in its context, and how its entry is stored.
-
-A Message never changes, so an entry the Agent did not rewrite is stored as the
-Message it shows, and its text is made again from the Message's row.
-"""
+"""A Message as the model reads it in its context."""
 
 from __future__ import annotations
 
@@ -18,14 +14,10 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.context_sections import (
     ContextEntry,
-    ContextSegment,
     MessageEntry,
-    StoredContextEntry,
     context_entry_id,
 )
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.rows import MESSAGE, context_of
-from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
 from perdura.primitive.identities import EndpointId
 
@@ -92,47 +84,8 @@ def message_reference(
     )
 
 
-def stored_entry(
-    rows: RowReader, segment: ContextSegment, order: int, entry: ContextEntry
-) -> StoredContextEntry:
-    """An entry in its place: one that shows a Message as it is only names it."""
-
-    held: ContextEntry | MessageEntry = entry
-    if entry.kind == _KIND and len(entry.sources) == 1:
-        posted = rows.get(MESSAGE, entry.sources[0])
-        if posted is not None and entry == message_entry(
-            context_of(rows), posted
-        ).model_copy(update={"version": entry.version}):
-            held = MessageEntry(
-                id=entry.id,
-                message_id=posted.message_id,
-                chars=len(entry.text),
-                version=entry.version,
-            )
-    return StoredContextEntry(segment=segment, order=order, entry=held)
-
-
-def shown_entry(rows: RowReader, held: StoredContextEntry) -> ContextEntry:
-    """A stored entry with its text."""
-
-    entry = held.entry
-    if isinstance(entry, ContextEntry):
-        return entry
-    posted = rows.get(MESSAGE, str(entry.message_id))
-    if posted is None:
-        raise ValueError(
-            "A context entry names a Message this Context does not hold; "
-            f"message_id={entry.message_id!r}"
-        )
-    return message_entry(context_of(rows), posted).model_copy(
-        update={"version": entry.version}
-    )
-
-
 __all__ = [
     "attachment_expression",
     "message_entry",
     "message_reference",
-    "shown_entry",
-    "stored_entry",
 ]

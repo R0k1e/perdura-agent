@@ -14,6 +14,7 @@ from perdura.kernel.context.operation_source import (
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     INFERENCE,
     context_of,
 )
@@ -70,7 +71,8 @@ def require_live_call(
         if require_interactive:
             raise DetachedCallCannotAsk("The code that made this call has ended")
         return
-    if submission.cancel_reason is not None:
+    record = rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+    if record is not None and record.cancel_reason is not None:
         if works_on:
             return
         raise CodeRunCancelled("The code that made this call was cancelled")

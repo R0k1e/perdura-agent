@@ -10,12 +10,7 @@ raw records: every input is the committed message or the current state.
 
 from __future__ import annotations
 
-import json
-
-from perdura.kernel.context.code_run_state import (
-    CodeRunSettlement,
-    CodeRunSubmission,
-)
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.context_sections import (
     BUDGET_REASON_PREFIX,
     MAINTENANCE_REQUEST_LIMIT,
@@ -35,18 +30,6 @@ def fact_entry_id(kind: str, source: str) -> str:
     """The id of the tail entry one committed fact appends."""
 
     return context_entry_id("tail", kind, source)
-
-
-def code_entry(submission: CodeRunSubmission) -> ContextEntry:
-    head = str(submission.code_run_id)
-    if submission.title is not None:
-        head += f" {json.dumps(submission.title, ensure_ascii=False)}"
-    return ContextEntry(
-        id=fact_entry_id(CODE_KIND, str(submission.code_run_id)),
-        kind=CODE_KIND,
-        text=f"{head}\n{submission.canonical_code}",
-        sources=(str(submission.code_run_id),),
-    )
 
 
 def settlement_extra_detail(settlement: CodeRunSettlement) -> str | None:
@@ -144,7 +127,6 @@ __all__ = [
     "MESSAGE_KIND",
     "SETTLEMENT_KIND",
     "THOUGHT_KIND",
-    "code_entry",
     "discard_maintenance",
     "fact_entry_id",
     "settlement_entry",

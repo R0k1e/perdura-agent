@@ -247,6 +247,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     context_of,
 )
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.end_rows import current_end, next_end, read_end
 from perdura.kernel.context.work.projection import (
     work_item_handle_data,
@@ -2333,6 +2334,9 @@ class ContextCodeRuntimeFactory:
                     values,
                     runtime.clock,
                     context_binding,
+                    lambda code_run_id: runtime.contexts.read(
+                        owner, partial(code_of, code_run_id=code_run_id)
+                    ),
                     file_limit,
                     restore_notes=restore_notes,
                 ),

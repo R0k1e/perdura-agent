@@ -166,7 +166,8 @@ identity and owner-log position are canonical only in `message_log`
 An Inference's row holds its admission, with the exact input, model and
 configuration reference, and its lifecycle, with the phase, the terminal Message
 and the settlement time. A CodeRun's submission, claim, settlement and record are
-rows of their own. A Run or Step of a released store was given the rows of an
+rows of their own, and the submission, which holds the code, stays when the
+CodeRun ends: the record alone says whether it is open. A Run or Step of a released store was given the rows of an
 Inference, its turns and its CodeRuns by the upgrade.
 
 Owners project their models, including Message aliases and excluded fields,

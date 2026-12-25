@@ -27,8 +27,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     GOAL_REVISION,
     INFERENCE,
@@ -150,8 +150,8 @@ async def _revised(asking: _Asking) -> None:
 
 async def _cancel_requested(asking: _Asking) -> None:
     def write(tx) -> None:
-        submission = tx.get(CODE_RUN, str(asking.claim.code_run_id))
-        tx.put(submission.model_copy(update={"cancel_reason": "Stop it"}))
+        record = tx.get(CODE_RUN_RECORD, str(asking.claim.code_run_id))
+        tx.put(record.model_copy(update={"cancel_reason": "Stop it"}))
 
     await asking.context.store.step(write)
 

@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -122,6 +123,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import HostApprovalGrants
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
@@ -1253,6 +1255,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     values,
                     lambda: OccurredAt(time.time()),
                     _code_run_context(owner, root),
+                    lambda code_run_id: opened.contexts.read(
+                        owner, partial(code_of, code_run_id=code_run_id)
+                    ),
                 )
             )
         finally:
@@ -1694,19 +1699,31 @@ async def test_managed_code_reuses_one_live_python_process(
         assert next_code.exit is CodeRunExit.SUCCEEDED
         assert materialize_python_value(next_code.value) == 42
         values = FilesystemPythonValueRepository(tmp_path / "values")
+        identity = CodeRunId("read-resident-values")
+        judgment_id = CodeRunId("request-judgment")
+        programs = {
+            identity: "sum(values) * args['factor']",
+            judgment_id: (
+                "raise NeedsDecision('Choose an invoice', evidence=['invoice-v1'])"
+            ),
+        }
+
+        async def program(code_run_id: CodeRunId) -> str:
+            return programs[code_run_id]
+
         execute = ResidentCodeRunExecutor(
             _CONTEXT_ID,
             sandbox,
             values,
             lambda: OccurredAt(time.time()),
             _code_run_context(_CONTEXT_ID, tmp_path),
+            program,
         )
-        identity = CodeRunId("read-resident-values")
         settlement = await execute(
             CodeRunSubmission(
                 context_id=_CONTEXT_ID,
                 code_run_id=identity,
-                canonical_code="sum(values) * args['factor']",
+                canonical_code=programs[identity],
                 inputs=CodeRuntimePreparation(args=encoded_python_value({"factor": 2})),
             ),
             CodeRunClaim(
@@ -1718,14 +1735,11 @@ async def test_managed_code_reuses_one_live_python_process(
         assert settlement.outcome is CodeRunOutcome.SUCCEEDED
         assert isinstance(settlement.result, PythonValueRef)
         assert materialize_python_value(values.read(settlement.result)) == 84
-        judgment_id = CodeRunId("request-judgment")
         judgment = await execute(
             CodeRunSubmission(
                 context_id=_CONTEXT_ID,
                 code_run_id=judgment_id,
-                canonical_code=(
-                    "raise NeedsDecision('Choose an invoice', evidence=['invoice-v1'])"
-                ),
+                canonical_code=programs[judgment_id],
                 inputs=CodeRuntimePreparation(args=encoded_python_value({})),
             ),
             CodeRunClaim(

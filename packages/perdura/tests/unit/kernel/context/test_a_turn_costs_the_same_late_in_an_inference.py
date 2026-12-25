@@ -35,8 +35,8 @@ from perdura.kernel.execution.models import text_sha256
 from perdura.primitive.identities import MessageId, OccurredAt
 
 _FILE = "/work/a.txt"
-PER_ENTRY = 50
-"""Steps to read one entry of the list twice, and to look for its row."""
+PER_ENTRY = 40
+"""Steps to read one entry of the list twice, and the code half of them name."""
 
 
 def _version(name: str) -> SourceRead:
@@ -57,27 +57,28 @@ async def _note(context: LivedContext) -> ContextEntry:
 
 
 async def _edits(context: LivedContext, claim: CodeRunClaim, text: str) -> None:
-    """Code ends with the list it read, in which it rewrote the note."""
+    await context.ends(claim, edit=await _rewritten(context, text))
+
+
+async def _rewritten(context: LivedContext, text: str) -> ContextEdit:
+    """The whole list as code read it, in which it rewrote the note."""
 
     head, tail = await context.store.read(
         lambda rows: (sections_head(rows), read_sections(rows).tail)
     )
     noted = (await _note(context)).id
-    await context.ends(
-        claim,
-        edit=ContextEdit(
-            version=head.version,
-            tail=ContextSegmentEdit(
-                base=tuple(
-                    ContextEntryRead(id=entry.id, digest=text_sha256(entry.text))
-                    for entry in tail
-                ),
-                entries=tuple(
-                    ContextEditEntry(id=entry.id, text=text)
-                    if entry.id == noted
-                    else ContextEditEntry(id=entry.id)
-                    for entry in tail
-                ),
+    return ContextEdit(
+        version=head.version,
+        tail=ContextSegmentEdit(
+            base=tuple(
+                ContextEntryRead(id=entry.id, digest=text_sha256(entry.text))
+                for entry in tail
+            ),
+            entries=tuple(
+                ContextEditEntry(id=entry.id, text=text)
+                if entry.id == noted
+                else ContextEditEntry(id=entry.id)
+                for entry in tail
             ),
         ),
     )
@@ -145,8 +146,9 @@ async def _costs(
 
     claim = await context.runs(f"turn-{turn}", inference, turn=turn)
     listed = len((await context.store.read(read_sections)).tail)
+    edit = await _rewritten(context, f"noted {turn}")
     meter.reset()
-    await _edits(context, claim, f"noted {turn}")
+    await context.ends(claim, edit=edit)
     edited = meter.steps
     meter.reset()
     await _rejected(context, inference, turn + 1)

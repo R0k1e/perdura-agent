@@ -102,6 +102,20 @@ class MessageEntry(BaseModel):
     version: int = Field(default=0, ge=0)
 
 
+class CodeEntry(BaseModel):
+    """An entry that shows submitted code as it is: the CodeRun's row holds it.
+
+    ``chars`` is how long its text is, as for a Message.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    code_run_id: str = Field(min_length=1, max_length=128)
+    chars: int = Field(ge=0)
+    version: int = Field(default=0, ge=0)
+
+
 class StoredContextEntry(BaseModel):
     """One stored entry of the standing, history or tail list, in its place."""
 
@@ -109,14 +123,14 @@ class StoredContextEntry(BaseModel):
 
     segment: ContextSegment
     order: int = Field(ge=0)
-    entry: ContextEntry | MessageEntry
+    entry: ContextEntry | MessageEntry | CodeEntry
 
     @property
     def chars(self) -> int:
         """How long the text it shows is."""
 
         entry = self.entry
-        return entry.chars if isinstance(entry, MessageEntry) else len(entry.text)
+        return len(entry.text) if isinstance(entry, ContextEntry) else entry.chars
 
 
 class StateOverride(BaseModel):
@@ -480,6 +494,7 @@ __all__ = [
     "NO_EDIT_SOURCES",
     "STORED_SEGMENTS",
     "CitedReads",
+    "CodeEntry",
     "ContextEdit",
     "ContextEditEntry",
     "ContextEntry",

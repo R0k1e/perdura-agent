@@ -69,6 +69,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
+    CodeRunId,
     InferenceAdmission,
     InferenceTurnRecord,
     inference_public_id,
@@ -80,6 +81,7 @@ from perdura.kernel.context.inference_prompt_record import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, TURN, latest
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.usage import turn_calls, turn_duration_ms
 from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
 from perdura.kernel.messaging.rows import RowPage
@@ -189,22 +191,16 @@ class CodeRunQueries:
             return _detail(
                 fact,
                 view,
-                code=await self._submitted_code(call, context_id, fact),
+                code=await self._port.read(
+                    call,
+                    context_id,
+                    partial(code_of, code_run_id=CodeRunId(fact.code_run_id)),
+                ),
                 cursor=cursor,
                 observed_at=self._clock(),
             )
 
         return await boundary_result(read)
-
-    async def _submitted_code(
-        self, call: BoundaryCallContext, context_id: ContextId, fact: CodeRunFact
-    ) -> str:
-        identity = fact.submitted_message_id
-        submitted = (await self._port.messages(call, context_id, (identity,)))[identity]
-        payload = submitted[2].data
-        if not isinstance(payload, CodeRunSubmitted):
-            raise TypeError(f"CodeRun {fact.code_run_id} names no submission")
-        return payload.canonical_code
 
     async def prompt(
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str

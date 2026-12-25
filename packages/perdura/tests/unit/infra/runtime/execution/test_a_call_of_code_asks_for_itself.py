@@ -58,8 +58,8 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     INPUT,
     MESSAGE,
     context_of,
@@ -384,7 +384,7 @@ async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
     else:
         await context.held.store.step(
             lambda tx: tx.put(
-                tx.get(CODE_RUN, str(context.claim.code_run_id)).model_copy(
+                tx.get(CODE_RUN_RECORD, str(context.claim.code_run_id)).model_copy(
                     update={"cancel_reason": "A person stopped it"}
                 )
             )

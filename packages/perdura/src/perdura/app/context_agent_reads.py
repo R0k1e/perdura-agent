@@ -22,10 +22,8 @@ from perdura.app.context_history_records import (
     EndedCodeRun,
     code_run_history_item,
     ended_code_run,
-    read_code_run_submission,
 )
 from perdura.app.context_search import ContextHistorySearch
-from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunFigures,
@@ -44,6 +42,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     WORK_ITEM,
 )
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.instance.context_provisioning import (
@@ -174,7 +173,7 @@ class ContextAgentReads:
                 caller, ContextHostOperation.SEARCH, arguments
             )
             await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            return await ContextHistorySearch(self._access, self._messages).search(
+            return await ContextHistorySearch(self._access).search(
                 context_id=context_id, query=query, plane=plane, limit=limit
             )
 
@@ -197,7 +196,7 @@ class ContextAgentReads:
                 )
                 await self._access.target(caller, context_id, FileAccess.READ_ONLY)
                 page = await context_execution_history(
-                    self._access, self._messages, context_id, limit=limit, refs=refs
+                    self._access, context_id, limit=limit, refs=refs
                 )
                 return page.response(context_id)
         if before is not None and step_seq is not None:
@@ -215,7 +214,6 @@ class ContextAgentReads:
             await self._access.target(caller, context_id, FileAccess.READ_ONLY)
             page = await context_execution_history(
                 self._access,
-                self._messages,
                 context_id,
                 limit=limit,
                 step_seq=step_seq,
@@ -264,18 +262,21 @@ class ContextHistoryPage:
         return response
 
 
-def _ref_record(rows: RowReader, ref: str) -> JsonObject | EndedCodeRun:
-    """The exact record one context-entry source names.
-
-    A CodeRun comes as it is, because its code may lie in a Message.
-    """
+def _ref_record(rows: RowReader, ref: str) -> JsonObject:
+    """The exact record one context-entry source names."""
 
     posted = rows.get(MESSAGE, ref)
     if posted is not None:
         return {"ref": ref, "message": posted.model_dump(mode="json")}
     ended = ended_code_run(rows, CodeRunId(ref))
     if ended is not None:
-        return ended
+        return {
+            "ref": ref,
+            "code": code_of(rows, ended.record.code_run_id)
+            if ended.archived is None
+            else ended.archived.code,
+            "settlement": ended.outcome.model_dump(mode="json"),
+        }
     note = rows.get(NOTE, ref)
     if note is not None:
         return {"ref": ref, "inference_note": note.text}
@@ -288,24 +289,6 @@ def _ref_record(rows: RowReader, ref: str) -> JsonObject | EndedCodeRun:
             **({} if ended is None else {"last_end": ended.model_dump(mode="json")}),
         }
     return {"ref": ref, "missing": "No record with this id is kept in this Context."}
-
-
-async def _code_run_record(
-    messages: ContextExecutionMessages, context_id: ContextId, ended: EndedCodeRun
-) -> JsonObject:
-    if ended.archived is not None:
-        code = ended.archived.code
-    else:
-        submitted = await messages.get_message(
-            context_id, ended.record.submitted_message_id
-        )
-        source = None if submitted is None else submitted[2].data
-        code = source.canonical_code if isinstance(source, CodeRunSubmitted) else None
-    return {
-        "ref": str(ended.record.code_run_id),
-        "code": code,
-        "settlement": ended.outcome.model_dump(mode="json"),
-    }
 
 
 def _ended_code_runs(
@@ -359,7 +342,6 @@ def _changed_work(
 
 async def context_execution_history(
     reads: ContextReads,
-    messages: ContextExecutionMessages,
     context_id: ContextId,
     *,
     limit: int,
@@ -373,16 +355,9 @@ async def context_execution_history(
         if step_seq is not None or before is not None or work_item_id is not None:
             raise ValueError("History refs are read alone, without a cursor or filter")
         records = await reads.read(
-            context_id, lambda rows: tuple(_ref_record(rows, ref) for ref in refs)
+            context_id, lambda rows: [_ref_record(rows, ref) for ref in refs]
         )
-        return ContextHistoryPage(
-            items=[
-                await _code_run_record(messages, context_id, record)
-                if isinstance(record, EndedCodeRun)
-                else record
-                for record in records
-            ]
-        )
+        return ContextHistoryPage(items=records)
     if step_seq is not None:
         if before is not None or work_item_id is not None:
             raise ValueError(
@@ -396,21 +371,28 @@ async def context_execution_history(
             ]
         )
 
-    newest = await reads.read(
+    return await reads.read(
         context_id,
-        partial(
-            _ended_code_runs, limit=limit + 1, before=before, work_item_id=work_item_id
-        ),
+        partial(_history_page, limit=limit, before=before, work_item_id=work_item_id),
+    )
+
+
+def _history_page(
+    rows: ContextRows,
+    *,
+    limit: int,
+    before: MessageId | None,
+    work_item_id: WorkItemId | None,
+) -> ContextHistoryPage:
+    newest = _ended_code_runs(
+        rows, limit=limit + 1, before=before, work_item_id=work_item_id
     )
     shown = newest[:limit]
     return ContextHistoryPage(
         items=[
-            _archived_history_item(ended)
-            if ended.archived is not None
-            else code_run_history_item(
-                await read_code_run_submission(messages, context_id, ended.record),
-                ended,
-            )
+            code_run_history_item(rows, ended)
+            if ended.archived is None
+            else _archived_history_item(ended)
             for ended in reversed(shown)
         ],
         next_before=shown[-1].terminal_id if len(newest) > limit else None,

@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "code_run": PersistedStructure(
-        digest="ede3402b652bc95abebd22497cb0606686f31ae3e090a5a980fc7bd9806e7bb9"  # pragma: allowlist secret
+        digest="0ecd19cdc078b263d69d0e3aca5d44faf1ce54d7d967ff58971c552bcbac7020"  # pragma: allowlist secret
     ),
     "code_run_claim": PersistedStructure(
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret
@@ -16,7 +16,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="f5b15c8f84223b7325c4461a3d6dd0b7bc99058ec40d11e180e9e29c7f4baedc"  # pragma: allowlist secret
     ),
     "code_run_record": PersistedStructure(
-        digest="7d8d4f8d5851d1377c18cac81f5b7c8c6435b99d71ceb90c75e488ae2865dcaf"  # pragma: allowlist secret
+        digest="40f754433a0cfcf73d0c12fabd8ebd7330986bcc9dd2e7cc025b0ea5fc8fb7cc"  # pragma: allowlist secret
     ),
     "code_run_archive": PersistedStructure(
         digest="da6576c0f50ca85fe87df331992477bf0fafc93cd6f1c00fdaf09c850c6ea240"  # pragma: allowlist secret
@@ -25,7 +25,7 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("code_run.submitted"): PersistedStructure(
-        digest="5a0e756e5bbfd6da1d008615ca6dbab89e180737c5178d0de387ff1be057566a"  # pragma: allowlist secret
+        digest="8a0795ad687e82ae7ccaf2d6c36d9ec929fc9fdc95b1332734dec7c49286349e"  # pragma: allowlist secret
     ),
     MessageName("code_run.claimed"): PersistedStructure(
         digest="e34675e53b680b9e5cd89d578ae2c1b90f34c8a04dd3009dcfd5106e4738d4ff"  # pragma: allowlist secret

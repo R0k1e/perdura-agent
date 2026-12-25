@@ -144,6 +144,7 @@ from perdura.kernel.context.lane_rows import (
 )
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import (
@@ -154,6 +155,7 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
     active_inference,
 )
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.workspace_grants import (
     CONTEXT_WORKSPACE_GRANT_REVOKED,
     ContextWorkspaceGrantRevoked,
@@ -966,11 +968,13 @@ class ContextLanes:
                 # The model submitted no such code in its work, so only this
                 # says what the firing was to do, and for which event.
                 event = await self._event_of(submission)
+                code = await self._read(
+                    partial(code_of, code_run_id=submission.code_run_id)
+                )
                 told = "" if event is None else f"{FIRING_EVENT_FOLLOWS}{event}"
                 settlement = settlement.model_copy(
                     update={
-                        "detail": f"{settlement.detail}{told}{FIRING_CODE_FOLLOWS}"
-                        f"{submission.canonical_code}"
+                        "detail": f"{settlement.detail}{told}{FIRING_CODE_FOLLOWS}{code}"
                     }
                 )
         command_id = code_run_settlement_command_id(settlement.claim.claim_id)
@@ -1133,7 +1137,6 @@ class ContextLanes:
                 claim=claim,
                 outcome=CodeRunOutcome.INTERRUPTED,
                 detail=_HOST_STOPPED_FIRST if by_host else _CONTEXT_STOPPED_FIRST,
-                started=False,
                 stopped_by_host=by_host,
             )
         )
@@ -1492,7 +1495,7 @@ class ContextLanes:
 
         try:
             if await self._read(
-                lambda rows: rows.get(CODE_RUN, str(claim.code_run_id)) is not None
+                lambda rows: open_code_run(rows, claim.code_run_id) is not None
             ):
                 await self._interrupt_unstarted_code(claim)
         except (ContextCommandRefused, ContextRuntimeUnavailableError):
@@ -1507,8 +1510,9 @@ class ContextLanes:
         for active in tuple(self._code_running.values()):
             active.cancel(_CODE_CONTEXT_CLOSING)
         for submission in work.unclaimed:
-            reason = submission.cancel_reason or _CODE_CONTEXT_CLOSING
-            if submission.cancel_reason is None:
+            asked = work.cancelled.get(submission.code_run_id)
+            reason = asked or _CODE_CONTEXT_CLOSING
+            if asked is None:
                 command_id = derive_downstream_command_id(
                     MessageId(str(submission.code_run_id)), CANCEL_CODE_RUN
                 )
@@ -1846,7 +1850,7 @@ class ContextLanes:
             pass
         for active in running:
             claim = active.claim
-            submission = work.submission_of(claim)
+            asked = work.cancelled.get(claim.code_run_id)
             if claim.goal_revision != work.goal_revision:
                 active.cancel(CODE_RUN_GOAL_CHANGED)
             elif read is None or not active.authority.kept_by(
@@ -1855,8 +1859,8 @@ class ContextLanes:
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"
                 )
-            elif submission is not None and submission.cancel_reason is not None:
-                active.cancel(submission.cancel_reason)
+            elif asked is not None:
+                active.cancel(asked)
             elif work.now.record.last_cancel_revision > active.control_revision:
                 active.cancel("The operator cancelled this CodeRun")
             else:

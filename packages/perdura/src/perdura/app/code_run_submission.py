@@ -2,6 +2,7 @@
 
 import ast
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol, Self
 
 from perdura.abi.execution.canonical_code import ParseResult, parse_agent_code
@@ -41,6 +42,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.interrupted_request import OpenModelRequest
+from perdura.kernel.context.reads import ContextReads
+from perdura.kernel.context.submitted_code import whole_answer
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
@@ -318,7 +321,7 @@ class CodeSubmissionWriter(Protocol):
     ) -> AppendReceipt: ...
 
 
-class CodeSubmissionReader(Protocol):
+class CodeSubmissionReader(ContextReads, Protocol):
     async def get_message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
@@ -396,11 +399,12 @@ async def read_model_inference(
     if (
         not isinstance(fact, CodeRunSubmitted)
         or fact.provider_completion is None
-        or fact.context_id != context_id
         or fact.code_run_id != code_run_id
     ):
         raise ValueError("Recorded code submission does not match the inference")
-    completion = ModelCompletion.model_validate(fact.provider_completion)
+    completion = ModelCompletion.model_validate(
+        await reader.read(context_id, partial(whole_answer, submitted=fact))
+    )
     if not completion.tool_calls:
         raise ValueError("Recorded code submission requires its provider call")
     arguments = CodeToolArguments.model_validate(completion.tool_calls[0].arguments)
@@ -410,9 +414,7 @@ async def read_model_inference(
             code_run_id=fact.code_run_id,
             message_id=found[2].meta.id,
             call_id=completion.tool_calls[0].call_id,
-            wait_seconds=arguments.wait_seconds
-            if fact.inference_turn is not None
-            else 0.0,
+            wait_seconds=arguments.wait_seconds if turn is not None else 0.0,
         ),
     )
 

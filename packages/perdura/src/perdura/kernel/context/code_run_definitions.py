@@ -76,14 +76,18 @@ class RecordCodeRunTransition(BaseModel):
     source: RuntimeMessageSource
 
 
-class CodeRunSubmitted(CodeRunSubmission):
+class CodeRunSubmitted(BaseModel):
+    """A CodeRun was submitted. Its row holds the code and all it was asked with."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: CodeRunId
+    # The answer of the model that wrote it, None when no model did.
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
-    # When the model call that submitted this code began.
-    requested_at: OccurredAt | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    # The answer has null for its code, which is word for word the row's.
+    code_in_row: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class InferenceEnded(BaseModel):

@@ -44,7 +44,6 @@ from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_NAMESPACE_OBSERVED,
     CODE_RUN_SUBMITTED,
     SETTLE_CODE_RUN,
-    CodeRunSubmitted,
     SettleCodeRun,
     SubmitCodeRun,
     with_refusals,
@@ -78,7 +77,6 @@ from perdura.kernel.context.context_editing import (
 from perdura.kernel.context.context_sections import ContextSegment
 from perdura.kernel.context.context_tail import (
     CODE_KIND,
-    code_entry,
     fact_entry_id,
     settlement_entry,
 )
@@ -122,6 +120,8 @@ from perdura.kernel.context.section_rows import (
     write_sections,
 )
 from perdura.kernel.context.source_rows import edit_sources
+from perdura.kernel.context.stored_entries import code_reference
+from perdura.kernel.context.submitted_code import code_of, submitted_fact
 from perdura.kernel.context.work.operations import operation_work_item_id
 from perdura.kernel.execution.captured_file_operations import source_reads_record
 from perdura.kernel.execution.current_state_rows import (
@@ -179,21 +179,19 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
     submission = submission.model_copy(
         update={"name_collisions": _name_collisions(tx, submission)}
     )
+    tx.put(submission.model_copy(update={"submitted_at": data.occurred_at}))
+    code = code_of(tx, submission.code_run_id)
     tx.fact(
         data.message_id,
         CODE_RUN_SUBMITTED,
-        CodeRunSubmitted(
-            **submission.model_dump(),
-            provider_completion=data.provider_completion,
-            requested_at=data.requested_at,
-        ),
+        submitted_fact(submission.code_run_id, data.provider_completion, code),
         at=data.occurred_at,
         source=data.source,
         caused_by=fired_message_id,
     )
+    tx.index_values(submission)
     wrote_it = admission is not None and data.provider_completion is not None
     tx.put(
-        submission.model_copy(update={"submitted_at": data.occurred_at}),
         CodeRunRecord(
             seq=next_number(tx, CODE_RUN_RECORD, lambda row: row.seq),
             code_run_id=submission.code_run_id,
@@ -207,7 +205,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             subscription_id=submission.subscription_id,
             fired_message_id=fired_message_id,
             work_item_ids=() if origin is None else answered_work(tx, origin),
-            head_call=code_head_call(submission.canonical_code),
+            head_call=code_head_call(code),
         ),
     )
     if admission is None:
@@ -226,7 +224,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             code_run_id=submission.code_run_id,
         )
     if not admission.maintenance:
-        append_to_tail(tx, code_entry(submission))
+        append_to_tail(tx, code_reference(tx, submission.code_run_id))
     if submission.inference_turn is None:
         # Code called in a turn goes on with its Inference; any other ends it.
         end_lifecycle(
@@ -266,7 +264,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     tx.index_values(fact)
     observed = _observed_namespace(tx, data, fact, submission)
     _commit_namespace(tx, data, fact, submission)
-    tx.delete(submission, claim)
+    tx.delete(claim)
     tx.put(fact.current_projection())
     record = tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
     if record is not None:
@@ -529,7 +527,7 @@ def _progress(
             operations=operations,
         ),
         observation_digest=code_run_observation_digest(
-            code=submission.canonical_code,
+            code=code_of(tx, submission.code_run_id),
             outcome=fact.outcome.value,
             failed=not succeeded,
             exception_type=fact.exception_type,

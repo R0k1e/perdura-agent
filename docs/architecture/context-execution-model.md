@@ -293,10 +293,15 @@ folding what it takes for code. `parse_agent_code` parses the result; a
 the parse raises a `SyntaxError`, the scanner writes every raw line break it
 finds inside a single-line string literal as its escape and parses once
 more; otherwise the first error stands and the CodeRun fails before it runs.
-A source that parses as submitted is never read a second time. The recorded
-submission keeps the submitted `code`, the CodeRun's canonical code is what
-ran, and a failure's line number and quoted line are those of the canonical
-code.
+A source that parses as submitted is never read a second time. The CodeRun's
+canonical code is what ran, and a failure's line number and quoted line are
+those of the canonical code.
+
+The canonical code is stored once, in the row of the CodeRun, which stays after
+it settles; `submitted_code.code_of` reads it. The recorded answer of the model
+keeps the submitted `code` where canonicalization changed it and leaves it to
+the row otherwise. The tail entry of the code names the CodeRun until the Agent
+rewrites that entry.
 
 Code compiles as a module with top-level `await` against the Agent's shared
 namespace. Submission extracts the top-level names the code writes and
@@ -378,7 +383,8 @@ An inference is a tool loop. A turn that calls no tool ends the inference:
 `inference.reply_recorded` (an `InferenceEnded`) settles its lifecycle and
 keeps the turn's text as one of the Context's latest inference notes, which
 later prompts show and no Channel receives. A turn that calls the code tool
-commits a `CodeRunSubmitted` carrying its turn and leaves the admission open.
+commits a `CodeRunSubmitted` with the model's answer and leaves the admission
+open.
 A terminal provider or runtime failure, operator cancellation or pause commits
 `inference.terminated` with the exact Inference identity, phase and failure
 when applicable. Settlement names the terminal Message and its time. Control,

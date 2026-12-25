@@ -31,7 +31,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfiguration
-from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
@@ -358,7 +358,7 @@ class LivedContext(StoredContext):
                 submission=submission,
                 provider_completion=None
                 if inference is None
-                else _said("", "tool_calls"),
+                else _said("", "tool_calls", code=code),
                 requested_at=None if inference is None else OccurredAt(self.time),
                 message_id=MessageId(f"{name}:submitted"),
                 occurred_at=OccurredAt(self.time),
@@ -785,13 +785,16 @@ def _provision(
     )
 
 
-def _said(text: str, reason: str) -> object:
+def _said(text: str, reason: str, *, code: str | None = None) -> object:
     """One answer of the model, which cost three tokens to ask and one to give."""
 
     return ModelCompletion(
         content=text,
         usage=UsageMetrics(input_tokens=3, output_tokens=1, total_tokens=4),
         finish_reason=reason,
+        tool_calls=()
+        if code is None
+        else (ModelToolCall(call_id="call", name="code", arguments={"code": code}),),
     ).model_dump(mode="json")
 
 

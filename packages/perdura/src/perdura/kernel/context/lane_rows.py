@@ -6,10 +6,12 @@ lookup finds and that do not grow with what the Context did.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunId,
     CodeRunSubmission,
     InferenceAdmission,
 )
@@ -20,7 +22,7 @@ from perdura.kernel.context.events.firing_rows import (
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.pending_firings import PendingEventFiring
 from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.context.open_code import open_code_runs
+from perdura.kernel.context.open_code import cancel_reasons, open_code_runs
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
@@ -44,6 +46,8 @@ class LaneWork:
     inference: InferenceAdmission | None
     submitted: tuple[CodeRunSubmission, ...]
     running: tuple[CodeRunClaim, ...]
+    # Why each of it was asked to stop, for what was.
+    cancelled: Mapping[CodeRunId, str]
 
     @property
     def unclaimed(self) -> tuple[CodeRunSubmission, ...]:
@@ -51,12 +55,6 @@ class LaneWork:
 
         claimed = {claim.code_run_id for claim in self.running}
         return tuple(item for item in self.submitted if item.code_run_id not in claimed)
-
-    def submission_of(self, claim: CodeRunClaim) -> CodeRunSubmission | None:
-        return next(
-            (item for item in self.submitted if item.code_run_id == claim.code_run_id),
-            None,
-        )
 
 
 def lane_work(rows: ContextRows) -> LaneWork:
@@ -66,6 +64,7 @@ def lane_work(rows: ContextRows) -> LaneWork:
         inference=active_inference(rows),
         submitted=open_code_runs(rows),
         running=rows.all(CODE_RUN_CLAIM),
+        cancelled=cancel_reasons(rows),
     )
 
 

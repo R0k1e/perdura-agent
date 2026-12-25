@@ -40,7 +40,7 @@ async def test_a_message_is_answered_with_code(tmp_path: Path) -> None:
         "message": 1,
         "inference": 1,
         "turn": 2,
-        "code_run": 0,
+        "code_run": 1,
         "code_run_record": 1,
         "operation": 1,
     }

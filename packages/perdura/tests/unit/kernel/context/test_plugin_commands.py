@@ -719,7 +719,7 @@ async def _setup_store(
     store = await _store(path, record)
     submission, claim, run = running_code("code")
     if cancel_reason is not None:
-        submission = submission.model_copy(update={"cancel_reason": cancel_reason})
+        run = run.model_copy(update={"cancel_reason": cancel_reason})
     await store.step(lambda tx: tx.put(submission, claim, run, *operations))
     await state_facts(store, *(str(item.request_message_id) for item in operations))
     return store

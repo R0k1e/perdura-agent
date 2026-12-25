@@ -22,8 +22,8 @@ from perdura.infra.runtime.context_call_questions import (
 )
 from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     OPERATION,
     ContextTransaction,
 )
@@ -98,13 +98,13 @@ async def test_a_call_belongs_to_who_made_it(tmp_path: Path) -> None:
 
 
 def _code_ended(tx: ContextTransaction) -> None:
-    tx.delete(tx.get(CODE_RUN, "run-a"), tx.get(CODE_RUN_CLAIM, "claim-a"))
+    tx.delete(tx.get(CODE_RUN_CLAIM, "claim-a"))
 
 
 def _code_cancelled(tx: ContextTransaction) -> None:
-    code = tx.get(CODE_RUN, "run-a")
-    assert code is not None
-    tx.put(code.model_copy(update={"cancel_reason": "stop"}))
+    record = tx.get(CODE_RUN_RECORD, "run-a")
+    assert record is not None
+    tx.put(record.model_copy(update={"cancel_reason": "stop"}))
 
 
 @pytest.mark.parametrize(

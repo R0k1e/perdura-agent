@@ -63,6 +63,7 @@ from perdura.kernel.context.context_sections import (
     ContextEditEntry,
     ContextSegmentEdit,
 )
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -75,6 +76,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.context.source_rows import latest_read_of
+from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationCommit,
     NamespaceGenerationRef,
@@ -216,7 +218,8 @@ async def test_an_awaited_result_reaches_its_inference_and_no_other(tmp_path) ->
     settled = await _settled(store)
     assert settled.claimed_inline and not settled.wakes
     assert await store.read(lambda rows: rows.get(INPUT, "one-settled")) is None
-    assert await store.read(lambda rows: rows.all(CODE_RUN)) == ()
+    assert await store.read(open_code_runs) == ()
+    assert await store.read(lambda rows: code_of(rows, CodeRunId("one"))) == "x = 1"
     assert await store.read(lambda rows: rows.all(CODE_RUN_CLAIM)) == ()
     record = await store.read(lambda rows: rows.get(CODE_RUN_RECORD, "one"))
     assert record is not None and record.settled_at == 3.0

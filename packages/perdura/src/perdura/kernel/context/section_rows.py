@@ -11,6 +11,7 @@ from perdura.abi.notice.message import MessageMeta
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.context_sections import (
     STORED_SEGMENTS,
+    CodeEntry,
     ContextEntry,
     ContextSections,
     ContextSectionsHead,
@@ -22,8 +23,8 @@ from perdura.kernel.context.context_sections import (
 )
 from perdura.kernel.context.context_tail import discard_maintenance
 from perdura.kernel.context.maintenance_effect import publish_maintenance
-from perdura.kernel.context.message_entry import shown_entry, stored_entry
 from perdura.kernel.context.rows import SECTION_ENTRY, SECTIONS, ContextTransaction
+from perdura.kernel.context.stored_entries import shown_entry, stored_entry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import MessageId, OperationId
 
@@ -57,13 +58,21 @@ def write_sections(
     first moved entry, and every later one is put again.
     """
 
+    stored = {item.entry.id: item for item in tx.all(SECTION_ENTRY)}
+    shown = {
+        entry.id: entry
+        for segment in STORED_SEGMENTS
+        for entry in before.segment(segment)
+    }
     placed = [
-        stored_entry(tx, segment, order, entry)
+        # An entry that reads as before is stored as before.
+        stored[entry.id].model_copy(update={"segment": segment, "order": order})
+        if entry.id in stored and shown.get(entry.id) == entry
+        else stored_entry(tx, segment, order, entry)
         for segment in STORED_SEGMENTS
         for order, entry in enumerate(after.segment(segment))
     ]
     kept = {item.entry.id for item in placed}
-    stored = {item.entry.id: item for item in tx.all(SECTION_ENTRY)}
     tx.delete(*(item for key, item in stored.items() if key not in kept))
     for segment in STORED_SEGMENTS:
         moved = False
@@ -88,7 +97,9 @@ def write_sections(
         tx.put(after.head)
 
 
-def append_to_tail(tx: ContextTransaction, entry: ContextEntry | MessageEntry) -> None:
+def append_to_tail(
+    tx: ContextTransaction, entry: ContextEntry | MessageEntry | CodeEntry
+) -> None:
     """Append one fact to the tail at a new version, once per id."""
 
     if tx.get(SECTION_ENTRY, entry.id) is not None:

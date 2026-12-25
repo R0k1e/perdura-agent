@@ -18,6 +18,7 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStopPoint,
@@ -108,6 +109,7 @@ class ResidentCodeRunExecutor:
         values: PythonValueRepository,
         clock: Callable[[], OccurredAt],
         context: Callable[[], Awaitable[CodeRunContextBinding]],
+        code: Callable[[CodeRunId], Awaitable[str]],
         file_limit: Callable[[CodeRunSubmission], Awaitable[CodeRunFileLimit | None]]
         | None = None,
         *,
@@ -119,6 +121,7 @@ class ResidentCodeRunExecutor:
         self._restore_notes = restore_notes
         self._context_id = context_id
         self._context = context
+        self._code = code
         self._process = process
         self._values = values
         self._clock = clock
@@ -158,6 +161,7 @@ class ResidentCodeRunExecutor:
         ordinal = self._ordinal
         self._ordinal += 1
         token = str(claim.claim_id)
+        code = await self._code(claim.code_run_id)
         try:
             result = await self._process.run_code(
                 submission=SandboxSubmission(
@@ -165,7 +169,7 @@ class ResidentCodeRunExecutor:
                     token=SubmissionToken(token),
                     ordinal=ordinal,
                 ),
-                canonical_code=submission.canonical_code,
+                canonical_code=code,
                 code_preparation=submission.inputs,
                 context=(await self._context()).model_copy(
                     update={"code_run_id": str(claim.code_run_id)}
@@ -198,12 +202,12 @@ class ResidentCodeRunExecutor:
                     created_at=self._clock(),
                 )
             )
-        return ended_with_result(submission, claim, result, value)
+        return ended_with_result(claim, code, result, value)
 
 
 def ended_with_result(
-    submission: CodeRunSubmission,
     claim: CodeRunClaim,
+    code: str,
     result: SandboxCodeRunResult,
     value: PythonValueRef | HandleResultRef | None,
 ) -> CodeRunSettlement:
@@ -214,9 +218,7 @@ def ended_with_result(
         outcome = CodeRunOutcome.FAILED
     succeeded = outcome is CodeRunOutcome.SUCCEEDED
     failed = outcome is CodeRunOutcome.FAILED
-    detail = result.detail if failed else ""
-    if outcome is CodeRunOutcome.CANCELLED:
-        detail = submission.cancel_reason or result.detail
+    detail = result.detail if failed or outcome is CodeRunOutcome.CANCELLED else ""
     line = result.failed_line if failed else None
     edit, notes = _context_edit(result)
     return CodeRunSettlement(
@@ -230,9 +232,7 @@ def ended_with_result(
         exception_type=result.exception_type if failed else None,
         stopped_at=None
         if line is None
-        else CodeRunStopPoint(
-            line=line, text=_source_line(submission.canonical_code, line)
-        ),
+        else CodeRunStopPoint(line=line, text=_source_line(code, line)),
         stdout_tail=result.stdout_tail,
         stderr_tail=result.stderr_tail,
         context_edit=edit,

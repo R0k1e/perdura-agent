@@ -16,6 +16,7 @@ from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted, InferenceEnded
 from perdura.kernel.context.code_run_state import (
     CodeRunSettled,
+    CodeRunSubmission,
     InferenceAdmission,
     InferenceContextFull,
 )
@@ -27,6 +28,7 @@ from perdura.kernel.context.inference_admission import (
 )
 from perdura.kernel.context.routing import InputRouted
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     INFERENCE,
@@ -76,7 +78,9 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
     if isinstance(payload, InferenceTerminated):
         ended = rows.get(INFERENCE, str(payload.inference_id))
         return set() if ended is None else _taken_by(rows, ended)
-    if isinstance(payload, (CodeRunSubmitted, InferenceEnded, InferenceContextFull)):
+    if isinstance(payload, CodeRunSubmitted):
+        payload = rows.get(CODE_RUN, str(payload.code_run_id))
+    if isinstance(payload, (CodeRunSubmission, InferenceEnded, InferenceContextFull)):
         # Each can end an Inference, which settles the input it answers.
         if payload.inference_origin is None:
             return set()

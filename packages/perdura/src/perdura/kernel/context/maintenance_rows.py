@@ -10,7 +10,11 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
     InferencePhase,
 )
-from perdura.kernel.context.context_sections import ContextSegment, MessageEntry
+from perdura.kernel.context.context_sections import (
+    ContextEntry,
+    ContextSegment,
+    MessageEntry,
+)
 from perdura.kernel.context.context_tail import CODE_KIND, SETTLEMENT_KIND
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -125,7 +129,10 @@ def _tail_holds(rows: RowReader, chars: int, *, read: bool) -> bool:
         for row in rows.where(SECTION_ENTRY, "segment", ContextSegment.TAIL.value)
         if read
         or isinstance(row.entry, MessageEntry)
-        or row.entry.kind not in {CODE_KIND, SETTLEMENT_KIND}
+        or (
+            isinstance(row.entry, ContextEntry)
+            and row.entry.kind not in {CODE_KIND, SETTLEMENT_KIND}
+        )
     ]
     return bool(tail) and sum(row.chars for row in tail) >= chars
 

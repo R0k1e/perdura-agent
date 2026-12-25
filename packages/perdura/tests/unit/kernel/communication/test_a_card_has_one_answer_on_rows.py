@@ -76,8 +76,8 @@ from perdura.kernel.context.operation_source import (
     DetachedCallCannotAsk,
 )
 from perdura.kernel.context.rows import (
-    CODE_RUN,
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     INPUT,
     MESSAGE,
     OPERATION,
@@ -296,9 +296,9 @@ async def test_a_card_is_refused_when_its_call_cannot_ask(tmp_path) -> None:
     )
 
     async def edit_code(**change) -> None:
-        submission = await store.read(lambda rows: rows.get(CODE_RUN, "run-a"))
-        assert submission is not None
-        await store.step(lambda tx: tx.put(submission.model_copy(update=change)))
+        record = await store.read(lambda rows: rows.get(CODE_RUN_RECORD, "run-a"))
+        assert record is not None
+        await store.step(lambda tx: tx.put(record.model_copy(update=change)))
 
     await edit_code(cancel_reason="stop")
     await refused(_admit("stopped", current), "was cancelled", CodeRunCancelled)
@@ -546,7 +546,7 @@ async def test_a_card_nobody_waits_on_any_more_is_not_allowed(tmp_path) -> None:
 
     def end(tx) -> None:
         tx.put(ended)
-        tx.delete(tx.get(CODE_RUN, "run-a"), tx.get(CODE_RUN_CLAIM, "claim-a"))
+        tx.delete(tx.get(CODE_RUN_CLAIM, "claim-a"))
 
     await store.step(end)
     assert not await applies()

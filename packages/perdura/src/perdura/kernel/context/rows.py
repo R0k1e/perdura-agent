@@ -445,19 +445,11 @@ TURN = RowKind(
     },
 )
 
-# What a CodeRun was asked to run. Its claim is here while the code runs. Whether
-# it has settled is what its record says: ask `open_code`, not this row.
+# What a CodeRun was asked to run, kept after it ended. Its claim is here while
+# the code runs. Whether it has settled is what its record says: ask `open_code`.
+# Its code is read by `submitted_code.code_of`.
 CODE_RUN = RowKind(
-    "code_run",
-    (CodeRunSubmission,),
-    lambda row: (str(row.code_run_id),),
-    lookups={
-        "inference": lambda row: (
-            None
-            if row.inference_origin is None
-            else str(row.inference_origin.operation_id)
-        )
-    },
+    "code_run", (CodeRunSubmission,), lambda row: (str(row.code_run_id),)
 )
 CODE_RUN_CLAIM = RowKind(
     "code_run_claim",

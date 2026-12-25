@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 from helpers.window_policies import window_policy
@@ -31,10 +33,10 @@ from perdura.abi.plugin.provider import (
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
 from perdura.infra.runtime.execution.model_request import to_llm_message
 from perdura.kernel.context.code_run_definitions import (
-    CodeRunSubmitted,
     EndInference,
     SubmitCodeRun,
 )
+from perdura.kernel.context.submitted_code import submitted_fact
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
@@ -252,9 +254,10 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
                 return None
             if isinstance(command, SubmitCodeRun):
                 name = "code_run.submitted"
-                fact = CodeRunSubmitted(
-                    **command.submission.model_dump(),
-                    provider_completion=command.provider_completion,
+                fact = submitted_fact(
+                    command.submission.code_run_id,
+                    command.provider_completion,
+                    command.submission.canonical_code,
                 )
             else:
                 name = "inference.reply_recorded"
@@ -272,6 +275,11 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
                     data=fact,
                 ),
             )
+
+        async def read(self, context_id: ContextId, question: Callable) -> object:
+            (command,) = submitted
+            assert context_id == owner and isinstance(command, SubmitCodeRun)
+            return question(SimpleNamespace(get=lambda _kind, _key: command.submission))
 
     writer = Writer()
     inference = RegistryCodeInference(

@@ -40,6 +40,7 @@ from perdura.kernel.context.inference_prompt_record import (
 )
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -49,6 +50,7 @@ from perdura.kernel.context.rows import (
     TURN,
     WORK_ITEM,
 )
+from perdura.kernel.context.submitted_code import code_of, whole_answer
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -213,6 +215,8 @@ class _ModelRequest:
     """One model request: what the provider answered, or how it failed."""
 
     fact: CodeRunSubmitted | InferenceEnded | InferenceRequestRecorded
+    # The answer as the provider gave it, and as this build reads it.
+    answer: JsonValue
     completion: ModelCompletion | None
     # The calls that failed before the answer, or every call without one.
     failed_calls: tuple[ProviderAttempt, ...]
@@ -252,7 +256,7 @@ class _ModelRequest:
 
 
 def _model_request(
-    messages: NativeMessages, turn: InferenceTurnRecord
+    rows: ContextRows, messages: NativeMessages, turn: InferenceTurnRecord
 ) -> _ModelRequest:
     fact = messages.by_id[turn.message_id].data
     if not isinstance(
@@ -261,14 +265,20 @@ def _model_request(
         raise ValueError(
             f"An Inference turn names no model request; message_id={turn.message_id!r}"
         )
-    if fact.provider_completion is None:
+    answer = (
+        whole_answer(rows, fact)
+        if isinstance(fact, CodeRunSubmitted)
+        else fact.provider_completion
+    )
+    if answer is None:
         return _ModelRequest(
             fact,
             None,
+            None,
             fact.calls if isinstance(fact, InferenceRequestRecorded) else (),
         )
-    completion = ModelCompletion.model_validate(fact.provider_completion)
-    return _ModelRequest(fact, completion, completion.prior_attempts)
+    completion = ModelCompletion.model_validate(answer)
+    return _ModelRequest(fact, answer, completion, completion.prior_attempts)
 
 
 def _prompt_id(rows: ContextRows, turn: InferenceTurnRecord) -> str | None:
@@ -363,9 +373,9 @@ def inference_rows(rows: ContextRows, messages: NativeMessages) -> list[Row]:
             lines.append(_released_row(rows, turn))
             continue
         prompt = _prompt_id(rows, turn)
-        request = _model_request(messages, turn)
+        request = _model_request(rows, messages, turn)
         recorded, completion = request.recorded, request.completion
-        origin = request.fact.inference_origin
+        admission = rows.get(INFERENCE, str(turn.inference_id))
         lines.append(
             {
                 "seq": turn.seq,
@@ -375,8 +385,8 @@ def inference_rows(rows: ContextRows, messages: NativeMessages) -> list[Row]:
                 "run_id": None if turn.run_id is None else str(turn.run_id),
                 "turn": turn.turn,
                 "input_message_id": None
-                if origin is None
-                else str(origin.input_message_id),
+                if admission is None
+                else str(admission.origin.input_message_id),
                 "prompt_message_id": prompt if prompt in prompts else None,
                 "maintenance": _maintenance(rows, turn),
                 "model_id": turn.model_id,
@@ -384,7 +394,7 @@ def inference_rows(rows: ContextRows, messages: NativeMessages) -> list[Row]:
                 "completed_at": turn.completed_at,
                 "outcome": request.outcome,
                 "finish_reason": turn.finish_reason,
-                "response": request.fact.provider_completion,
+                "response": request.answer,
                 "assistant_text": None if completion is None else completion.content,
                 "problem": None if recorded is None else recorded.problem,
                 "failure": None
@@ -407,7 +417,7 @@ def request_deviations(rows: ContextRows, messages: NativeMessages) -> dict[str,
         if _released(messages, turn):
             deviations.update(str(code) for code in turn.failure_codes)
             continue
-        request = _model_request(messages, turn)
+        request = _model_request(rows, messages, turn)
         deviations.update(
             call.cause or call.code.value for call in request.failed_calls
         )
@@ -451,14 +461,11 @@ def code_run_rows(
         if archived is not None:
             code, notify = archived.code, None
         else:
-            submission = messages.by_id[record.submitted_message_id].data
-            if not isinstance(submission, CodeRunSubmitted):
-                raise ValueError(
-                    "A CodeRun names no submission; "
-                    f"message_id={record.submitted_message_id!r}"
-                )
+            submission = rows.get(CODE_RUN, str(record.code_run_id))
+            if submission is None:
+                raise ValueError(f"A CodeRun has no submission; {record.code_run_id=}")
             code, notify = (
-                submission.canonical_code,
+                code_of(rows, record.code_run_id),
                 submission.effective_notify.value,
             )
         turn = (

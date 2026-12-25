@@ -12,12 +12,10 @@ from perdura.abi.tool.search_plane import (
     SearchPlane,
 )
 from perdura.app.archived_code_runs import archived_text
-from perdura.app.context_execution_port import ContextExecutionMessages
 from perdura.app.context_history_records import (
     EndedCodeRun,
     code_run_history_item,
     ended_code_run,
-    read_code_run_submission,
 )
 from perdura.kernel.context.context_tail import settlement_text
 from perdura.kernel.context.message_entry import message_entry
@@ -81,9 +79,8 @@ def _matching_messages(
 class ContextHistorySearch:
     """Searches one Context the caller was admitted to."""
 
-    def __init__(self, reads: ContextReads, messages: ContextExecutionMessages) -> None:
+    def __init__(self, reads: ContextReads) -> None:
         self._reads = reads
-        self._messages = messages
 
     async def search(
         self,
@@ -160,11 +157,10 @@ class ContextHistorySearch:
         )
         if plane is SearchPlane.RESULTS and not excerpts:
             return None
-        source = await read_code_run_submission(
-            self._messages, context_id, ended.record
+        item = await self._reads.read(
+            context_id, partial(code_run_history_item, ended=ended)
         )
-        item = code_run_history_item(source, ended)
-        item.update(context_id=str(context_id), intent=source.title)
+        item.update(context_id=str(context_id), intent=ended.record.title)
         if plane is SearchPlane.RESULTS:
             item["observation"] = excerpts
         elif needle not in _code_text(item).casefold():

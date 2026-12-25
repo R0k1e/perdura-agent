@@ -289,6 +289,8 @@ class CodeRunOrigin(StrEnum):
 
 
 class CodeRunSubmission(BaseModel):
+    """What a CodeRun was asked to run. Its row is written once and stays."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     code_run_id: CodeRunId = Field(min_length=1)
@@ -324,9 +326,6 @@ class CodeRunSubmission(BaseModel):
     # The turn of its inference's tool loop that called the code tool. None
     # for a submission that ended its inference.
     inference_turn: int | None = Field(default=None, ge=0)
-    # Set once someone asked to cancel this CodeRun; the resident process
-    # raises CancelledError in its tasks only.
-    cancel_reason: str | None = Field(default=None, min_length=1, max_length=500)
     # When the submission committed; the commit states it in the row.
     submitted_at: OccurredAt | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -634,7 +633,7 @@ class CodeRunRecord(BaseModel):
     """One CodeRun from its submission to its settlement, kept after both.
 
     A settlement carries what its reader acts on; this record carries what a
-    person finds the CodeRun by. Code stays in the submission it names.
+    person finds the CodeRun by. Its code stays in the row of the submission.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -665,6 +664,14 @@ class CodeRunRecord(BaseModel):
     started_at: OccurredAt | None = None
     settled_message_id: MessageId | None = None
     settled_at: OccurredAt | None = None
+    # Set once someone asked to cancel this CodeRun; the resident process
+    # raises CancelledError in its tasks only.
+    cancel_reason: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=500,
+        exclude_if=lambda value: value is None,
+    )
     # The WorkItems it changed, and the delegated one its Inference answers.
     work_item_ids: tuple[WorkItemId, ...] = ()
     limit: CodeRunLimit | None = Field(

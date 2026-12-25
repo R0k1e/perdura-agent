@@ -433,7 +433,7 @@ async def test_a_search_goes_on_past_one_page_of_code(tmp_path: Path) -> None:
     await context.store.step(copies)
     reads = _Reads(context)
     # A native item states its code, which the copies have none of.
-    with pytest.raises(LookupError, match="exact CodeRun source"):
+    with pytest.raises(LookupError, match="holds no such code"):
         await reads.finds("dense", SearchPlane.RESULTS)
     (only,) = await reads.finds("dense", SearchPlane.RESULTS, 1)
     assert len(cast("list", only["observation"])) == 3
