@@ -9,8 +9,11 @@ from dataclasses import dataclass
 import pytest
 from helpers.im_delivery import require_fixture_im_account
 from helpers.native_active_run import admit_active_run
-from helpers.native_im_run import NativeIMRuntime, native_im_run
-from helpers.native_run_operation_boundary import NativeProviderContext
+from helpers.native_im_run import (
+    NativeCallPorts,
+    NativeIMRuntime,
+    native_im_run,
+)
 from helpers.outbound_sends import OnePolicy, no_secrets
 from helpers.prepared_communication import prepared_channel, prepared_provider_call
 from perdura.abi.execution.syscall import OperationOutcome
@@ -83,11 +86,9 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     TextMessageContent,
 )
-from perdura.kernel.communication.queries import messages_for_channel
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import GreetedActivation
-from perdura.kernel.delivery.sends import sends
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.instance.gateways import (
     REGISTER_GATEWAY_SESSION,
@@ -143,7 +144,7 @@ async def _grant_session_authority(runtime):
         counterpart_id=_CHAT,
     )
     command_id = CommandId("native-im-exact-account")
-    state = runtime.context
+    state = await runtime.view()
     permissions = materialize_permission_rules(
         PermissionRulesDraft.model_validate(
             {
@@ -210,10 +211,16 @@ async def _attach_session(runtime, *, suffix, title="", display_name=""):
     return str(result["channel_id"])
 
 
-@dataclass
-class _ActivationStep(NativeProviderContext):
-    gateway_sessions: object
-    runtime_config: ProjectedRuntimeConfigService
+class _ActivationStep(NativeCallPorts):
+    def __init__(
+        self,
+        executor,
+        sessions,
+        runtime_config: ProjectedRuntimeConfigService,
+    ) -> None:
+        super().__init__(executor)
+        self.gateway_sessions = sessions
+        self.runtime_config = runtime_config
 
     @property
     def im_operations(self):
@@ -291,7 +298,7 @@ async def _activate_main_profile(runtime, *, suffix=None, call=None):
         _activation_step(executor, runtime.sessions),
     )
     operation_id = OperationId(str(address["operation_id"]))
-    activation = runtime.context.operations.require(operation_id)
+    activation = (await runtime.view()).operation(operation_id)
     assert activation.outcome is None
     assert activation.result is None
     identity = IMActivationIdentity.model_validate(
@@ -312,22 +319,24 @@ async def _listed_main_sessions(runtime, *, suffix):
     return tuple(IMDiscoveredSession.model_validate(row) for row in rows)
 
 
-def _messages_posted_by_run(runtime, channel_id, *, limit=10):
-    return messages_for_channel(
-        runtime.context.communication,
-        ChannelId(channel_id),
-        limit=limit,
-        sender_endpoint_id=context_endpoint_id(runtime.context_id),
-    ).messages
+async def _messages_posted_by_run(runtime, channel_id):
+    agent = context_endpoint_id(runtime.context_id)
+    return tuple(
+        message
+        for message in (await runtime.view()).messages
+        if message.channel_id == ChannelId(channel_id)
+        and message.sender_endpoint_id == agent
+    )
 
 
-def _greeting_deliveries(runtime, channel_id):
+async def _greeting_deliveries(runtime, channel_id):
     posted = {
-        message.message_id for message in _messages_posted_by_run(runtime, channel_id)
+        message.message_id
+        for message in await _messages_posted_by_run(runtime, channel_id)
     }
     return tuple(
         record.progress
-        for record in sends(runtime.context.operations).values()
+        for record in (await runtime.view()).sends
         if record.message_id in posted
     )
 
@@ -407,7 +416,8 @@ async def test_an_attached_session_records_a_readable_name_not_its_own_route(
         )
         result = await _activate_main_profile(runtime, suffix="first")
         channel_id = result.delivery.channel_id
-        attached = runtime.context.communication.endpoint(
+        view = await runtime.view()
+        attached = view.endpoint(
             im_session_endpoint_id(_PLATFORM, "main", _CHAT)
         ).endpoint
         descriptor = attached.descriptor
@@ -418,7 +428,7 @@ async def test_an_attached_session_records_a_readable_name_not_its_own_route(
         assert descriptor.name != str(attached.endpoint_id)
         channel = next(
             item
-            for item in runtime.context.communication.channels
+            for item in view.channels
             if item.definition.channel_id == ChannelId(channel_id)
         )
         assert channel.definition.name == ChannelName(expected_name)
@@ -449,8 +459,8 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
         )
         await _grant_session_authority(foreign)
         await _attach_session(foreign, suffix="foreign")
-        foreign_before = foreign.context
-        owner_before = runtime.context
+        foreign_before = await foreign.view()
+        owner_before = await runtime.view()
         ingress = CommunicationIngressService(
             runtime,
             sessions=runtime.sessions,
@@ -480,11 +490,8 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
             runtime.context_commands[-1][1].data
         )
         assert str(posted.channel_id) == second_channel
-        assert foreign.context == foreign_before
-        assert (
-            len(runtime.context.communication.all_messages())
-            == len(owner_before.communication.all_messages()) + 1
-        )
+        assert (await foreign.view()).position == foreign_before.position
+        assert len((await runtime.view()).messages) == len(owner_before.messages) + 1
         assert runtime.sessions.profiles() == (profile,)
         assert runtime.sessions.sessions()[0].title == "Project Alpha"
         assert runtime.sessions.sessions()[0].display_name == "Alice Chen"
@@ -520,15 +527,17 @@ async def test_a_first_activation_states_the_greeting_delivery_as_pending(
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         result = await _activate_main_profile(runtime, suffix="first")
-        posted = _messages_posted_by_run(runtime, result.delivery.channel_id)
-        assert _greeting_deliveries(runtime, result.delivery.channel_id) == ("pending",)
-        (send,) = sends(runtime.context.operations).values()
+        posted = await _messages_posted_by_run(runtime, result.delivery.channel_id)
+        assert (await _greeting_deliveries(runtime, result.delivery.channel_id)) == (
+            "pending",
+        )
+        (send,) = (await runtime.view()).sends
         assert send.delivery.activation == GreetedActivation(
             operation_id=result.operation_id,
             profile_name=_profile("main").connection_name,
             channel_id=result.delivery.channel_id,
         )
-        operation = runtime.context.operations.require(result.operation_id)
+        operation = (await runtime.view()).operation(result.operation_id)
         assert operation.outcome is None
         assert operation.result is None
         assert operation.error is None
@@ -587,7 +596,7 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         channel_id = await _attach_session(runtime, suffix="attach")
-        messages_before = len(runtime.context.communication.all_messages())
+        messages_before = len((await runtime.view()).messages)
         call = await runtime.executor(
             "im.activate_for_context", {"platform": _PLATFORM, "name": "main"}, "post"
         )
@@ -598,8 +607,8 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
             runtime, call=call, channel_id=channel_id, identity="notice", text="second"
         )
         assert second.message_id == first.message_id
-        assert len(runtime.context.communication.all_messages()) == messages_before + 1
-        assert len(_messages_posted_by_run(runtime, channel_id)) == 1
+        assert len((await runtime.view()).messages) == messages_before + 1
+        assert len(await _messages_posted_by_run(runtime, channel_id)) == 1
 
 
 @pytest.mark.anyio
@@ -626,8 +635,7 @@ async def test_channel_traffic_does_not_make_activation_post_a_second_greeting(
         second = await _activate_main_profile(runtime, call=call)
         assert second.delivery.message_id == first.delivery.message_id
         assert (
-            len(_messages_posted_by_run(runtime, first.delivery.channel_id, limit=100))
-            == 61
+            len(await _messages_posted_by_run(runtime, first.delivery.channel_id)) == 61
         )
 
 
@@ -639,10 +647,12 @@ async def test_a_retry_before_the_delivery_settles_is_still_pending(tmp_path) ->
         call = await _activation_call(runtime, suffix="first")
         first = await _activate_main_profile(runtime, call=call)
         second = await _activate_main_profile(runtime, call=call)
-        assert runtime.context.operations.require(first.operation_id).outcome is None
-        assert runtime.context.operations.require(second.operation_id).outcome is None
+        assert (await runtime.view()).operation(first.operation_id).outcome is None
+        assert (await runtime.view()).operation(second.operation_id).outcome is None
         assert second.delivery.message_id == first.delivery.message_id
-        assert len(_messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        assert (
+            len(await _messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        )
 
 
 @pytest.mark.anyio
@@ -657,15 +667,14 @@ async def test_activation_is_connected_once_the_provider_acknowledged_the_greeti
         first = await _activate_main_profile(runtime, call=call)
         await _settle_deliveries(runtime, transport)
         second = await _activate_main_profile(runtime, call=call)
-        assert _greeting_deliveries(runtime, first.delivery.channel_id) == (
+        assert (await _greeting_deliveries(runtime, first.delivery.channel_id)) == (
             "succeeded",
         )
-        assert (
-            runtime.context.operations.require(first.operation_id).outcome
-            is OperationOutcome.SUCCEEDED
-        )
+        assert (await runtime.view()).operation(
+            first.operation_id
+        ).outcome is OperationOutcome.SUCCEEDED
         await _settle_deliveries(runtime, transport)
-        completed = runtime.context.operations.require(second.operation_id)
+        completed = (await runtime.view()).operation(second.operation_id)
         assert completed.outcome is OperationOutcome.SUCCEEDED
         assert completed.result is not None
         result = IMActivationResult.model_validate(completed.result.value)
@@ -676,7 +685,9 @@ async def test_activation_is_connected_once_the_provider_acknowledged_the_greeti
         assert result.verification_message_id == first.delivery.message_id
         assert second.delivery.message_id == first.delivery.message_id
         assert len(transport.sent) == 1
-        assert len(_messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        assert (
+            len(await _messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        )
 
 
 @pytest.mark.anyio
@@ -689,11 +700,11 @@ async def test_an_abandoned_greeting_is_reported_with_its_cause_and_retried(
         transport = _GreetingTransport(runtime, failure="provider is down")
         first = await _activate_main_profile(runtime, suffix="first")
         await _settle_deliveries(runtime, transport)
-        abandoned = next(iter(sends(runtime.context.operations).values()))
+        abandoned = next(iter((await runtime.view()).sends))
         second = await _activate_main_profile(runtime, suffix="second")
         assert abandoned.progress == "abandoned"
         assert abandoned.error is not None
-        original = runtime.context.operations.require(first.operation_id)
+        original = (await runtime.view()).operation(first.operation_id)
         assert original.outcome is OperationOutcome.FAILED
         assert original.error is not None
         assert (
@@ -705,25 +716,26 @@ async def test_an_abandoned_greeting_is_reported_with_its_cause_and_retried(
             original.error.details["verification_possibly_delivered"]
             is abandoned.error.possibly_delivered
         )
-        assert runtime.context.operations.require(second.operation_id).outcome is None
+        assert (await runtime.view()).operation(second.operation_id).outcome is None
         assert second.delivery.message_id != first.delivery.message_id
-        assert set(_greeting_deliveries(runtime, first.delivery.channel_id)) == {
+        assert set(await _greeting_deliveries(runtime, first.delivery.channel_id)) == {
             "abandoned",
             "pending",
         }
-        assert len(_messages_posted_by_run(runtime, first.delivery.channel_id)) == 2
+        assert (
+            len(await _messages_posted_by_run(runtime, first.delivery.channel_id)) == 2
+        )
         transport.failure = ""
         await _settle_deliveries(runtime, transport)
-        replacement = runtime.context.operations.require(second.operation_id)
+        replacement = (await runtime.view()).operation(second.operation_id)
         assert replacement.outcome is OperationOutcome.SUCCEEDED
         assert replacement.result is not None
         result = IMActivationResult.model_validate(replacement.result.value)
         assert result.status is IMActivationStatus.CONNECTED
         assert result.verification_message_id == second.delivery.message_id
-        assert (
-            runtime.context.operations.require(first.operation_id).outcome
-            is OperationOutcome.FAILED
-        )
+        assert (await runtime.view()).operation(
+            first.operation_id
+        ).outcome is OperationOutcome.FAILED
         assert len(transport.sent) == 2
 
 
@@ -745,13 +757,15 @@ async def test_an_unknown_greeting_outcome_is_not_retried_as_a_new_send(
         assert second.delivery.message_id == first.delivery.message_id
         await _settle_deliveries(runtime, transport)
         for call in (first, second):
-            operation = runtime.context.operations.require(call.operation_id)
+            operation = (await runtime.view()).operation(call.operation_id)
             assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
             assert operation.error is not None
             assert operation.error.details["verification_possibly_delivered"] is True
             assert operation.error.details["verification_error"] == transport.failure
         assert len(transport.sent) == 1
-        assert len(_messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        assert (
+            len(await _messages_posted_by_run(runtime, first.delivery.channel_id)) == 1
+        )
 
 
 @pytest.mark.anyio
@@ -844,7 +858,7 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
             approval_grants=HostApprovalGrants(),
             always_allow=None,
         )
-        before = runtime.context.inbox.all_entries()
+        before = (await runtime.view()).inputs
 
         async def reply(
             text: str,
@@ -870,13 +884,13 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
         ours = f"provider-{asked.delivery.message_id}"
         # A command that answers nothing of ours is no news to anyone.
         await reply("/start", to="another-message", message_id="provider-1")
-        assert runtime.context.inbox.all_entries() == before
+        assert (await runtime.view()).inputs == before
         # Nor is one that an ordinary message of its kind would not get through:
         # from an account the chat is not attached with, or from none.
         other = _IDENTITY.model_copy(update={"principal": "another-account"})
         await reply("/yes", to=ours, message_id="provider-3", account=other)
         await reply("/yes", to=ours, message_id="provider-4", account=None)
-        assert runtime.context.inbox.all_entries() == before
+        assert (await runtime.view()).inputs == before
         # The provider hands the same reply over twice.
         await reply("/yes, go on", to=ours, message_id="provider-2")
         await reply("/yes, go on", to=ours, message_id="provider-2")
@@ -884,17 +898,19 @@ async def test_a_reply_refused_as_a_command_is_the_next_input_of_the_one_who_ask
         known = {entry.message_id for entry in before}
         (refusal,) = (
             entry
-            for entry in runtime.context.inbox.all_entries()
+            for entry in (await runtime.view()).inputs
             if entry.message_id not in known
         )
         origin = runtime.admission.origin
         execution = await runtime.opened.configurations.inference_execution(
-            runtime.context, origin.operation_id
+            runtime.context_id, origin.operation_id
         )
-        prompt = render_inference_prompt(
-            runtime.context,
-            execution,
-            origin.model_copy(update={"input_message_id": refusal.message_id}),
+        answering = origin.model_copy(update={"input_message_id": refusal.message_id})
+        prompt = (
+            await runtime.read(
+                runtime.context_id,
+                lambda rows: render_inference_prompt(rows, execution, answering),
+            )
         ).snapshot
         assert prompt.context_segments is not None
         told = json.loads(
