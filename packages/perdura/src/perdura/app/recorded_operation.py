@@ -19,14 +19,16 @@ from perdura.app.syscall_reconciliation import (
 from perdura.primitive.identities import ContextId, OperationId
 
 
+async def _no_setup_account(_context: ContextId, _platform: str, _name: str) -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class RecordedOperationRecovery:
     runtime: SyscallReconciliationRuntime
     lost_outcome: LostOutcomeSettlement = field(default=settle_lost_outcome_as_unknown)
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
-    setup_account_exists: SetupAccountExists = lambda _context, _platform, _name: (
-        False
-    )
+    setup_account_exists: SetupAccountExists = _no_setup_account
 
     async def catch_up(self, context_id: ContextId) -> None:
         # Every unsettled Operation is current state, and so are the records
@@ -55,7 +57,7 @@ class RecordedOperationRecovery:
             ):
                 continue
             evidence = (
-                lost_setup_evidence(
+                await lost_setup_evidence(
                     context_id, operation, account_exists=self.setup_account_exists
                 )
                 if operation.phase is OperationPhase.EXECUTING

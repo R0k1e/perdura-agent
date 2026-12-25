@@ -172,6 +172,7 @@ class LocalContextExecutionAccess:
             if caller.run_id is not None
             else self._configurations.resident_configuration(caller.context_id)
         )
+        await self._configurations.prepare_configuration(configuration)
         registry = self._configurations.runtime_for(configuration).registry
         require_recorded_call(
             recorded.request,

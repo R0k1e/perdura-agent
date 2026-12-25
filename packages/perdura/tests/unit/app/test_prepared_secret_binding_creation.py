@@ -1637,7 +1637,8 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 "isolated-instance-search-" + name,
             )
             assert isinstance(written, Success), written
-        commands = InstancePluginConfigCommands(materializer.registry, settings)
+        # The Host's own registry: building a Context's view never writes to it.
+        commands = InstancePluginConfigCommands(builtin_registry(), settings)
         await commands.write(
             instance,
             "tool-web",
