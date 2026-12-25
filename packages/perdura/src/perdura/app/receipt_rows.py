@@ -60,6 +60,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reply_wait import rests_on_events
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     ENDPOINT,
@@ -262,11 +263,11 @@ def receipt_outcome(
             and creator.lifecycle is not None
             and creator.lifecycle.phase is InferencePhase.QUEUED
         )
-    return (
-        DashboardReceiptOutcome.RUNNING
-        if working
-        else DashboardReceiptOutcome.NOT_FINISHED
-    )
+    if working:
+        return DashboardReceiptOutcome.RUNNING
+    if item.waiting_for is not None or rests_on_events(rows):
+        return DashboardReceiptOutcome.WAITING
+    return DashboardReceiptOutcome.NOT_FINISHED
 
 
 def cards_by_item(

@@ -588,9 +588,9 @@ class ContextDashboardQueries:
                 (row.item.created_at, row.item.latest_activity_at, home.updated_at)
             )
             periods.append(home.period)
-            if selected is None and home.running is not None:
+            if selected is None and home.under_way is not None:
                 if running or not work.waits_only_for_reply:
-                    selected = row.item.context_id, home.running
+                    selected = row.item.context_id, home.under_way
         return DashboardHomeWorkspace(
             context_id=owner,
             updated_at=max((at for at in updated if at is not None), default=None),

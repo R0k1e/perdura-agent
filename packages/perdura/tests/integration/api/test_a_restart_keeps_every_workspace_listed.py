@@ -192,7 +192,9 @@ async def test_a_restart_lists_a_workspace_that_met_a_provider_outage(
             assert listed[outage]["waits_only_for_reply"]
             assert not listed[other]["waits_only_for_reply"]
             cards = {str(card["context_id"]): card for card in _items(home["home"])}
-            assert cards[other]["work"] is None
+            # Home names the work that rests on the timers of its idle Agent.
+            assert cards[other]["work"] is not None
+            assert cards[other]["work"]["goal"] == "Keep the reading list"
             assert len(cards[other]["triggers"]) == 2
             runs_after = await _read(host, f"/ui-api/v1/contexts/{outage}/inferences")
             assert runs_after["items"] == runs_before["items"]

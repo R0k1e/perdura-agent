@@ -39,10 +39,16 @@ def waits_only_for_reply(rows: RowReader) -> bool:
     return (
         bool(open_items)
         and all(_awaits_a_person(rows, item) for item in open_items)
-        and not any(
-            record.subscription.origin is EventSubscriptionOrigin.AGENT
-            for record in rows.where(SUBSCRIPTION, "live", "1")
-        )
+        and not rests_on_events(rows)
+    )
+
+
+def rests_on_events(rows: RowReader) -> bool:
+    """Whether an Event the Agent registered, such as a timer, goes on with its work."""
+
+    return any(
+        record.subscription.origin is EventSubscriptionOrigin.AGENT
+        for record in rows.where(SUBSCRIPTION, "live", "1")
     )
 
 
@@ -66,4 +72,4 @@ def _awaits_a_person(rows: RowReader, item: WorkItemRecord) -> bool:
     )
 
 
-__all__ = ["waits_only_for_reply"]
+__all__ = ["rests_on_events", "waits_only_for_reply"]

@@ -207,11 +207,12 @@ def _latest_activity_at(rows: RowReader) -> OccurredAt | None:
 
 
 class HomeFacts(NamedTuple):
-    """What Home adds up of one open Context, and the work it runs."""
+    """What Home adds up of one open Context, and the work it runs or
+    that waits to go on."""
 
     period: ReceiptPeriodFacts
     updated_at: OccurredAt | None
-    running: WorkItemRecord | None
+    under_way: WorkItemRecord | None
 
 
 def home_facts(rows: ContextRows) -> HomeFacts:
@@ -233,14 +234,14 @@ def home_facts(rows: ContextRows) -> HomeFacts:
             ),
             default=None,
         ),
-        running=next(
+        under_way=next(
             (
                 item
                 for item in rows.where(WORK_ITEM, "live", "1")
                 if receipt_outcome(
                     rows, item, _latest_served(rows, period, item.work_item_id), 0
                 )
-                is DashboardReceiptOutcome.RUNNING
+                in (DashboardReceiptOutcome.RUNNING, DashboardReceiptOutcome.WAITING)
             ),
             None,
         ),
