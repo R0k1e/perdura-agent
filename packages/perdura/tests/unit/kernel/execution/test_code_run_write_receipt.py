@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,7 +26,7 @@ from perdura.abi.execution.workdir_snapshot import (
 )
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_tool_loop import render_code_tool_result
-from perdura.infra.runtime.sandbox import workdir_traversal
+from perdura.infra.runtime.sandbox import code_run_flow, workdir_traversal
 from perdura.infra.runtime.sandbox.code_run_flow import CodeRunHost, start_code_run
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
@@ -620,3 +621,75 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
     assert "too large to compare fully" in json.dumps(
         agent_visible_receipt(receipt), ensure_ascii=False
     )
+
+
+@pytest.mark.anyio
+async def test_walk_workdir_runs_in_worker_thread_without_blocking_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop_thread = threading.get_ident()
+    observed_threads: list[int] = []
+    real_walk = workdir_traversal.walk_workdir
+
+    def recording_walk(root: str) -> workdir_traversal.WorkdirSnapshot:
+        observed_threads.append(threading.get_ident())
+        return real_walk(root)
+
+    monkeypatch.setattr(code_run_flow, "walk_workdir", recording_walk)
+
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        _start_flow_run(ctx, ns, workspace, token="r_thread", code="1 + 1\n")
+        report = await writer.wait_for("r_thread")
+        assert report["exit"] == "succeeded"
+
+    assert len(observed_threads) == 2
+    assert all(thread_id != loop_thread for thread_id in observed_threads)
+
+
+@pytest.mark.anyio
+async def test_workspace_reached_through_symlink_resolves_root_and_joins_captured_writes(
+    tmp_path: Path,
+) -> None:
+    real_workspace = tmp_path / "real_workspace"
+    real_workspace.mkdir()
+    symlink_workspace = tmp_path / "link_workspace"
+    os.symlink(str(real_workspace), str(symlink_workspace))
+
+    with _sandbox_code_run_harness(tmp_path, workdir=symlink_workspace) as (
+        ctx,
+        writer,
+        ns,
+        workspace,
+    ):
+
+        def captured_write(name: str, text: str) -> None:
+            target = workspace / name
+            target.write_text(text, encoding="utf-8")
+            # Python write capture records the realpath of the written file.
+            ctx.record_completed_write(
+                op_name="open_write",
+                path=os.path.realpath(str(target)),
+                before_status=WriteContentCaptureStatus.ABSENT,
+                before_text=None,
+                before_sha256=None,
+                after_status=WriteContentCaptureStatus.CAPTURED,
+                after_text=text,
+                after_sha256=f"sha-{name}",
+            )
+
+        ns["captured_write"] = captured_write
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_symlink",
+            code='captured_write("note.txt", "hello through symlink\\n")\n',
+        )
+        report = await writer.wait_for("r_symlink")
+        assert report["exit"] == "succeeded"
+        receipt = report["write_receipt"]
+        assert isinstance(receipt, dict)
+        by_path = {entry["path"]: entry for entry in receipt["changed"]}
+        assert set(by_path) == {"note.txt"}
+        assert by_path["note.txt"]["observed_by"] == "capture"
+        assert by_path["note.txt"]["kind"] == "text"

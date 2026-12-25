@@ -805,14 +805,15 @@ async def _run(
         "failed_line": None,
         "decision": None,
     }
-    ctx.in_agent_exec = True
     ctx.begin_step_file_ledger()
+    workdir_root = os.path.realpath(ctx.workdir) if ctx.workdir else ""
     run.other_start_write_counts = {
         other_token: other_scope.captured_write_count()
         for other_token, other_scope in tuple(_SCOPES.items())
         if other_token != run.token
     }
-    workdir_before = walk_workdir(ctx.workdir)
+    workdir_before = await asyncio.to_thread(walk_workdir, workdir_root)
+    ctx.in_agent_exec = True
     try:
         try:
             # The configured MCP servers connect as calls of this CodeRun. One
@@ -896,27 +897,27 @@ async def _run(
             start_index = other_run.other_start_write_counts.get(run.token, 0)
             for entry in own_writes[start_index:]:
                 other_run.sibling_captured_paths.add(entry.path)
+        workdir_after = await asyncio.to_thread(walk_workdir, workdir_root)
         sibling_paths = set(run.sibling_captured_paths)
         for other_token, other_scope in tuple(_SCOPES.items()):
             if other_token == run.token:
                 continue
             start_index = run.other_start_write_counts.get(other_token, 0)
             sibling_paths.update(other_scope.captured_write_paths_since(start_index))
-        workdir_after = walk_workdir(ctx.workdir)
         raw_delta = workdir_snapshot_delta(
-            root=ctx.workdir,
+            root=workdir_root,
             previous=workdir_before,
             current=workdir_after,
         )
         own_relative = {
             rel
             for entry in own_writes
-            if (rel := workdir_relative_path(ctx.workdir, entry.path)) is not None
+            if (rel := workdir_relative_path(workdir_root, entry.path)) is not None
         }
         excluded_relative = {
             rel
             for path in sibling_paths
-            if (rel := workdir_relative_path(ctx.workdir, path)) is not None
+            if (rel := workdir_relative_path(workdir_root, path)) is not None
         } - own_relative
         workdir_delta = (
             WorkdirSnapshotDelta(

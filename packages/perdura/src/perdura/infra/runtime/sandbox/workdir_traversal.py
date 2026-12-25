@@ -36,11 +36,14 @@ class WorkdirSnapshot:
 def walk_workdir(root: str) -> WorkdirSnapshot:
     """Traverse `root` once, bounded, skipping the declared directory names."""
 
-    if not root or not os.path.isdir(root):
+    if not root:
+        return WorkdirSnapshot()
+    resolved_root = os.path.realpath(root)
+    if not os.path.isdir(resolved_root):
         return WorkdirSnapshot()
     files: dict[str, tuple[int, int]] = {}
     directories: set[str] = set()
-    pending: list[tuple[str, str]] = [(root, "")]
+    pending: list[tuple[str, str]] = [(resolved_root, "")]
     visited = 0
     truncated = False
     while pending and not truncated:
@@ -81,9 +84,10 @@ def workdir_snapshot_delta(
 ) -> WorkdirSnapshotDelta:
     """State what changed between two passes, or that there is nothing to compare."""
 
+    resolved_root = os.path.realpath(root) if root else ""
     if previous is None:
         return WorkdirSnapshotDelta(
-            root=root,
+            root=resolved_root,
             available=False,
             truncated=current.truncated,
         )
@@ -147,7 +151,7 @@ def workdir_snapshot_delta(
                 )
             )
     return WorkdirSnapshotDelta(
-        root=root,
+        root=resolved_root,
         available=True,
         truncated=truncated,
         changes=tuple(
