@@ -1132,8 +1132,11 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
             ),
         )
 
+        tick = EventFunctionAction(name="tick", code="async def tick(event):\n    pass")
+
         def seed_rows(tx) -> None:
             tx.put(
+                tick,
                 WorkItemRecord(
                     work_item_id=work_id,
                     context_id=CONTEXT,
@@ -1151,11 +1154,7 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
                         owner_context_id=CONTEXT,
                         source=TimerEverySource(seconds=60.0),
                         filesystem_source=None,
-                        action=event_action_id(
-                            EventFunctionAction(
-                                name="tick", code="async def tick(event):\n    pass"
-                            )
-                        ),
+                        action=event_action_id(tick),
                         origin=EventSubscriptionOrigin.AGENT,
                     ),
                     registered_message_id=sub_reg_msg,
