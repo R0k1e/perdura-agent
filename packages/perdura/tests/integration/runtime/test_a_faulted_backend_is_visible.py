@@ -18,7 +18,6 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.application_services import ApplicationServices
 from perdura.app.config.scoped_settings import (
-    ScopedModelsSettingsPatch,
     ScopedSettingsPatch,
 )
 from perdura.app.health import HealthItem
@@ -56,9 +55,7 @@ async def _patch_default_model(services: ApplicationServices, key: str, model_id
     return await services.settings.dashboard_patch_instance(
         _mutation_context(key),
         services.runtime,
-        ScopedSettingsPatch(
-            models=ScopedModelsSettingsPatch(default_model_id=model_id)
-        ),
+        ScopedSettingsPatch.of({"default_model_id": model_id}),
     )
 
 

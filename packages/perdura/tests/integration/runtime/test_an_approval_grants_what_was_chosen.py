@@ -5,10 +5,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
-    latest_inference_phase,
     wait_for_context_state,
 )
 from helpers.host_state import host_server_state
@@ -34,7 +34,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -55,10 +54,10 @@ def host_files() -> Iterator[Path]:
         yield Path(directory).resolve()
 
 
-def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
+def _cards(state: ContextView) -> list[PostedCommunicationMessage]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if isinstance(message.content, InteractionRequestContent)
         and isinstance(message.content.request, ApprovalRequest)
     ]
@@ -81,8 +80,8 @@ def _command(card: PostedCommunicationMessage) -> CommandAction:
     return action
 
 
-def _settled(state: ContextState) -> bool:
-    return latest_inference_phase(state) in SETTLED_RUN_PHASES
+def _settled(state: ContextView) -> bool:
+    return state.latest_phase in SETTLED_RUN_PHASES
 
 
 async def _respond(
@@ -166,8 +165,8 @@ assert [one["stdout"], two["stdout"]] == ["one\\n", "two\\n"], (one, two)
                 predicate=_settled,
                 what="both commands to run",
             )
-            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
-                describe_context_progress(final)
+            assert final.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                final
             )
             assert len(_cards(final)) == 2
 
@@ -212,8 +211,8 @@ assert (await ran)["stdout"] == "one\\n"
                 predicate=_settled,
                 what="both runs of the command",
             )
-            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
-                describe_context_progress(final)
+            assert final.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                final
             )
             assert len(_cards(final)) == 2
 
@@ -280,8 +279,8 @@ assert gamma == "object_permission_denied", gamma
                 predicate=_settled,
                 what="the commands to settle",
             )
-            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
-                describe_context_progress(final)
+            assert final.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                final
             )
             assert len(_cards(final)) == 2
             settings = await host.http.get("/ui-api/v1/settings/instance")
@@ -352,8 +351,8 @@ assert [one["stdout"], again["stdout"], two["stdout"]] == ["one\\n", "one\\n", "
                 predicate=_settled,
                 what="the three scripts to run",
             )
-            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
-                describe_context_progress(final)
+            assert final.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                final
             )
             assert len(_cards(final)) == 2
 
@@ -407,8 +406,8 @@ for name in {names!r}:
                 predicate=_settled,
                 what="the remaining writes",
             )
-            assert latest_inference_phase(final) is RunPhase.SUCCEEDED, (
-                describe_context_progress(final)
+            assert final.latest_phase is RunPhase.SUCCEEDED, describe_context_progress(
+                final
             )
             assert len(_cards(final)) == 1
             assert [(folder / name).read_text() for name in names] == list(names)

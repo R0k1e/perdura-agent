@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_definitions import context_message_registry
-from helpers.declared_waker_fixtures import RUN_ID, state_with_active_step
 from helpers.inbox_eligibility import message_is_inbox_eligible
+from helpers.native_work import opened_context, with_code, with_inference
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -40,7 +40,6 @@ from perdura.kernel.context.change import (
     WorkChangeTransition,
 )
 from perdura.kernel.context.work.messages import WORK_CREATED
-from perdura.kernel.legacy.runs import run_by_id
 from perdura.kernel.messaging.definition_registry import (
     MessageDefinitionRegistry,
 )
@@ -132,11 +131,10 @@ def test_a_context_change_is_no_input_of_its_context() -> None:
         (ContextMetadataChangeLine(),),
         message_id="context-changed-mount-1",
     )
-    started = state_with_active_step()
+    started = with_code(with_inference(opened_context()))
 
     eligible = message_is_inbox_eligible(
         started,
-        run_by_id(started, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,
@@ -161,11 +159,10 @@ def test_a_work_item_lifecycle_fact_is_not_eligible_for_another_context() -> Non
         ),
         message_id="context-changed-work-created-1",
     )
-    state = state_with_active_step()
+    state = with_code(with_inference(opened_context()))
 
     eligible = message_is_inbox_eligible(
         state,
-        run_by_id(state, RUN_ID),
         SchemaVersion(1),
         message,
         definitions,

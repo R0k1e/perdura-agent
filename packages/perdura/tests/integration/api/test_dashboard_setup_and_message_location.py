@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import anyio
 import pytest
+from helpers.context_view import ContextView
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -25,7 +26,6 @@ from helpers.served_http_app import serve_http_app, served_app_client
 from helpers.subprocess_environment import node_executable, subprocess_environment
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.sdk import (
     ChannelId,
@@ -168,10 +168,10 @@ async def _browser_observation(
     return observation_type.model_validate_json(completed.stdout)
 
 
-def _latest_inference_succeeded(snapshot: ContextState) -> bool:
+def _latest_inference_succeeded(snapshot: ContextView) -> bool:
     """Whether the Context's latest Inference has ended successfully."""
 
-    admissions = snapshot.code_runs.admissions
+    admissions = snapshot.inferences
     return (
         bool(admissions)
         and (lifecycle := admissions[-1].lifecycle) is not None
@@ -186,16 +186,16 @@ async def _wait_for_referenced_work(
     message_id: str,
     observed_message_id: str,
 ) -> str:
-    def referenced(snapshot: ContextState) -> tuple[str, ...]:
+    def referenced(snapshot: ContextView) -> tuple[str, ...]:
         failed_code = tuple(
             (str(code.claim.code_run_id), code.traceback)
-            for code in snapshot.code_runs.settled
+            for code in snapshot.code_run_ends
             if code.outcome is not CodeRunOutcome.SUCCEEDED
         )
         assert not failed_code, failed_code
         return tuple(
             str(item.work_item_id)
-            for item in snapshot.work.items
+            for item in snapshot.work_items
             if item.goal == _WORK_ITEM_GOAL
             and item.phase is WorkPhase.COMPLETED
             # A CodeRun records no creating Step; the Inference that read the
@@ -501,7 +501,7 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     # A shown file commits no Message the Agent can name; the
                     # Context's opening Message is what the WorkItem cites
                     # beside the operator Message.
-                    (prelude,) = before_message.code_runs.settled
+                    (prelude,) = before_message.code_run_ends
                     assert prelude.outcome is CodeRunOutcome.SUCCEEDED, (
                         prelude.traceback
                     )
@@ -585,7 +585,8 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     receiving = deliveries[0]
                     assert receiving["phase"] == "consumed"
                     assert receiving["inference_id"] not in {
-                        str(run.invocation.run_id) for run in before_message.runs
+                        str(fact.inference_id)
+                        for fact in before_message.inference_facts
                     }
                     work_detail = await raw.get(
                         f"/ui-api/v1/contexts/{started.context_id}/work-items/{work_item_id}"

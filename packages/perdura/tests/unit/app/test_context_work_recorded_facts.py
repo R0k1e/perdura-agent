@@ -1,6 +1,7 @@
 """Context Work review preserves the evidence its Runs actually recorded."""
 
 import pytest
+from helpers.dashboard_queries import dashboard_queries
 from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.runtime_context import runtime_context
@@ -251,7 +252,7 @@ def _queries(fixture: LongContext) -> ContextDashboardQueries:
     def clock() -> OccurredAt:
         return OccurredAt(100)
 
-    return ContextDashboardQueries(
+    return dashboard_queries(
         reads, clock=clock, result_queries=ContextResultQueries(reads, clock=clock)
     )
 

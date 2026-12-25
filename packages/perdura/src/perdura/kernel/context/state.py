@@ -93,7 +93,6 @@ from perdura.kernel.inbox.models import InboxEntry, InboxState
 from perdura.kernel.legacy.runs import (
     open_runs,
     run_by_id,
-    run_for_operation,
     run_position,
 )
 from perdura.kernel.messaging.actor_state_planning import KeptRecord
@@ -365,25 +364,6 @@ class ContextState(BaseModel):
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
         return origin in _INDEXES.of(self, lambda: _index(self)).run_origins or any(
             item.communication_origin == origin for item in self.code_runs.admissions
-        )
-
-    def with_admitted_run(
-        self, run: RunRecord, *, definition_pins: tuple[ContextDefinitionPin, ...]
-    ) -> ContextState:
-        """Append a typed Run and its pins to the existing ownership graph."""
-        if (
-            run.invocation.context_id != self.record.context_id
-            or run_position(self, run.invocation.run_id) is not None
-            or run_for_operation(self, run.invocation.operation_id) is not None
-            or run.step_ids
-            or (
-                run.phase in MUTATING_RUN_PHASES
-                and any(other.phase in MUTATING_RUN_PHASES for other in open_runs(self))
-            )
-        ):
-            raise ValueError("Run admission requires a new owned Run with no Steps")
-        return self.model_copy(
-            update={"runs": (*self.runs, run), "definition_pins": definition_pins}
         )
 
     def find_step(self, step_id: StepId) -> StepProjection | None:
@@ -1681,6 +1661,18 @@ _CURRENT: DerivedIndex[ContextState, _CurrentHistory] = DerivedIndex()
 _CURRENT_VIEWS: DerivedIndex[ContextState, CurrentContextState] = DerivedIndex()
 
 
+def held_operations(state: ContextState) -> NativeOperationState:
+    """The Operations that hold a live call: a current view holds each unsettled one.
+
+    The resident state is a current view once its history goes unused, while
+    a call of code may still run.
+    """
+
+    if isinstance(state, CurrentContextState):
+        return state.current_operations
+    return state.operations
+
+
 def _current_history(state: ContextState) -> _CurrentHistory:
     chosen: set[StepId] = set()
     for run in state.runs:
@@ -1816,6 +1808,7 @@ class CurrentContextState(ContextState):
     Operations of the Context's Steps and Operations, and no prompts or history
     blobs. Each read of history refuses with `ContextHistoryNotLoaded`; the
     owner loads the complete state when a read or a Command needs it.
+    `operations` answers only for an Operation it holds, by its id.
     """
 
     @property
@@ -1906,6 +1899,34 @@ def _history_guard(subject: str) -> property:
     return property(refuse)
 
 
+class _HeldOperations:
+    """The Operations of a Context that holds only its current state.
+
+    A held Operation is answered by its id. Whether another id was ever
+    requested is history, and so is every walk or relation over Operations.
+    """
+
+    __slots__ = ("_context_id", "_held")
+
+    def __init__(self, state: CurrentContextState) -> None:
+        self._context_id = state.record.context_id
+        self._held = state.current_operations
+
+    def get(self, operation_id: OperationId) -> OperationRecord:
+        operation = self._held.get(operation_id)
+        if operation is None:
+            raise ContextHistoryNotLoaded(self._context_id, f"operation:{operation_id}")
+        return operation
+
+    require = get
+
+    def origin_step_id(self, operation: OperationRecord) -> StepId | None:
+        return self._held.origin_step_id(operation)
+
+    def __getattr__(self, name: str) -> object:
+        raise ContextHistoryNotLoaded(self._context_id, "operations")
+
+
 # Assigned after the class is built: pydantic would otherwise read these as
 # field overrides. The values stay in the instance, where `current_steps`,
 # `current_operations` and the planner's projections read them.
@@ -1920,7 +1941,13 @@ _HISTORY_FIELDS = frozenset(
     )
 )
 for _subject in sorted(_HISTORY_FIELDS):
-    setattr(CurrentContextState, _subject, _history_guard(_subject))
+    setattr(
+        CurrentContextState,
+        _subject,
+        property(_HeldOperations)
+        if _subject == "operations"
+        else _history_guard(_subject),
+    )
 
 
 def _communication_appended(previous: ContextState, admitted: ContextState) -> bool:

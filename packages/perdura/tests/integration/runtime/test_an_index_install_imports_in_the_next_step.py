@@ -111,6 +111,6 @@ version = six.__version__""",
             report = await execute_agent_program(client, "install six")
         assert inference.request_count == 3
 
-    assert report.interaction is None
+    assert report.state.request_waiting_on_the_person is None
     assert isinstance(report.output, str)
     assert report.output

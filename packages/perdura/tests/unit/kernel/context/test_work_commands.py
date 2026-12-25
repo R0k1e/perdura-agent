@@ -11,7 +11,6 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.actor import ContextActor
 from perdura.kernel.context.current_state import plan_initial_context_state
 from perdura.kernel.context.definitions import context_message_definitions
@@ -45,13 +44,7 @@ from pydantic import BaseModel, ValidationError
 
 
 def _apply(state: ContextState, name: str, data: BaseModel) -> ContextState:
-    command = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == name
-    )
+    command = next(item for item in context_commands() if str(item.name) == name)
     for message in command.decision(data, state):
         definition = next(
             item
@@ -145,9 +138,7 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
     bootstrap.close()
     definitions = EffectiveMessageDefinitionRegistry(bootstrap)
     commands = CommandDefinitionRegistry()
-    for command in context_commands(
-        ExecutionConfig(runtime_operation_timeout_seconds=5)
-    ):
+    for command in context_commands():
         commands.register(command)
     commands.close()
     log = await SQLiteMessageLog.create_exclusive(

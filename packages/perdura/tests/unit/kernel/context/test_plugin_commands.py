@@ -2,12 +2,12 @@
 
 import pytest
 from helpers.context_definitions import context_commands
-from helpers.declared_waker_fixtures import state_with_active_step
+from helpers.native_work import CODE_CLAIM, opened_context, with_code, with_inference
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -22,7 +22,6 @@ from perdura.abi.plugin.im_profile import IMPluginConfig
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceAdmission,
@@ -52,7 +51,6 @@ from perdura.kernel.context.plugin_commands import (
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.security_commands import ContextSecretChanged
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.models import AttemptOrdinal
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.operation.records import (
@@ -72,7 +70,6 @@ from perdura.primitive.identities import (
     PluginContentDigest,
     PluginName,
     PluginVersion,
-    RunId,
     RuntimeComponentId,
     SecretName,
     SecretRevision,
@@ -145,9 +142,7 @@ def _builtin_upgrade_case():
 def _upgrade_definition():
     return next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if str(item.name) == "context.upgrade_builtin_plugins"
     )
 
@@ -463,11 +458,7 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         ),
     )
     definition = next(
-        item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-        if str(item.name) == command_name
+        item for item in context_commands() if str(item.name) == command_name
     )
     assert definition.authorizer(command, state)
     (fact,) = definition.decision(command, state)
@@ -515,12 +506,7 @@ def test_configure_and_release_preserve_canonical_message_identity():
             content_authority=MessageAuthority.RUNTIME,
         ),
     )
-    commands = {
-        str(item.name): item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
-    }
+    commands = {str(item.name): item for item in context_commands()}
     messages = {str(item.name): item for item in context_message_definitions()}
     (fact,) = commands["context.configure_plugin"].decision(request, state)
     configured = messages[str(fact.meta.name)].reducer(state, fact)
@@ -606,9 +592,7 @@ def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
     )
     command = next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if str(item.name) == "context.configure_plugin"
     )
     return state, request, command
@@ -633,16 +617,14 @@ def _prepared_secret(name: str) -> ContextSecretChanged:
 def _configure_plugin(state, request):
     command = next(
         item
-        for item in context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=5)
-        )
+        for item in context_commands()
         if item.input_model is ConfigureContextPlugin
     )
     return command.decision(request, state)
 
 
 def _im_setup_continuation(profile_name: str, lifecycle_name: str):
-    state = state_with_active_step()
+    state = with_code(with_inference(opened_context()))
     binding = PluginBinding(
         name=PluginName("comms.example"),
         version=PluginVersion("1.0.0"),
@@ -662,8 +644,7 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
             "definition_pins": (ContextDefinitionPin.from_binding(binding),),
         }
     )
-    run_id = state.runs[-1].invocation.run_id
-    step_id = state.steps[-1].step_id
+    origin = CodeRunOperationOrigin(claim_message_id=CODE_CLAIM)
     source_id = OperationId("im-setup-source")
     lifecycle_id = OperationId("im-setup-lifecycle")
     tool_name = "comms.example.setup.begin"
@@ -671,8 +652,8 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
         host_handle_source_operation_id=None,
         operation_id=source_id,
         context_id=state.record.context_id,
-        run_id=run_id,
-        origin=StepOperationOrigin(step_id=step_id),
+        run_id=None,
+        origin=origin,
         request=SyscallRequest(
             name=SyscallName("im.setup.begin"),
             result_authority=MessageAuthority.RUNTIME,
@@ -692,8 +673,8 @@ def _im_setup_continuation(profile_name: str, lifecycle_name: str):
         host_handle_source_operation_id=source_id,
         operation_id=lifecycle_id,
         context_id=state.record.context_id,
-        run_id=run_id,
-        origin=StepOperationOrigin(step_id=step_id),
+        run_id=None,
+        origin=origin,
         request=SyscallRequest(
             name=SyscallName("im.setup.lifecycle"),
             result_authority=MessageAuthority.RUNTIME,
@@ -773,8 +754,8 @@ def _replace_im_setup_operation(state: ContextState, changed: OperationRecord):
     (
         "lifecycle-operation",
         "context",
-        "run",
-        "attempt",
+        "code",
+        "cancelled-code",
         "source-operation",
         "session",
         "provider-tool",
@@ -798,17 +779,27 @@ def test_im_setup_continuation_rejects_identity_mismatch(identity_mismatch: str)
         state = _replace_im_setup_operation(
             state, lifecycle.model_copy(update={"context_id": ContextId("another")})
         )
-    elif identity_mismatch == "run":
+    elif identity_mismatch == "code":
         state = _replace_im_setup_operation(
-            state, source.model_copy(update={"run_id": RunId("another-run")})
+            state,
+            source.model_copy(
+                update={
+                    "origin": CodeRunOperationOrigin(
+                        claim_message_id=MessageId("another-claim")
+                    )
+                }
+            ),
         )
-    elif identity_mismatch == "attempt":
-        run = state.runs[-1]
+    elif identity_mismatch == "cancelled-code":
+        (submission,) = state.code_runs.pending
         state = state.model_copy(
             update={
-                "runs": (
-                    *state.runs[:-1],
-                    run.model_copy(update={"attempt": AttemptOrdinal(2)}),
+                "code_runs": state.code_runs.model_copy(
+                    update={
+                        "pending": (
+                            submission.model_copy(update={"cancel_reason": "Stop it"}),
+                        )
+                    }
                 )
             }
         )

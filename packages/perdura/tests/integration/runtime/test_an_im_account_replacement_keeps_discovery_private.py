@@ -9,6 +9,7 @@ from helpers.context_completion import (
     RunOutcomeStatus,
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.execution_path import native_execution
 from helpers.host_state import host_server_state
@@ -208,7 +209,7 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                     )
                 else:
                     await _wait(inference.replace_requested)
-                original = _account(runtime.resident_state(context_id))
+                original = _account(await view_context(runtime, context_id))
                 transport_a = next(
                     d for d in doubles if d.app_id == original.account_identity
                 )
@@ -238,7 +239,7 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 else:
                     inference.replace_released.set()
                     await _wait(inference.activate_requested)
-                replacement = _account(runtime.resident_state(context_id))
+                replacement = _account(await view_context(runtime, context_id))
                 assert replacement.account_identity != original.account_identity
                 assert replacement.profile_name == original.profile_name
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -301,15 +302,15 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                     assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
                         completed
                     )
-                state = runtime.resident_state(context_id)
+                state = await view_context(runtime, context_id)
                 assert not any(
                     isinstance(message.content, TextMessageContent)
                     and message.content.text == secret_input.text
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                 )
                 assert not any(
                     attachment.name == "original.txt"
-                    for message in state.communication.all_messages()
+                    for message in state.messages
                     for attachment in message.attachments
                 )
                 remaining = runtime.state.gateways.im_discoveries

@@ -700,7 +700,7 @@ jobs:
           uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
           packages/perdura/tests/integration/runtime/test_a_consumed_handle_result_is_not_echoed.py::test_a_result_read_in_its_step_is_not_echoed_and_an_unread_one_wakes
           packages/perdura/tests/integration/runtime/test_a_consumed_handle_result_is_not_echoed.py::test_a_step_parked_on_a_not_ready_handle_says_which
-          packages/perdura/tests/integration/runtime/test_a_readiness_delivers_its_result.py::test_a_shell_result_is_delivered_once_as_its_readiness
+          packages/perdura/tests/integration/runtime/test_a_readiness_delivers_its_result.py::test_a_shell_result_returns_whole_to_the_code_that_awaits_it
           packages/perdura/tests/integration/runtime/test_handle_operation_id_is_one_id_everywhere.py::test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
           packages/perdura/tests/integration/runtime/test_tool_shell_lifecycle.py::test_public_shell_session_and_job_lifecycle_is_observable
           packages/perdura/tests/integration/runtime/test_host_cli_process_home.py

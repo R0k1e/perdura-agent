@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "settings-are-declared-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Settings member of the core closure approved 2026-12-25: state each setting once and derive every layer's form of it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Authorized replacing the repeated declarations of a setting with one, without changing the stored format, the HTTP contracts, the SDK names or the CLI."
+
+[change.contract]
+version = 1
+approved_base = "fc922798ddb6ff3b7682dff10de475c1fef6a9dd" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "SETTINGS_FIELDS states what every surface needs to know about a setting, and the operator patch, the Dashboard document and its keys, and the CLI options are derived from it."
+acceptance = ["The generated OpenAPI documents and the CLI help are unchanged.", "The commands and documents produced for every setting, set and released, equal those before the change.", "Product source lines decrease."]
+
+[change.contract.autonomy]
+allowed = ["Choose the declaration's members and names", "Delete the sandbox capability helpers that decide nothing, with their tests", "Update tests that name a removed type"]
+requires_confirmation = ["Any change to a stored format, an HTTP contract, an SDK name or a CLI command"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the declaration, derive the operator layers from it, delete the repeated forms, then compare the contracts and run neighbouring tests and static checks."

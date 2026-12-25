@@ -13,6 +13,7 @@ import anyio
 import pytest
 from helpers.computing_step import release_computing_step
 from helpers.context_completion import wait_for_context_completion
+from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -38,9 +39,6 @@ from perdura.infra.runtime.native_notification import (
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
@@ -237,7 +235,7 @@ async def _finish_current_work(host: LaneHost, context_id: ContextId) -> None:
     completed = await wait_for_context_completion(host.sdk, context_id)
     assert isinstance(completed, Success), completed
     report = completed.unwrap()
-    assert context_execution_status(report.state).value == "idle", report
+    assert report.state.status.value == "idle", report
     assert report.error is None
 
 
@@ -328,11 +326,11 @@ async def _activity(client: Client, context_id: ContextId, event_id: str) -> lis
     return list(result.unwrap().root)
 
 
-def _inferences(state: ContextState) -> list[InferenceAdmission]:
+def _inferences(state: ContextView) -> list[InferenceAdmission]:
     """The Context's admitted inferences, oldest first."""
 
     return sorted(
-        (item for item in state.code_runs.admissions if item.lifecycle is not None),
+        (item for item in state.inferences if item.lifecycle is not None),
         key=lambda item: float(item.admitted_at),
     )
 
@@ -344,7 +342,7 @@ def _succeeded(admission: InferenceAdmission) -> bool:
     )
 
 
-def _last_fire_was_answered(state: ContextState, name: str) -> bool:
+def _last_fire_was_answered(state: ContextView, name: str) -> bool:
     return any(
         event.subscription.name == name
         and event.last_fired_message_id is not None
@@ -353,7 +351,7 @@ def _last_fire_was_answered(state: ContextState, name: str) -> bool:
             and _succeeded(admission)
             for admission in _inferences(state)
         )
-        for event in state.events.subscriptions
+        for event in state.subscriptions
     )
 
 
@@ -559,7 +557,7 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                     context_id=context_id.root,
                     predicate=lambda state: any(
                         event.subscription.name == "named minute cron"
-                        for event in state.events.subscriptions
+                        for event in state.subscriptions
                     ),
                     what="the named-minute cron subscription to be recorded",
                 )
@@ -614,11 +612,11 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda snapshot: bool(inference_read_facts(snapshot))
-                and inference_read_facts(snapshot)[0].phase is RunPhase.SUCCEEDED,
+                predicate=lambda snapshot: bool(snapshot.inference_facts)
+                and snapshot.inference_facts[0].phase is RunPhase.SUCCEEDED,
                 what="the inference that registered the timer to end",
             )
-            assert inference_read_facts(first)[0].error is None
+            assert first.inference_facts[0].error is None
             state = await host.http.get(f"/api/v1/contexts/{context_id.root}/state")
             assert state.status_code == 200, state.text
             observed = state.json()["control_revision"]
@@ -633,7 +631,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 context_id=context_id.root,
                 predicate=lambda snapshot: any(
                     event.fire_count >= 1 and event.subscription.name == "race fire"
-                    for event in snapshot.events.subscriptions
+                    for event in snapshot.subscriptions
                 ),
                 what="the timer to fire after the pause observation",
             )
@@ -642,7 +640,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda snapshot: inference.request_count == 3
-                and tuple(fact.phase.value for fact in inference_read_facts(snapshot))
+                and tuple(fact.phase.value for fact in snapshot.inference_facts)
                 == ("succeeded", "succeeded")
                 and _last_fire_was_answered(snapshot, "race fire"),
                 what="the turn the timer fire delivered to settle",
@@ -650,7 +648,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
             assert any(
                 event.status is EventSubscriptionStatus.ACTIVE
                 and event.subscription.name == "later fire"
-                for event in settled.events.subscriptions
+                for event in settled.subscriptions
             )
             after_fire = await host.http.get(
                 f"/api/v1/contexts/{context_id.root}/state"
@@ -685,7 +683,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
                 context_id=context_id.root,
                 predicate=lambda state: sum(
                     event.fire_count >= 2
-                    for event in state.events.subscriptions
+                    for event in state.subscriptions
                     if event.subscription.name
                     in {"bounded fire", "cancelled_interval fire"}
                 )
@@ -711,7 +709,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: state.events.require(
+                predicate=lambda state: state.subscription(
                     SubscriptionId(outliving.event_id)
                 ).fire_count
                 > outliving_at_cancel,
@@ -764,18 +762,18 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             ]
 
 
-def _bounded_fires(state: ContextState) -> int:
+def _bounded_fires(state: ContextView) -> int:
     return max(
         (
             event.fire_count
-            for event in state.events.subscriptions
+            for event in state.subscriptions
             if event.subscription.name == "bounded restart"
         ),
         default=0,
     )
 
 
-def _each_firing_parked(state: ContextState) -> bool:
+def _each_firing_parked(state: ContextView) -> bool:
     """The registering inference and one inference per firing have settled."""
 
     inferences = _inferences(state)
@@ -830,7 +828,7 @@ async def test_a_partial_timer_bound_survives_host_restart(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: bool(state.events.subscriptions)
+                predicate=lambda state: bool(state.subscriptions)
                 and _each_firing_parked(state),
                 what="the registering inference to settle with its timer",
             )
@@ -866,7 +864,7 @@ async def test_a_partial_timer_bound_survives_host_restart(
             )
             await _finish_current_work(reopened, context_id)
             assert len(_inferences(finished)) == 4
-            assert len(finished.code_runs.settled) == 1
+            assert len(finished.code_run_ends) == 1
             after = (await _events(reopened.sdk, context_id))["bounded restart"]
             assert after.event_id == before.event_id
             assert after.fire_count == 3
@@ -900,7 +898,7 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
-                predicate=lambda state: state.events.require(
+                predicate=lambda state: state.subscription(
                     SubscriptionId(event.event_id)
                 ).fire_count
                 == 1,
@@ -983,10 +981,11 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 # Stated while the execution that subscribed is still running.
                 while not _committed_source_facts(root, context_id.root):
                     await anyio.sleep(0.05)
-            running = host_server_state(host.app).services.runtime.resident_state(
-                RuntimeContextId(context_id.root)
+            running = await view_context(
+                host_server_state(host.app).services.runtime,
+                RuntimeContextId(context_id.root),
             )
-            assert running.code_runs.running
+            assert running.running_code
             release_computing_step(
                 context_shared_root(root, RuntimeContextId(context_id.root))
             )
@@ -1034,13 +1033,12 @@ async def _wait_for_idle_work(
     idle = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id.root,
-        predicate=lambda state: len(inference_read_facts(state)) >= minimum_runs
-        and inference_read_facts(state)[-1].phase
-        in {RunPhase.SUCCEEDED, RunPhase.FAILED},
+        predicate=lambda state: len(state.inference_facts) >= minimum_runs
+        and state.inference_facts[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
         what="the inference to settle after observing its source state",
     )
-    assert inference_read_facts(idle)[-1].phase is RunPhase.SUCCEEDED, idle
-    assert inference_read_facts(idle)[-1].error is None
+    assert idle.inference_facts[-1].phase is RunPhase.SUCCEEDED, idle
+    assert idle.inference_facts[-1].error is None
 
 
 async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> str:

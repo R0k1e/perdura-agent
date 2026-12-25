@@ -15,7 +15,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.inference_reading import inference_read_facts
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -31,8 +30,7 @@ async def test_a_failed_model_request_is_stated_as_the_cause_of_its_inference(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
-                    fact.phase is RunPhase.FAILED
-                    for fact in inference_read_facts(state)
+                    fact.phase is RunPhase.FAILED for fact in state.inference_facts
                 ),
                 what="the Inference to fail",
             )

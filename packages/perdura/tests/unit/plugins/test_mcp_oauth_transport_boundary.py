@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.builtin_plugins import builtin_implementations
 from helpers.mcp_sessions import invoke_prepared_mcp
+from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.plugin.mcp_oauth import (
     McpOAuthAuthorizationRequired,
     McpOAuthTransportAuthorization,
@@ -19,7 +20,6 @@ from perdura.abi.plugin.runtime_settings import (
 )
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
-from perdura.app.plugin_host.secret_resolver import secret_resolver_from_mapping
 from perdura.plugins.builtin.mcp.driver import (
     MCPDriver,
     MCPSessionClosed,

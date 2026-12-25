@@ -11,6 +11,7 @@ import builtins
 from pathlib import Path
 
 import pytest
+from helpers.handle_classes import hold_handle_class
 from perdura.abi.plugin.media import MediaPresentationKind
 from perdura.abi.plugin.media_capabilities import (
     MediaCapability,
@@ -24,7 +25,6 @@ from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.primitives.package import PackagesHandle
@@ -44,7 +44,7 @@ def _declared_handle_classes() -> None:
         WorkItemHandle,
         PackagesHandle,
     ):
-        HANDLE_CLASS_REGISTRY.register_class(handle_class)
+        hold_handle_class(HANDLE_CLASS_REGISTRY, handle_class)
 
 
 def _namespace(workdir: Path) -> TaskExecutionNamespace:
@@ -54,7 +54,7 @@ def _namespace(workdir: Path) -> TaskExecutionNamespace:
             workdir=str(workdir),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
-            runtime_identity=derive_run_runtime_identity(_CONTEXT_ID, _RUN_ID, 1),
+            runtime_identity="namespace-history-views",
         ),
         kernel_ns={"__builtins__": builtins},
     )

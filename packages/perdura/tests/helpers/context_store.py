@@ -58,8 +58,9 @@ class _Step(BaseModel):
 class ContextStore:
     """A Context whose rows a test writes and reads through real commits."""
 
-    def __init__(self, log: SQLiteMessageLog) -> None:
+    def __init__(self, log: SQLiteMessageLog, context_id: ContextId = CONTEXT) -> None:
         self.log = log
+        self.context_id = context_id
         self._steps = 0
 
     async def run(
@@ -91,7 +92,7 @@ class ContextStore:
                 MessageId(f"step-{data.number}"),
                 CONTEXT_SETTINGS_CHANGED,
                 ContextSettingsChanged(
-                    context_id=CONTEXT,
+                    context_id=self.context_id,
                     expected_revision=0,
                     settings=ExecutionSettings(),
                 ),
@@ -123,11 +124,13 @@ class ContextStore:
         )
 
 
-async def open_context_store(path: Path, *rows: BaseModel) -> ContextStore:
+async def open_context_store(
+    path: Path, *rows: BaseModel, context_id: ContextId = CONTEXT
+) -> ContextStore:
     """A new store holding one open Context and these rows."""
 
     context = ContextMetadata(
-        context_id=CONTEXT,
+        context_id=context_id,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         instructions="",
@@ -137,9 +140,9 @@ async def open_context_store(path: Path, *rows: BaseModel) -> ContextStore:
         path,
         definitions=context_message_registry(),
         scope=MessageScope.CONTEXT,
-        owner_id=ActorStateOwnerId(str(CONTEXT)),
+        owner_id=ActorStateOwnerId(str(context_id)),
         first_rows=lambda rows: ContextTransaction(rows, LogPosition(0)).put(context),
     )
-    store = ContextStore(log)
+    store = ContextStore(log, context_id)
     await store.step(lambda tx: tx.put(*rows))
     return store

@@ -38,7 +38,7 @@ from perdura.app.plugin_host.status import PluginLoadStatus
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import SetupDashboardPort
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
-from perdura.infra.plugin.manager import PluginManager, PluginPackage
+from perdura.infra.plugin.manager import PluginPackage, load_plugins
 from perdura.infra.plugin.message_declarations import (
     capture_message_declarations,
 )
@@ -47,7 +47,7 @@ from perdura.infra.plugin.package_archive import (
     build_canonical_source_package,
 )
 from perdura.infra.plugin.validation_rules import EnvironmentPluginDependencyValidator
-from perdura.infra.plugin.validator import validate_plugin_declaration_shape
+from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.primitive.identities import PluginName
 
@@ -212,14 +212,14 @@ def _load(tmp_path: Path) -> PluginRegistry:
     manifest = _manifest()
     root = _write_package(tmp_path, manifest)
     registry = PluginRegistry()
-    statuses = PluginManager(
+    statuses = load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: (_admitted_package(root, manifest),),
-    ).load_plugins()
+        (_admitted_package(root, manifest),),
+    )
 
     assert statuses[0].status is PluginLoadStatus.LOADED, statuses[0].diagnostics
     return registry
@@ -276,7 +276,7 @@ def test_the_detail_response_carries_the_catalog_payload_shape(
         MagicMock(spec=PluginRuntimeLifecycle),
         CanonicalPluginArchiveAdapter(
             process_scratch_for_tests(),
-            validate_declarations=validate_plugin_declaration_shape,
+            validate_declarations=run_sandbox_checks,
         ),
         SignedPluginAssetGrantAuthority.create(),
         EnvironmentPluginDependencyValidator(),
@@ -326,14 +326,14 @@ def test_a_package_declaring_no_message_carries_no_schema(tmp_path: Path) -> Non
         "def register(ctx):\n    return None\n", encoding="utf-8"
     )
     registry = PluginRegistry()
-    PluginManager(
+    load_plugins(
         PluginContext(
             plugin_name="host",
             egress=host_configured_egress,
             registry=registry,
         ),
-        package_loader=lambda: (_admitted_package(root, manifest),),
-    ).load_plugins()
+        (_admitted_package(root, manifest),),
+    )
 
     registration = registry.plugin_package("silent-catalog", "1.0.0")
     assert registration is not None

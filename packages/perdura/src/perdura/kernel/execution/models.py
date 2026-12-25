@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from enum import StrEnum, unique
 from hashlib import sha256
-from typing import Annotated, Literal, NewType, Self
+from typing import Annotated, NewType, Self
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
@@ -34,7 +33,6 @@ from perdura.kernel.execution.step_sentences import AgentSentence
 from perdura.kernel.run.boundary_refusal import RunBoundaryRefusal
 from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -93,9 +91,7 @@ class CancellationModeOrigin(StrEnum):
 class StepTerminalKind(StrEnum):
     """How one durable Step ended, as its materialized record states it.
 
-    The same distinction `StepExitKind` draws at the Command boundary, at the
-    boundary that reads the settled Step. `FAILED` is the Agent-correctable
-    terminal: the Run stays alive and takes another Step unless the
+    `FAILED` is the Agent-correctable terminal: the Run stays alive and takes another Step unless the
     no-progress limit ends it through that Step's own transition. `ERROR` is
     the terminal that ends the Task -- with `task.failed`, or with
     `task.cancelled` when the Task had already entered `CANCELLING` -- so no
@@ -330,9 +326,8 @@ class StepExecutionFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     canonical_code: str = Field(min_length=1)
-    # ParsedAgentCompletion.summary for the completion that produced
-    # canonical_code, from the same parse. None means the completion carried
-    # no intent line, which parse_agent_completion permits; it is not unknown.
+    # The text beside the call that produced canonical_code. None means the
+    # completion carried no intent line; it is not unknown.
     # Non-empty and may span lines; a one-line surface escapes and bounds it.
     intent_summary: str | None = None
     # ModelCompletion.reasoning_content verbatim, from the same completion
@@ -477,76 +472,3 @@ class StepTerminal(BaseModel):
             and interruption is not None
             and not interruption.execution.code_began
         )
-
-
-def sorted_handle_types(handle_types: Iterable[str]) -> tuple[str, ...]:
-    """A set of Handle type names in the one order every process agrees on."""
-
-    return tuple(sorted(set(handle_types)))
-
-
-HandleTypeNames = Annotated[tuple[str, ...], AfterValidator(sorted_handle_types)]
-
-
-@unique
-class StepExitKind(StrEnum):
-    """How one Step's execution ended, as the exit Command states it.
-
-    The two failure members are not degrees of the same thing. `FAILED` is the
-    Agent-correctable terminal: the Task stays alive and takes another Step
-    unless the no-progress limit ends it through that Step's own transition.
-    `ERROR` is the terminal that ends the Task -- with `task.failed`, or with
-    `task.cancelled` when the Task had already entered `CANCELLING` -- so no
-    later Step of that Task exists to read it.
-    `RecordStepExit._validate_task_message_id` refuses a `StepErroredExit`
-    whose transition is not `TaskFailAfterStep`.
-    """
-
-    COMPLETED = "completed"
-    FAILED = "failed"
-    ERROR = "error"
-    CANCELLED = "cancelled"
-
-
-class StepCompletedExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.COMPLETED]
-    output: StepOutput
-
-
-class StepFailedExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.FAILED]
-    error: StepError
-    origin: StepFailureOrigin = StepFailureOrigin.LIVE
-    interruption: StepInterruptionEvidence | None = None
-
-    @model_validator(mode="after")
-    def _validate_interruption(self) -> StepFailedExit:
-        interruption_expected = self.origin is StepFailureOrigin.RUNTIME_INTERRUPTED
-        if interruption_expected != (self.interruption is not None):
-            raise ValueError(
-                "StepFailedExit.interruption must be present exactly for "
-                "runtime_interrupted origin"
-            )
-        return self
-
-
-class StepErroredExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.ERROR]
-    error: StepError
-
-
-class StepCancelledExit(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[StepExitKind.CANCELLED]
-    reason: CancellationReason
-    mode: CancellationMode
-    mode_origin: CancellationModeOrigin | None = None
-
-
-StepExit = Annotated[
-    StepCompletedExit | StepFailedExit | StepErroredExit | StepCancelledExit,
-    Field(discriminator="kind"),
-]

@@ -22,7 +22,6 @@ import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import (
     describe_context_progress,
-    latest_inference_phase,
     parked,
     wait_for_context_state,
 )
@@ -182,11 +181,10 @@ async def _run_and_read_report(
     execution_state = await wait_for_context_state(
         host_server_state(app),
         context_id=str(started.context_id),
-        predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-        and parked(snapshot),
+        predicate=lambda snapshot: bool(snapshot.code_run_ends) and parked(snapshot),
         what="the Context's inference to end",
     )
-    assert latest_inference_phase(execution_state) is RunPhase.SUCCEEDED, (
+    assert execution_state.latest_phase is RunPhase.SUCCEEDED, (
         describe_context_progress(execution_state)
     )
     result = await wait_for_context_completion(client, ContextId(started.context_id))

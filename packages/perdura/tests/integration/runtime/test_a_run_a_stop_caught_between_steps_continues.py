@@ -28,10 +28,7 @@ from perdura.infra.persistence.context.layout import (
     context_workspace_root,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import (
-    InferenceReadFacts,
-    inference_read_facts,
-)
+from perdura.kernel.context.inference_reading import InferenceReadFacts
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -113,7 +110,7 @@ async def _stop_inside_the_first_code_run(
             running = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context_id),
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the inference to start its first CodeRun",
             )
             started = context_shared_root(root, context_id) / _MARKERS / _STARTED
@@ -124,7 +121,7 @@ async def _stop_inside_the_first_code_run(
             release.start_soon(
                 _release_on_stop, context_workspace_root(root, context_id), shutdown
             )
-    (caught,) = inference_read_facts(running)
+    (caught,) = running.inference_facts
     return context_id, caught
 
 
@@ -140,17 +137,17 @@ async def test_an_inference_a_stop_caught_between_turns_continues(
                 finished = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context_id),
-                    predicate=lambda state: bool(state.code_runs.notes)
-                    and state.code_runs.active_inference() is None,
+                    predicate=lambda state: bool(state.notes)
+                    and state.active_inference is None,
                     what="the caught inference to finish after the start",
                 )
-                assert [note.text for note in finished.code_runs.notes] == [_FINISH]
-                (inference,) = inference_read_facts(finished)
+                assert [note.text for note in finished.notes] == [_FINISH]
+                (inference,) = finished.inference_facts
                 assert inference.inference_id == caught.inference_id
                 assert inference.phase is RunPhase.SUCCEEDED, inference.error
                 # The CodeRun the stop caught settled in the stop's window, or
                 # the start settled it interrupted; either way it is not re-run.
-                (first,) = finished.code_runs.settled
+                (first,) = finished.code_run_ends
                 assert first.outcome in {
                     CodeRunOutcome.SUCCEEDED,
                     CodeRunOutcome.INTERRUPTED,

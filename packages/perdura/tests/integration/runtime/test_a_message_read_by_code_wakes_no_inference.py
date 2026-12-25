@@ -104,7 +104,7 @@ async def test_a_question_read_by_code_wakes_no_second_inference(
             await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: bool(state.code_runs.running),
+                predicate=lambda state: bool(state.running_code),
                 what="the waited code to run",
             )
             question = await post_directed_message(host, context, "How far is it?")
@@ -121,12 +121,10 @@ async def test_a_question_read_by_code_wakes_no_second_inference(
             )
             assert inference.read == question
             assert not answered(state, question)
-            (first, second) = state.code_runs.admissions
+            (first, second) = state.inferences
             assert first.lifecycle is not None
             (read,) = [
-                item
-                for item in state.inbox.all_entries()
-                if item.source_message_id == question
+                item for item in state.inputs if item.source_message_id == question
             ]
             assert read.claimed_by is not None
             assert read.claimed_by.kind is InputClaimKind.INFERENCE

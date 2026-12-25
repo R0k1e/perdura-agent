@@ -36,13 +36,13 @@ async def _reminder_while_running(host: LaneHost, context: str) -> float | None:
         host_server_state(host.app),
         context_id=context,
         predicate=lambda current: any(
-            current.code_runs.running_submission(claim.claim_id) is not None
-            for claim in current.code_runs.running
+            current.running_code_run(claim.claim_id) is not None
+            for claim in current.running_code
         ),
         what="the CodeRun to run",
     )
-    (claim,) = state.code_runs.running
-    submission = state.code_runs.running_submission(claim.claim_id)
+    (claim,) = state.running_code
+    submission = state.running_code_run(claim.claim_id)
     assert submission is not None
     return submission.progress_reminder_seconds
 
@@ -51,8 +51,8 @@ async def _settled(host: LaneHost, context: str) -> None:
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context,
-        predicate=lambda current: bool(current.code_runs.settled)
-        and not current.code_runs.pending,
+        predicate=lambda current: bool(current.code_run_ends)
+        and not current.open_code_runs,
         what="the setting's CodeRun to settle",
     )
 

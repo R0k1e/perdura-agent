@@ -33,8 +33,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.runtime import context_artifacts
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.inference_reading import inference_read_facts
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, InferenceAddress
 
@@ -82,7 +81,7 @@ async def _create_workspace(host: LaneHost) -> str:
 
 
 def _refused_records() -> None:
-    ContextState.model_validate({"corrupt": True})
+    ContextRecord.model_validate({"corrupt": True})
 
 
 def _fail_opening(monkeypatch: pytest.MonkeyPatch, workspace: str) -> None:
@@ -159,14 +158,14 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
                 host, personal, "Keep the notes workspace at hand."
             )
             held = await host.read(read_test_context_state, ContextId(personal))
-            (code,) = held.code_runs.records_of(InferenceAddress(held_inference))
-            settlement = held.code_runs.settlement(code.code_run_id)
+            (code,) = held.code_runs_of(InferenceAddress(held_inference))
+            settlement = held.code_run_end(code.code_run_id)
             assert (
                 settlement is not None
                 and settlement.outcome is CodeRunOutcome.SUCCEEDED
             )
-            assert held.namespace_head is not None
-            assert held.namespace_head.code_run_claim_id == code.claim_id
+            assert held.namespace is not None
+            assert held.namespace.code_run_claim_id == code.claim_id
         _fail_opening(monkeypatch, workspace)
         async with open_lane_host(root) as host:
             inference_id = InferenceAddress(
@@ -177,18 +176,18 @@ async def test_personal_keeps_running_past_an_unavailable_workspace(
                 context_id=personal,
                 predicate=lambda snapshot: any(
                     fact.inference_id == inference_id
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the Personal inference that addressed the workspace",
             )
             (fact,) = (
                 fact
-                for fact in inference_read_facts(state)
+                for fact in state.inference_facts
                 if fact.inference_id == inference_id
             )
             assert fact.phase is RunPhase.SUCCEEDED, fact.error
-            (code,) = state.code_runs.records_of(inference_id)
-            settlement = state.code_runs.settlement(code.code_run_id)
+            (code,) = state.code_runs_of(inference_id)
+            settlement = state.code_run_end(code.code_run_id)
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, (
                 settlement.detail,
@@ -263,10 +262,10 @@ async def test_a_delegation_to_an_unavailable_workspace_stays_listed_with_its_ca
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace,
-                predicate=lambda snapshot: bool(snapshot.work.items)
+                predicate=lambda snapshot: bool(snapshot.work_items)
                 and all(
                     fact.phase in SETTLED_RUN_PHASES
-                    for fact in inference_read_facts(snapshot)
+                    for fact in snapshot.inference_facts
                 ),
                 what="the workspace to receive the delegated WorkItem and settle",
             )

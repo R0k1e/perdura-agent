@@ -16,11 +16,9 @@ from helpers.config_service import build_test_secret_backend
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import answered
-from helpers.host_context_observation import (
-    latest_inference_phase,
-    wait_for_context_state,
-)
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.instance_administration import open_instance_administration
@@ -69,7 +67,6 @@ from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.kernel.context.security_commands import ContextSecretChanged
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.webhooks import (
     RECEIVE_WEBHOOK_DELIVERY,
@@ -345,10 +342,10 @@ async def _wait_for_report(
                     context=context,
                 )
             except AssertionError:
-                snapshot = host_server_state(app).services.runtime.resident_state(
-                    ContextId(context_id)
+                snapshot = await view_context(
+                    host_server_state(app).services.runtime, ContextId(context_id)
                 )
-                for code in snapshot.code_runs.settled:
+                for code in snapshot.code_run_ends:
                     if code.outcome is not CodeRunOutcome.SUCCEEDED:
                         raise AssertionError(
                             f"{context}: CodeRun failed before writing its report: "
@@ -412,14 +409,14 @@ async def _post_delivery(
         )
 
 
-def _webhook_fire_dump(
+async def _webhook_fire_dump(
     app: object,
     context_id: ContextId,
     endpoint_id: str,
 ) -> JsonObject:
     runtime = host_server_state(app).services.runtime
     record = runtime.state.webhooks.endpoint(WebhookEndpointId(endpoint_id))
-    snapshot = runtime.resident_state(context_id)
+    snapshot = await view_context(runtime, context_id)
     deliveries = [
         item
         for item in runtime.state.webhooks.deliveries
@@ -429,7 +426,7 @@ def _webhook_fire_dump(
         "context_lifecycle": snapshot.record.lifecycle.value,
         "inference_phases": [
             None if item.lifecycle is None else item.lifecycle.phase.value
-            for item in snapshot.code_runs.admissions
+            for item in snapshot.inferences
         ],
         "endpoint_found": record is not None,
         "deliver_only": None if record is None else record.config.deliver_only,
@@ -477,7 +474,7 @@ def _webhook_fire_dump(
                 "cancelled": item.cancelled,
                 "status": item.status.value,
             }
-            for item in snapshot.events.subscriptions
+            for item in snapshot.subscriptions
         ],
     }
 
@@ -486,12 +483,12 @@ async def _wait_for_fire(
     app: object,
     context_id: ContextId,
     endpoint_id: str,
-) -> ContextState:
+) -> ContextView:
     runtime = host_server_state(app).services.runtime
     try:
         with anyio.fail_after(FILE_NOTIFICATION_BACKSTOP_SECONDS):
             while True:
-                snapshot = await runtime.context_snapshot(context_id)
+                snapshot = await view_context(runtime, context_id)
                 if any(
                     item.fire_count > 0
                     and isinstance(item.subscription.source, WebhookEventSource)
@@ -501,27 +498,27 @@ async def _wait_for_fire(
                         admission.origin.input_message_id == item.last_fired_message_id
                         and admission.lifecycle is not None
                         and admission.lifecycle.phase is InferencePhase.SUCCEEDED
-                        for admission in snapshot.code_runs.admissions
+                        for admission in snapshot.inferences
                     )
-                    for item in snapshot.events.subscriptions
+                    for item in snapshot.subscriptions
                 ):
                     return snapshot
                 await anyio.sleep(0.05)
     except TimeoutError as error:
         raise AssertionError(
             "webhook fire was not observed; "
-            f"dump={_webhook_fire_dump(app, context_id, endpoint_id)!r}"
+            f"dump={await _webhook_fire_dump(app, context_id, endpoint_id)!r}"
         ) from error
 
 
-def _plaintext_secret(
+async def _plaintext_secret(
     store_root: Path,
     app: object,
     context_id: ContextId,
     name: str,
 ) -> str:
     runtime = host_server_state(app).services.runtime
-    context = runtime.resident_state(context_id)
+    context = await view_context(runtime, context_id)
     binding = next(
         item
         for item in context.record.declarations.secret_bindings
@@ -593,8 +590,7 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: latest_inference_phase(snapshot)
-            is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: snapshot.latest_phase is RunPhase.SUCCEEDED,
             what="the first webhook creation to finish before changing authority",
         )
         [creation] = registrations
@@ -649,8 +645,8 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
                     assert changed.status_code == 200, changed.text
                 replacement = next(
                     item
-                    for item in state.services.runtime.resident_state(
-                        context_id
+                    for item in (
+                        await view_context(state.services.runtime, context_id)
                     ).record.declarations.secret_bindings
                     if item.name == binding.name
                 )
@@ -762,8 +758,7 @@ if report["registered"]:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: latest_inference_phase(snapshot)
-            is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: snapshot.latest_phase is RunPhase.SUCCEEDED,
             what="the exact creation replay to finish before authorizing removal",
         )
         [creation] = {command.command_id: command for command in registrations}.values()
@@ -849,10 +844,10 @@ if report["registered"]:
         assert build_test_secret_backend(store_root).resolve(
             address, secret_fact[2].data.binding.revision
         )
-        snapshot = await runtime.context_snapshot(context_id)
+        snapshot = await view_context(runtime, context_id)
         assert [
             item
-            for item in snapshot.communication.all_messages()
+            for item in snapshot.messages
             if isinstance(item.content, InteractionRequestContent)
             and isinstance(item.content.request, ApprovalRequest)
         ] == []
@@ -901,13 +896,12 @@ async def test_register_subscribe_and_a_verified_delivery_fires(
         )
         secret_name = endpoint["secret"]["name"]
         context_id = ContextId(started.context_id)
-        secret = _plaintext_secret(store_root, app, context_id, secret_name)
+        secret = await _plaintext_secret(store_root, app, context_id, secret_name)
         await _wait_for_attached_target(app, endpoint["endpoint_id"], context_id)
         await wait_for_context_state(
             host_server_state(app),
             context_id=str(context_id),
-            predicate=lambda snapshot: latest_inference_phase(snapshot)
-            is RunPhase.SUCCEEDED,
+            predicate=lambda snapshot: snapshot.latest_phase is RunPhase.SUCCEEDED,
             what="the registration inference to end before the webhook delivery",
         )
         body = json.dumps({"order": "42"}).encode("utf-8")
@@ -930,10 +924,12 @@ async def test_register_subscribe_and_a_verified_delivery_fires(
             app, endpoint["endpoint_id"], body=body, signature=None
         )
         assert unsigned.status_code == 401
-        snapshot = host_server_state(app).services.runtime.resident_state(context_id)
+        snapshot = await view_context(
+            host_server_state(app).services.runtime, context_id
+        )
         fires = [
             item.fire_count
-            for item in snapshot.events.subscriptions
+            for item in snapshot.subscriptions
             if isinstance(item.subscription.source, WebhookEventSource)
         ]
         assert fires == [1]
@@ -1011,11 +1007,11 @@ async def test_pending_delivery_fires_once_after_host_restart(
 
     async with _open_host(store_root, monkeypatch, ()) as (app, _client, _inference):
         runtime = host_server_state(app).services.runtime
-        context = await runtime.context_snapshot(context_id)
-        assert len(context.code_runs.admissions) == len(woke.code_runs.admissions)
+        context = await view_context(runtime, context_id)
+        assert len(context.inferences) == len(woke.inferences)
         subscription = next(
             item
-            for item in context.events.subscriptions
+            for item in context.subscriptions
             if str(item.subscription.subscription_id) == report["subscription_id"]
         )
         assert subscription.fire_count == 1
@@ -1062,13 +1058,13 @@ async def test_register_uses_enabled_network_without_an_endpoint_rule(
         assert [row["endpoint_id"] for row in report["listed"]] == [
             report["endpoint"]["endpoint_id"]
         ]
-        snapshot = await host_server_state(app).services.runtime.context_snapshot(
-            ContextId(run.context_id)
+        snapshot = await view_context(
+            host_server_state(app).services.runtime, ContextId(run.context_id)
         )
         assert not any(
             isinstance(item.content, InteractionRequestContent)
             and isinstance(item.content.request, ApprovalRequest)
-            for item in snapshot.communication.all_messages()
+            for item in snapshot.messages
         )
         assert len(generated) == 1
 

@@ -4,7 +4,6 @@ from dataclasses import replace
 
 import pytest
 from helpers.native_run_communication import families
-from helpers.python_values import InMemoryPythonValueRepository
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
@@ -13,26 +12,15 @@ from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationAuthorizationState,
-    OperationOutcome,
     OperationPhase,
-    RecordedSyscallOutcomeUnknown,
-    RecordedSyscallSuccess,
-    SandboxSyscallRequest,
     StepOperationOrigin,
-    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
-    SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import OperationCommunicationOrigin
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
-    ApprovalDecision,
     ApprovalRequest,
-    ApprovalResponse,
-    ApprovalTermination,
-    InteractionIntent,
 )
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -46,18 +34,8 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
-from perdura.app.plugin_host.hooks import RuntimeHookRegistry
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    RecordedSandboxSyscallDispatcher,
-    step_operation_origin,
-)
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
-    RESOLVE_INTERACTION,
-    ResolveInteraction,
 )
 from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.communication.models import (
@@ -70,10 +48,8 @@ from perdura.kernel.context.definitions import (
     context_message_definitions,
     validate_context_post_source,
 )
-from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
 from perdura.kernel.legacy.runs import run_by_id
-from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
@@ -84,13 +60,10 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.syscall.messages import SYSCALL_AUTHORIZATION_NOTED
 from perdura.primitive.identities import (
     ChannelId,
-    CommandId,
     ContextId,
     InstanceId,
     MessageId,
-    OccurredAt,
     OperationId,
-    PluginName,
 )
 
 
@@ -450,104 +423,6 @@ def _fold(state, messages):
     return current
 
 
-class _FamilyAccess:
-    def __init__(self, context) -> None:
-        self._context = context
-
-    def resident_state(self, context_id):
-        assert context_id == self._context.context_id
-        return self._context.state
-
-    async def submit(self, context_id, command, *, deadline):
-        del deadline
-        assert context_id == self._context.context_id
-        return await self._context.submit(command)
-
-    def subscribe(self, context_id):
-        raise AssertionError(context_id)
-
-
-class _Once:
-    def __init__(self) -> None:
-        self.calls: list[OperationId] = []
-
-    async def execute(
-        self,
-        request,
-        *,
-        operation_id,
-        origin,
-        step_id,
-        deadline,
-        step_index=None,
-    ):
-        del request, origin, step_id, deadline, step_index
-        self.calls.append(operation_id)
-        return RecordedSyscallSuccess(result=SyscallResult(value={"ran": True}))
-
-
-def _dispatcher(context, effect: _Once) -> RecordedSandboxSyscallDispatcher:
-    return RecordedSandboxSyscallDispatcher(
-        approval_grants=HostApprovalGrants(),
-        context_id=context.context_id,
-        run_id=context.run_id,
-        access=_FamilyAccess(context),
-        executor=effect,
-        argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-        visible_tool_owner=lambda _tool_name: PluginName("primitives"),
-        result_authority=lambda _tool_name: MessageAuthority.RUNTIME,
-        hook_registry=RuntimeHookRegistry(),
-        clock=context.clock,
-        origin_resolver=step_operation_origin,
-        value_repository=InMemoryPythonValueRepository(),
-    )
-
-
-def _dispatch_request(context, operation_id: OperationId) -> SandboxSyscallRequest:
-    stored = context.state.operations.require(operation_id)
-    return SandboxSyscallRequest(
-        operation_id=stored.operation_id,
-        step_id=context.step_id,
-        deadline_at=OccurredAt(30),
-        name=stored.request.name,
-        tool_name=stored.request.tool_name,
-        arguments=stored.request.arguments,
-    )
-
-
-async def _answer(
-    context,
-    request_id: MessageId,
-    *,
-    decision: ApprovalDecision = ApprovalDecision.APPROVE,
-    termination: ApprovalTermination | None = None,
-) -> None:
-    command_id = CommandId(f"answer:{request_id}")
-    card = context.state.communication.posted_message(request_id)
-    await context.submit(
-        Command(
-            command_id=command_id,
-            name=RESOLVE_INTERACTION,
-            data=ResolveInteraction(
-                context_id=context.context_id,
-                run_id=context.run_id,
-                channel_id=card.channel_id,
-                sender_endpoint_id=dashboard_endpoint_id(context.context_id),
-                request_message_id=request_id,
-                response_message_id=derive_message_id(command_id, 0),
-                response=ApprovalResponse(
-                    intent=InteractionIntent.APPROVAL,
-                    decision=decision,
-                    termination=termination,
-                ),
-                policy_message_ids=(),
-                secret_bindings=(),
-                occurred_at=context.clock(),
-            ),
-        )
-    )
-
-
 @pytest.mark.anyio
 async def test_a_fully_retained_second_operation_links_every_card_across_restart(
     tmp_path,
@@ -646,99 +521,6 @@ async def test_a_mixed_retained_and_new_vector_links_both_cards(tmp_path):
     assert context.state.operations.require(
         second.operation_id
     ).authorization.request_message_ids == (retained, fresh)
-
-
-@pytest.mark.anyio
-async def test_distinct_linked_operations_run_once_and_a_duplicate_does_not(tmp_path):
-    context, interactions, operation = _ready(tmp_path)
-    with pytest.raises(PermissionRequiredError) as first:
-        await interactions.require_permissions(
-            (_external(),), reason="Use the external file"
-        )
-    card_id = first.value.request_message_ids[0]
-    second = _plant(context, operation, "second-held-operation")
-    interactions = _aim(context, interactions, second)
-    with pytest.raises(PermissionRequiredError):
-        await interactions.require_permissions(
-            (_external(),), reason="Use the external file"
-        )
-    assert context.state.operations.require(
-        second.operation_id
-    ).authorization.request_message_ids == (card_id,)
-    effect = _Once()
-    dispatch = _dispatcher(context, effect)
-    duplicate = await dispatch(_dispatch_request(context, operation.operation_id))
-    assert isinstance(duplicate.outcome, RecordedSyscallOutcomeUnknown)
-    assert effect.calls == []
-    await _answer(context, card_id)
-    run = run_by_id(context.state, context.run_id)
-    context.state = context.state.with_execution(
-        run.model_copy(update={"phase": RunPhase.RUNNING})
-    )
-    for held in (operation, second):
-        await dispatch.continue_pre_effect_authorization(held.operation_id)
-    assert effect.calls == [operation.operation_id, second.operation_id]
-    for held in (operation, second):
-        await dispatch.continue_pre_effect_authorization(held.operation_id)
-    assert effect.calls == [operation.operation_id, second.operation_id]
-    again = await dispatch(_dispatch_request(context, operation.operation_id))
-    assert isinstance(again.outcome, RecordedSyscallSuccess)
-    assert effect.calls == [operation.operation_id, second.operation_id]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("termination", "outcome", "code"),
-    (
-        (ApprovalTermination.DENY, OperationOutcome.FAILED, "authorization_denied"),
-        (
-            ApprovalTermination.KEEP_BLOCKED,
-            OperationOutcome.FAILED,
-            "authorization_kept_blocked",
-        ),
-        (
-            ApprovalTermination.CANCEL,
-            OperationOutcome.CANCELLED,
-            "authorization_cancelled",
-        ),
-        (None, OperationOutcome.FAILED, "authorization_denied"),
-    ),
-)
-async def test_a_recorded_denial_settles_as_its_own_termination(
-    tmp_path,
-    termination: ApprovalTermination | None,
-    outcome: OperationOutcome,
-    code: str,
-) -> None:
-    """Deny, Keep blocked, and Cancel are different endings of one wait."""
-
-    context, interactions, operation = _ready(tmp_path)
-    with pytest.raises(PermissionRequiredError) as refused:
-        await interactions.require_permissions(
-            (_external(),), reason="Use the external file"
-        )
-    effect = _Once()
-    dispatch = _dispatcher(context, effect)
-    await _answer(
-        context,
-        refused.value.request_message_ids[0],
-        decision=ApprovalDecision.DENY,
-        termination=termination,
-    )
-    run = run_by_id(context.state, context.run_id)
-    context.state = context.state.with_execution(
-        run.model_copy(update={"phase": RunPhase.RUNNING})
-    )
-    await dispatch.continue_pre_effect_authorization(operation.operation_id)
-    settled = context.state.operations.require(operation.operation_id)
-    assert effect.calls == []
-    assert settled.phase is OperationPhase.SETTLED
-    assert settled.outcome is outcome
-    assert settled.error is not None
-    assert settled.error.code == SyscallErrorCode(code)
-    assert (settled.outcome is OperationOutcome.CANCELLED) is (
-        termination is ApprovalTermination.CANCEL
-    )
 
 
 @pytest.mark.parametrize(

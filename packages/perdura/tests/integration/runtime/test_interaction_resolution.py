@@ -137,7 +137,6 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
     reduce_communication,
 )
-from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.permissions import (
@@ -429,9 +428,7 @@ class _ContextAccess:
         replay = self._receipts.get(str(command.command_id))
         if replay is not None:
             return replay
-        definitions = context_commands(
-            ExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
+        definitions = context_commands()
         definition = next(item for item in definitions if item.name == command.name)
         if not definition.authorizer(command.data, self.state):
             raise ContextCommandRefused(

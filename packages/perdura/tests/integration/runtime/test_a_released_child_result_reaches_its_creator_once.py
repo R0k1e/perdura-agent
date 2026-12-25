@@ -21,6 +21,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
@@ -37,7 +38,6 @@ from perdura.kernel.context.result_delivered import (
     CONTEXT_RESULT_DELIVERED,
     ContextResultDelivered,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
@@ -60,49 +60,47 @@ async def _reached(
     server: HostServerState,
     *,
     context_id: str,
-    predicate: Callable[[ContextState], bool],
+    predicate: Callable[[ContextView], bool],
     what: str,
-) -> ContextState:
+) -> ContextView:
     """The Context's state once `predicate` holds, opening it first.
 
     An upgraded store opens its Contexts when something asks for one.
     """
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await server.services.runtime.snapshot(ContextId(context_id))
+        await view_context(server.services.runtime, ContextId(context_id))
     return await wait_for_context_state(
         server, context_id=context_id, predicate=predicate, what=what
     )
 
 
-def _inferences(state: ContextState) -> tuple[InferenceAdmission, ...]:
-    return tuple(
-        item for item in state.code_runs.admissions if item.lifecycle is not None
-    )
+def _inferences(state: ContextView) -> tuple[InferenceAdmission, ...]:
+    return tuple(item for item in state.inferences if item.lifecycle is not None)
 
 
-def _settled(state: ContextState) -> bool:
+def _settled(state: ContextView) -> bool:
     return all(
         item.lifecycle is not None and item.lifecycle.terminal_message_id is not None
         for item in _inferences(state)
     )
 
 
-def _delivered(state: ContextState) -> list[ContextResultDelivered]:
+def _delivered(state: ContextView) -> list[ContextResultDelivered]:
     return [
         ContextResultDelivered.model_validate(entry.body)
-        for entry in state.inbox.all_entries()
+        for entry in state.inputs
         if entry.name == CONTEXT_RESULT_DELIVERED
     ]
 
 
 async def _told_once(
     root: Path, personal: ContextId, workspace: ContextId, inference
-) -> ContextState:
+) -> ContextView:
     async with open_lane_host(root) as host:
         # The workspace tells Personal what it owes once it is open.
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await host_server_state(host.app).services.runtime.snapshot(workspace)
+            await view_context(host_server_state(host.app).services.runtime, workspace)
         woken = await _reached(
             host_server_state(host.app),
             context_id=personal,
@@ -196,7 +194,7 @@ async def test_a_workspace_stopped_before_it_published_tells_nothing(
     assert len(_inferences(opener)) == 1
 
 
-def _native(state: ContextState) -> int:
+def _native(state: ContextView) -> int:
     """How many Inferences this build ran; converted ones asked nothing."""
 
     return sum(1 for item in _inferences(state) if item.origin.run_id is None)
@@ -241,6 +239,8 @@ async def test_results_the_build_already_told_wake_nothing(
                     what="Personal to answer",
                 )
             assert inference.request_count == asked
-            told = answered.inbox.ids_named(CONTEXT_RESULT_DELIVERED)
+            told = answered.inputs_named(CONTEXT_RESULT_DELIVERED)
             assert len(told) == len(workspaces)
-            assert [answered.inbox.live(item) for item in told] == [None] * len(told)
+            assert not {item.message_id for item in told} & {
+                item.message_id for item in answered.open_inputs
+            }

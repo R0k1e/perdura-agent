@@ -8,6 +8,7 @@ order does not depend on how fast either one runs.
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     personal_context_id,
@@ -47,8 +48,8 @@ async def test_an_inference_reads_the_permissions_changed_while_it_was_prepared(
             ) -> InferenceFacts:
                 if not declared:
                     await permitted_personal_context(host)
-                    current = await self.runtime.contexts.current(
-                        state.record.context_id
+                    current = await view_context(
+                        self.runtime.contexts, state.record.context_id
                     )
                     declared.append(
                         current.record.declarations != state.record.declarations
@@ -72,11 +73,11 @@ async def test_an_inference_reads_the_permissions_changed_while_it_was_prepared(
                 predicate=lambda state: any(
                     admission.lifecycle is not None
                     and admission.lifecycle.settled_at is not None
-                    for admission in state.code_runs.admissions
+                    for admission in state.inferences
                 ),
                 what="the inference to end",
             )
     assert declared == [True]
-    (admission,) = ended.code_runs.admissions
+    (admission,) = ended.inferences
     assert admission.lifecycle is not None
     assert admission.lifecycle.phase is InferencePhase.SUCCEEDED, admission.lifecycle

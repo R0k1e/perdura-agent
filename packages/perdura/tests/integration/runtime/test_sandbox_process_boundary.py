@@ -20,10 +20,11 @@ from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Never
+from typing import Any
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.idle_maintenance import worth_folding
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
@@ -45,6 +46,7 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
 )
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
@@ -59,7 +61,6 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
-    OperationOrigin,
     OperationOutcome,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
@@ -68,7 +69,6 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -80,7 +80,7 @@ from perdura.app.code_run_submission import (
     record_inference_end,
     submit_model_code,
 )
-from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -91,14 +91,9 @@ from perdura.infra.persistence.context.layout import (
     sandbox_patch_config_path,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.runtime.effects.runner import ContextEffects
+from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
-from perdura.infra.runtime.execution.python_value_syscall import (
-    IdentitySandboxSyscallArgumentNormalizer,
-)
-from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
-    RecordedSandboxSyscallDispatcher,
-    step_operation_origin,
-)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -131,7 +126,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.inference_reading import inference_read_facts
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -154,7 +148,7 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -1265,18 +1259,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     origins: list[CodeRunOperationOrigin] = []
 
     class GatedSend:
-        async def execute(
+        async def __call__(
             self,
             request: SyscallRequest,
             *,
             operation_id: OperationId,
-            origin: OperationOrigin,
-            step_id: StepId,
-            deadline: LocalDeadline,
-            step_index: int | None = None,
+            origin: CodeRunOperationOrigin,
+            entry: EffectEntry,
         ) -> RecordedSyscallSuccess:
-            del step_id, deadline, step_index
-            assert isinstance(origin, CodeRunOperationOrigin)
+            await entry.start(None)
             if request.name == ContextHostOperation.SEND:
                 if not entered.is_set():
                     origins.append(origin)
@@ -1297,9 +1288,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     result=SyscallResult(value={"message_id": str(message_id)})
                 )
             raise AssertionError(f"unexpected syscall name={request.name!r}")
-
-        async def build_context(self, **kwargs: object) -> Never:
-            raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
 
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
     released = anyio.Event()
@@ -1340,19 +1328,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             workspace = ContextCreated.model_validate_json(created.content).context_id
             sandbox.bind_python_value_repository(values)
             sandbox.set_syscall_handler(
-                RecordedSandboxSyscallDispatcher(
-                    approval_grants=HostApprovalGrants(),
+                ContextEffects(
                     context_id=owner,
-                    run_id=None,
-                    access=contexts,
-                    executor=GatedSend(),
-                    argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
-                    visible_tool_owner=lambda _: None,
-                    result_authority=lambda _: MessageAuthority.RUNTIME,
-                    hook_registry=RuntimeHookRegistry(),
+                    contexts=contexts,
+                    running=RunningEffects(),
+                    carry_out=GatedSend(),
+                    registry=PluginRegistry(),
+                    grants=HostApprovalGrants(),
+                    values=values,
                     clock=lambda: OccurredAt(time.time()),
-                    origin_resolver=step_operation_origin,
-                    value_repository=values,
                 )
             )
 
@@ -1396,8 +1380,8 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         while not any(
                             item.claim.code_run_id == maintained.code_run_id
                             for item in (
-                                await contexts.current(owner)
-                            ).code_runs.settled
+                                await view_context(contexts, owner)
+                            ).code_run_ends
                         ):
                             await anyio.sleep(0.05)
                     await record_inference_end(
@@ -1519,15 +1503,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 )
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await entered.wait()
-                current = await contexts.current(owner)
-                assert current.code_runs.running
-                assert current.code_runs.running[0].code_run_id == receipt.code_run_id
+                current = await view_context(contexts, owner)
+                assert current.running_code
+                assert current.running_code[0].code_run_id == receipt.code_run_id
                 assert origins == [
                     CodeRunOperationOrigin(
-                        claim_message_id=current.code_runs.running[0].claim_id
+                        claim_message_id=current.running_code[0].claim_id
                     )
                 ]
-                assert not current.code_runs.settled
+                assert not current.code_run_ends
                 anchor = MessageId("dashboard-code-status-request")
                 await opened.commands.submit(
                     owner,
@@ -1555,10 +1539,10 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 try:
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while True:
-                            replied = await contexts.current(owner)
+                            replied = await view_context(contexts, owner)
                             answered = [
                                 fact
-                                for fact in inference_read_facts(replied)
+                                for fact in replied.inference_facts
                                 if inference_ids
                                 and fact.inference_id
                                 == InferenceAddress(str(inference_ids[0]))
@@ -1570,9 +1554,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 finally:
                     await subscription.aclose()
                 await opened.conversation.dispatch_pending_context_conversation(owner)
-                replied = await contexts.current(owner)
+                replied = await view_context(contexts, owner)
                 assert answered[0].phase is RunPhase.SUCCEEDED
-                assert replied.code_runs.admissions_reading(anchor)
+                assert replied.inferences_reading(anchor)
                 await opened.commands.submit(
                     owner,
                     Command(
@@ -1603,13 +1587,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     release.set()
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while True:
-                            state = await contexts.current(owner)
-                            if len(state.code_runs.settled) == 2:
+                            state = await view_context(contexts, owner)
+                            if len(state.code_run_ends) == 2:
                                 break
                             await subscription.receive()
                 finally:
                     await subscription.aclose()
-                assert not state.steps
                 subscription = contexts.subscribe(owner)
                 try:
                     await opened.conversation.reconcile_idle_maintenance(
@@ -1617,14 +1600,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     )
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while not (
-                            await contexts.current(owner)
-                        ).context_sections.head.published_version:
+                            await view_context(contexts, owner)
+                        ).sections.head.published_version:
                             await subscription.receive()
                 finally:
                     await subscription.aclose()
             assert released.is_set()
         async with native_external_runs(root, recover=True) as recovered:
-            state = await recovered.contexts.snapshot(owner)
+            state = await view_context(recovered.contexts, owner)
             submission = await read_model_inference(
                 recovered.contexts,
                 context_id=owner,
@@ -1642,15 +1625,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert reply.receipt is None
             assert reply.completion.content == "Still working"
             # The model's text is its own: nothing answers the request.
-            assert not any(
-                item.reply_to == anchor for item in state.communication.all_messages()
-            )
-            assert [note.text for note in state.code_runs.notes] == [
+            assert not any(item.reply_to == anchor for item in state.messages)
+            assert [note.text for note in state.notes] == [
                 "Still working",
                 "Curated.",
             ]
             # The two released CodeRuns run at once, so either may settle first.
-            *released_runs, maintenance = state.code_runs.settled
+            *released_runs, maintenance = state.code_run_ends
             (settlement,) = (
                 item
                 for item in released_runs
@@ -1661,15 +1642,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert maintenance.value_excerpt == repr(
                 "The invoice is still under review."
             )
-            assert state.context_sections.head.published_version > 0
+            assert state.sections.head.published_version > 0
             assert any(
-                str(route_anchor) in item.sources
-                for item in state.context_sections.tail
+                str(route_anchor) in item.sources for item in state.sections.tail
             )
             for terminal in (settlement, judgment):
                 (sent,) = tuple(
                     record
-                    for record in state.operations.operations
+                    for record in state.operations
                     if record.request.name == ContextHostOperation.SEND
                     and record.origin
                     == CodeRunOperationOrigin(claim_message_id=terminal.claim.claim_id)
@@ -1682,7 +1662,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert route is not None and route.receipt is not None
             (handoff_record,) = tuple(
                 record
-                for record in state.operations.operations
+                for record in state.operations
                 if record.request.name == ContextHostOperation.SEND
                 and record.origin
                 == CodeRunOperationOrigin(claim_message_id=judgment.claim.claim_id)
@@ -1692,15 +1672,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             )
             assert handoff_record.outcome is OperationOutcome.SUCCEEDED
             assert judgment.claim.code_run_id == route.receipt.code_run_id
-            target = await recovered.contexts.current(workspace)
+            target = await view_context(recovered.contexts, workspace)
             assert handoff_record.result is not None
             send_result = handoff_record.result.value
             assert isinstance(send_result, dict) and isinstance(
                 send_result.get("message_id"), str
             )
-            posted_handoff = target.communication.posted_message(
-                MessageId(str(send_result["message_id"]))
-            )
+            posted_handoff = target.message(MessageId(str(send_result["message_id"])))
             assert posted_handoff.sender_endpoint_id == context_endpoint_id(owner)
             assert posted_handoff.content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Check the invoice"

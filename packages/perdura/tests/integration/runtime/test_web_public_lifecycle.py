@@ -13,6 +13,7 @@ from helpers.context_completion import (
     run_outcome,
     wait_for_context_completion,
 )
+from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LANE_RESPONSES_MODEL_ID, LaneHost
@@ -24,7 +25,6 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -320,7 +320,7 @@ class _LocalHttpFixture:
         self._server.server_close()
 
 
-async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
+async def _settled_context(host: LaneHost, context_id: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
@@ -330,10 +330,10 @@ async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
     )
 
 
-def _approval_cards(state: ContextState) -> list[object]:
+def _approval_cards(state: ContextView) -> list[object]:
     return [
         message
-        for message in state.communication.all_messages()
+        for message in state.messages
         if message.content.kind.value == "interaction_request"
         and message.content.request.intent.value == "approval"
     ]
@@ -505,8 +505,8 @@ async def test_public_web_lifecycle_and_input_guards(
         )
         assert [
             operation.outcome.value
-            for operation in unaddressable_state.operations.operations
-            if str(operation.request.name) == "web.request_start"
+            for operation in unaddressable_state.operations
+            if str(operation.request.name) == "web.request"
         ] == ["failed"]
         assert _approval_cards(unaddressable_state) == []
         assert data_wins.status is RunOutcomeStatus.RETURNED

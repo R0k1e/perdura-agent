@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from helpers.builtin_plugins import builtin_registry
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -40,7 +41,6 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from PIL import Image
@@ -86,30 +86,30 @@ def _last(inference: QueuedInferenceServer) -> tuple[str, str, str]:
     return _request(inference.received_payloads[-1])
 
 
-async def _run_code(host: LaneHost, context: str, text: str) -> ContextState:
+async def _run_code(host: LaneHost, context: str, text: str) -> ContextView:
     """Say ``text`` and wait until the code it led to settled."""
 
     server = host_server_state(host.app)
     before = len(
-        (await server.services.runtime.snapshot(ContextId(context))).code_runs.settled
+        (await view_context(server.services.runtime, ContextId(context))).code_run_ends
     )
     await converse(host, context, text)
     return await wait_for_context_state(
         server,
         context_id=context,
-        predicate=lambda state: len(state.code_runs.settled) > before
-        and bool(state.code_runs.admissions)
+        predicate=lambda state: len(state.code_run_ends) > before
+        and bool(state.inferences)
         and all(
             admission.lifecycle is not None
             and admission.lifecycle.phase is not InferencePhase.QUEUED
-            for admission in state.code_runs.admissions
+            for admission in state.inferences
         ),
         what=f"the code answering {text!r}",
     )
 
 
-def _value(state: ContextState) -> object:
-    settled = state.code_runs.settled[-1]
+def _value(state: ContextView) -> object:
+    settled = state.code_run_ends[-1]
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     assert settled.value_excerpt is not None
     return literal_eval(settled.value_excerpt)
@@ -144,10 +144,10 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price" not in "".join(_last(inference))
-            state = await host_server_state(host.app).services.runtime.snapshot(
-                ContextId(context)
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
             )
-            assert not state.events.subscriptions
+            assert not state.subscriptions
 
 
 async def test_an_active_skill_is_in_the_request(
@@ -604,12 +604,12 @@ async def test_an_attached_image_reaches_a_model_that_reads_images(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda current: bool(current.code_runs.settled)
-                and bool(current.code_runs.admissions)
+                predicate=lambda current: bool(current.code_run_ends)
+                and bool(current.inferences)
                 and all(
                     admission.lifecycle is not None
                     and admission.lifecycle.phase is not InferencePhase.QUEUED
-                    for admission in current.code_runs.admissions
+                    for admission in current.inferences
                 ),
                 what="the code that opened the attachments",
             )
@@ -711,7 +711,7 @@ async def test_a_continued_inference_recalls_for_the_input_it_goes_on_with(
                 predicate=lambda _state: inference.request_count == 4,
                 what="the inference that goes on with the instructions",
             )
-            (settled,) = state.code_runs.settled
+            (settled,) = state.code_run_ends
             assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         _, _, rest = _last(inference)
         # Recalled for the instructions, after the input it goes on with.
@@ -782,8 +782,8 @@ async def test_code_opens_the_content_a_reference_names(
             granted = await host.http.patch(
                 f"/ui-api/v1/contexts/{source}/resource-grants",
                 json={
-                    "expected_revision": runtime.resident_state(
-                        ContextId(source)
+                    "expected_revision": (
+                        await view_context(runtime, ContextId(source))
                     ).record.revision,
                     "resource_grants": [
                         {
@@ -852,7 +852,7 @@ async def test_code_opens_the_content_a_reference_names(
             assert exports_response.status_code == 200, exports_response.text
             (current_export,) = exports_response.json()["exports"]
             await publish(b"cherries 8", current_export["version"])
-            revision = runtime.resident_state(ContextId(source)).record.revision
+            revision = (await view_context(runtime, ContextId(source))).record.revision
             revoked = await host.http.patch(
                 f"/ui-api/v1/contexts/{source}/resource-grants",
                 json={"expected_revision": revision, "resource_grants": []},

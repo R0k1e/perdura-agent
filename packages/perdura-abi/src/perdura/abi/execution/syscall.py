@@ -53,10 +53,6 @@ SyscallErrorCode = NewType(
     "SyscallErrorCode",
     Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)],
 )
-# The code a call settles on when its authorization wait ends before a decision
-# because the Step that made it must end first. The call did not run and its
-# card stays pending.
-AUTHORIZATION_WAIT_DEFERRED = SyscallErrorCode("authorization_wait_deferred")
 # The code a call settles on when a source it rests on changed before it
 # committed. The call did not run.
 STALE_SOURCE = SyscallErrorCode("stale_source")
@@ -109,6 +105,7 @@ class OperationOriginKind(StrEnum):
     CODE = "code"
     CODE_RUN = "code_run"
     APP_PORT = "app_port"
+    MESSAGE = "message"
 
 
 class StepOperationOrigin(BaseModel):
@@ -146,11 +143,21 @@ class AppPortOperationOrigin(BaseModel):
     call_id: RequestId
 
 
+class MessageOperationOrigin(BaseModel):
+    """An outbound send: it belongs to the Message it carries, not to a call."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[OperationOriginKind.MESSAGE] = OperationOriginKind.MESSAGE
+    message_id: MessageId
+
+
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
     | CodeRunOperationOrigin
-    | AppPortOperationOrigin,
+    | AppPortOperationOrigin
+    | MessageOperationOrigin,
     Field(discriminator="kind"),
 ]
 
@@ -160,7 +167,7 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin))
+        not isinstance(origin, StepOperationOrigin | CodeOperationOrigin)
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -539,6 +546,19 @@ def recorded_failure_outcome(
     return recorded_type(error=error)
 
 
+def recorded_outcome_kind(outcome: RecordedSyscallOutcome) -> OperationOutcome:
+    """The ledger outcome of one recorded union member."""
+
+    return next(
+        (
+            kind
+            for kind, (recorded, _) in OPERATION_FAILURE_BY_OUTCOME.items()
+            if isinstance(outcome, recorded)
+        ),
+        OperationOutcome.SUCCEEDED,
+    )
+
+
 def operation_failure(
     outcome: OperationOutcome,
     error: SyscallError,
@@ -726,7 +746,6 @@ class _OperationIndex:
         "_operations",
         "_originated",
         "_referring",
-        "_submitted",
     )
 
     def __init__(
@@ -734,7 +753,6 @@ class _OperationIndex:
         operations: tuple[OperationRecord, ...],
         *,
         by_id: dict[OperationId, int] | None = None,
-        submitted: dict[StepId, tuple[int, ...]] | None = None,
         originated: dict[StepId, tuple[int, ...]] | None = None,
         of_run: dict[RunId, tuple[int, ...]] | None = None,
         of_claim: dict[MessageId, tuple[int, ...]] | None = None,
@@ -744,7 +762,6 @@ class _OperationIndex:
     ) -> None:
         self._operations = operations
         self._by_id = by_id
-        self._submitted = submitted
         self._originated = originated
         self._of_run = of_run
         self._of_claim = of_claim
@@ -760,19 +777,6 @@ class _OperationIndex:
                 for position, operation in enumerate(self._operations)
             }
         return self._by_id
-
-    @property
-    def submitted(self) -> dict[StepId, tuple[int, ...]]:
-        if self._submitted is None:
-            grouped: dict[StepId, list[int]] = {}
-            for position, operation in enumerate(self._operations):
-                origin = operation.origin
-                if isinstance(origin, StepOperationOrigin):
-                    grouped.setdefault(origin.step_id, []).append(position)
-            self._submitted = {
-                step_id: tuple(positions) for step_id, positions in grouped.items()
-            }
-        return self._submitted
 
     @property
     def originated(self) -> dict[StepId, tuple[int, ...]]:
@@ -863,7 +867,6 @@ class _OperationIndex:
 
         by_id = dict(self.by_id)
         extended = _OperationIndex(operations, by_id=by_id)
-        submitted: dict[StepId, list[int]] = {}
         originated: dict[StepId, list[int]] = {}
         of_run: dict[RunId, list[int]] = {}
         of_claim: dict[MessageId, list[int]] = {}
@@ -876,15 +879,12 @@ class _OperationIndex:
                 _arrive(originated, extended.origin_step_id(record), position)
             by_id[record.operation_id] = position
             origin = record.origin
-            if isinstance(origin, StepOperationOrigin):
-                _arrive(submitted, origin.step_id, position)
             if isinstance(origin, CodeRunOperationOrigin):
                 _arrive(of_claim, origin.claim_message_id, position)
             _arrive(of_run, record.run_id, position)
             _arrive(of_context, record.context_id, position)
             _arrive(invoked, _invocation_key(record), position)
             _arrive(referring, _referred_operation_key(record), position)
-        extended._submitted = _joined(self._submitted, submitted)
         extended._originated = _joined(self._originated, originated)
         extended._of_run = _joined(self._of_run, of_run)
         extended._of_claim = _joined(self._of_claim, of_claim)
@@ -911,7 +911,6 @@ class _OperationIndex:
         return _OperationIndex(
             operations,
             by_id=self._by_id,
-            submitted=self._submitted,
             originated=self._originated,
             of_run=self._of_run,
             of_claim=self._of_claim,
@@ -923,14 +922,17 @@ class _OperationIndex:
     def origin_step_id(self, operation: OperationRecord) -> StepId | None:
         """The Step an operation was submitted from, directly or through Code.
 
-        An App port or CodeRun operation has no running Step behind it, which
+        An App port, CodeRun or outbound send has no running Step behind it, which
         is an answer rather than a failure.
         """
 
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin)):
+        if isinstance(
+            origin,
+            AppPortOperationOrigin | CodeRunOperationOrigin | MessageOperationOrigin,
+        ):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(
@@ -1042,9 +1044,8 @@ class OperationState(BaseModel, Generic[Record]):
     a history-growing partition appends and never shifts existing ordinals.
 
     It is also the sole authority for every question about that history: the
-    operation with an id, the operations one Step submitted, the operations one
-    Step originated, the operations of one Task, and the decision one Step
-    asked for. Each answer comes from one derived index rather than from a walk
+    operation with an id, the operations one Step originated, the operations of
+    one Task, and the decision one Step asked for. Each answer comes from one derived index rather than from a walk
     over the tuple, so a caller that needs another relation over operations
     extends the index here instead of scanning its own copy.
     """
@@ -1110,7 +1111,6 @@ class OperationState(BaseModel, Generic[Record]):
         index = _index_of(self)
         _ = (
             index.by_id,
-            index.submitted,
             index.originated,
             index.of_run,
             index.of_context,
@@ -1146,38 +1146,26 @@ class OperationState(BaseModel, Generic[Record]):
         index = _index_of(self)
         return index.records(index.of_claim.get(claim_id, ())[-limit:])
 
-    def submitted_by_step(self, step_id: StepId) -> tuple[OperationRecord, ...]:
-        """Every operation this Step submitted itself, in recorded order."""
-
-        index = _index_of(self)
-        return index.records(index.submitted.get(step_id, ()))
-
-    def originated_by_step(self, step_id: StepId) -> tuple[OperationRecord, ...]:
-        """Every operation this Step caused, in recorded order.
-
-        Wider than `submitted_by_step`: a Handle the Step's code drives submits
-        its own operations, which name the Code operation they came from rather
-        than the Step, and they belong to the Step that opened it. An operation
-        an event dispatched belongs to no Step.
-        """
-
-        index = _index_of(self)
-        return index.records(index.originated.get(step_id, ()))
-
     def position(self, operation_id: OperationId) -> int:
         """Where one recorded operation stands in the request order."""
 
         return _index_of(self).by_id[operation_id]
 
     def originated_positions(self, step_id: StepId) -> tuple[int, ...]:
-        """The request-order positions of the operations this Step caused."""
+        """The request-order positions of the operations this Step caused.
+
+        A Handle the Step's code drives submits its own operations, which name
+        the Code operation they came from rather than the Step, and they belong
+        to the Step that opened it. An operation an event dispatched belongs to
+        no Step.
+        """
 
         return _index_of(self).originated.get(step_id, ())
 
     def origin_step_id(self, operation: OperationRecord) -> StepId | None:
         """The Step one recorded operation was originated by, if any.
 
-        The same relation `originated_by_step` groups, asked about one record by
+        The same relation `originated_positions` groups, asked about one record by
         a reader that already holds it.
         """
 
@@ -1332,7 +1320,6 @@ def require_run_id(value: RunId) -> RunId:
 
 __all__ = [
     "AGENT_OPERATION_FAILURES",
-    "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
     "STALE_SOURCE",
     "CodeOperationOrigin",

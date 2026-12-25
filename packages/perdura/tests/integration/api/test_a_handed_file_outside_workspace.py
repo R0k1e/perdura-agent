@@ -63,7 +63,7 @@ async def test_a_private_file_is_delivered_and_survives_source_removal(
             completed = await execute_agent_program(host.sdk, "Inventory downloads")
             owner = completed.context_id
             state = await host.read(read_test_context_state, ContextId(owner))
-            (item,) = state.work.items
+            (item,) = state.work_items
             opening = opening_work_reference(state)
             assert tuple(ref.message_id for ref in item.refs) == (opening,)
             results = await host.http.get(f"/ui-api/v1/contexts/{owner}/results")

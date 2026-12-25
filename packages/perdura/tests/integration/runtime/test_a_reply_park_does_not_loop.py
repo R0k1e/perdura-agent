@@ -30,8 +30,8 @@ async def test_a_native_text_only_answer_ends_its_inference_once(
 
     assert recorded.result.error is None
     assert recorded.inference.request_count == 1
-    assert recorded.state.code_runs.records == ()
-    assert [note.text for note in recorded.state.code_runs.notes] == [_REPLY]
+    assert recorded.state.code_runs == ()
+    assert [note.text for note in recorded.state.notes] == [_REPLY]
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

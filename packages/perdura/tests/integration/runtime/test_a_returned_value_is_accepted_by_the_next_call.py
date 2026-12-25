@@ -24,6 +24,7 @@ import pytest
 from helpers.context_completion import (
     wait_for_store_completion,
 )
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     read_test_context_state,
@@ -194,8 +195,8 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
                 )
                 assert ready
                 owner = NativeContextId(str(created.context_id))
-                snapshot = host_server_state(host.app).services.runtime.resident_state(
-                    owner
+                snapshot = await view_context(
+                    host_server_state(host.app).services.runtime, owner
                 )
                 [binding] = [
                     item
@@ -244,8 +245,7 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
             # Code that does not parse runs as no CodeRun: its call is answered
             # with the refusal, and the three later blocks each run.
             settled = [
-                state.code_runs.settlement(record.code_run_id)
-                for record in state.code_runs.records
+                state.code_run_end(record.code_run_id) for record in state.code_runs
             ]
             assert [None if item is None else item.outcome for item in settled] == [
                 CodeRunOutcome.SUCCEEDED

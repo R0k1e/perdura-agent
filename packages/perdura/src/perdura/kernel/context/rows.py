@@ -24,7 +24,11 @@ from perdura.abi.plugin.permission import ObjectPermissionRule, PermissionConfig
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
+    InteractionResponseContent,
+    MessageAddressing,
+    MessageFigures,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.communication.reducer import (
     ChannelMembership,
@@ -36,6 +40,7 @@ from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
+    CodeRunFigures,
     CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -44,6 +49,8 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
+    NamingFigures,
+    TurnFigures,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
@@ -84,6 +91,7 @@ from perdura.kernel.context.value_index import (
     value_record_key,
 )
 from perdura.kernel.context.work.publications import (
+    ResultFigures,
     StoredResultPublication,
     StoredResultVersion,
 )
@@ -105,6 +113,7 @@ from perdura.kernel.messaging.rows import (
 )
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.send_lookups import SEND_LOOKUPS
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_parts import (
     RunConfigurationPart,
@@ -129,6 +138,36 @@ def _content(row: BaseModel) -> tuple[str, ...]:
 
 def _text(value: object) -> str | None:
     return None if value is None else str(value)
+
+
+def _figures(model: type[BaseModel], row: BaseModel) -> str:
+    return model.model_validate(row).model_dump_json(exclude_defaults=True)
+
+
+def _naming_figures(row: InferenceAdmission) -> str | None:
+    if row.name is None or row.origin.run_id is None:
+        return None
+    ended = None if row.lifecycle is None else row.lifecycle.settled_at
+    return NamingFigures(
+        inference_id=row.origin.operation_id,
+        run_id=row.origin.run_id,
+        at=row.admitted_at if ended is None else ended,
+        model_id=row.name.model_id,
+        usage=row.name.usage,
+    ).model_dump_json(exclude_defaults=True)
+
+
+def _message_figures(row: PostedCommunicationMessage) -> str | None:
+    """A card, and an answer the Host gave from saved rules, count as neither."""
+
+    answers = isinstance(row.content, InteractionResponseContent)
+    if isinstance(row.content, InteractionRequestContent) or (
+        isinstance(row.content, InteractionResponseContent)
+        and row.content.answered_by_policy
+    ):
+        return None
+    figures = MessageFigures.model_validate(row).model_copy(update={"answers": answers})
+    return figures.model_dump_json(exclude_defaults=True)
 
 
 def _when(holds: bool) -> str | None:
@@ -236,6 +275,14 @@ MESSAGE = RowKind(
     lookups={
         "channel": lambda row: str(row.channel_id),
         "reply_to": lambda row: _text(row.reply_to),
+        "figures": _message_figures,
+        # Who wrote a text to the Agent, not beside the conversation.
+        "writer": lambda row: (
+            str(row.sender_endpoint_id)
+            if row.addressing is MessageAddressing.DIRECTED
+            and isinstance(row.content, TextMessageContent)
+            else None
+        ),
         "request": lambda row: _when(
             isinstance(row.content, InteractionRequestContent)
         ),
@@ -298,6 +345,7 @@ INFERENCE = RowKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
+        "figures": _naming_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "ended_by": lambda row: (
             None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
@@ -313,6 +361,7 @@ TURN = RowKind(
         "inference": lambda row: str(row.inference_id),
         "legacy_run": lambda row: _text(row.run_id),
         "chain": lambda row: _text(row.progress_chain),
+        "figures": lambda row: _figures(TurnFigures, row),
     },
 )
 
@@ -358,6 +407,7 @@ CODE_RUN_RECORD = RowKind(
         "claim": lambda row: _text(row.claim_id),
         "inference": lambda row: _text(row.inference_id),
         "settled": lambda row: _text(row.settled_message_id),
+        "figures": lambda row: _figures(CodeRunFigures, row),
     },
 )
 CODE_RUN_ARCHIVE = RowKind(
@@ -378,6 +428,7 @@ OPERATION = RowKind(
         "value": _handle_value,
         # The Message a call posted, which another Agent's store may keep alone.
         "sent": _sent_message,
+        **SEND_LOOKUPS,
     },
 )
 
@@ -409,6 +460,7 @@ RESULT_VERSION = RowKind(
     lookups={
         "work_item": lambda row: _text(row.version.work_item_id),
         "path": lambda row: row.version.file.path,
+        "figures": lambda row: _figures(ResultFigures, row.version),
     },
 )
 RESULT_PUBLICATION = RowKind(

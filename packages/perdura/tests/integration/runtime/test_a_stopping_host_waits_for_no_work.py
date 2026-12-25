@@ -6,6 +6,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
@@ -25,7 +26,6 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_DEADLINE_SECONDS,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
-from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.contract_family("runtime.execution"), pytest.mark.anyio]
@@ -57,8 +57,8 @@ _HELD_UV = (
 )
 
 
-def _last_inference_phase(state: ContextState) -> InferencePhase | None:
-    admissions = state.code_runs.admissions
+def _last_inference_phase(state: ContextView) -> InferencePhase | None:
+    admissions = state.inferences
     if not admissions or admissions[-1].lifecycle is None:
         return None
     return admissions[-1].lifecycle.phase
@@ -70,16 +70,16 @@ async def _until(path: Path) -> None:
             await anyio.sleep(0.02)
 
 
-async def _settled(host: LaneHost, context_id: str, count: int) -> ContextState:
+async def _settled(host: LaneHost, context_id: str, count: int) -> ContextView:
     state = host_server_state(host.app)
     # The first read after a start opens the Context.
-    await state.services.runtime.snapshot(ContextId(context_id))
+    await view_context(state.services.runtime, ContextId(context_id))
     return await wait_for_context_state(
         state,
         context_id=context_id,
         predicate=lambda current: (
-            len(current.code_runs.settled) == count
-            and current.code_runs.active_inference() is None
+            len(current.code_run_ends) == count
+            and current.active_inference is None
             and _last_inference_phase(current) is InferencePhase.SUCCEEDED
         ),
         what="the CodeRuns and the inference that read them to settle",
@@ -110,7 +110,7 @@ async def test_running_code_is_interrupted_by_the_stop(
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id, 1)
         (request,) = after.received_payloads
-    (settled,) = state.code_runs.settled
+    (settled,) = state.code_run_ends
     assert settled.outcome is CodeRunOutcome.INTERRUPTED
     assert "interrupted" in str(request)
     assert mark.read_text() == "x"
@@ -143,7 +143,7 @@ async def test_an_unfinished_environment_build_is_left_to_the_next_start(
         async with open_lane_host(store) as host:
             state = await _settled(host, context_id, 2)
         assert "42" in str(after.received_payloads[-1])
-    assert [item.outcome for item in state.code_runs.settled] == [
+    assert [item.outcome for item in state.code_run_ends] == [
         CodeRunOutcome.INTERRUPTED,
         CodeRunOutcome.SUCCEEDED,
     ]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import aiosqlite
@@ -53,6 +54,7 @@ from perdura.kernel.messaging.message_log import (
     LegacyRuntimeStateDetected,
     MessageLogDecodeFailed,
 )
+from perdura.kernel.messaging.rows import RowStore
 from perdura.primitive.identities import ContextId, LogPosition, SchemaVersion
 from pydantic import BaseModel, ConfigDict, RootModel
 
@@ -183,7 +185,7 @@ async def test_context_store_requires_provisioning_and_reopens_current_generatio
     tmp_path: Path,
 ) -> None:
     db_path = tmp_path / "domain.db"
-    with pytest.raises(ValueError, match="explicit provisioned initial state plan"):
+    with pytest.raises(ValueError, match="starts with its provisioned state"):
         await SQLiteMessageLog.open(
             db_path,
             definitions=_resolver(),
@@ -431,10 +433,18 @@ async def test_exclusive_create_never_returns_a_replaced_final_inode(
     async def _initialize_then_replace(
         connection: aiosqlite.Connection,
         *,
-        plan: ActorStateInitialPlan,
+        owner_id: ActorStateOwnerId,
+        plan: ActorStateInitialPlan | None,
+        first_rows: Callable[[RowStore], object] | None,
         path: Path,
     ) -> None:
-        await real_initialize(connection, plan=plan, path=path)
+        await real_initialize(
+            connection,
+            owner_id=owner_id,
+            plan=plan,
+            first_rows=first_rows,
+            path=path,
+        )
         if db_path.exists():
             db_path.unlink()
         db_path.write_bytes(competitor_bytes)
@@ -473,13 +483,7 @@ async def test_cancelled_exclusive_initialization_removes_its_reservation(
     db_path = tmp_path / "cancelled" / "domain.db"
     cancel_scope = anyio.CancelScope()
 
-    async def _cancel_initialization(
-        _connection: object,
-        *,
-        plan: ActorStateInitialPlan,
-        path: Path,
-    ) -> None:
-        del plan, path
+    async def _cancel_initialization(_connection: object, **_store: object) -> None:
         cancel_scope.cancel()
         await anyio.sleep(0)
 
@@ -506,13 +510,7 @@ async def test_failed_exclusive_cleanup_never_deletes_a_competing_inode(
     db_path = tmp_path / "replaced" / "domain.db"
     competitor_bytes = b"competitor-owned"
 
-    async def _replace_then_fail(
-        _connection: object,
-        *,
-        plan: ActorStateInitialPlan,
-        path: Path,
-    ) -> None:
-        del plan, path
+    async def _replace_then_fail(_connection: object, **_store: object) -> None:
         if db_path.exists():
             db_path.unlink()
         db_path.write_bytes(competitor_bytes)

@@ -8,20 +8,17 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import LogPosition, SchemaVersion
 
 
 def message_is_inbox_eligible(
     state: ContextState,
-    run: RunRecord,
     schema_version: SchemaVersion,
     message: Message,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
-    """Whether the Message becomes an Inbox input; no Run receives one any more."""
+    """Whether the Message becomes an Inbox input."""
 
-    del run
     projected = project_conversation_input(
         state,
         position=LogPosition(state.log_position + 1),

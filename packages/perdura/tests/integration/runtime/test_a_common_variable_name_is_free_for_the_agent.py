@@ -69,12 +69,12 @@ async def test_common_variable_names_are_free_and_the_renamed_surfaces_work(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda snapshot: any(
-                    note.text == _DONE for note in snapshot.code_runs.notes
+                    note.text == _DONE for note in snapshot.notes
                 ),
                 what="the inference to check the common names and surfaces",
             )
 
-    settled = state.code_runs.settled
+    settled = state.code_run_ends
     assert len(settled) == 2, [
         (code_run.outcome, code_run.traceback) for code_run in settled
     ]

@@ -26,16 +26,16 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from loguru import logger
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.plugins.builtin.browser import driver as browser_driver
 from perdura.plugins.builtin.browser.driver import BrowserDriver, BrowserResource
 from perdura.plugins.builtin.browser.launched_processes import LaunchedProcesses
-from perdura.plugins.builtin.browser.operation_budget import CLOSE_BOUND_MS
 
 if TYPE_CHECKING:
     from loguru import Message
 
-# The test's own watchdog: a close still running this long after the bound
-# expired did not honour it.
-_WATCHDOG_SECONDS = CLOSE_BOUND_MS / 1000 + 15
+# The close bound these sessions run under. A suspended driver answers nothing,
+# so the bound expires at any figure; the product's own figure only adds waiting.
+_CLOSE_BOUND_MS = 2_000
 
 
 @dataclass(frozen=True)
@@ -183,6 +183,7 @@ async def _open_unanswered_session(
         driver=launched.driver, browser=(browser, *browser.children(recursive=True))
     )
     processes.driver.suspend()
+    monkeypatch.setattr(browser_driver, "CLOSE_BOUND_MS", _CLOSE_BOUND_MS)
     return _UnansweredSession(
         browser_id=browser_id, resource=resource, processes=processes
     )
@@ -201,7 +202,7 @@ async def test_a_close_playwright_never_answers_returns_and_ends_its_processes(
             await driver.open(
                 {"connect_id": session.browser_id}, _context("another-run")
             )
-        with anyio.fail_after(_WATCHDOG_SECONDS):
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             closed = await driver.browser_close(
                 {"browser_id": session.browser_id}, context
             )
@@ -220,7 +221,7 @@ async def test_an_expired_close_still_releases_the_session_once(
     session = await _open_unanswered_session(driver, context, monkeypatch)
 
     with _reaped_on_exit(session.processes), _unanswered_steps() as unanswered:
-        with anyio.fail_after(_WATCHDOG_SECONDS):
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await driver.close(session.resource, context)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             await driver.close(session.resource, context)

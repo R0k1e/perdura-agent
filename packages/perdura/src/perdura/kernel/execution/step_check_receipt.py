@@ -23,8 +23,6 @@ STEP_CHECK_RECEIPT = parse_message_name("step.check_receipt")
 # would otherwise spend its next Step's mailbox on the same sentence many
 # times, which is the failure a per-call item would have; the count that did
 # not fit is stated instead (CHKRCPT-004).
-MAX_CHECK_RECEIPT_LINES = 8
-CHECK_RECEIPT_LINE_CHARACTERS = 140
 
 
 class StepCheckReceipt(BaseModel):
@@ -62,8 +60,6 @@ def step_check_receipt_message_definition(
 
 
 __all__ = [
-    "CHECK_RECEIPT_LINE_CHARACTERS",
-    "MAX_CHECK_RECEIPT_LINES",
     "STEP_CHECK_RECEIPT",
     "StepCheckReceipt",
     "step_check_receipt_message_definition",

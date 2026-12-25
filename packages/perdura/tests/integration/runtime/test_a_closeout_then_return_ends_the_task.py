@@ -115,9 +115,9 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
         opening = opening_work_reference(state)
         assert all(
             tuple(ref.message_id for ref in item.refs) == (opening,)
-            for item in state.work.items
+            for item in state.work_items
         )
-        assert [(item.goal, item.phase) for item in state.work.items] == [
+        assert [(item.goal, item.phase) for item in state.work_items] == [
             ("Close the first item.", WorkPhase.COMPLETED),
             ("Close the second item.", WorkPhase.CANCELLED),
         ], "the return settles the Run and keeps the closeouts it followed"
