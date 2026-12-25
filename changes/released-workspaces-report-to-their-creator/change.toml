@@ -18,7 +18,7 @@ approved_base = "a496a368c58e7f9d0eb20b9c87f084f072662c9b" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "A workspace an Agent opened in a released build, whose goal had no outcome, becomes a native delegation of that Agent during the upgrade, so the creator is told how the work ends however it ends."
-acceptance = ["The upgrade writes the creator's delegation record and the workspace's delegated WorkItem in the shapes a native delegation stores, with ids derived from the released records.", "On a capture whose workspace stopped before publishing, the creator is told once how the delegated work ended, and a second start tells nothing again.", "A workspace whose goal had settled, or one no Agent opened, gets no delegation."]
+acceptance = ["The upgrade writes the creator's delegation record and the workspace's delegated WorkItem in the shapes a native delegation stores, with ids derived from the released records.", "On a capture whose workspace stopped before publishing, the creator is told once how the delegated work ended, and a second start tells nothing again.", "A workspace whose goal had settled, one no Agent opened, or one whose creator was told its result and asked it nothing since gets no delegation.", "A goal longer than a task stays whole in the request message, and the task says where it was cut."]
 
 [change.contract.autonomy]
 allowed = ["Choose the derived ids and the step order before the partitions merge"]

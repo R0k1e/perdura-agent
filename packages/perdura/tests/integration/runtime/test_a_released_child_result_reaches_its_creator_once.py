@@ -32,12 +32,11 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
-from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
 from perdura.kernel.context.result_delivered import (
     CONTEXT_RESULT_DELIVERED,
     ContextResultDelivered,
 )
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
 
@@ -169,25 +168,6 @@ async def test_the_upgrade_order_of_the_two_stores_tells_the_same(
         await _told_once(root, personal, workspace, inference)
 
 
-def _reminded(state: ContextView) -> bool:
-    """The workspace was reminded of its open work and has answered that."""
-
-    for entry in state.inputs_named(WORK_IDLE_REMINDED):
-        claim = entry.claimed_by
-        inference = (
-            None
-            if claim is None
-            else state.find_inference(OperationId(claim.consumer_id))
-        )
-        if (
-            inference is not None
-            and inference.lifecycle is not None
-            and inference.lifecycle.terminal_message_id is not None
-        ):
-            return True
-    return False
-
-
 def _native(state: ContextView) -> int:
     """How many Inferences this build ran; converted ones asked nothing."""
 
@@ -199,8 +179,7 @@ async def test_results_the_build_already_told_wake_nothing(
 ) -> None:
     # Personal read each told result before the Host stopped; the upgrade
     # keeps those notices as read, so neither opening nor a restart wakes it.
-    # No workspace goal had settled: each is work Personal delegated, and its
-    # workspace is reminded of it once.
+    # Each workspace owes Personal nothing more, so none becomes a delegation.
     root = tmp_path / "instance"
     shutil.copytree(_RELEASED / "children_told/instance", root)
     identities = json.loads((_RELEASED / "children_told/identities.json").read_text())
@@ -214,8 +193,8 @@ async def test_results_the_build_already_told_wake_nothing(
                     await _reached(
                         server,
                         context_id=workspace,
-                        predicate=lambda state: parked(state) and _reminded(state),
-                        what="a told workspace to open, reminded of its work",
+                        predicate=parked,
+                        what="a told workspace to open",
                     )
                 await _reached(
                     server,
@@ -227,14 +206,15 @@ async def test_results_the_build_already_told_wake_nothing(
                 answered = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    # Each native Inference of Personal asks once, so a state
-                    # that holds one per message is not older than the last.
+                    # Each native Inference asks once, so a state that holds
+                    # one for every request is not older than the last one.
                     predicate=lambda state, asked=asked: _native(state) == asked
+                    and inference.request_count == asked
                     and parked(state),
                     what="Personal to answer",
                 )
-            assert inference.request_count == len(workspaces) + asked
-            assert len(answered.delegations) == len(workspaces)
+            assert inference.request_count == asked
+            assert answered.delegations == ()
             told = answered.inputs_named(CONTEXT_RESULT_DELIVERED)
             assert len(told) == len(workspaces)
             assert not {item.message_id for item in told} & {

@@ -4,14 +4,17 @@ The released v0.1.4 told the Agent that opened a workspace when the
 workspace's goal settled. After the upgrade a goal still open is a native
 delegation of that Agent: the workspace owns its WorkItem and Personal hears
 its end once, here a completion after the idle reminder, and a restart tells
-nothing again. A workspace whose goal had settled is no delegation.
+nothing again. A workspace that owes its creator nothing is no delegation, and
+a goal longer than a task stays whole in the request the workspace reads.
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import anyio
@@ -23,9 +26,28 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.api.http.deps import HostServerState
-from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.instance.generation_upgrade_runner import (
+    run_message_log_generation_upgrades,
+)
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
+)
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_records,
+    rewrite_record,
+)
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.current_state import assemble_context_state
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    DELEGATION_TASK_MAX_CHARS,
+    DelegationSettled,
+)
 from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.messaging.actor_state_partitions import CONTEXT_STATE_PARTITIONS
 from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
@@ -107,8 +129,10 @@ async def test_a_hand_off_left_open_tells_its_creator_how_it_ended_once(
     assert len(again.inferences) == len(told.inferences)
 
 
-@pytest.mark.parametrize("scenario", ["delegated", "namespace_kinds"])
-async def test_a_workspace_whose_goal_settled_is_no_delegation(
+# A settled goal owes nothing, and neither does one whose result Personal was
+# told and after which it asked the workspace nothing.
+@pytest.mark.parametrize("scenario", ["delegated", "namespace_kinds", "children_told"])
+async def test_a_workspace_that_owes_its_creator_nothing_is_no_delegation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     root, identities = _released(tmp_path, scenario)
@@ -120,3 +144,35 @@ async def test_a_workspace_whose_goal_settled_is_no_delegation(
                 host_server_state(host.app), personal, parked, "Personal to open"
             )
     assert opener.delegations == ()
+
+
+async def test_a_long_goal_stays_whole_in_the_request(tmp_path: Path) -> None:
+    root, identities = _released(tmp_path, "child_unpublished")
+    workspace = ContextId(str(identities["workspace_id"]))
+    store = context_store_path(root, workspace)
+    goal = "Build the tiny tracker app. " * 200
+    with closing(sqlite3.connect(store)) as connection, connection:
+        (stored,) = released_records(connection, "context.metadata")
+        rewrite_record(
+            connection,
+            "context.metadata",
+            stored.key,
+            {**stored.fields, "goal": goal},
+        )
+    contexts = tuple(sorted((root / "contexts").glob("*/domain.db")))
+    await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *contexts)
+    )
+    state = assemble_context_state(
+        read_current_state_partitions(
+            store, scope=MessageScope.CONTEXT, partitions=CONTEXT_STATE_PARTITIONS
+        )
+    )
+    (item,) = state.work.items
+    assert item.delegation is not None
+    request = state.communication.posted_message(item.delegation.request_message_id)
+    assert isinstance(request.content, TextMessageContent)
+    assert request.content.text == goal
+    assert len(item.goal) <= DELEGATION_TASK_MAX_CHARS
+    assert goal.startswith(item.goal.rpartition("\n")[0])
+    assert str(item.delegation.request_message_id) in item.goal

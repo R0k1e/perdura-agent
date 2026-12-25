@@ -12,11 +12,16 @@ Operation that opened it, and the records and facts each store keeps of one:
   worked for the goal has taken that request, so it wakes nothing;
 - the creator holds the delegation in its ledger and the fact it sent it.
 
-A child that a person opened, or whose goal had settled, is left as it was.
-Each store decides from the child's goal: the child's store from its own, the
-creator's from the child's store as the release left it, or, once that store
-is upgraded, from the WorkItem fact its upgrade appended. The creator finds
-its children in the Instance directory, which is published first.
+A child that a person opened, or whose goal had settled, is left as it was,
+and so is one whose creator was told its result and asked it nothing since:
+it owes nothing more. A goal longer than a task may be is cut, saying where
+it is whole: the request holds all of it.
+
+Each store decides from the child's goal and the rows both logs keep: the
+child's store from its own, the creator's from the child's store as the
+release left it, or, once that store is upgraded, from the WorkItem fact its
+upgrade appended. The creator finds its children in the Instance directory,
+which is published first.
 """
 
 from __future__ import annotations
@@ -39,7 +44,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
@@ -118,6 +123,7 @@ _ADMISSIONS = "context.inference_admission"
 _DIRECTORY = "instance.context_directory_entry"
 _DIRECTORY_ROWS = "context_entry"
 _RELEASED_REVISION = 1
+_RESULT_DELIVERED = "context.result_delivered"
 # The source a native delegation's own facts carry.
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
@@ -182,7 +188,8 @@ class _HandOff:
     # The released Operation that opened the child, and the Run that made it.
     operation_id: str
     execution_id: str | None
-    task: str
+    # The goal as the release kept it; the task names it within the bound.
+    goal: str
 
     @cached_property
     def _digest(self) -> str:
@@ -218,6 +225,15 @@ class _HandOff:
     def started_message_id(self) -> MessageId:
         return derive_message_id(self.receive_command_id, 1)
 
+    @property
+    def task(self) -> str:
+        """The goal, cut to the bound a task has, saying where it is whole."""
+
+        if len(self.goal) <= DELEGATION_TASK_MAX_CHARS:
+            return self.goal
+        note = f"\n[Cut here: the whole task is message {self.request_message_id}.]"
+        return self.goal[: DELEGATION_TASK_MAX_CHARS - len(note)] + note
+
 
 def _open_hand_off(metadata: _Metadata) -> _HandOff | None:
     """The hand-off of a child whose creator is its parent and still waits."""
@@ -236,7 +252,7 @@ def _open_hand_off(metadata: _Metadata) -> _HandOff | None:
         receiver=ContextId(metadata.context_id),
         operation_id=creator.operation_id,
         execution_id=creator.execution_id,
-        task=metadata.goal[:DELEGATION_TASK_MAX_CHARS],
+        goal=metadata.goal,
     )
 
 
@@ -248,10 +264,16 @@ def delegate_open_hand_offs(connection: sqlite3.Connection) -> None:
         return
     (stored,) = released_records(connection, _METADATA)
     metadata = _Metadata.model_validate_json(stored.body)
+    own = ContextId(metadata.context_id)
+    root = _instance_root(connection, own)
     received = _open_hand_off(metadata)
-    if received is not None:
+    if received is not None and _owed(
+        received,
+        connection,
+        None if root is None else context_store_path(root, received.delegator),
+    ):
         _receive(connection, received, metadata)
-    sent = tuple(_hand_offs_of(connection, ContextId(metadata.context_id)))
+    sent = () if root is None else tuple(_hand_offs_of(connection, root, own))
     if sent:
         _record(connection, sent)
 
@@ -305,7 +327,7 @@ def _receive(
         )
         for transition in (WorkChangeTransition.CREATED, WorkChangeTransition.STARTED)
     )
-    content = TextMessageContent(kind=MessageContentKind.TEXT, text=hand_off.task)
+    content = TextMessageContent(kind=MessageContentKind.TEXT, text=hand_off.goal)
     posted = Message(
         meta=MessageMeta(
             id=hand_off.request_message_id,
@@ -504,16 +526,25 @@ def _anchor(connection: sqlite3.Connection, hand_off: _HandOff) -> MessageId | N
     return None
 
 
-def _hand_offs_of(connection: sqlite3.Connection, own: ContextId) -> Iterator[_HandOff]:
-    """The open hand-offs this Context made, as each child's store states them."""
+def _instance_root(connection: sqlite3.Connection, own: ContextId) -> Path | None:
+    """The Instance root this Context store lies in, with its Instance store."""
 
     directory = store_directory(connection)
     if directory is None:
-        return
+        return None
     root = directory.parent.parent
     instance = store_message_log_path(instance_private_root(root))
     if context_store_path(root, own).parent != directory or not instance.is_file():
-        return
+        return None
+    return root
+
+
+def _hand_offs_of(
+    connection: sqlite3.Connection, root: Path, own: ContextId
+) -> Iterator[_HandOff]:
+    """The open hand-offs this Context made, as each child's store states them."""
+
+    instance = store_message_log_path(instance_private_root(root))
     for intent in _directory(instance):
         signature = intent.goal_signature
         creator = None if signature is None else signature.creator
@@ -522,13 +553,17 @@ def _hand_offs_of(connection: sqlite3.Connection, own: ContextId) -> Iterator[_H
         store = context_store_path(root, ContextId(intent.context_id))
         if not store.is_file():
             continue
-        found = _child_hand_off(store, own, intent.context_id, creator)
+        found = _child_hand_off(connection, store, own, intent.context_id, creator)
         if found is not None:
             yield found
 
 
 def _child_hand_off(
-    store: Path, own: ContextId, child: str, creator: _Creator
+    connection: sqlite3.Connection,
+    store: Path,
+    own: ContextId,
+    child: str,
+    creator: _Creator,
 ) -> _HandOff | None:
     with closing(
         sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True)
@@ -537,14 +572,16 @@ def _child_hand_off(
         if revision == _RELEASED_REVISION:
             (stored,) = released_records(ro, _METADATA)
             found = _open_hand_off(_Metadata.model_validate_json(stored.body))
-            return found if found is not None and found.delegator == own else None
+            if found is None or found.delegator != own:
+                return None
+            return found if _owed_in(found, ro, connection) else None
         # Upgraded already: its upgrade appended the WorkItem fact if it was open.
         hand_off = _HandOff(
             delegator=own,
             receiver=ContextId(child),
             operation_id=creator.operation_id,
             execution_id=creator.execution_id,
-            task="-",
+            goal="-",
         )
         row = ro.execute(
             "SELECT data_json FROM message_log WHERE message_id = ? AND name = ?",
@@ -558,7 +595,7 @@ def _child_hand_off(
         receiver=ContextId(child),
         operation_id=creator.operation_id,
         execution_id=creator.execution_id,
-        task=str(created["work_item"]["goal"]),
+        goal=str(created["work_item"]["goal"]),
     )
 
 
@@ -622,6 +659,49 @@ def _append(
         "UPDATE actor_state_partition SET record_count = record_count + 1, "
         "last_changed_position = max(last_changed_position, ?) WHERE partition = ?",
         (changed, partition),
+    )
+
+
+def _owed(
+    hand_off: _HandOff, workspace: sqlite3.Connection, creator: Path | None
+) -> bool:
+    """Whether the child still owes its creator, read from the creator's log."""
+
+    if creator is None or not creator.is_file():
+        return True
+    with closing(
+        sqlite3.connect(f"{creator.resolve().as_uri()}?mode=ro", uri=True)
+    ) as log:
+        return _owed_in(hand_off, workspace, log)
+
+
+def _owed_in(
+    hand_off: _HandOff, workspace: sqlite3.Connection, creator: sqlite3.Connection
+) -> bool:
+    """A child owes its creator unless the creator was told its result and
+    asked it nothing since.
+
+    Both logs keep the rows the release wrote, whichever store was upgraded
+    first.
+    """
+
+    told = [
+        float(at)
+        for at, data in creator.execute(
+            "SELECT occurred_at, data_json FROM message_log WHERE name = ?",
+            (_RESULT_DELIVERED,),
+        )
+        if json.loads(decode_payload_bytes(data)).get("context_id") == hand_off.receiver
+    ]
+    if not told:
+        return True
+    endpoint = context_endpoint_id(hand_off.delegator)
+    return any(
+        json.loads(source).get("endpoint_id") == endpoint
+        for (source,) in workspace.execute(
+            "SELECT source FROM message_log WHERE name = ? AND occurred_at > ?",
+            (MESSAGE_POSTED, max(told)),
+        )
     )
 
 
