@@ -1278,6 +1278,7 @@ class ContextDashboardQueries:
                 work_item_id=None if directory.opening_item == item_id else item_id,
                 stopped=item.outcome is DashboardReceiptOutcome.NOT_FINISHED,
                 redact=self._redact_failure,
+                firing_limit=self._receipt_activity.candidate_budget,
             ),
         )
         ends = await self._port.work_ends(call, context_id, item_id, page.position)
@@ -1287,10 +1288,10 @@ class ContextDashboardQueries:
             (
                 *(end.terminal_message_id for end in ends),
                 *directory.evidence[item_id],
+                *served.firing_ids,
                 *(() if served.stopped_by is None else (served.stopped_by,)),
             ),
             high_water=page.position,
-            subscriptions=served.subscriptions,
         )
         activity, counts = await receipt_code_run_groups(
             facts,

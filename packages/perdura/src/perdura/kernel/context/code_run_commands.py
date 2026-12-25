@@ -168,7 +168,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
     admission = None if origin is None else require_open_inference(tx, origin)
     if submission.maintenance:
         _require_maintenance(tx, submission, admission)
-    take_pending_firing(tx, submission)
+    fired_message_id = take_pending_firing(tx, submission)
     submission = submission.model_copy(
         update={"name_collisions": _name_collisions(tx, submission)}
     )
@@ -182,6 +182,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
         ),
         at=data.occurred_at,
         source=data.source,
+        caused_by=fired_message_id,
     )
     wrote_it = admission is not None and data.provider_completion is not None
     tx.put(
@@ -197,6 +198,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             run_id=None if origin is None else origin.run_id,
             turn_message_id=data.message_id if wrote_it else None,
             subscription_id=submission.subscription_id,
+            fired_message_id=fired_message_id,
             work_item_ids=() if origin is None else answered_work(tx, origin),
             head_call=code_head_call(submission.canonical_code),
         ),

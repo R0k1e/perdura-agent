@@ -4,16 +4,62 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 import pytest
+from helpers.context_store import SOURCE
 from helpers.dashboard_queries import dashboard_queries
 from helpers.dated_receipt_history import DAY, END, FIRST, WORKSPACES, receipts
 from helpers.histories_on_rows import (
+    ActivityReads,
     Workspaces,
     open_dated_workspace,
     open_worked_context,
 )
 from helpers.long_context_reads import call_context
+from helpers.python_values import encoded_python_value
+from perdura.abi.execution.run_owned_operations import EventOperation
+from perdura.abi.plugin.events import (
+    EventFunctionAction,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    FireOrdinal,
+    SubscriptionId,
+    TimerEventValue,
+    TimerEverySource,
+)
+from perdura.abi.plugin.provider import CostBasis
+from perdura.abi.plugin.provider_usage import UsageMetrics
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
-from perdura.primitive.identities import ContextId, OccurredAt, WorkItemId
+from perdura.contracts.dashboard.activity import DashboardWorkActivityEventFired
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SETTLE_CODE_RUN,
+    ClaimCodeRun,
+    SettleCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    SUBMIT_CODE_RUN,
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    code_run_id_forms,
+    event_code_command_id,
+)
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
+from perdura.kernel.context.events.pending_firings import PendingEventFiring
+from perdura.kernel.context.rows import CODE_RUN_RECORD, ContextTransaction
+from perdura.kernel.context.work.records import WorkClock, WorkItemRecord, WorkPhase
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    ScheduleId,
+    WorkItemId,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -137,3 +183,228 @@ async def test_every_page_states_the_same_sums_for_the_same_work(
         sum(item["active_seconds"] for item in summaries)
     )
     assert period.cost == pytest.approx(sum(item["cost"] for item in summaries))
+
+
+async def test_item_receipt_reads_only_its_own_firings_by_id_and_bounds_count(
+    tmp_path: Path,
+) -> None:
+    owner = ContextId("workspace-firings")
+    item_a, item_b = WorkItemId("item-a"), WorkItemId("item-b")
+    sub_a, sub_other = SubscriptionId("sub-a"), SubscriptionId("sub-other")
+    personal = await open_worked_context(tmp_path / "personal.db", context_id=PERSONAL)
+    workspace = await open_worked_context(
+        tmp_path / "workspace.db",
+        context_id=owner,
+        parent=PERSONAL,
+        layer=AgentRole.WORKSPACE,
+    )
+    try:
+        base_time = workspace.time
+        await workspace.store.step(
+            lambda tx: tx.put(
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=item_a,
+                    goal="Count the crates",
+                    phase=WorkPhase.COMPLETED,
+                    clock=WorkClock(
+                        created_at=OccurredAt(base_time + 1.0),
+                        updated_at=OccurredAt(base_time + 30.0),
+                        terminal_at=OccurredAt(base_time + 30.0),
+                    ),
+                ),
+                WorkItemRecord(
+                    context_id=owner,
+                    work_item_id=item_b,
+                    goal="Other work",
+                    phase=WorkPhase.COMPLETED,
+                    clock=WorkClock(
+                        created_at=OccurredAt(base_time + 1.0),
+                        updated_at=OccurredAt(base_time + 2.0),
+                        terminal_at=OccurredAt(base_time + 2.0),
+                    ),
+                ),
+                EventSubscriptionRecord(
+                    subscription=EventSubscription(
+                        subscription_id=sub_a,
+                        owner_context_id=owner,
+                        origin=EventSubscriptionOrigin.AGENT,
+                        name="crate-timer",
+                        source=TimerEverySource(seconds=1.0),
+                        filesystem_source=None,
+                        action=EventFunctionAction(name="tick", code="print('tick')"),
+                    ),
+                    registered_message_id=MessageId("reg-sub-a"),
+                    fire_count=5,
+                ),
+                EventSubscriptionRecord(
+                    subscription=EventSubscription(
+                        subscription_id=sub_other,
+                        owner_context_id=owner,
+                        origin=EventSubscriptionOrigin.AGENT,
+                        name="other-timer",
+                        source=TimerEverySource(seconds=1.0),
+                        filesystem_source=None,
+                        action=EventFunctionAction(name="noisy", code="print('noisy')"),
+                    ),
+                    registered_message_id=MessageId("reg-sub-other"),
+                    fire_count=50,
+                ),
+            )
+        )
+        inference = await workspace.answers(await workspace.hears("start"))
+
+        async def register_sub_a(claim: CodeRunClaim) -> None:
+            op = await workspace.calls(claim, EventOperation.REGISTER.value, {})
+            await workspace.returns(op, {"subscription_id": str(sub_a)})
+
+        await workspace.thinks_and_runs(
+            "run-a",
+            inference,
+            UsageMetrics(
+                input_tokens=100,
+                output_tokens=10,
+                total_cost=0.001,
+                cost_basis=CostBasis.PRICE_TABLE,
+            ),
+            ran=1.0,
+            during=register_sub_a,
+        )
+
+        def attach_item(tx: ContextTransaction) -> None:
+            record = tx.get(CODE_RUN_RECORD, "run-a")
+            assert record is not None
+            tx.put(record.model_copy(update={"work_item_ids": (item_a,)}))
+
+        await workspace.store.step(attach_item)
+
+        for ordinal in range(1, 6):
+            fired_at = OccurredAt(base_time + 10.0 + ordinal)
+            fire_id = MessageId(f"fire-a-{ordinal}")
+            fired = EventFired(
+                subscription_id=sub_a,
+                source=TimerEventValue(
+                    schedule_id=ScheduleId(f"sched-a-{ordinal}"),
+                    fired_at=fired_at,
+                    fire_ordinal=FireOrdinal(ordinal),
+                ),
+                action=EventFunctionAction(name="tick", code="print('tick')"),
+            )
+
+            def commit_fire(
+                tx: ContextTransaction, _id=fire_id, _f=fired, _at=fired_at
+            ) -> None:
+                pos = tx.fact(_id, EVENT_FIRED, _f, at=_at, source=SOURCE)
+                tx.put(
+                    PendingEventFiring(
+                        message_id=_id,
+                        position=pos,
+                        subscription_id=sub_a,
+                        action=EventFunctionAction(name="tick", code="print('tick')"),
+                        source=_f.source,
+                        goal_revision=0,
+                    )
+                )
+
+            await workspace.store.step(commit_fire)
+            code_run_id, _ = code_run_id_forms(event_code_command_id(fire_id))
+            await workspace.happens(
+                SUBMIT_CODE_RUN,
+                SubmitCodeRun(
+                    submission=CodeRunSubmission(
+                        code_run_id=code_run_id,
+                        context_id=owner,
+                        canonical_code="print('tick')",
+                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                        goal_revision=0,
+                        subscription_id=sub_a,
+                    ),
+                    message_id=MessageId(f"sub-run-{ordinal}:submitted"),
+                    occurred_at=OccurredAt(fired_at + 0.05),
+                    source=SOURCE,
+                ),
+            )
+            sub_claim = CodeRunClaim(
+                code_run_id=code_run_id,
+                context_id=owner,
+                claim_id=MessageId(f"sub-run-{ordinal}:claimed"),
+                goal_revision=0,
+            )
+            await workspace.happens(
+                CLAIM_CODE_RUN,
+                ClaimCodeRun(
+                    claim=sub_claim,
+                    message_id=sub_claim.claim_id,
+                    occurred_at=OccurredAt(fired_at + 0.06),
+                    source=SOURCE,
+                ),
+            )
+            await workspace.happens(
+                SETTLE_CODE_RUN,
+                SettleCodeRun(
+                    settlement=CodeRunSettlement(
+                        claim=sub_claim, outcome=CodeRunOutcome.SUCCEEDED
+                    ),
+                    awaited=False,
+                    message_id=MessageId(f"sub-run-{ordinal}:settled"),
+                    occurred_at=OccurredAt(fired_at + 0.1),
+                    source=SOURCE,
+                ),
+            )
+
+        # Many firings of another subscription must never be scanned.
+        def commit_other_fires(tx: ContextTransaction) -> None:
+            for ordinal in range(1, 51):
+                at = OccurredAt(base_time + 100.0 + ordinal)
+                tx.fact(
+                    MessageId(f"fire-other-{ordinal}"),
+                    EVENT_FIRED,
+                    EventFired(
+                        subscription_id=sub_other,
+                        source=TimerEventValue(
+                            schedule_id=ScheduleId(f"sched-other-{ordinal}"),
+                            fired_at=at,
+                            fire_ordinal=FireOrdinal(ordinal),
+                        ),
+                        action=EventFunctionAction(name="noisy", code="print('noisy')"),
+                    ),
+                    at=at,
+                    source=SOURCE,
+                )
+
+        await workspace.store.step(commit_other_fires)
+
+        class _CountingReads(ActivityReads):
+            def __init__(self, *stores) -> None:
+                super().__init__(*stores)
+                self.named_pages = 0
+                self.messages: list[MessageId] = []
+
+            async def message(self, call, context_id, message_id):
+                self.messages.append(message_id)
+                return await super().message(call, context_id, message_id)
+
+            async def named_time_page(self, *args, **kwargs):
+                self.named_pages += 1
+                return await super().named_time_page(*args, **kwargs)
+
+        reads = _CountingReads(personal.store, workspace.store)
+        dashboard_reads = Workspaces(personal.store, workspace.store)
+        # Bound to 2 firings: must never scan EVENT_FIRED and returns newest 2.
+        query = dashboard_queries(
+            dashboard_reads,
+            clock=lambda: OccurredAt(base_time + 500.0),
+            activity_queries=ContextActivityQueries(reads, candidate_budget=2),
+        )
+        receipt = await query.item_receipt(call_context(), owner, item_a)
+        fired_ids = [
+            item.message_id
+            for item in receipt.activity
+            if isinstance(item, DashboardWorkActivityEventFired)
+        ]
+        assert reads.named_pages == 0
+        assert fired_ids == [MessageId("fire-a-4"), MessageId("fire-a-5")]
+        assert not any(str(mid).startswith("fire-other-") for mid in reads.messages)
+    finally:
+        await workspace.store.log.close()
+        await personal.store.log.close()

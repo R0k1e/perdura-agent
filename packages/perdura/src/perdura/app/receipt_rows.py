@@ -742,48 +742,78 @@ class ServedCodeRuns(NamedTuple):
     index: ReceiptCodeRunIndex | None
     stopped: DashboardInferenceSummaryView | None
     stopped_by: MessageId | None
-    subscriptions: frozenset[SubscriptionId] = frozenset()
+    firing_ids: tuple[MessageId, ...] = ()
 
 
-def _receipt_subscriptions(
+def _item_subscription_runs(
     rows: ContextRows,
     served: tuple[CodeRunFigures, ...],
     *,
-    work_item_id: WorkItemId | None,
-) -> frozenset[SubscriptionId]:
-    """Agent subscriptions whose firings belong to one item's receipt."""
+    work_item_id: WorkItemId,
+    limit: int,
+) -> tuple[CodeRunFigures, ...]:
+    """Bounded newest CodeRuns of agent subscriptions registered for one item."""
 
-    if work_item_id is None:
-        return frozenset(
-            record.subscription.subscription_id
-            for record in rows.all(SUBSCRIPTION)
-            if record.subscription.origin is EventSubscriptionOrigin.AGENT
-            and record.fire_count > 0
-        )
-    found: set[SubscriptionId] = set()
+    subscriptions: list[SubscriptionId] = []
+    seen_subscriptions: set[SubscriptionId] = set()
     for run in served:
-        if run.work_item_ids == (work_item_id,) and run.claim_id is not None:
-            for operation in rows.where(OPERATION, "claim", str(run.claim_id)):
-                if operation.request.name != EventOperation.REGISTER.value:
-                    continue
-                result = operation.result
-                if result is None or not isinstance(result.value, dict):
-                    continue
-                identity = result.value.get("subscription_id")
-                if not isinstance(identity, str):
-                    continue
-                record = rows.get(SUBSCRIPTION, identity)
-                if (
-                    record is not None
-                    and record.subscription.origin is EventSubscriptionOrigin.AGENT
-                    and record.fire_count > 0
-                ):
-                    found.add(record.subscription.subscription_id)
+        if run.work_item_ids != (work_item_id,) or run.claim_id is None:
+            continue
+        for operation in rows.where(OPERATION, "claim", str(run.claim_id)):
+            if operation.request.name != EventOperation.REGISTER.value:
+                continue
+            result = operation.result
+            if result is None or not isinstance(result.value, dict):
+                continue
+            identity = result.value.get("subscription_id")
+            if not isinstance(identity, str):
+                continue
+            record = rows.get(SUBSCRIPTION, identity)
+            if (
+                record is not None
+                and record.subscription.origin is EventSubscriptionOrigin.AGENT
+                and record.fire_count > 0
+                and record.subscription.subscription_id not in seen_subscriptions
+            ):
+                seen_subscriptions.add(record.subscription.subscription_id)
+                subscriptions.append(record.subscription.subscription_id)
+    if not subscriptions or limit < 1:
+        return ()
+    extra: list[CodeRunFigures] = []
+    for subscription_id in subscriptions:
+        page = rows.page(
+            CODE_RUN_RECORD,
+            RowPage(
+                lookup=("source", str(subscription_id)),
+                limit=limit,
+                newest_first=True,
+            ),
+        )
+        for _, record in page:
+            extra.append(CodeRunFigures.model_validate(record))
+    return tuple(extra)
+
+
+def _receipt_firing_ids(
+    rows: ContextRows,
+    served: tuple[CodeRunFigures, ...],
+    *,
+    limit: int,
+) -> tuple[MessageId, ...]:
+    """Exact EventFired message ids named by the receipt's CodeRuns, bounded."""
+
+    if limit < 1:
+        return ()
+    found: dict[MessageId, None] = {}
+    for run in served:
+        if run.fired_message_id is not None:
+            found[run.fired_message_id] = None
+            continue
         address = code_run_public_execution_id(run)
         if address is None:
             continue
         waker = require_inference(rows, address).origin.input_message_id
-        if waker is None:
+        if waker is None or waker in found:
             continue
         entry = find_input(rows, waker)
         if entry is None or entry.name != EVENT_FIRED:
@@ -794,8 +824,9 @@ def _receipt_subscriptions(
             record is not None
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
         ):
-            found.add(fired.subscription_id)
-    return frozenset(found)
+            found[waker] = None
+    ordered = tuple(found)
+    return ordered[-limit:]
 
 
 def served_code_runs(
@@ -804,13 +835,23 @@ def served_code_runs(
     work_item_id: WorkItemId | None,
     stopped: bool,
     redact: Redact,
+    firing_limit: int = 256,
 ) -> ServedCodeRuns:
     """The CodeRuns that served an item, or all of them for the opening one."""
 
     served = code_run_figures(rows, work_item_id)
-    subscriptions = _receipt_subscriptions(rows, served, work_item_id=work_item_id)
+    if work_item_id is not None:
+        extra = _item_subscription_runs(
+            rows, served, work_item_id=work_item_id, limit=firing_limit
+        )
+        if extra:
+            by_id = {run.code_run_id: run for run in served}
+            for run in extra:
+                by_id.setdefault(run.code_run_id, run)
+            served = tuple(sorted(by_id.values(), key=lambda run: run.seq))
+    firing_ids = _receipt_firing_ids(rows, served, limit=firing_limit)
     if not served:
-        return ServedCodeRuns(None, None, None, subscriptions)
+        return ServedCodeRuns(None, None, None, firing_ids)
     index = ReceiptCodeRunIndex.of(rows, served)
     last = served[-1]
     address = code_run_public_execution_id(last)
@@ -823,12 +864,12 @@ def served_code_runs(
         or inference.lifecycle.phase
         not in (InferencePhase.FAILED, InferencePhase.CANCELLED)
     ):
-        return ServedCodeRuns(index, None, None, subscriptions)
+        return ServedCodeRuns(index, None, None, firing_ids)
     return ServedCodeRuns(
         index,
         inference_summaries(rows, (inference,), redact=redact)[0],
         require_code_run(rows, str(last.code_run_id)).settled_message_id,
-        subscriptions,
+        firing_ids,
     )
 
 

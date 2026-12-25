@@ -51,8 +51,14 @@ class ReceiptCodeRunIndex:
             if (identity := code_run_public_execution_id(run)) is not None
         }
         wakers = tuple(
-            None if identity is None else woken_by[identity]
-            for identity in map(code_run_public_execution_id, ordered)
+            run.fired_message_id
+            if run.fired_message_id is not None
+            else (
+                None
+                if (identity := code_run_public_execution_id(run)) is None
+                else woken_by[identity]
+            )
+            for run in ordered
         )
         return cls(
             ordered=ordered,

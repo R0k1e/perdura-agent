@@ -677,6 +677,10 @@ class CodeRunRecord(BaseModel):
     run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
     turn_message_id: MessageId | None = None
     subscription_id: SubscriptionId | None = None
+    # The committed EventFired fact that triggered a subscription CodeRun.
+    fired_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     claim_id: MessageId | None = None
     started_at: OccurredAt | None = None
     settled_message_id: MessageId | None = None
@@ -711,6 +715,7 @@ class CodeRunFigures(BaseModel):
     inference_id: OperationId | None = None
     run_id: RunId | None = None
     turn_message_id: MessageId | None = None
+    fired_message_id: MessageId | None = None
     claim_id: MessageId | None = None
     submitted_at: OccurredAt
     started_at: OccurredAt | None = None

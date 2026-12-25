@@ -459,11 +459,13 @@ def dispatchable_firings(rows: RowReader) -> tuple[PendingEventFiring, ...]:
     )
 
 
-def take_pending_firing(tx: ContextTransaction, submission: CodeRunSubmission) -> None:
+def take_pending_firing(
+    tx: ContextTransaction, submission: CodeRunSubmission
+) -> MessageId | None:
     """Submit the code of a firing: it is pending no longer."""
 
     if submission.subscription_id is None:
-        return
+        return None
     for firing in dispatchable_firings(tx):
         if (
             firing.subscription_id == submission.subscription_id
@@ -471,7 +473,7 @@ def take_pending_firing(tx: ContextTransaction, submission: CodeRunSubmission) -
             and submission.claimed_message_id == firing.claimed_message_id
         ):
             tx.delete(firing)
-            return
+            return firing.message_id
     raise EventFiringDispatchRefused(
         "Event callback requires its eligible pending firing"
     )
