@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -30,6 +31,9 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_snapshot_staging_root,
+)
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
@@ -37,6 +41,9 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
 from perdura.infra.persistence.message_log import object_rows
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.released_upgrade import (
+    namespace_owner as released_namespace_owner,
+)
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
 from perdura.kernel.context.rows import OPERATION
@@ -631,3 +638,73 @@ def _target_structure(monkeypatch: pytest.MonkeyPatch, target: int) -> None:
         return tables(generation)
 
     monkeypatch.setattr(schema, "generation_tables", resolve)
+
+
+_RELEASED_NAMESPACE_KINDS = (
+    Path(__file__).parents[2]
+    / "fixtures/persisted/released_step_work_1/namespace_kinds"
+)
+
+
+def _namespace_staging_writer(root: Path, connection: Connection, cut: str) -> None:
+    del cut
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        original_publish = released_namespace_owner.publish_staged
+
+        def publish_at_cut(staging: Path, target: Path, *, mode) -> None:
+            hold_host_at_cut(connection, str(staging.relative_to(root)).encode())
+            original_publish(staging, target, mode=mode)
+
+        monkeypatch.setattr(released_namespace_owner, "publish_staged", publish_at_cut)
+
+        async def run() -> None:
+            app = create_test_http_app(root)
+            async with app.router.lifespan_context(app):
+                raise AssertionError("Upgrade never reached namespace staging cut")
+
+        asyncio.run(run())
+
+
+@pytest.mark.anyio
+async def test_a_killed_released_upgrade_reclaims_namespace_and_snapshot_staging(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED_NAMESPACE_KINDS / "instance", root)
+    for context_dir in (root / "contexts").iterdir():
+        for name in ("workspace", "shared", "resources"):
+            (context_dir / name).mkdir(exist_ok=True)
+    staging = (
+        root
+        / (
+            await kill_host_at_cut(_namespace_staging_writer, root, "namespace-staging")
+        ).decode()
+    )
+    # Also simulate an abandoned upgrade-snapshot staging directory left by a
+    # killed `take_upgrade_snapshot`.
+    snapshot_partial = instance_upgrade_snapshot_staging_root(root)
+    snapshot_partial.mkdir(parents=True)
+    (snapshot_partial / "incomplete").write_bytes(b"partial")
+    assert staging.is_dir()
+    assert snapshot_partial.is_dir()
+
+    reopened = create_test_http_app(root)
+    async with reopened.router.lifespan_context(reopened):
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {http_app_token(reopened)}"},
+            transport=httpx.ASGITransport(app=reopened),
+            base_url="http://perdura.test",
+        ) as http:
+            personal = await http.get("/ui-api/v1/personal-context")
+            assert personal.status_code == 200, personal.text
+            workspaces = await http.get("/ui-api/v1/workspaces")
+            assert workspaces.status_code == 200, workspaces.text
+            assert all(
+                item["availability"] == "available"
+                for item in workspaces.json()["items"]
+            )
+
+    assert not staging.exists()
+    assert not snapshot_partial.exists()
+    assert not list(root.glob("contexts/*/namespace/.*.staging-*"))
+    assert not list(root.glob("contexts/*/.domain.db.*.provisioning*"))

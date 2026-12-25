@@ -26,6 +26,7 @@ from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     UPGRADE_SNAPSHOT_STORES,
     instance_upgrade_snapshot_root,
+    instance_upgrade_snapshot_staging_root,
     upgrade_snapshot_store,
 )
 from perdura.infra.persistence.message_log.schema import readonly_uri
@@ -50,7 +51,6 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 UPGRADE_SNAPSHOT_FORMAT_REVISION = 1
 _MANIFEST_NAME = "manifest.json"
-_STAGING_SUFFIX = ".partial"
 _FILE_PERMISSIONS = 0o600
 
 
@@ -140,7 +140,7 @@ async def take_upgrade_snapshot(
     if retained is not None:
         raise UpgradeSnapshotExists(retained)
     snapshot_root = instance_upgrade_snapshot_root(instance_root)
-    staging_root = snapshot_root.with_name(snapshot_root.name + _STAGING_SUFFIX)
+    staging_root = instance_upgrade_snapshot_staging_root(instance_root)
     with InstanceLock(path=instance_lock_path(instance_root), holder=_switch_holder()):
         stores: list[Path] = []
         if instance_root.exists():

@@ -22,6 +22,7 @@ _DB_SUBDIR = "db"
 _RESOURCES = "resources"
 _SUPERSEDED = "superseded"
 _UPGRADE_SNAPSHOT = "upgrade-snapshot"
+_UPGRADE_SNAPSHOT_STAGING_SUFFIX = ".partial"
 UPGRADE_SNAPSHOT_STORES = "stores"
 _TASK_ENVIRONMENTS = "task-environments"
 _CACHE = "cache"
@@ -223,6 +224,15 @@ def instance_upgrade_snapshot_root(instance_root: Path) -> Path:
     return instance_superseded_root(instance_root) / _UPGRADE_SNAPSHOT
 
 
+def instance_upgrade_snapshot_staging_root(instance_root: Path) -> Path:
+    """Return the unpublished staging directory of an in-progress snapshot."""
+
+    snapshot_root = instance_upgrade_snapshot_root(instance_root)
+    return snapshot_root.with_name(
+        snapshot_root.name + _UPGRADE_SNAPSHOT_STAGING_SUFFIX
+    )
+
+
 def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
     """Where the snapshot keeps its copy of one Instance-relative store."""
 
@@ -256,6 +266,7 @@ __all__ = [
     "instance_superseded_root",
     "instance_task_environments_root",
     "instance_upgrade_snapshot_root",
+    "instance_upgrade_snapshot_staging_root",
     "store_db_dir",
     "store_message_log_path",
     "store_provisioning_path",

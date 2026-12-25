@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import tempfile
 from contextlib import closing
 from pathlib import Path
 
+from loguru import logger
 from perdura.infra.persistence.context.layout import is_context_store_directory
 from perdura.infra.persistence.instance.store_layout import (
     DOMAIN_DB_NAME,
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_message_log_path,
+    instance_upgrade_snapshot_staging_root,
 )
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
 from perdura.primitive.durable_io import (
@@ -43,6 +46,7 @@ _RESERVATION = re.compile(
     r"(?:[a-z0-9_]{8}\.provisioning|genupgrade-[a-z0-9_]{8}\.tmp)"
     rf"(?:{'|'.join(re.escape(suffix) for suffix in SQLITE_JOURNAL_SIDECAR_SUFFIXES)})?"
 )
+_NAMESPACE_STAGING = re.compile(r"\.[0-9a-f]{64}\.staging-[a-z0-9_]{8}")
 
 
 def reserve_store_exclusively(path: Path) -> tuple[Path, StoreIdentity]:
@@ -121,23 +125,61 @@ def reclaim_store_reservations(instance_root: Path) -> None:
 
     if any(path.is_symlink() for path in (instance_root, *instance_root.parents)):
         return
-    directories = [instance_message_log_path(instance_root).parent]
+    _reclaim_directory_reservations(instance_message_log_path(instance_root).parent)
+    _reclaim_snapshot_staging(instance_root)
     contexts = instance_root / "contexts"
-    if contexts.is_dir() and not contexts.is_symlink():
-        directories.extend(
-            child
-            for child in contexts.iterdir()
-            if not child.is_symlink()
-            and child.is_dir()
-            and is_context_store_directory(instance_root, child)
-        )
-    for directory in directories:
-        if not directory.is_dir() or any(
-            path.is_symlink() for path in (directory, *directory.parents)
+    if not contexts.is_dir() or contexts.is_symlink():
+        return
+    for child in contexts.iterdir():
+        if (
+            child.is_symlink()
+            or not child.is_dir()
+            or not is_context_store_directory(instance_root, child)
         ):
             continue
-        for child in directory.iterdir():
-            if _RESERVATION.fullmatch(child.name) and stat.S_ISREG(
-                child.stat(follow_symlinks=False).st_mode
-            ):
-                child.unlink()
+        try:
+            _reclaim_directory_reservations(child)
+            _reclaim_namespace_staging(child / "namespace")
+        except OSError as error:
+            logger.warning(
+                "reclaim_store_reservations: skipping unreadable or unwritable "
+                "Context directory; directory={!r} error={}",
+                child.relative_to(instance_root).as_posix(),
+                error,
+            )
+
+
+def _reclaim_directory_reservations(directory: Path) -> None:
+    if not directory.is_dir() or any(
+        path.is_symlink() for path in (directory, *directory.parents)
+    ):
+        return
+    for child in directory.iterdir():
+        if _RESERVATION.fullmatch(child.name) and stat.S_ISREG(
+            child.stat(follow_symlinks=False).st_mode
+        ):
+            child.unlink()
+
+
+def _reclaim_namespace_staging(namespace_root: Path) -> None:
+    if not namespace_root.is_dir() or any(
+        path.is_symlink() for path in (namespace_root, *namespace_root.parents)
+    ):
+        return
+    for child in namespace_root.iterdir():
+        if _NAMESPACE_STAGING.fullmatch(child.name) and stat.S_ISDIR(
+            child.stat(follow_symlinks=False).st_mode
+        ):
+            shutil.rmtree(child)
+
+
+def _reclaim_snapshot_staging(instance_root: Path) -> None:
+    staging_root = instance_upgrade_snapshot_staging_root(instance_root)
+    if (
+        not staging_root.exists()
+        or staging_root.is_symlink()
+        or any(path.is_symlink() for path in staging_root.parents)
+    ):
+        return
+    if stat.S_ISDIR(staging_root.stat(follow_symlinks=False).st_mode):
+        shutil.rmtree(staging_root)
