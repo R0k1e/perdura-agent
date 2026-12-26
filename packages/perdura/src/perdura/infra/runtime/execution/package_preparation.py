@@ -50,6 +50,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.security import reject_secret_placeholders
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.persistence.context.layout import runtime_environment_uv_cache
+from perdura.infra.runtime.execution.task_environment import EnvironmentChange
 from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict
 
@@ -64,7 +65,7 @@ class PackageEnvironmentSource(Protocol):
         environment_root: Path,
         expected: PythonEnvironmentPermissionObject,
         changes: bool,
-    ) -> AbstractAsyncContextManager[None]: ...
+    ) -> AbstractAsyncContextManager[EnvironmentChange]: ...
 
 
 class _SourceKind(StrEnum):
@@ -295,12 +296,13 @@ class _PreparedPackage:
         staging: FilesystemDirectoryPort | None = None
         cache: FilesystemDirectoryPort | None = None
         staging_name = f"package-source-{uuid.uuid4().hex}"
+        changes = self.command.action is not PackageAction.LIST
         try:
             async with self.environments.lease(
                 environment_root=self.environment_root,
                 expected=self.command.environment,
-                changes=self.command.action is not PackageAction.LIST,
-            ):
+                changes=changes,
+            ) as change:
                 await self._authorize_current(ctx)
                 command = self.command
                 cache = await self._cache(ctx)
@@ -327,7 +329,13 @@ class _PreparedPackage:
                 cache.require_current()
                 if staging is not None:
                     staging.require_current()
-                return await launch(command)
+                if changes:
+                    await change.begin()
+                result = await launch(command)
+                # An installer that a signal ended was cut off.
+                if changes and 0 <= result.exit_code < 128:
+                    await change.ended()
+                return result
         finally:
             try:
                 if staging is not None and cache is not None:

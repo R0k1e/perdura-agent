@@ -41,6 +41,7 @@ from perdura.infra.runtime.execution.live_step_context import (
     LiveStepKernelContext,
 )
 from perdura.infra.runtime.execution.task_environment import (
+    EnvironmentChange,
     TaskEnvironmentCommandRunner,
     TaskEnvironmentManager,
     production_task_environment_seed,
@@ -159,15 +160,15 @@ class ManagedEnvironmentOwner:
         environment_root: Path,
         expected: PythonEnvironmentPermissionObject,
         changes: bool = False,
-    ) -> AsyncIterator[None]:
+    ) -> AsyncIterator[EnvironmentChange]:
         if environment_root != self.root:
             raise PermissionError("The fixture owns another environment")
         async with self.manager.lease(
             context_id=expected.context_id,
             expected_birth=expected.environment_identity,
             changes=changes,
-        ):
-            yield
+        ) as change:
+            yield change
 
 
 async def empty_managed_environment(

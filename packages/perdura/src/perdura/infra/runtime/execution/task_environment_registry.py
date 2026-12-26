@@ -16,6 +16,7 @@ from pathlib import Path
 from perdura.abi.plugin.permission import PythonEnvironmentPermissionObject
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.task_environment import (
+    EnvironmentChange,
     SealedRuntime,
     TaskEnvironmentCommandRunner,
     TaskEnvironmentManager,
@@ -107,14 +108,14 @@ class TaskEnvironmentRegistry:
         environment_root: Path,
         expected: PythonEnvironmentPermissionObject,
         changes: bool,
-    ) -> AsyncIterator[None]:
+    ) -> AsyncIterator[EnvironmentChange]:
         manager = self._manager_for_environment(environment_root)
         async with manager.lease(
             context_id=expected.context_id,
             expected_birth=expected.environment_identity,
             changes=changes,
-        ):
-            yield
+        ) as change:
+            yield change
 
     async def reclaim(self, runtime_root: Path) -> None:
         """Discard this Context's venv through the manager that owns it."""

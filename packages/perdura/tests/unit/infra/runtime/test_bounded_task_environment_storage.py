@@ -196,7 +196,8 @@ async def test_an_evicted_environment_is_rebuilt_with_what_it_held(
     with pytest.raises(anyio.EndOfStream):
         async with manager.lease(
             context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
-        ):
+        ) as change:
+            await change.begin()
             (_site(manager) / "evicted_probe.py").unlink()
             raise anyio.EndOfStream
     assert (
@@ -253,7 +254,7 @@ class _RecordingInstaller(_Runner):
     def __init__(
         self, *, killed: bool = False, frozen: str = "evicted-probe==1.0\n"
     ) -> None:
-        self._frozen = frozen
+        self.frozen = frozen
         self.manager: TaskEnvironmentManager | None = None
         self.requested: list[str] = []
         self._killed = killed
@@ -268,7 +269,7 @@ class _RecordingInstaller(_Runner):
         if command[1] != "pip":
             return await super().run(command, env=env, timeout=timeout)
         if command[2] == "freeze":
-            return ProcessOutput(returncode=0, stdout=self._frozen.encode(), stderr=b"")
+            return ProcessOutput(returncode=0, stdout=self.frozen.encode(), stderr=b"")
         if self._killed:
             raise _HostKilled
         assert self.manager is not None
@@ -292,6 +293,7 @@ def _host(
     ("left", "provision"),
     [
         ("nothing", TaskEnvironmentProvision.REUSED),
+        ("a change that shows nowhere", TaskEnvironmentProvision.REBUILT),
         ("files without a record", TaskEnvironmentProvision.REBUILT),
         ("a record without its files", TaskEnvironmentProvision.REBUILT),
         ("files without their record", TaskEnvironmentProvision.REBUILT),
@@ -307,7 +309,7 @@ async def test_what_a_killed_install_left_is_not_used(
     # What the Agent wrote itself belongs to no distribution and is no damage.
     (site / "own_module.py").write_text("OWN = 1\n")
     effects: dict[str, Callable[[], object]] = {
-        "nothing": lambda: None,
+        "a change that shows nowhere": lambda: None,
         "files without a record": lambda: (site / "half.py").write_text("x = 1\n"),
         "a record without its files": (site / "evicted_probe.py").unlink,
         "files without their record": (
@@ -318,8 +320,16 @@ async def test_what_a_killed_install_left_is_not_used(
     with pytest.raises(_HostKilled):
         async with manager.lease(
             context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
-        ):
+        ) as change:
+            if left == "nothing":
+                raise _HostKilled
+            await change.begin()
+            before = {at: at.stat().st_mtime_ns for at in (site, *site.iterdir())}
             effects[left]()
+            # A file system may keep times too coarse to tell this change.
+            for at, changed_at in before.items():
+                if at.exists():
+                    os.utime(at, ns=(changed_at, changed_at))
             raise _HostKilled
 
     next_host, installer = _host(tmp_path)
@@ -338,27 +348,21 @@ async def test_what_a_killed_install_left_is_not_used(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("host", ["lives", "was killed"])
 async def test_a_command_stopped_before_it_changed_anything_costs_nothing(
-    tmp_path: Path, host: str
+    tmp_path: Path,
 ) -> None:
     shared = tmp_path / "shared"
     manager, _ = _host(tmp_path)
     await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
     site = _write_probe(manager)
-    if host == "lives":
-        birth = manager.require_birth(_CONTEXT_ID)
-        with pytest.raises(TimeoutError):
-            async with manager.lease(
-                context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
-            ):
-                raise TimeoutError
-        # The Agent goes on in the same environment and writes into it.
-        (site / "own_module.py").write_text("OWN = 1\n")
-    else:
-        # A killed Host leaves the record it wrote before the installer.
-        root = manager.runtime_root
-        (root.parent / f".{root.name}-installed.txt").write_text("evicted-probe==1.0\n")
+    birth = manager.require_birth(_CONTEXT_ID)
+    with pytest.raises(TimeoutError):
+        async with manager.lease(
+            context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+        ):
+            raise TimeoutError
+    # The Agent goes on in the same environment and writes into it.
+    (site / "own_module.py").write_text("OWN = 1\n")
 
     next_host, installer = _host(tmp_path)
     assert (
@@ -376,8 +380,10 @@ async def test_a_change_that_ended_leaves_nothing_to_look_at(tmp_path: Path) -> 
     birth = manager.require_birth(_CONTEXT_ID)
     async with manager.lease(
         context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
-    ):
+    ) as change:
+        await change.begin()
         site = _write_probe(manager)
+        await change.ended()
     (site / "own_module.py").write_text("OWN = 1\n")
 
     next_host, _ = _host(tmp_path)
@@ -386,6 +392,35 @@ async def test_a_change_that_ended_leaves_nothing_to_look_at(tmp_path: Path) -> 
         is TaskEnvironmentProvision.REUSED
     )
     assert (site / "own_module.py").exists()
+
+
+@pytest.mark.anyio
+async def test_a_change_after_one_that_was_cut_off_is_part_of_the_rebuild(
+    tmp_path: Path,
+) -> None:
+    shared = tmp_path / "shared"
+    installer = _RecordingInstaller(frozen="")
+    manager = installer.manager = _manager(tmp_path, installer)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    birth = manager.require_birth(_CONTEXT_ID)
+    with pytest.raises(TimeoutError):
+        async with manager.lease(
+            context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+        ) as cut_off:
+            await cut_off.begin()
+            raise TimeoutError
+    installer.frozen = "evicted-probe==1.0\n"
+    async with manager.lease(
+        context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+    ) as change:
+        await change.begin()
+        await change.ended()
+
+    assert (
+        await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REBUILT
+    )
+    assert installer.requested == ["evicted-probe==1.0\n"]
 
 
 @pytest.mark.anyio

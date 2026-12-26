@@ -12,6 +12,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from email.parser import BytesParser
 from enum import StrEnum
 from functools import partial
@@ -1538,6 +1539,29 @@ class TaskEnvironmentRuntimeSource(Protocol):
     async def entry(self) -> Path: ...
 
 
+@dataclass(frozen=True)
+class EnvironmentChange:
+    """One change of a venv, which its record states for as long as it lasts.
+
+    A change that is cut off leaves the record, whoever cut it: nothing can
+    tell afterwards what it had done.
+    """
+
+    manager: TaskEnvironmentManager
+    held: str | None
+    """What the venv held; None when an earlier change that was cut off says it."""
+
+    async def begin(self) -> None:
+        if self.held is not None:
+            await self.manager.publish_record(self.held)
+
+    async def ended(self) -> None:
+        if self.held is None:
+            await self.manager.restate_record()
+        else:
+            self.manager.withdraw_record()
+
+
 class TaskEnvironmentManager:
     """Own one Context's Python environment and serialize its provision and reclaim.
 
@@ -1599,37 +1623,20 @@ class TaskEnvironmentManager:
             venv = runtime_environment_root(self._runtime_root)
             if not (venv.exists() or venv.is_symlink()):
                 return False
-            if not await self._stopped_change():
-                await self._record()
+            if not self._record_path.is_file():
+                await self.publish_record(await self._installed())
             self._discard.discard(venv)
             self._birth_path.unlink(missing_ok=True)
             return True
 
-    async def _record(self) -> None:
+    async def _installed(self) -> str:
         interpreter = find_venv_python(self._runtime_root)
-        installed = (
-            ""
-            if interpreter is None or self.environment_root.is_symlink()
-            else await self._freeze(interpreter)
-        )
+        if interpreter is None or self.environment_root.is_symlink():
+            return ""
+        return await self._freeze(interpreter)
+
+    async def publish_record(self, installed: str) -> None:
         await to_thread.run_sync(_publish_text, self._record_path, installed)
-
-    async def _stopped_change(self) -> bool:
-        """Whether a package command was stopped after it touched the venv.
-
-        Its record is still there, and a directory changed after the record.
-        """
-
-        def changed() -> bool:
-            if not self._record_path.is_file():
-                return False
-            recorded_at = self._record_path.stat().st_mtime_ns
-            return any(
-                os.stat(folder).st_mtime_ns > recorded_at
-                for folder, _, _ in os.walk(_site_packages_path(self.environment_root))
-            )
-
-        return await to_thread.run_sync(changed)
 
     async def _freeze(self, interpreter: Path) -> str:
         async with self._runtime.hold_build_inputs():
@@ -1705,7 +1712,11 @@ class TaskEnvironmentManager:
 
     @property
     def _record_path(self) -> Path:
-        """What a venv that was evicted, or is being changed, held or holds."""
+        """What the venv held before it was evicted or began to change.
+
+        Beside a venv it states that a change is under way or was cut off, so
+        that venv is rebuilt and not used.
+        """
 
         return self._runtime_root.parent / f".{self._runtime_root.name}-installed.txt"
 
@@ -1747,36 +1758,32 @@ class TaskEnvironmentManager:
     @asynccontextmanager
     async def lease(
         self, *, context_id: ContextId, expected_birth: str, changes: bool
-    ) -> AsyncIterator[TaskEnvironmentBirth]:
+    ) -> AsyncIterator[EnvironmentChange]:
         """Exclude replacement and reclaim while one admitted environment effect runs.
 
-        What the venv holds is recorded before an effect that `changes` it. The
-        record goes when the effect ends; one that is stopped leaves it, and
-        the next provision rebuilds the venv from it.
+        An effect that `changes` the venv says through what it is given when its
+        change begins and when it has ended.
         """
         async with self._lock:
             birth = self.require_birth(context_id)
             if birth.birth_id != expected_birth:
                 raise PermissionError("The prepared Python environment was replaced")
-            stopped_before = changes and await self._stopped_change()
-            if changes and not stopped_before:
-                await self._record()
-            try:
-                yield birth
-            except BaseException:
-                with CancelScope(shield=True):
-                    # Stopped before it touched the venv: nothing is due.
-                    if changes and not (stopped_before or await self._stopped_change()):
-                        self._record_path.unlink(missing_ok=True)
-                raise
-            if stopped_before:
-                # The rebuild an earlier effect left due includes this one's change.
-                await self._record()
-                os.utime(_site_packages_path(self.environment_root))
-            elif changes:
-                self._record_path.unlink(missing_ok=True)
+            held = (
+                await self._installed()
+                if changes and not self._record_path.is_file()
+                else None
+            )
+            yield EnvironmentChange(self, held)
             if self.require_birth(context_id) != birth:
                 raise PermissionError("The running Python environment was replaced")
+
+    async def restate_record(self) -> None:
+        """Let a rebuild that is already due bring back what the venv holds now."""
+
+        await self.publish_record(await self._installed())
+
+    def withdraw_record(self) -> None:
+        self._record_path.unlink(missing_ok=True)
 
     async def _ensure_unlocked(
         self, *, context_id: ContextId, shared_dir: Path
@@ -1791,9 +1798,8 @@ class TaskEnvironmentManager:
             == _runtime_python_minor()
             and find_venv_python(self._runtime_root) is not None
             and birth is not None
-            and not await self._stopped_change()
+            and not self._record_path.is_file()
         ):
-            self._record_path.unlink(missing_ok=True)
             return TaskEnvironmentProvision.REUSED
         existed = venv.exists() or venv.is_symlink()
         recorded = self._record_path.is_file()
@@ -1866,6 +1872,7 @@ __all__ = [
     "PERDURA_TASK_ENVIRONMENT_BUILD_PROFILE_ENV",
     "SANDBOX_RUNTIME_GROUP",
     "TASK_RUNTIME_BUILD_PROFILE",
+    "EnvironmentChange",
     "SealedRuntime",
     "SealedRuntimeDamaged",
     "TaskEnvironmentBirth",
