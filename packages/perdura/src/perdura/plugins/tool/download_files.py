@@ -21,6 +21,7 @@ from itertools import count
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from anyio.lowlevel import checkpoint
 from perdura.abi.execution.context import (
     FilesystemCreationPort,
     FilesystemDirectoryPort,
@@ -37,6 +38,8 @@ from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     PermissionRequirement,
 )
+
+_BLOCK_BYTES = 1024 * 1024
 
 
 class FilesystemWriteAuthority(Protocol):
@@ -401,6 +404,15 @@ class DownloadStage:
             if revision is None:
                 return
             self._authorized = revision
+
+    async def write(self, content: bytes) -> None:
+        """Write a whole content, giving the event loop a turn after each block."""
+
+        remaining = memoryview(content)
+        while remaining:
+            await self.authorize_write()
+            remaining = remaining[self.stream.write(remaining[:_BLOCK_BYTES]) :]
+            await checkpoint()
 
     async def commit(self, ctx: FilesystemWriteAuthority) -> Path:
         """Give the whole file its name, or the next free one, and return its path."""

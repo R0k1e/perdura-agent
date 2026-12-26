@@ -107,11 +107,10 @@ class InstanceSettingsRuntime(Protocol):
 async def _await_secret_backend[T](
     operation: Callable[..., T], *arguments: object
 ) -> T:
-    """Run one secret-backend call so a cancelled syscall can stop waiting.
+    """Run one secret-backend call so that cancelled code can stop waiting.
 
     The default to_thread wait ignores cancellation until the worker finishes,
-    so a hung backend would outlive SETTLE and hold the Step until its compute
-    deadline.
+    and a keychain may answer only after a person did.
     """
 
     return await to_thread.run_sync(operation, *arguments, abandon_on_cancel=True)

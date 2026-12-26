@@ -20,12 +20,6 @@ _WEBHOOK_OPERATIONS = frozenset(
         EventOperation.WEBHOOK_REMOVE,
     }
 )
-_WEBHOOK_SETTLE_OPERATIONS = frozenset(
-    {
-        EventOperation.WEBHOOK_REGISTER,
-        EventOperation.WEBHOOK_REMOVE,
-    }
-)
 
 
 class EventExecutionProvider(HostOperationProvider):
@@ -35,11 +29,7 @@ class EventExecutionProvider(HostOperationProvider):
             cls.declared(
                 operation,
                 module="events.webhook" if operation in _WEBHOOK_OPERATIONS else None,
-                ceiling=(
-                    SyscallCeiling.SETTLE
-                    if operation in _WEBHOOK_SETTLE_OPERATIONS
-                    else SyscallCeiling.LOCAL
-                ),
+                ceiling=SyscallCeiling.LOCAL,
             )
             for operation in EventOperation
         )

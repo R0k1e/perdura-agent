@@ -20,7 +20,6 @@ from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
     PRIVATE_DOWNLOADS_ROOT_RELATIVE,
-    FileAccess,
     attachment_basename,
 )
 from perdura.abi.json import JsonObject
@@ -38,34 +37,6 @@ from pydantic import TypeAdapter
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-_LOCAL_OPERATIONS = frozenset(
-    {
-        ContextHostOperation.LIST,
-        ContextHostOperation.SEARCH,
-        ContextHostOperation.SETTINGS_SCHEMA,
-        ContextHostOperation.SETTINGS,
-        ContextHostOperation.CONFIGURE,
-        # Resolves the package and builds the Context's Plugins from it.
-        ContextHostOperation.ENABLE_PLUGIN,
-        ContextHostOperation.CONFIGURE_PLUGIN,
-        ContextHostOperation.DISABLE_PLUGIN,
-        ContextHostOperation.INSTANCE_ENABLE_PLUGIN,
-        ContextHostOperation.INSTANCE_CONFIGURE_PLUGIN,
-        ContextHostOperation.INSTANCE_DISABLE_PLUGIN,
-        ContextHostOperation.SECRETS,
-        ContextHostOperation.CANCEL,
-        ContextHostOperation.PAUSE,
-        ContextHostOperation.RESUME,
-        ContextHostOperation.HISTORY,
-        ContextHostOperation.DELIVERIES,
-        ContextHostOperation.CLOSE,
-        ContextHostOperation.REOPEN,
-        ContextHostOperation.RENAME,
-        ContextHostOperation.REVISE,
-    }
-)
-
-
 class ContextExecutionProvider:
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
@@ -75,11 +46,7 @@ class ContextExecutionProvider:
                 KernelMethodBinding(cls._execute, operation, owner_type=cls),
                 module=operation.value.rsplit(".", 1)[0],
                 prepare=KernelPreparationBinding(cls._prepare, owner_type=cls),
-                ceiling=SyscallCeiling.STEP
-                if operation in {ContextHostOperation.CREATE, ContextHostOperation.OPEN}
-                else SyscallCeiling.LOCAL
-                if operation in _LOCAL_OPERATIONS
-                else SyscallCeiling.SETTLE,
+                ceiling=SyscallCeiling.LOCAL,
             )
             for operation in ContextHostOperation
             if operation not in DELEGATED_CONTEXT_OPERATIONS
@@ -179,10 +146,7 @@ class ContextExecutionProvider:
                 authority,
             )
             try:
-                async with authority.admit_filesystem_route(
-                    stage.target, required_access=FileAccess.READ_WRITE
-                ):
-                    stage.stream.write(delivered.content)
+                await stage.write(delivered.content)
                 saved = await stage.commit(authority)
             finally:
                 stage.close()

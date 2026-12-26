@@ -5,14 +5,16 @@ Context's `operation_timeout` when the Agent stated one, else the Tool's own
 default. A call stopped before its provider ran raises `TimeoutError` and is
 recorded `timed_out`; one stopped while its provider ran raises
 `OperationOutcomeUnknown` and is recorded `outcome_unknown`. A call that waits
-for a person longer than its limit runs after the approval. The held work is
-the one test double beside the scripted model.
+for a person longer than its limit runs after the approval. The held work, and
+the class with a number its two operations are given here, are the test doubles
+beside the scripted model.
 """
 
 import json
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -32,7 +34,10 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationRecord,
 )
+from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.verified_route import GrantedObject
+from perdura.abi.plugin.host_ports import KernelOperationRegistration
+from perdura.abi.plugin.ownership import PluginContributionOwner
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
     FilesystemRefusalAliases,
@@ -49,6 +54,7 @@ from perdura.infra.runtime.effects.running import EffectRow
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -68,6 +74,30 @@ _STORE = "workspace.secrets.store"
 _WRITE = "instance.settings.write"
 _REQUEST = "web.request"
 _SETTLE_DEFAULT = 5.0
+
+
+@pytest.fixture(autouse=True)
+def _two_operations_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = VFSDispatcher.register_kernel_ops
+
+    def limited(
+        self: VFSDispatcher,
+        ops: tuple[KernelOperationRegistration, ...],
+        *,
+        owner: PluginContributionOwner,
+    ) -> None:
+        original(
+            self,
+            tuple(
+                replace(operation, ceiling=SyscallCeiling.SETTLE)
+                if operation.name in {_STORE, _WRITE}
+                else operation
+                for operation in ops
+            ),
+            owner=owner,
+        )
+
+    monkeypatch.setattr(VFSDispatcher, "register_kernel_ops", limited)
 
 
 @local_launch_effect(

@@ -62,15 +62,17 @@ class SyscallCeiling(StrEnum):
 
 
 _CEILING_SECONDS: dict[SyscallCeiling, float | None] = {
-    # Reads or commits runtime-owned state, spawns a local process and returns,
-    # or returns a Handle whose work runs later. On a loaded Host scheduling
-    # alone outlives any short wall clock, so the Step is the whole bound.
+    # Work of the Host itself: reads or commits runtime-owned state, copies or
+    # renders a file, hands a value to the secret store, spawns a local process
+    # and returns, or returns a Handle whose work runs later. How long it takes
+    # is the machine's, so a clock would only call finished work unknown.
     SyscallCeiling.LOCAL: None,
     # The default of an undeclared registration, and a short call that reaches
     # a process or service the runtime does not own, such as closing one.
     SyscallCeiling.INLINE: 1.0,
-    # Waits a bounded moment it defines itself: a settle window, a serialised
-    # driver, a render.
+    # Waits for what may never come, such as an element of a page. Its provider
+    # ends the wait itself (`SyscallEnforcement.PROVIDER`) and says what did not
+    # happen, so the Agent learns of it soon and not as an unknown outcome.
     SyscallCeiling.SETTLE: 5.0,
     # One round trip to a service, process or page the runtime does not own.
     SyscallCeiling.EXTERNAL: 20.0,

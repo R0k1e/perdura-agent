@@ -193,8 +193,7 @@ _DEFAULT_QUEUE_CONFIG = IngressQueueConfig(
 MCP_CALL_TIMEOUT_SECONDS = 300.0
 """How long one MCP tool call has, from its submission to its terminal state."""
 
-_MCP_LIST_CEILING = SyscallCeiling.SETTLE
-"""One round trip to a server the runtime does not own."""
+_MCP_LIST_CEILING = SyscallCeiling.EXTERNAL
 
 
 class MCPSessionClosed(ResourceClosed):

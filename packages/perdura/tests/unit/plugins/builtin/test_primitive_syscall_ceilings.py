@@ -1,7 +1,6 @@
-"""Local primitive budgets remain distinct from bounded secret settlement."""
+"""A clock bounds only the calls that wait for something outside the Host."""
 
 import pytest
-from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_owned_operations import (
     InteractionOperation,
@@ -11,7 +10,10 @@ from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.plugins.builtin.context.execution_provider import ContextExecutionProvider
 from perdura.plugins.builtin.email.connect_driver import EmailConnectDriver
+from perdura.plugins.builtin.events.execution_provider import EventExecutionProvider
+from perdura.plugins.builtin.file.driver import FileDriver
 from perdura.plugins.builtin.im.setup_driver import IMSetupDriver
+from perdura.plugins.builtin.llm_wiki.memory_driver import MemoryDriver
 from perdura.plugins.builtin.mcp.driver import MCPDriver
 from perdura.plugins.builtin.plugin.execution_provider import PluginExecutionProvider
 from perdura.plugins.builtin.primitives.execution_provider import (
@@ -27,54 +29,18 @@ from perdura.plugins.builtin.web.driver import (
 )
 
 
-def _primitive_registrations():
-    return {
-        registration.name: registration
-        for registration in PrimitiveExecutionProvider().ops()
-    }
-
-
-def _context_registrations():
-    return {
-        registration.name: registration
-        for registration in ContextExecutionProvider().ops()
-    }
-
-
-def test_secret_store_is_registered_settle() -> None:
-    assert (
-        _context_registrations()[ContextHostOperation.STORE_SECRET.value].ceiling
-        is SyscallCeiling.SETTLE
-    )
-
-
-@pytest.mark.parametrize(
-    "operation",
-    (
-        ContextHostOperation.LIST,
-        ContextHostOperation.LIST,
-        ContextHostOperation.SEARCH,
-        ContextHostOperation.SETTINGS_SCHEMA,
-        ContextHostOperation.SETTINGS,
-        ContextHostOperation.CONFIGURE,
-        ContextHostOperation.SECRETS,
-        ContextHostOperation.CANCEL,
-        ContextHostOperation.HISTORY,
-        ContextHostOperation.ENABLE_PLUGIN,
-        ContextHostOperation.CONFIGURE_PLUGIN,
-        ContextHostOperation.DISABLE_PLUGIN,
-    ),
-)
-def test_local_state_primitive_ops_are_bounded_by_the_step(
-    operation: ContextHostOperation,
-) -> None:
-    registrations = _primitive_registrations()
-    assert {registration.ceiling for registration in registrations.values()} == {
-        SyscallCeiling.LOCAL
-    }
-    local_operation = _context_registrations()[operation.value]
-    assert local_operation.name == operation.value
-    assert local_operation.ceiling is SyscallCeiling.LOCAL
+def test_no_clock_ends_what_the_host_does_itself() -> None:
+    assert {
+        registration.ceiling
+        for registration in (
+            *PrimitiveExecutionProvider.operation_declarations(),
+            *ContextExecutionProvider.operation_declarations(),
+            *EventExecutionProvider.operation_declarations(),
+            *FileDriver.operation_declarations(),
+            *MemoryDriver.operation_declarations(),
+        )
+        if registration.ceiling.seconds is not None
+    } == set()
 
 
 def test_only_a_remote_plugin_source_is_bounded_by_a_clock() -> None:

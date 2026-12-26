@@ -1083,13 +1083,11 @@ class MemoryDriver:
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
         return [
-            # Every memory call queues on one driver-wide lock, so a call waits
-            # for the store access ahead of it as well as its own.
             kernel_op(
                 action.value,
                 KernelMethodBinding(cls._call, action, cls),
                 prepare=KernelPreparationBinding(_preparation(action), owner_type=cls),
-                ceiling=SyscallCeiling.SETTLE,
+                ceiling=SyscallCeiling.LOCAL,
                 # A memory store is a place: the call names which one, and the
                 # sandbox profile decides the access.
                 scope_argument=ScopeArgument(

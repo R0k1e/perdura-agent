@@ -774,9 +774,7 @@ class FileDriver:
                 "file.show",
                 cls._op_show,
                 prepare=KernelPreparationBinding(cls._prepare_show, owner_type=cls),
-                # Reads the file and renders a page of it: a PDF page or an
-                # image costs more than a local state read.
-                ceiling=SyscallCeiling.SETTLE,
+                ceiling=SyscallCeiling.LOCAL,
             ),
             kernel_op(
                 "observation.show",

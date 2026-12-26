@@ -12,7 +12,6 @@ from perdura.abi.execution.run_owned_operations import require_run_owned_operati
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
     PRIVATE_DOWNLOADS_ROOT_RELATIVE,
-    FileAccess,
     attachment_basename,
 )
 from perdura.abi.json import JsonObject, JsonValue
@@ -433,10 +432,7 @@ class EmailExecutionProvider:
                 authority,
             )
             try:
-                async with authority.admit_filesystem_route(
-                    stage.target, required_access=FileAccess.READ_WRITE
-                ):
-                    stage.stream.write(part.content)
+                await stage.write(part.content)
                 saved = await stage.commit(authority)
             finally:
                 stage.close()

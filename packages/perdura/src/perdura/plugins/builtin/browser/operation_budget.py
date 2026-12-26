@@ -83,7 +83,7 @@ def timeout_sentence(*, durable: bool) -> str:
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
-    """In-Step browser calls share the SETTLE class.
+    """In-Step browser calls share the SETTLE class: Playwright ends the wait.
 
     Durable wait Handles do not occupy the Step; they do not read this
     ceiling. Navigation is an in-Step mutate: a load that needs longer uses

@@ -299,6 +299,9 @@ Rotation and Instance removal delete the superseded value right after their
 commit. A Context binding that is disabled or removed keeps its value until the
 next Host start, because an execution admitted earlier resolves its exact
 revision.
+`workspace.secrets.store` waits for the store outside the admission of the
+Instance, because a keychain may answer only after a person did: the value is
+written first, and its binding is checked again under the hold that commits it.
 
 ## External prerequisites
 

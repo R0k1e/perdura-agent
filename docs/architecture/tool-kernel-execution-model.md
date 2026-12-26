@@ -354,12 +354,15 @@ every permitted app request. The reserved origin has no network service.
 How long one call may run is its operation's own timeout: the call's
 `timeout=` argument, else the Agent's `operation_timeout` setting (resolved by
 the ordinary nearest-wins settings rule), else the default the tool declares.
-No CodeRun deadline and no uniform syscall ceiling exist. A call that only
-reads or commits runtime-owned state, spawns a local process and returns, or
-returns a Handle carries no wall clock, because Host event-loop scheduling
-under load is not the operation's work and a short number would stop a correct
-commit with an unknown outcome. Awaiting other work counts against no limit of
-the await: it ends when the work ends, at the work's own timeout, or when the
+No CodeRun deadline and no uniform syscall ceiling exist. Work of the Host
+itself carries no wall clock: a call that reads or commits runtime-owned state,
+copies or renders a file, hands a value to the secret store, spawns a local
+process and returns, or returns a Handle. How long it takes is the machine's,
+and a number would stop correct work with an unknown outcome; the code can
+bound its own wait with `asyncio.timeout`. The five second class (`SETTLE`) is
+for a wait that may never end, such as one for an element of a page, and only
+where the provider ends the wait itself and says what did not happen. Awaiting
+other work counts against no limit of the await: it ends when the work ends, at the work's own timeout, or when the
 awaiting code stops, and only reading the finished result is timed. An expired timeout raises the standard
 `TimeoutError` in the Agent's code, which its own `except` can catch; an
 operation whose result is not known raises `OperationOutcomeUnknown`. A call
