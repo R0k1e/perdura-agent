@@ -18,7 +18,7 @@ requires-python = ">=3.13"
 dependencies = [
     "perdura==0.1.0",
     "perdura-sdk==0.1.0",
-    "anyio>=4.12.1",
+    "anyio>=4.16.0",
     "loguru>=0.7.3",
     "pydantic>=2.12.4",
     "returns>=0.26.0",

@@ -2644,7 +2644,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.12.1" },
+    { name = "anyio", specifier = ">=4.16.0" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "perdura", editable = "packages/perdura" },
     { name = "perdura-sdk", editable = "packages/perdura-sdk" },
