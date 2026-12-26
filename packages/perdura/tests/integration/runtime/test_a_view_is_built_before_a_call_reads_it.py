@@ -1,7 +1,7 @@
 """A call that starts while a person stores a secret reads the view it selects.
 
 A stored secret selects another Plugin view of its Context, and the call looks
-that view up as it is dispatched. The test holds back every other builder, so
+that view up to find its driver. The test holds back every other builder, so
 the call is the first to need the view.
 """
 
@@ -16,8 +16,12 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.infra.coderun.code_residency import ContextCodeEffects
 from perdura.infra.plugin.context_package_materialization import ContextPluginRuntime
-from perdura.infra.runtime.effects.driver_call import DriverCall
+from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
+from perdura.infra.runtime.gateway.im_adapter_coordinator import (
+    ScopedIMRuntimeSupervisor,
+)
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
 pytestmark = pytest.mark.anyio
@@ -35,9 +39,11 @@ async def test_a_call_builds_the_view_a_stored_secret_selects(
     dispatching: ContextVar[bool] = ContextVar("dispatching", default=False)
     reached, stored, dispatched = anyio.Event(), anyio.Event(), anyio.Event()
     built_by_the_call: list[bool] = []
-    execute = DriverCall.run
+    execute = ContextCodeEffects.__call__
     dispatch = VFSDispatcher.dispatch
     ensure = ContextPluginRuntime.ensure
+    reconcile = ContextResidencyCoordinator.reconcile
+    open_transports = ScopedIMRuntimeSupervisor.open
 
     async def held_call(self, request, **options):
         if request.name != _WAITING_CALL or reached.is_set():
@@ -56,20 +62,29 @@ async def test_a_call_builds_the_view_a_stored_secret_selects(
             dispatched.set()
         return await dispatch(self, request, *arguments, **options)
 
-    async def held_ensure(self, configuration):
+    async def noted_ensure(self, configuration):
         missing = self.materialized_runtime(configuration) is None
         if missing and reached.is_set() and not dispatched.is_set():
-            # Asked for the new view: the secret is committed.
-            stored.set()
-            if dispatching.get():
-                built_by_the_call.append(True)
-            else:
-                await dispatched.wait()
+            built_by_the_call.append(dispatching.get())
         await ensure(self, configuration)
 
-    monkeypatch.setattr(DriverCall, "run", held_call)
+    # The residency builds under the admission hold, which the call needs too.
+    # It is kept from taking that, in a new pass and in one already under way.
+    async def held_reconcile(self, due):
+        if reached.is_set():
+            await dispatched.wait()
+        await reconcile(self, due)
+
+    async def held_open(self, **options):
+        if reached.is_set():
+            await dispatched.wait()
+        await open_transports(self, **options)
+
+    monkeypatch.setattr(ContextCodeEffects, "__call__", held_call)
     monkeypatch.setattr(VFSDispatcher, "dispatch", noted_dispatch)
-    monkeypatch.setattr(ContextPluginRuntime, "ensure", held_ensure)
+    monkeypatch.setattr(ContextPluginRuntime, "ensure", noted_ensure)
+    monkeypatch.setattr(ContextResidencyCoordinator, "reconcile", held_reconcile)
+    monkeypatch.setattr(ScopedIMRuntimeSupervisor, "open", held_open)
 
     store = tmp_path / "instance"
     with AgentScript() as script:

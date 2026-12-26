@@ -1,8 +1,8 @@
 """The runtime recording a Handle is not time the submitting call spent.
 
-A Step's `web.download` returns a Handle: the provider starts the transfer and
-asks its ContextActor to commit the Handle operation's request. That commit is the
-runtime's own work, and on a starved Host it can take longer than one second,
+A Step's `web.download` returns a Handle: before its provider starts the
+transfer, the call's own record states that it is admitted and answers with a
+Handle. That commit is the runtime's own work, and on a starved Host it can take longer than one second,
 the shortest class ceiling. Neither that commit nor the call's own local work
 may stop the call as `OperationOutcomeUnknown` once the provider has finished.
 
@@ -102,12 +102,11 @@ await transfer
     )
 
 
-class _HeldHandleRequestCommit:
-    """Hold the ContextActor's commit of a Handle operation's request Command.
+class _HeldHandleCommit:
+    """Hold the commit that admits a call which answers with a Handle.
 
-    Only the Handle operation's own request is held -- its id is the one the
-    driver minted with a `handle:` prefix -- so the submitting syscall's
-    dispatcher records, which run outside the call's ceiling, are untouched.
+    Such a call either waits in a queue or starts at once; no other call of the
+    Step does the one or the other.
     """
 
     def __init__(self) -> None:
@@ -118,8 +117,13 @@ class _HeldHandleRequestCommit:
         if (
             command.name == RECORD_OPERATION
             and isinstance(command.data, RecordOperation)
-            and command.data.request is not None
-            and str(command.data.operation_id).startswith("handle:")
+            and (
+                command.data.queued is not None
+                or (
+                    command.data.started is not None
+                    and command.data.started.returned_handle
+                )
+            )
         ):
             self.held += 1
             await anyio.sleep(_HELD_COMMIT_SECONDS)
@@ -133,7 +137,7 @@ async def test_a_slow_handle_record_still_returns_its_handle(
 ) -> None:
     store_root = tmp_path / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
-    held_commit = _HeldHandleRequestCommit()
+    held_commit = _HeldHandleCommit()
 
     async def execute(log, command, fingerprint, run):
         return await held_commit(log, command, fingerprint, run)
