@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-bad-mail-blinds-nobody"
+
+[change.source]
+kind = "human_direction"
+summary = "One mail that anyone can send, with an invalid address, a broken header or a structure that cannot be read, makes the listing of its whole folder fail or ends the watch of the mailbox again and again. And a Context that was told of an outage before the Host stopped is never told that it ended."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-26
+statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolidation of the core. The repository owner has not confirmed this record separately."
+
+[change.contract]
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A mail that cannot be read in full stops only itself."
+acceptance = ["A folder with such a mail lists all its mails; the bad one stands among them with its folder, its UID and whatever of its subject, date and addresses can be read, and says what cannot.", "Reading that one mail returns what can be read of it and says what cannot.", "A watched folder states such a mail once and delivers the mails after it, on the same connection."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context that was told of an outage is told of its end, also after a restart of the Host."
+acceptance = ["A Context told that an email or IM connection is unavailable is told that it is restored once the connection works after a restart.", "A Context that was told already is not told again of the same outage by the next Host.", "What a Context has been told is read from its own Messages and kept nowhere else."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and the wording of messages", "Correct a test that expects a bad mail to be left out or to fail its folder"]
+requires_confirmation = ["Any new stored form", "Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read each field of a mail by itself and state beside the mail what cannot be read."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Decide from the notices in a Context whether it still believes a source to be away, and drop the memory of it."
