@@ -256,11 +256,19 @@ def _dispatch_restore_current_task_namespace(
         else:
             # Each buffer is copied into memory of its own, so a restored
             # array behaves as one restored from an in-band pickle.
+            expected_names = frozenset(
+                variable.public_path
+                for variable in restore.previous_variables
+                if variable.checkpoint_omission is None
+            ) | frozenset(
+                function.public_path for function in restore.previous_functions
+            )
             restored = load_value_graph(
                 restore.value_graph,
                 buffers=[bytearray(buffer) for buffer in restore.value_graph_buffers],
                 current_namespace=namespace,
                 restored_handles=dict(handles),
+                expected_names=expected_names,
             )
             namespace.restore_durable_items(restored.items)
             placed_paths = restored.placed_paths

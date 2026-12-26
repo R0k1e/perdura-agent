@@ -95,6 +95,9 @@ def namespace_restore_notes(
         observed_types = {
             variable.public_path: variable.value_type
             for variable in generation.observation.variables
+        } | {
+            function.public_path: "function"
+            for function in generation.observation.functions
         }
         for name in sorted(unreadable_values):
             value_type = observed_types.get(name)
