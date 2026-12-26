@@ -36,6 +36,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import render_capability_catalog
+from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_binding_rows import parent_channel_binding
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
@@ -77,7 +78,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_RECORD,
     INFERENCE,
-    INPUT,
     MESSAGE,
     OPERATION,
     TURN,
@@ -113,6 +113,7 @@ from perdura.kernel.execution.current_state_rows import (
 from perdura.kernel.execution.entry_room import entries_within
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, is_opening_input
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.said_rows import (
     InputReader,
     inference_reply_input,
@@ -875,142 +876,93 @@ def _current_input(
     *,
     conversation_anchor: MessageId | None,
 ) -> str:
-    """The input this inference took, shaped by what kind of input it is."""
+    """The input this inference answers, and those it claimed beside it."""
 
-    current: dict[str, object]
     communication_origin = execution.admission.communication_origin
-    original = inference_reply_input(
-        rows,
-        origin.input_message_id if conversation_anchor is None else conversation_anchor,
+    original = (
+        None
+        if conversation_anchor is None
+        else inference_reply_input(rows, conversation_anchor)
     )
-    if communication_origin is not None:
-        if original is not None:
-            # Its text is in the tail, under the same message id.
-            current = {
-                "message_id": str(original.message_id),
-                "channel_id": str(original.channel_id),
-            }
-        else:
-            current = {"message": _inbox_input(rows, origin.input_message_id, reader)}
-    elif is_opening_input(rows, origin.input_message_id):
-        # The Context was just opened: its instructions, above, are the input.
-        current = {"opening": {"message_id": str(origin.input_message_id)}}
-    elif (continued := continued_inference(rows, origin.input_message_id)) is not None:
-        current = _continued_input(rows, origin, continued, reader)
-    else:
-        current = _wake_input(rows, origin, reader)
+    current = (
+        _named_message(original)
+        if communication_origin is not None and original is not None
+        else _input_item(rows, origin.input_message_id, reader)
+    )
     if (
         conversation_anchor is not None
         and communication_origin is None
         and original is not None
     ):
-        current["conversation"] = {
-            "channel_id": str(original.channel_id),
-            "message_id": str(original.message_id),
-        }
+        current["conversation"] = _named_message(original)
     beside = tuple(
         input_id
         for input_id in dict.fromkeys(execution.admission.additional_input_ids)
         if input_id != origin.input_message_id
     )
-    if claimed := _claimed_beside(rows, beside, reader):
-        current["claimed"] = claimed
+    if beside:
+        current["claimed"] = [_input_item(rows, item, reader) for item in beside]
     return json.dumps(current, ensure_ascii=False)
 
 
-def _claimed_beside(
-    rows: RowReader, input_ids: tuple[MessageId, ...], reader: InputReader
-) -> list[dict[str, object]]:
-    """Inputs an inference claimed beside the one it answers, each as it reads.
+def _named_message(message: PostedCommunicationMessage) -> dict[str, object]:
+    """A message by its id and channel, so that an answer replies to it.
 
-    A message is named by its own id and channel, so its answer replies to
-    it; its text is in the tail under that id.
+    Its text is in the tail, under the same id.
     """
 
-    claimed: list[dict[str, object]] = []
-    for input_id in input_ids:
-        if is_opening_input(rows, input_id):
-            claimed.append({"opening": {"message_id": str(input_id)}})
-            continue
-        if (continued := continued_inference(rows, input_id)) is not None:
-            claimed.append(
-                {
-                    "continue": _left_unfinished(
-                        rows, unfinished_inputs(rows, continued), reader
-                    )
-                }
-            )
-            continue
-        item = rows.get(INPUT, str(input_id))
-        if item is not None and item.channel_id is not None:
-            original = inference_reply_input(rows, input_id)
-            claimed.append(
-                {"message": _inbox_input(rows, input_id, reader)}
-                if original is None
-                else {
-                    "message_id": str(original.message_id),
-                    "channel_id": str(original.channel_id),
-                }
-            )
-            continue
-        entry = find_input(rows, input_id)
-        if entry is None:
-            continue
-        if entry.name == CODE_RUN_SETTLED:
-            settlement = settlement_of(rows, entry.body)
-            code_run = str(settlement.claim.code_run_id)
-            claimed.append(
-                {
-                    "code_run_settled": code_run,
-                    "outcome": settlement.outcome.value,
-                    "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
-                    **_subscription_pause(rows, settlement),
-                    **subscription_end(rows, settlement.claim.code_run_id, reader),
-                }
-            )
-        else:
-            claimed.append({"input": _inbox_input(rows, input_id, reader)})
-    return claimed
+    return {
+        "message_id": str(message.message_id),
+        "channel_id": str(message.channel_id),
+    }
 
 
-def _left_unfinished(
-    rows: RowReader, input_ids: tuple[MessageId, ...], reader: InputReader
-) -> list[dict[str, object]]:
-    """Inputs a full inference had claimed; a message it replied to says so."""
+def _input_item(
+    rows: RowReader, input_id: MessageId, reader: InputReader
+) -> dict[str, object]:
+    """One input as the model reads it, wherever it stands among the others."""
 
-    return [
-        {**view, "replied": True} if replied_to(rows, input_id) else view
-        for input_id in input_ids
-        for view in _claimed_beside(rows, (input_id,), reader)
-    ]
+    if (original := inference_reply_input(rows, input_id)) is not None:
+        return _named_message(original)
+    if is_opening_input(rows, input_id):
+        # The Context was just opened: its instructions, above, are the input.
+        return {"opening": {"message_id": str(input_id)}}
+    if (continued := continued_inference(rows, input_id)) is not None:
+        return _continued_input(rows, continued, reader)
+    entry = find_input(rows, input_id)
+    if entry is None:
+        raise ValueError(f"Inbox input does not exist; message_id={input_id!r}")
+    if entry.name == CONTEXT_METADATA_CHANGED:
+        revised = ContextMetadataChanged.model_validate(entry.body)
+        return {
+            "instructions_revision": {
+                "previous_instructions": revised.previous_instructions,
+                "instructions": revised.instructions,
+            }
+        }
+    if entry.name == CODE_RUN_SETTLED:
+        return _settled_code_input(rows, settlement_of(rows, entry.body), reader)
+    said = _inbox_input(rows, input_id, reader)
+    if (call := _call_of_ended_code(rows, entry)) is not None:
+        return {"call_settled": {**call, **said}}
+    if entry.channel_id is not None:
+        return {"message": said}
+    # A handle result, a child's result, a firing: one typed input.
+    return {"input": said}
 
 
 def _continued_input(
-    rows: RowReader,
-    origin: ContextInferenceOrigin,
-    continued: InferenceContextFull,
-    reader: InputReader,
+    rows: RowReader, continued: InferenceContextFull, reader: InputReader
 ) -> dict[str, object]:
-    """The input whose work an inference that ran full left unfinished."""
+    """The inputs whose work an inference that ran full left unfinished."""
 
-    message_id, *others = unfinished_inputs(rows, continued)
-    work: dict[str, object]
-    if (original := inference_reply_input(rows, message_id)) is not None:
-        work = {
-            "message_id": str(original.message_id),
-            "channel_id": str(original.channel_id),
+    work, *also = (
+        {
+            **_input_item(rows, input_id, reader),
+            **({"replied": True} if replied_to(rows, input_id) else {}),
         }
-    elif is_opening_input(rows, message_id):
-        work = {"opening": {"message_id": str(message_id)}}
-    elif rows.get(MESSAGE, str(message_id)) is not None:
-        work = {"message": _inbox_input(rows, message_id, reader)}
-    else:
-        work = _wake_input(
-            rows, origin.model_copy(update={"input_message_id": message_id}), reader
-        )
-    if replied_to(rows, message_id):
-        work["replied"] = True
-    also = _left_unfinished(rows, tuple(others), reader)
+        for input_id in unfinished_inputs(rows, continued)
+    )
     return {
         "continue": work,
         **({"continue_also": also} if also else {}),
@@ -1032,51 +984,31 @@ def _claimed_code_run(rows: RowReader, claim_id: MessageId) -> str:
     return str(ran[-1].code_run_id) if ran else str(claim_id)
 
 
-def _wake_input(
-    rows: RowReader, origin: ContextInferenceOrigin, reader: InputReader
-) -> dict[str, object]:
-    entry = find_input(rows, origin.input_message_id)
-    if entry is None:
-        raise ValueError(
-            f"Inbox input does not exist; message_id={origin.input_message_id!r}"
-        )
-    if entry.name == CONTEXT_METADATA_CHANGED:
-        revised = ContextMetadataChanged.model_validate(entry.body)
-        return {
-            "instructions_revision": {
-                "previous_instructions": revised.previous_instructions,
-                "instructions": revised.instructions,
-            }
-        }
+def _call_of_ended_code(rows: RowReader, entry: InboxEntry) -> dict[str, object] | None:
+    """The call whose end this is, when it waited for an approval past its code."""
+
     if (
-        entry.name in CALL_END_MESSAGE_NAMES
-        and ended_send(rows, entry.name, entry.body) is None
+        entry.name not in CALL_END_MESSAGE_NAMES
+        or not isinstance(entry.body, dict)
+        or ended_send(rows, entry.name, entry.body) is not None
     ):
-        # A call waited for an approval longer than its code lived.
-        ended = _inbox_input(rows, origin.input_message_id, reader)
-        operation = (
-            rows.get(OPERATION, str(entry.body["operation_id"]))
-            if isinstance(entry.body, dict)
-            else None
-        )
-        if operation is None or not isinstance(
-            operation.origin, CodeRunOperationOrigin
-        ):
-            raise ValueError("A call's end requires the recorded call of its CodeRun")
-        return {
-            "call_settled": {
-                "name": operation.request.name,
-                "code_run": _claimed_code_run(rows, operation.origin.claim_message_id),
-                "code_ended": True,
-                "outcome": operation.outcome,
-                **ended,
-            }
-        }
-    if entry.name != CODE_RUN_SETTLED:
-        # A handle result, a child's result, a cross-Agent message: one typed
-        # input, shown as it was committed.
-        return {"input": _inbox_input(rows, origin.input_message_id, reader)}
-    settlement = settlement_of(rows, entry.body)
+        return None
+    operation = rows.get(OPERATION, str(entry.body["operation_id"]))
+    if operation is None or not isinstance(operation.origin, CodeRunOperationOrigin):
+        return None
+    return {
+        "name": operation.request.name,
+        "code_run": _claimed_code_run(rows, operation.origin.claim_message_id),
+        "code_ended": True,
+        "outcome": operation.outcome,
+    }
+
+
+def _settled_code_input(
+    rows: RowReader, settlement: CodeRunSettlement, reader: InputReader
+) -> dict[str, object]:
+    """How code ended, or what it asks the model to decide."""
+
     if settlement.decision is not None:
         decision: dict[str, object] = {
             "code_decision": settlement.decision.model_dump(mode="json")
@@ -1089,10 +1021,7 @@ def _wake_input(
         if claimed is not None:
             # A subscription handed over the message it claimed. Its text is
             # in the tail, under the same message id.
-            decision["message"] = {
-                "message_id": str(claimed.message_id),
-                "channel_id": str(claimed.channel_id),
-            }
+            decision["message"] = _named_message(claimed)
         decision.update(subscription_end(rows, settlement.claim.code_run_id, reader))
         return decision
     code_run = str(settlement.claim.code_run_id)

@@ -129,7 +129,8 @@ async def test_a_full_inference_claimed_beside_a_message_names_its_inputs(
         named = await _input(context, await context.answers(third, claims=(full,)))
         assert named["message_id"] == "third"
         (left,) = named["claimed"]
-        assert [item["message_id"] for item in left["continue"]] == ["first", "second"]
+        assert left["continue"]["message_id"] == "first"
+        assert [item["message_id"] for item in left["continue_also"]] == ["second"]
     finally:
         await context.close()
 

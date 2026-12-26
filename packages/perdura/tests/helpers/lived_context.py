@@ -123,6 +123,7 @@ from perdura.kernel.context.security_commands import (
     ChangeContextResourceGrants,
 )
 from perdura.kernel.context.shown_rows import SHOWN_COMMANDS
+from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.inbox.claims import goal_revision
@@ -176,6 +177,7 @@ CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
     **SUBSCRIPTION_COMMANDS,
     **FIRING_COMMANDS,
     **WORK_COMMANDS,
+    **DELEGATION_COMMANDS,
     **OPERATION_COMMANDS,
 }
 PROVISIONED = MessageId("provisioned")
