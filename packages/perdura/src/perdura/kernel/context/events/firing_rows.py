@@ -414,12 +414,8 @@ def subscription_of_damaged(
 ) -> EventSubscriptionRecord | None:
     """The subscription of a damaged firing, which only its lookup still names."""
 
-    for record in rows.all(SUBSCRIPTION):
-        lookup = ("subscription", str(record.subscription.subscription_id))
-        page = RowPage(lookup=lookup, after=number - 1, limit=1)
-        if any(found == number for found, _ in rows.readable(EVENT_OCCURRENCE, page)):
-            return record
-    return None
+    owner = rows.found_by(EVENT_OCCURRENCE, number, "subscription")
+    return None if owner is None else rows.get(SUBSCRIPTION, owner)
 
 
 def startable_firings(rows: RowReader, *, limit: int) -> tuple[WaitingFiring, ...]:

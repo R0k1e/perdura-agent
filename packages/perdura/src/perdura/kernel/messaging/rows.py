@@ -192,6 +192,10 @@ class RowStore(Protocol):
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]: ...
 
+    def lookups(self, kind: str, number: int) -> Iterable[tuple[str, str]]:
+        """What one row is found by, also when the row itself does not read."""
+        ...
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:
@@ -303,6 +307,14 @@ class RowReader:
             (number, key_parts(key))
             for number, key in self._store.keys(kind.name, (lookup, value))
         )
+
+    def found_by[RowT: BaseModel](
+        self, kind: StoredKind[RowT], number: int, lookup: str
+    ) -> str | None:
+        """The value one row has for a lookup, also when it does not read."""
+
+        self._require_lookup(kind, lookup)
+        return dict(self._store.lookups(kind.name, number)).get(lookup)
 
     @staticmethod
     def _require_lookup[RowT: BaseModel](kind: StoredKind[RowT], lookup: str) -> None:

@@ -196,6 +196,14 @@ class _StoredRows:
             (row.number, row.key) for row in self.select(kind, RowPage(lookup=lookup))
         )
 
+    def lookups(self, kind: str, number: int) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            lookup
+            for row in self.held.get(kind, ())
+            if row.number == number
+            for lookup in _lookups(row)
+        )
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:

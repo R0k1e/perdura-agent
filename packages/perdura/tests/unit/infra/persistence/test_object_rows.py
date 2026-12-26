@@ -147,6 +147,9 @@ def test_a_page_shows_damage_in_the_place_of_the_damaged_rows() -> None:
     assert names(RowPage(lookup=("owner", "me"), after=1, limit=4)) == every[1:5]
     assert names(RowPage(before=6, limit=3, newest_first=True)) == every[4:1:-1]
     assert rows.number(_TASK, "4") == 4
+    # Its lookups are rows of their own, so a damaged row is still told by them.
+    assert rows.found_by(_TASK, 4, "owner") == "me"
+    assert rows.found_by(_TASK, 9, "owner") is None
 
 
 def test_rows_are_read_by_their_names_in_one_question(tmp_path: Path) -> None:
@@ -169,6 +172,7 @@ def test_rows_are_read_by_their_names_in_one_question(tmp_path: Path) -> None:
     )
     command.put(_Task(name="new", owner="me"), _Task(name="plain", owner="you"))
     command.delete(command.get(_TASK, "é"))
+    assert command.found_by(_TASK, 1, "owner") == "you"
     assert command.named(_TASK, (*names, "new")) == {
         "plain": _Task(name="plain", owner="you"),
         "a\\b": _Task(name="a\\b", owner="me"),

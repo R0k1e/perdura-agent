@@ -63,6 +63,7 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
@@ -647,6 +648,22 @@ async def test_the_note_of_an_approval_stands_on_the_request_of_its_own_call(
             context_id, command, deadline=actor_test_deadline()
         )
 
+    async def found_by() -> list[dict[str, str | None]]:
+        """What each call is found by, in the order the calls are read."""
+
+        def asked(rows: ContextRows) -> list[dict[str, str | None]]:
+            seen = rows.seen_through(lambda stored: unrecorded.view(CONTEXT, stored))
+            return [
+                {name: seen.found_by(OPERATION, at, name) for name in OPERATION.lookups}
+                for at, _call in seen.page(OPERATION, RowPage())
+            ]
+
+        return await contexts.lived.store.read(asked)
+
+    # Not recorded yet, the call answers for itself.
+    (unstored,) = await found_by()
+    assert unstored["claim"] is not None
+
     # What another call notes writes no request of this one.
     await unrecorded.record_before(note(OperationId("o_other")), submit)
     assert contexts.commands == []
@@ -661,6 +678,8 @@ async def test_the_note_of_an_approval_stands_on_the_request_of_its_own_call(
         True,
         False,
     ]
+    (stored,) = await found_by()
+    assert stored["claim"] == unstored["claim"]
     row = await contexts.row()
     assert row is not None
     assert row.authorization is not None

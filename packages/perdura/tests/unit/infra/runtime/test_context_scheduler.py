@@ -15,6 +15,7 @@ import pytest
 from helpers.context_definitions import context_message_registry, no_effective_skills
 from helpers.context_directory import acknowledge_context_ready, admit_context_intent
 from helpers.context_execution import responsible_descriptor
+from helpers.damaged_rows import damaged_rows
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -44,9 +45,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
     FIRE_EVENT_TIMER,
     RECORD_EXTERNAL_EVENT_FIRE,
     REGISTER_EVENT_SUBSCRIPTION,
+    CancelEventSubscription,
     EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
@@ -140,6 +143,8 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
+    EVENT_ACTION,
+    EVENT_OCCURRENCE,
     INFERENCE,
     OPERATION,
 )
@@ -167,6 +172,7 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.rows import StoredKind
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
@@ -1588,6 +1594,112 @@ async def _never_runs(
     _submission: CodeRunSubmission, claim: CodeRunClaim
 ) -> CodeRunSettlement:
     raise AssertionError(f"This code must not run: {claim.code_run_id}")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("damaged_kind", [EVENT_ACTION, EVENT_OCCURRENCE])
+async def test_a_refused_pause_lets_the_other_firings_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged_kind: StoredKind[BaseModel]
+) -> None:
+    """The trigger with the damaged row ends between its read and its pause."""
+
+    ran: list[CodeRunSubmission] = []
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        ran.append(submission)
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+    door, bell = SubscriptionId("door"), SubscriptionId("bell")
+    begun = float(_now()) - 600
+    commands: list[tuple[CommandName, BaseModel]] = []
+    for name in (door, bell):
+        commands += [
+            (
+                REGISTER_EVENT_SUBSCRIPTION,
+                RegisterEventSubscription(
+                    subscription=EventSubscription(
+                        subscription_id=name,
+                        owner_context_id=_OWNER,
+                        source=TimerEverySource(seconds=60, max_fires=1),
+                        filesystem_source=None,
+                        action=EventFunctionAction(
+                            name="look", code=f"async def look(event):\n    {name}\n"
+                        ),
+                        origin=EventSubscriptionOrigin.AGENT,
+                    ),
+                    event_message_id=MessageId(f"{name}:registered"),
+                    occurred_at=OccurredAt(begun),
+                ),
+            ),
+            (
+                FIRE_EVENT_TIMER,
+                FireEventTimer(
+                    schedule_id=derive_event_schedule_id(name, FireOrdinal(1)),
+                    fired_at=OccurredAt(begun + 60),
+                    event_message_id=MessageId(f"{name}:fired"),
+                ),
+            ),
+        ]
+    async with _context(tmp_path) as contexts:
+        for number, (name, data) in enumerate(commands):
+            await contexts.submit(
+                _OWNER,
+                Command(command_id=CommandId(f"event-{number}"), name=name, data=data),
+                deadline=create_local_deadline(2),
+            )
+        submit = contexts.submit
+        pauses: list[CommandId] = []
+
+        async def ended_first(
+            context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> AppendReceipt:
+            if (
+                isinstance(command.data, SubmitCodeRun)
+                and command.data.submission.unreadable is not None
+            ):
+                if not pauses:
+                    await submit(
+                        _OWNER,
+                        Command(
+                            command_id=CommandId("end-the-door"),
+                            name=CANCEL_EVENT_SUBSCRIPTION,
+                            data=CancelEventSubscription(
+                                subscription_id=door,
+                                event_message_id=MessageId("door:ended"),
+                                occurred_at=_now(),
+                            ),
+                        ),
+                        deadline=create_local_deadline(2),
+                    )
+                pauses.append(command.command_id)
+            return await submit(context_id, command, deadline=deadline)
+
+        monkeypatch.setattr(contexts, "submit", ended_first)
+        (key,) = await contexts.read(
+            _OWNER,
+            lambda rows: [
+                damaged_kind.key(row)
+                for row in rows.all(damaged_kind)
+                if "door" in row.model_dump_json()
+            ],
+        )
+        with damaged_rows(tmp_path, str(_OWNER), damaged_kind.name, keys=(key,)):
+            async with build_native_scheduler(
+                contexts, tmp_path, owner=_OWNER, execute_code=execute
+            ) as supervisor:
+                await supervisor.start(_OWNER)
+                await _settled(contexts)
+                # The lane rests: a later commit finds it without another pause.
+                asked = len(pauses)
+                await _wait_for_inference_phase(
+                    contexts, await _admit_inference(contexts), InferencePhase.SUCCEEDED
+                )
+    assert [submission.subscription_id for submission in ran] == [bell]
+    # One pause was asked for, with the retries of a single Command.
+    assert len(set(pauses)) == 1
+    assert len(pauses) == asked
 
 
 @pytest.mark.parametrize("revise_during_startup", [False, True])

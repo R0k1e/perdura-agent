@@ -260,6 +260,12 @@ class SQLiteRows:
             _LOOKUP_KEYS_SQL, (kind, *lookup)
         ).fetchall()
 
+    def lookups(self, kind: str, number: int) -> Iterator[tuple[str, str]]:
+        yield from self._connection.execute(
+            "SELECT name, value FROM object_lookup WHERE number = ? AND kind = ?",
+            (number, kind),
+        ).fetchall()
+
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
     ) -> None:
@@ -444,6 +450,10 @@ class CommandRows(SQLiteRows):
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterator[tuple[int, str]]:
         self._write_kind(kind)
         return super().keys(kind, lookup)
+
+    def lookups(self, kind: str, number: int) -> Iterator[tuple[str, str]]:
+        self._write_kind(kind)
+        return super().lookups(kind, number)
 
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]

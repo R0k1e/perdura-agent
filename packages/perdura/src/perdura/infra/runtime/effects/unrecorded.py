@@ -79,6 +79,11 @@ class _WithCall:
             *(own if self._has(kind, lookup) else ()),
         )
 
+    def lookups(self, kind: str, number: int) -> Iterable[tuple[str, str]]:
+        if (kind, number) == (self._row.kind, self._row.number):
+            return self._lookups
+        return self._stored.lookups(kind, number)
+
     def _has(self, kind: str, lookup: tuple[str, str]) -> bool:
         return kind == self._row.kind and lookup in self._lookups
 
