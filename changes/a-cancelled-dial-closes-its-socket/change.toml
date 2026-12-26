@@ -18,7 +18,21 @@ approved_base = "7c5b57c8cd6a9a02b242f3a0f62a5d1956b5dee5" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "A dial that is cancelled leaves no connection open, at whatever moment the cancel arrives."
-acceptance = ["A dial cancelled after each turn of the event loop leaves the server a closed connection or none.", "The cancelled mailbox connect leaves no connection open."]
+acceptance = ["Every package that states anyio requires the release that closes the socket, so an installed Perdura gets it.", "A dial cancelled after each turn of the event loop leaves the server a closed connection or none.", "The cancelled mailbox connect leaves no connection open."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What else anyio changed from 4.14.2 to 4.16.0 keeps or improves how Perdura behaves."
+acceptance = [
+  "Cancel scopes: a native task cancel that arrives in the same loop turn as a scope's own cancel is no longer lost.",
+  "Task groups: a start whose group is cancelled before the task reports itself started no longer raises that cancel in the caller; the lanes, Context owners, observers and event sources start this way.",
+  "Threads: a worker whose call was cancelled before it was picked up returns to the pool, and a loop that closes as a worker ends raises nothing.",
+  "Portals: a call cancelled as it completes no longer breaks the portal; the mailbox socket and the synchronous HTTP client of Plugins use one.",
+  "Memory streams: closing a stream wakes who waits in it with ClosedResourceError, which the actor, log and schedule waits already take as their end.",
+  "Sockets: a send that waited while its socket closed raises instead of returning as if it had been sent.",
+  "Sleeps: a negative delay raises; every delay computed here is a positive backoff, or is held at zero.",
+  "Processes: open_process and run_process are unchanged. Text output that ends inside a character raises, which only the reader of the tailscale sign-in uses.",
+]
 
 [change.contract.autonomy]
 allowed = ["Raise the lowest accepted version of the library that dials", "Add tests of the dial"]
@@ -26,5 +40,5 @@ requires_confirmation = ["Any relaxed expectation", "Any other dependency change
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001"]
-action = "Cancel a dial at every turn of the loop in a test that fails first, then take the library release that closes the socket."
+requirements = ["REQ-001", "REQ-002"]
+action = "Cancel a dial at every turn of the loop in a test that fails first, then take the library release that closes the socket and read what else it changes."
