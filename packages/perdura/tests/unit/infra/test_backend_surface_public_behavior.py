@@ -68,6 +68,9 @@ class _Listener:
             self.current = self._observed
         return self.current
 
+    def want_open(self) -> None:
+        return None
+
     async def enable(self) -> TailscaleFunnelState:
         self.current = TailscaleFunnelState(
             enabled=True,

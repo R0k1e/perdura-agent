@@ -85,6 +85,9 @@ REMOTE_ACCESS_REASON_SENTENCES: Mapping[RemoteAccessReasonKind, str] = {
     RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY: (
         "The public address is not answering yet. This can take a few minutes."
     ),
+    RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED: (
+        "Turning off access from anywhere is not confirmed; this computer may still be public."
+    ),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT: (
         "The public address did not become ready. Check the connection and retry enabling access."
     ),

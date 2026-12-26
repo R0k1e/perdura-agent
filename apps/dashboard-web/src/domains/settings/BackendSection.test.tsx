@@ -634,6 +634,30 @@ describe("BackendSection remote access phases", () => {
     await unmount();
   });
 
+  it("does not show Local only as reached until the closing is confirmed", async () => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS.failed.access,
+      reason: { kind: "funnel-closing-unconfirmed", detail: "access denied" },
+      primary_action: "disable",
+    };
+    disableRemoteAccess.mockResolvedValue(accessView);
+    enableRemoteAccess.mockResolvedValue(accessView);
+    const { container, unmount } = await mountConnections();
+
+    const options = scopeOptions(container);
+    expect(options.local.getAttribute("aria-pressed")).toBe("false");
+    expect(nextStep(container)?.textContent).toContain(
+      t("settings.backendSection.access.reasons.funnelClosingUnconfirmed"),
+    );
+    await act(async () => options.local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(options.local.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => options.remote.click());
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+
+    await unmount();
+  });
+
   it("does not swallow Start sign-in or update recheck clicks during a background refetch", async () => {
     accessView = DEMO_BACKEND_SECTIONS["signed-out"].access;
     sectionObservation = "loaded";

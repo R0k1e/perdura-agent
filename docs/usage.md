@@ -327,6 +327,9 @@ Tailscale Funnel approval link if shown, then enable again. When the connection
 is ready, scan the QR in a phone browser, compare the code on both devices and
 allow the phone on your computer. Retry with a new QR if the code expires.
 Manage or revoke devices from the computer's Connection settings.
+Choose **Local only** to end access. If Tailscale does not confirm it, the page
+says that the computer may still be public and Perdura keeps trying, also after
+a restart.
 
 Funnel uses `https://<device>.<tailnet>.ts.net:8443/dashboard/ui`; resolve any
 conflicting port-8443 mapping yourself. Public `/api/v1` is unavailable through

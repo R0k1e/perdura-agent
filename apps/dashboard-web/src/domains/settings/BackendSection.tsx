@@ -109,6 +109,7 @@ const REMOTE_ACCESS_REASON_KEYS = {
   "funnel-origin-not-ready":
     "settings.backendSection.access.reasons.funnelOriginNotReady",
   "funnel-origin-timeout": "settings.backendSection.access.reasons.funnelOriginTimeout",
+  "funnel-closing-unconfirmed": "settings.backendSection.access.reasons.funnelClosingUnconfirmed",
 } as const satisfies Record<RemoteAccessReasonKind, string>;
 
 // A phase is a failure when remote access cannot work until the operator
@@ -374,7 +375,10 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
       ? guideCommand
       : null;
   const loading = sectionQuery.isLoading;
-  const remoteChosen = remoteEnabled || remoteOpening || choosingRemote;
+  // Until the closing is confirmed the computer may be public, so "Local only"
+  // does not read as reached and can be chosen again.
+  const maybePublic = liveAccess?.reason.kind === "funnel-closing-unconfirmed";
+  const remoteChosen = remoteEnabled || remoteOpening || maybePublic || choosingRemote;
   // A projected scope command is expressed by the option it makes selectable.
   const actionLabelKey = projectedAction === null ? null : ACCESS_ACTION_BUTTON_LABEL_KEYS[projectedAction];
   const heading = { label: t("settings.backendSection.access.groupTitle"), labelId: "settings-connections-dashboard-access" };
@@ -411,8 +415,9 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             onClick={() => {
               if (!remoteChosen || (status.isFailure && scopeCommand !== null && !remoteEnabled)) {
                 setChoosingRemote(true);
-                setChosenEarly(scopeCommand !== "enable");
-                if (scopeCommand === "enable") void runAction("enable");
+                const canEnable = scopeCommand === "enable" || maybePublic;
+                setChosenEarly(!canEnable);
+                if (canEnable) void runAction("enable");
               }
             }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}

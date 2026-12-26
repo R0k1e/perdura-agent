@@ -7,7 +7,6 @@ scripted; its code runs for real and produces what the pages then show.
 from __future__ import annotations
 
 import io
-import os
 import re
 import textwrap
 import zipfile
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.fake_tailscale import install_tailscale
 from helpers.http_sdk_lane_app import open_served_lane_host
 from helpers.queued_inference import (
     ProviderRefusal,
@@ -88,56 +88,13 @@ outputs = [outcome['stdout'].strip() for outcome in outcomes]
 await me.dashboard.send('Counted: ' + ', '.join(outputs), alert=True)
 """
 
+
 # A tailscale client that is signed out until the person completes the link it
 # prints, and that remembers what it was told to publish.
-_TAILSCALE = """#!/bin/sh
-state="$(dirname "$0")/state"
-case "$1 $2" in
-  "status --json")
-    if [ -f "$state.in" ]; then
-      printf '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"],'
-      printf '"Self":{"UserID":1},"User":{"1":{"LoginName":"owner@example.test"}}}'
-    else printf '{"BackendState":"NeedsLogin"}'; fi ;;
-  "funnel status")
-    if [ -f "$state.on" ]; then
-      printf '{"Web":{"desk.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"%s"}}}},' \
-        "$(cat "$state.on")"
-      printf '"AllowFunnel":{"desk.example.ts.net:8443":true}}'
-    else printf '{}'; fi ;;
-  "funnel --yes")
-    touch "$state.enable_tried"
-    if [ -f "$state.fail_enable" ]; then
-      echo "Funnel is not enabled on this tailnet" >&2
-      exit 1
-    fi
-    for last; do :; done; printf '%s' "$last" > "$state.on" ;;
-  "funnel --https=8443") rm -f "$state.on" ;;
-  "up "*)
-    echo "To authenticate, visit https://login.tailscale.com/a/ledger"
-    while [ ! -f "$state.in" ]; do sleep 0.2; done
-    touch "$state.up_done" ;;
-esac
-"""
-
-
 async def _until(holds: Callable[[], bool]) -> None:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         while not holds():
             await anyio.sleep(0.2)
-
-
-def _install_tailscale(bin_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Put the fixture client first on PATH and let nothing leave this machine."""
-
-    bin_dir.mkdir()
-    for name, script in (("tailscale", _TAILSCALE), ("sudo", '#!/bin/sh\nexec "$@"\n')):
-        (bin_dir / name).write_text(script)
-        (bin_dir / name).chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    for name in ("HTTPS_PROXY", "https_proxy"):
-        monkeypatch.setenv(name, "http://127.0.0.1:9")
-    for name in ("NO_PROXY", "no_proxy"):
-        monkeypatch.setenv(name, "127.0.0.1,localhost")
 
 
 @dataclass
@@ -244,7 +201,7 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         main = page.get_by_role("main")
@@ -566,7 +523,7 @@ async def test_access_opens_for_the_person_who_has_just_signed_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
@@ -593,7 +550,7 @@ async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
@@ -621,7 +578,7 @@ async def test_withdrawing_anywhere_before_signin_completes_publishes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
         await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
@@ -635,8 +592,10 @@ async def test_withdrawing_anywhere_before_signin_completes_publishes_nothing(
         await expect(
             connection.get_by_role("link", name="https://login.tailscale.com/a/ledger")
         ).to_be_visible()
-        # Withdraw Anywhere while sign-in is still waiting.
-        await local_only.click()
+        # Withdraw Anywhere while sign-in is still waiting. The page shows the
+        # choice at once; the Host knows it when it has answered.
+        async with page.expect_response("**/remote-access/disable"):
+            await local_only.click()
         await expect(local_only).to_have_attribute("aria-pressed", "true")
         # Complete the old sign-in later: nothing may be published.
         (tailscale / "state.in").touch()
@@ -652,7 +611,7 @@ async def test_failed_enable_after_signin_reports_failure_and_allows_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     (tailscale / "state.fail_enable").touch()
     async with _desk(tmp_path / "instance", monkeypatch) as desk:
         page = desk.page
@@ -682,11 +641,49 @@ async def test_failed_enable_after_signin_reports_failure_and_allows_retry(
         await expect(connection).to_contain_text("Opening public access")
 
 
+@pytest.mark.parametrize("ends", ["the page closes", "the Host stops"])
+async def test_local_only_is_reached_although_what_asked_for_it_is_gone(
+    ends: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tailscale = tmp_path / "bin"
+    install_tailscale(tailscale, monkeypatch)
+    (tailscale / "state.in").touch()
+    published = tailscale / "state.on"
+    instance = tmp_path / "instance"
+    async with _desk(instance, monkeypatch, sign_in_key="sign-in-1") as desk:
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        scope = page.get_by_role("tabpanel", name="Connection").get_by_role(
+            "group", name="Access scope"
+        )
+        await scope.get_by_role("button", name="Anywhere").click()
+        await _until(published.exists)
+        (tailscale / "state.hold_off").touch()
+        await scope.get_by_role("button", name="Local only").click()
+        await _until((tailscale / "state.at_off").exists)
+        if ends == "the page closes":
+            await page.close()
+            (tailscale / "state.hold_off").unlink()
+            await _until(lambda: not published.exists())
+    (tailscale / "state.hold_off").unlink(missing_ok=True)
+    async with _desk(instance, monkeypatch, sign_in_key="sign-in-2") as desk:
+        await _until(lambda: not published.exists())
+        page = desk.page
+        await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
+        await page.get_by_role("tab", name="Connection").click()
+        await expect(
+            page.get_by_role("group", name="Access scope").get_by_role(
+                "button", name="Local only"
+            )
+        ).to_have_attribute("aria-pressed", "true")
+
+
 async def test_restarting_the_host_while_signin_waits_leaves_no_old_wish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
-    _install_tailscale(tailscale, monkeypatch)
+    install_tailscale(tailscale, monkeypatch)
     instance = tmp_path / "instance"
     async with _desk(instance, monkeypatch, sign_in_key="sign-in-1") as desk:
         page = desk.page

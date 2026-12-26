@@ -121,6 +121,32 @@ def test_status_parser_reports_tcp_forward_on_funnel_port() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_port_shared_with_another_target_is_not_said_to_be_closed() -> None:
+    payload = json.loads(_status_json(8765))
+    payload["Web"][f"{_HOST}:8443"]["Handlers"]["/notes"] = {
+        "Proxy": "http://127.0.0.1:9999"
+    }
+
+    async def command_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        # The other target is not Perdura's to take down.
+        assert argv == ("tailscale", "funnel", "status", "--json")
+        return 0, json.dumps(payload), ""
+
+    controller = TailscaleFunnelController(
+        target=TailscaleFunnelTarget(port=8765),
+        command_runner=command_runner,
+        origin_probe=_ready_origin,
+    )
+
+    closing = await controller.disable()
+
+    assert closing.failure == RemoteAccessReason(
+        kind=RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
+    )
+    assert closing.was_open
+
+
+@pytest.mark.anyio
 async def test_controller_refresh_reports_disabled_without_funnel_mapping() -> None:
     async def command_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
         assert argv == ("tailscale", "funnel", "status", "--json")

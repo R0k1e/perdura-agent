@@ -23,6 +23,9 @@ class LocalOnlyRemoteListener:
     async def refresh(self) -> TailscaleFunnelState:
         return self.state()
 
+    def want_open(self) -> None:
+        raise ValueError("LocalOnlyRemoteListener: remote access is unavailable")
+
     async def enable(self) -> TailscaleFunnelState:
         raise ValueError("LocalOnlyRemoteListener.enable: remote access is unavailable")
 

@@ -48,11 +48,16 @@ class BackendServeState(Protocol):
     @property
     def failure(self) -> RemoteAccessReason | None: ...
 
+    @property
+    def was_open(self) -> bool: ...
+
 
 class BackendRemoteListener(Protocol):
     def state(self) -> BackendServeState: ...
 
     async def refresh(self) -> BackendServeState: ...
+
+    def want_open(self) -> None: ...
 
     async def enable(self) -> BackendServeState: ...
 
@@ -387,15 +392,16 @@ class BackendSurfaceService:
 
         return await boundary_result_passthrough(operation)
 
-    def _unmet_prerequisite_view(
+    def _dead_end_view(
         self,
         *,
         actions_allowed: bool,
         local_url: str,
+        phase: DashboardRemoteAccessPhase,
         reason: RemoteAccessReason,
         primary_action: DashboardRemoteAccessAction | None,
     ) -> BackendAccessView:
-        """Report a prerequisite that is not met, and nothing that depends on it.
+        """Report what stands in the way, and nothing that depends on it.
 
         A remembered Funnel URL, authorization link, or account belongs to an
         observation whose precondition has since failed, so none of them is
@@ -406,7 +412,7 @@ class BackendSurfaceService:
             local_url=local_url,
             remote_url=None,
             authorization_url=None,
-            phase=DashboardRemoteAccessPhase.UNAVAILABLE,
+            phase=phase,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
             primary_action=primary_action if actions_allowed else None,
@@ -471,20 +477,36 @@ class BackendSurfaceService:
         """
 
         login_state = self.server_state.remote_login.state()
+        listener_state = self.server_state.remote_listener.state()
+        listener_failure = listener_state.failure
         unmet_prerequisite = remote_access_prerequisite_reason(
             client_installed=self.client_installed(),
             login_phase=login_state.phase,
             login_failure=login_state.failure,
         )
-        if unmet_prerequisite is not None:
-            return self._unmet_prerequisite_view(
+        if (
+            listener_failure is not None
+            and listener_failure.kind
+            is RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
+            and (listener_state.was_open or unmet_prerequisite is None)
+        ):
+            # Before the prerequisite: a client that does not answer says
+            # nothing about what the internet still reaches.
+            return self._dead_end_view(
                 actions_allowed=actions_allowed,
                 local_url=local_url,
+                phase=DashboardRemoteAccessPhase.FAILED,
+                reason=listener_failure,
+                primary_action=DashboardRemoteAccessAction.DISABLE,
+            )
+        if unmet_prerequisite is not None:
+            return self._dead_end_view(
+                actions_allowed=actions_allowed,
+                local_url=local_url,
+                phase=DashboardRemoteAccessPhase.UNAVAILABLE,
                 reason=unmet_prerequisite,
                 primary_action=_PREREQUISITE_ACTIONS[unmet_prerequisite.kind],
             )
-        listener_state = self.server_state.remote_listener.state()
-        listener_failure = listener_state.failure
         if (
             listener_failure is None
             and not listener_state.enabled
@@ -572,6 +594,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        self.server_state.remote_listener.want_open()
         await self.setup_remote_access_action()
         await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
@@ -584,6 +607,7 @@ class BackendSurfaceService:
         *,
         local_url: str,
     ) -> BackendAccessView:
+        self.server_state.remote_listener.want_open()
         await self.server_state.remote_login.start_login(open_on_ready=True)
         return await self.refresh_access_view(
             actions_allowed=True,
