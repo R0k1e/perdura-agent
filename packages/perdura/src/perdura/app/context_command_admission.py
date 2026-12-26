@@ -113,13 +113,13 @@ class ContextCommandAdmission:
     def cannot_answer(
         self, context_id: ContextId, error: ContextRuntimeUnavailableError
     ) -> None:
-        """State that what a Context has taken in waits, and which row it waits for."""
+        """State that a Context starts no work, and which row that waits for."""
 
         if self._refused_inputs is not None:
             self._refused_inputs.refused(
                 context_id,
                 RefusedInputKind.WAITING,
-                "What an Agent was told waits, and nothing answers it yet.",
+                "An Agent starts no work, and what it was told waits.",
                 error,
             )
 

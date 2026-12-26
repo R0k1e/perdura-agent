@@ -305,6 +305,16 @@ and each change of the Context asks again. A damaged row that a Command meets
 refuses that Command alone, as it does a read: nothing of it is kept, and the
 owner goes on.
 
+The next Host opens such a Context as well. Its owner needs the row of the
+Context itself and the lookups, and no more: the check of its Plugin packages
+passes over a row that does not read, its Builtin pins stay as they are until a
+later start, and no abandoned resource body is deleted while a row that may name
+it is damaged. A turn that was admitted stays queued while its configuration or a
+row its end must be recorded with does not read, and work that the last Host left
+running is settled, before anything new starts, once its rows read. Each waits as
+above. A turn that has begun and meets another damaged row fails with that
+reason; its input stays open and goes with the next message.
+
 The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.

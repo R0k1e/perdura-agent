@@ -32,6 +32,7 @@ from perdura.app.context_actor_access import (
     ContextAccessDenied,
     ContextLineageNotOpen,
     ContextRuntimeUnavailableError,
+    DamagedRow,
 )
 from perdura.app.resting_contexts import ContextRest
 from perdura.infra.process.exhausted_resource import (
@@ -176,6 +177,8 @@ class ContextResidencyCoordinator:
         # What each Context lacked whose last visit can succeed later. It is
         # visited again after a delay: the resource returns without an advance.
         self._tried_again: dict[ContextId, ContextOwnerFailure] = {}
+        # The damaged row each Context's last visit met, which is stated once.
+        self._damaged: dict[ContextId, DamagedRow] = {}
         # The record each Context's last visit read; None for a CLOSED one.
         self._records: dict[ContextId, ContextRecord | None] = {}
         # Transport opens waiting on a profile owner lock. Close cancels the
@@ -315,6 +318,7 @@ class ContextResidencyCoordinator:
             # Kept until the visit finishes with nothing left to do.
             self._revisit.add(context_id)
             lacked = self._tried_again.pop(context_id, None)
+            damaged = self._damaged.pop(context_id, None)
             try:
                 refused = await self._contexts.open_again(context_id)
                 if refused is not None:
@@ -387,16 +391,28 @@ class ContextResidencyCoordinator:
                     ):
                         # Stated already, the latter by the owner of its store.
                         continue
+                if (
+                    isinstance(error, ContextRuntimeUnavailableError)
+                    and error.record is not None
+                ):
+                    self._damaged[context_id] = error.record
+                    if error.record == damaged:
+                        continue
                 self._report_unreconciled(context_id, error)
 
     def _report_unreconciled(self, context_id: ContextId, error: Exception) -> None:
+        cause = (
+            error.agent_sentence
+            if isinstance(error, ContextRuntimeUnavailableError)
+            else type(error).__name__
+        )
         self._diagnostics.publish(
             RuntimeDiagnosticDraft(
                 severity=RuntimeDiagnosticSeverity.ERROR,
                 code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
                 occurred_at=time(),
                 context_id=context_id,
-                summary=f"Context residency could not reconcile ({type(error).__name__})",
+                summary=f"Context residency could not reconcile: {cause}",
             )
         )
 

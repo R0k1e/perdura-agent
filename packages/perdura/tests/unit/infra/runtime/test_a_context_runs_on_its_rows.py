@@ -14,8 +14,10 @@ from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.context_faults import refuse_commits
 from helpers.context_store import CONTEXT, SOURCE
+from helpers.damaged_rows import damaged_store_rows
 from perdura.abi.context import ContextControlAction
 from perdura.abi.observability import ContextOwnerFailure
+from perdura.abi.plugin.resource import MediaType
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.context.layout import (
@@ -36,6 +38,7 @@ from perdura.kernel.context.command_table import context_commands
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.rows import RESOURCE
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -44,11 +47,13 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import (
     CommandId,
     MessageId,
     OccurredAt,
     OperationId,
+    ResourceId,
 )
 
 STARTED = 1_000_000.0
@@ -282,6 +287,47 @@ async def test_opening_discards_only_what_an_earlier_host_abandoned(tmp_path) ->
     assert store.read_content(abandoned.digest) is None
     assert store.read_content(again.digest) == b"put again"
     assert store.read_content(fresh.digest) == b"fresh"
+
+
+async def test_no_body_is_discarded_while_a_row_that_may_name_it_is_damaged(
+    tmp_path,
+) -> None:
+    host = _Host(tmp_path)
+    store = ContentAddressedResourceStore(context_resources_root(tmp_path, CONTEXT))
+    kept = store.put(b"a file of the person")
+    host.entry = host.entry.model_copy(
+        update={
+            "intent": host.entry.intent.model_copy(
+                update={
+                    "initial_resources": (
+                        ResourceRecord(
+                            resource_id=ResourceId("file"),
+                            digest=kept.digest,
+                            size=kept.size,
+                            media_type=MediaType("text/plain"),
+                            locator=kept.locator,
+                        ),
+                    )
+                }
+            )
+        }
+    )
+    async with host.running():
+        pass
+    abandoned = store.put(b"abandoned")
+    for written in (kept, abandoned):
+        path = context_resources_root(tmp_path, CONTEXT) / str(written.locator)
+        os.utime(path, (STARTED - 2 * DAY, STARTED - 2 * DAY))
+
+    with damaged_store_rows(context_store_path(tmp_path, CONTEXT), RESOURCE.name):
+        async with host.running() as contexts:
+            await _send(contexts, _control(ContextControlAction.PAUSE, "pause"))
+        assert store.read_content(kept.digest) == b"a file of the person"
+
+    async with host.running() as contexts:
+        await _send(contexts, _control(ContextControlAction.RESUME, "resume"))
+    assert store.read_content(kept.digest) == b"a file of the person"
+    assert store.read_content(abandoned.digest) is None
 
 
 async def test_a_command_whose_caller_gave_up_still_keeps_the_owner(

@@ -173,9 +173,10 @@ class ContextBuiltinRepin:
             context_id = entry.intent.context_id
             try:
                 state = await self._runtime.read_builtin_snapshot(context_id)
-            except ContextRuntimeUnavailableError:
-                # Only this Context is unavailable, and its owner's refusal
-                # carries the cause.
+            except ContextRuntimeUnavailableError as error:
+                # Its owner's refusal carries the cause, or it opens with the
+                # pins it has: which they are does not read.
+                logger.warning("Context Builtin pins stay as they are: {}", error)
                 continue
             if state.metadata.opened_message_id is not None:
                 try:

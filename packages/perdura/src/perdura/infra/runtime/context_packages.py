@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.ownership import PluginBinding
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.rows import PLUGIN_BINDING, active_inference, context_of
 from perdura.kernel.instance.plugins import InstancePluginState
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import PluginName, PluginVersion
 
 
@@ -28,21 +32,21 @@ def require_context_packages(
     """Refuse an owner whose bindings or active Inference lost their package.
 
     A Builtin name always means the Builtin this Host ships. A binding nothing
-    in the running Host answers is released by the Builtin upgrade instead.
+    in the running Host answers is released by the Builtin upgrade instead. A row
+    that does not read names no package here; what needs the row is refused.
     """
 
+    bindings: list[PluginBinding] = []
     active = active_inference(rows)
-    bindings = [
-        plugin.binding
-        for plugin in (
-            ()
-            if active is None
-            else kept_configuration(rows, active.configuration_ref).plugins
-        )
-        if plugin.binding is not None
-    ]
+    if active is not None:
+        with suppress(StoredRowInvalid):
+            bindings.extend(
+                plugin.binding
+                for plugin in kept_configuration(rows, active.configuration_ref).plugins
+                if plugin.binding is not None
+            )
     if context_of(rows).lifecycle in {ContextLifecycle.OPEN, ContextLifecycle.CLOSING}:
-        bindings.extend(rows.all(PLUGIN_BINDING))
+        bindings.extend(row for _number, row in rows.sound(PLUGIN_BINDING, RowPage()))
     missing = {
         (binding.name, binding.version)
         for binding in bindings

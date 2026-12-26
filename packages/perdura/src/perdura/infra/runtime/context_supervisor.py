@@ -839,13 +839,10 @@ class ContextSupervisor:
     ) -> ContextBuiltinSnapshot:
         """What Host start reads of a Context before any owner opens.
 
-        A Context whose rows do not read, or whose packages are gone, is
+        A Context whose store does not read, or whose packages are gone, is
         unavailable from here on: one at rest gets no owner that would find out.
+        One of whose rows only the snapshot needs is refused here, and opens.
         """
-
-        def question(rows: ContextRows) -> ContextBuiltinSnapshot:
-            self._artifacts.require_packages(rows)
-            return builtin_snapshot(rows)
 
         self._group()
         entry = self._entry(context_id)
@@ -857,10 +854,11 @@ class ContextSupervisor:
                     require_whole_lookups,
                     context_store_path(self._instance_root, context_id),
                 )
-                return await self._answer(entry, question)
+                await self._answer(entry, self._artifacts.require_packages)
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
+            return await self._answer(entry, builtin_snapshot)
 
     async def repin_builtins(
         self, context_id: ContextId, command: Command
@@ -1167,9 +1165,16 @@ class ContextSupervisor:
         context_id = entry.intent.context_id
         if context_id in self._swept:
             return
-        named = await log.read_rows(
-            lambda rows, position: committed_digests(ContextRows(rows, position))
-        )
+        try:
+            named = await log.read_rows(
+                lambda rows, position: committed_digests(ContextRows(rows, position))
+            )
+        except StoredRowInvalid as error:
+            # A row that does not read may name any of them.
+            logger.warning(
+                "Abandoned bytes are kept: context_id={} reason={}", context_id, error
+            )
+            return
         # The Instance names an external creation's input in this Context's
         # store before any fact of the Context does.
         preparation = entry.intent.creation_preparation

@@ -47,7 +47,7 @@ from perdura.infra.setup.runtime_checks import instance_store_check
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import InferenceAdmission
-from perdura.kernel.context.rows import CONFIGURATION, CONTEXT
+from perdura.kernel.context.rows import CONTEXT
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -101,18 +101,9 @@ def _damage_row(root: Path, context_id: ContextId, kind: str, key: str) -> None:
         assert damaged.rowcount == 1
 
 
-def _configuration(root: Path, admission: InferenceAdmission) -> None:
-    """Leave the admitted configuration unreadable. No Host may be running."""
-
-    _damage_row(
-        root,
-        admission.context_id,
-        CONFIGURATION.name,
-        admission.configuration_ref.sha256,
-    )
-
-
 def _metadata(root: Path, admission: InferenceAdmission) -> None:
+    """Leave the Context's own row unreadable. No Host may be running."""
+
     _damage_row(root, admission.context_id, CONTEXT.name, str(admission.context_id))
 
 
@@ -157,7 +148,6 @@ async def _row(host: LaneHost, context_id: str) -> dict[str, object]:
 _DAMAGES = pytest.mark.parametrize(
     ("damage", "failure"),
     [
-        (_configuration, "records_invalid"),
         (_metadata, "records_invalid"),
         (_bytes, "store_failed"),
         (_pages, "store_failed"),
@@ -185,14 +175,9 @@ def _damaged_record(
 ) -> dict[str, object]:
     """What a refusal adds when one row is the cause; a broken store names none."""
 
-    keys = {
-        _configuration: (CONFIGURATION, admission.configuration_ref.sha256),
-        _metadata: (CONTEXT, str(admission.context_id)),
-    }
-    if damage not in keys:
+    if damage is not _metadata:
         return {}
-    kind, key = keys[damage]
-    return {"record": {"kind": kind.name, "key": key}}
+    return {"record": {"kind": CONTEXT.name, "key": str(admission.context_id)}}
 
 
 def _cause(
@@ -302,8 +287,7 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
 ) -> None:
     """Its workspaces stay readable, but new work needs its declarations.
 
-    The saved configuration of one of its own Inferences is no declaration, and
-    no declaration is found by a lookup: the workspace goes on answering then.
+    No declaration is found by a lookup: the workspace goes on answering then.
     The person sees the cause and can change the Instance, and no other Personal
     Context takes its place.
     """
@@ -326,7 +310,7 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
             )
             row = await _row(host, workspace)
             assert row["availability"] == "available"
-            if damage in {_configuration, _lookups}:
+            if damage is _lookups:
                 await converse(host, workspace, "Still there?")
             else:
                 channel = operator_channel_id(ContextId(workspace))

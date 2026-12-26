@@ -1,7 +1,8 @@
 """Admit directed canonical input through the same Context command writer."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
@@ -346,28 +347,44 @@ class ContextConversationDispatcher:
 
         self._held.discard(context_id)
 
+    def cannot_answer(
+        self, context_id: ContextId, error: ContextRuntimeUnavailableError
+    ) -> None:
+        """State that an admitted Inference waits, and which row it waits for."""
+
+        self._commands.cannot_answer(context_id, error)
+
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
     ) -> None:
         async with self._coordinator.hold():
-            await self.forward_messages_held(context_id)
-            await self._delegations.reconcile_held(context_id)
-            await self._delegations.route_inputs_held(context_id)
-            await self._delegations.claim_for_subscriptions_held(context_id)
-            if context_id in self._held:
-                # Messages still move; only admission waits for the
-                # interrupted CodeRuns to settle.
-                return
-            await self._release_lost_held(context_id)
-            if not await self._contexts.read(context_id, _MAY_START_INFERENCE):
-                return
-            try:
-                await self._start_inference_held(context_id)
-            except ContextRuntimeUnavailableError as error:
-                if error.record is None or error.context_id != context_id:
-                    raise
-                # It waits; the next change of this Context asks again.
-                self._commands.cannot_answer(context_id, error)
+            with self._waiting_for_a_damaged_row(context_id):
+                await self._dispatch_held(context_id)
+
+    @contextmanager
+    def _waiting_for_a_damaged_row(self, context_id: ContextId) -> Iterator[None]:
+        """Leave what meets a damaged row until this Context changes again."""
+
+        try:
+            yield
+        except ContextRuntimeUnavailableError as error:
+            if error.record is None or error.context_id != context_id:
+                raise
+            self._commands.cannot_answer(context_id, error)
+
+    async def _dispatch_held(self, context_id: ContextId) -> None:
+        await self.forward_messages_held(context_id)
+        await self._delegations.reconcile_held(context_id)
+        await self._delegations.route_inputs_held(context_id)
+        await self._delegations.claim_for_subscriptions_held(context_id)
+        if context_id in self._held:
+            # Messages still move; only admission waits for the
+            # interrupted CodeRuns to settle.
+            return
+        await self._release_lost_held(context_id)
+        if not await self._contexts.read(context_id, _MAY_START_INFERENCE):
+            return
+        await self._start_inference_held(context_id)
 
     async def _start_inference_held(self, context_id: ContextId) -> None:
         try:
@@ -1002,19 +1019,20 @@ class ContextConversationDispatcher:
         """Start Maintenance when it is due; otherwise say when to ask again."""
 
         async with self._coordinator.hold():
-            due = await self._contexts.read(context_id, self._maintenance_due)
-            if due is None or now < due.due_at:
-                return None if due is None else due.due_at
-            try:
-                await self._configurations.require_context_access_held(context_id)
-                await self._admit_wake(
-                    context_id,
-                    due.wake,
-                    now,
-                    idle_maintenance=True,
-                )
-            except ContextAccessDenied:
-                pass
+            with self._waiting_for_a_damaged_row(context_id):
+                due = await self._contexts.read(context_id, self._maintenance_due)
+                if due is None or now < due.due_at:
+                    return None if due is None else due.due_at
+                try:
+                    await self._configurations.require_context_access_held(context_id)
+                    await self._admit_wake(
+                        context_id,
+                        due.wake,
+                        now,
+                        idle_maintenance=True,
+                    )
+                except ContextAccessDenied:
+                    pass
             return None
 
     async def _admit_wake(

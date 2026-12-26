@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -445,6 +445,9 @@ class AdmissionHold(Protocol):
 
     def hold_admission(self, context_id: ContextId) -> None: ...
     def release_admission(self, context_id: ContextId) -> None: ...
+    def cannot_answer(
+        self, context_id: ContextId, error: ContextRuntimeUnavailableError
+    ) -> None: ...
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
     ) -> None: ...
@@ -709,6 +712,7 @@ class ContextLanes:
         execution: InferenceExecution,
     ) -> None:
         admission = execution.admission
+        waits = False
         try:
             with anyio.CancelScope() as scope:
                 self._inference_dispatch = (admission.origin.operation_id, scope)
@@ -721,12 +725,43 @@ class ContextLanes:
                             "Inference returned without settling its admitted execution"
                         )
                 except Exception as error:
-                    await self._fail_inference(admission, error)
+                    try:
+                        await self._fail_inference(admission, error)
+                    except ContextRuntimeUnavailableError as refusal:
+                        waits = self._waits_for_a_damaged_row(refusal)
+                        if not waits:
+                            raise
         finally:
             self._inference_dispatch = None
             self._dispatching = None
             self._code_windows.inference_stopped(self.context_id)
-            self._wake()
+            if not waits or self._stopping:
+                self._wake()
+
+    async def _waiting_for_damaged_rows(
+        self, step: Callable[[], Awaitable[None]]
+    ) -> bool:
+        """Take a step, or leave it to the next change; whether it was taken."""
+
+        try:
+            await step()
+        except ContextRuntimeUnavailableError as error:
+            if not self._waits_for_a_damaged_row(error):
+                raise
+            return False
+        return True
+
+    def _waits_for_a_damaged_row(self, error: ContextRuntimeUnavailableError) -> bool:
+        """Whether a row is damaged, so that this Context waits for its next change."""
+
+        if (
+            self._admission is None
+            or error.record is None
+            or error.context_id != self.context_id
+        ):
+            return False
+        self._admission.cannot_answer(self.context_id, error)
+        return True
 
     async def _request_controlled(self, now: ContextNow) -> bool:
         """Pause or cancel the inference an operator controlled, if still due."""
@@ -2144,6 +2179,21 @@ class ContextLanes:
         await self._settle_lost_code_calls()
         await self._end_interrupted_maintenance()
 
+    def _begin_work(self, group: TaskGroup) -> None:
+        """Start what may run once the last lifetime of these lanes is settled."""
+
+        if self._code_runtime_factory is not None:
+            group.start_soon(self._run_code_queue, self._code_runtime_factory)
+        if self._continue_code_calls is not None:
+            group.start_soon(self._continue_calls, self._continue_code_calls)
+        if self._admission is not None:
+            self._admission.release_admission(self.context_id)
+            # What was held back commits nothing more, so nothing else
+            # dispatches it.
+            group.start_soon(
+                self._admission.dispatch_pending_context_conversation, self.context_id
+            )
+
     async def run(
         self, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED
     ) -> None:
@@ -2162,32 +2212,26 @@ class ContextLanes:
             # would start one inference per thing the last Host left running.
             if self._admission is not None:
                 self._admission.hold_admission(self.context_id)
-            try:
-                await self._recover()
-            finally:
-                if self._admission is not None:
-                    self._admission.release_admission(self.context_id)
+            recovered = await self._waiting_for_damaged_rows(self._recover)
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
-                if self._code_runtime_factory is not None:
-                    group.start_soon(self._run_code_queue, self._code_runtime_factory)
-                if self._continue_code_calls is not None:
-                    group.start_soon(self._continue_calls, self._continue_code_calls)
-                if self._admission is not None:
-                    # What was held back commits nothing more, so nothing else
-                    # dispatches it.
-                    group.start_soon(
-                        self._admission.dispatch_pending_context_conversation,
-                        self.context_id,
-                    )
+                if recovered:
+                    self._begin_work(group)
                 task_status.started()
                 while True:
                     with anyio.CancelScope() as reconcile:
                         self._reconcile_scope = reconcile
                         if self._abandon_reconcile:
                             reconcile.cancel()
-                        await self._reconcile()
+                        if not recovered and not self._stopping:
+                            recovered = await self._waiting_for_damaged_rows(
+                                self._recover
+                            )
+                            if recovered:
+                                self._begin_work(group)
+                        if recovered:
+                            await self._waiting_for_damaged_rows(self._reconcile)
                     self._reconcile_scope = None
                     if self._stopping and self._dispatching is None:
                         break
@@ -2195,6 +2239,8 @@ class ContextLanes:
                 group.cancel_scope.cancel()
         finally:
             self._group = None
+            if self._admission is not None:
+                self._admission.release_admission(self.context_id)
             try:
                 with anyio.CancelScope(shield=True):
                     await subscription.aclose()
