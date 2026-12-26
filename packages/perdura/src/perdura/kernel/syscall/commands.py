@@ -46,6 +46,9 @@ RECORD_OPERATION = CommandName("operation.record")
 # The Agent ended this call itself, so its end is no news to it.
 CALL_TAKEN_BACK = SyscallErrorCode("call_taken_back")
 
+# Nobody had decided when the only code that could use this call ended.
+CODE_ENDED_BEFORE_APPROVAL = SyscallErrorCode("code_ended_before_approval")
+
 
 class RecordSyscallRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

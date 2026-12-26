@@ -133,6 +133,11 @@ export const chat = {
     unanswerableBadge: "No longer answerable",
     unanswerableDetail:
       "The code that asked is no longer running, so a reply can no longer reach it.",
+    codeEndedDetail:
+      "The code that asked has ended, and only that code could use this. Nothing was done.",
+    takenBackDetail: "The Agent no longer asks for this. Nothing was done.",
+    codeEndedNote:
+      "The code that asked has ended. If you allow this, it still runs and the Agent reads the result.",
     deliveryFailedDetail: "Provider delivery failed ({category}): {detail}",
     duplicateResponse: "Multiple responses target the same request: {ids}",
     orphanResponse: "The parent request is missing: {id}",

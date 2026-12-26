@@ -3790,6 +3790,15 @@
         "title": "InputField",
         "type": "object"
       },
+      "InteractionAskerState": {
+        "description": "What became of the code whose call asked, when it no longer waits.",
+        "enum": [
+          "code_ended",
+          "taken_back"
+        ],
+        "title": "InteractionAskerState",
+        "type": "string"
+      },
       "InteractionDeliveryErrorView": {
         "properties": {
           "category": {
@@ -3897,6 +3906,16 @@
       },
       "InteractionRequestLifecycleView": {
         "properties": {
+          "asker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAskerState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "delivery_id": {
             "default": "",
             "title": "Delivery Id",

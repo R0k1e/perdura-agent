@@ -312,11 +312,23 @@ class InteractionDeliveryErrorView(BaseModel, frozen=True):
     possibly_delivered: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class InteractionAskerState(StrEnum):
+    """What became of the code whose call asked, when it no longer waits."""
+
+    CODE_ENDED = "code_ended"
+    TAKEN_BACK = "taken_back"
+
+
 class InteractionRequestLifecycleView(BaseModel, frozen=True):
     state: InteractionRequestLifecycleState
     delivery_id: str = ""
     provider_message_id: str = ""
     error: InteractionDeliveryErrorView | None = None
+    # Absent while the code waits. With an open card, `code_ended` says that an
+    # approval still carries the call out; with an unanswerable one, why it closed.
+    asker: InteractionAskerState | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ModelPermissionRequestView(BaseModel, frozen=True, extra="forbid"):
@@ -593,6 +605,7 @@ __all__ = (
     "CommunicationSource",
     "IMSessionBinding",
     "IMSessionBindingStatus",
+    "InteractionAskerState",
     "InteractionDeliveryErrorView",
     "InteractionRequestLifecycleState",
     "InteractionRequestLifecycleView",

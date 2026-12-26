@@ -208,6 +208,10 @@ declined form returns no values or secret references, so a field's prefilled
 refused. A confirmation answered no is `declined` with `confirmed` false.
 Choice cards have no decline. A card nobody answers stays pending; once its
 Context closes it is `unanswerable`.
+An approval whose code no longer waits states that in `asker`: `code_ended` on
+a card that is still open means that an approval carries the call out without
+that code; on an `unanswerable` card it means that only that code could use the
+call, and `taken_back` that the Agent cancelled it. The Dashboard shows either.
 
 An Agent's already-started provider setup session is continued through its
 Context-owned Handle. The setup driver proves exact live session ownership by

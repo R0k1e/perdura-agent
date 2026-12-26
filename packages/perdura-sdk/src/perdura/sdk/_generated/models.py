@@ -1127,6 +1127,15 @@ class InputField(BaseModel):
     required: Annotated[bool, Field(title="Required")] = True
 
 
+class InteractionAskerState(StrEnum):
+    """
+    What became of the code whose call asked, when it no longer waits.
+    """
+
+    CODE_ENDED = "code_ended"
+    TAKEN_BACK = "taken_back"
+
+
 class InteractionDeliveryErrorView(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -1152,6 +1161,7 @@ class InteractionRequestLifecycleView(BaseModel):
         defer_build=True,
         frozen=True,
     )
+    asker: InteractionAskerState | None = None
     delivery_id: Annotated[str, Field(title="Delivery Id")] = ""
     error: InteractionDeliveryErrorView | None = None
     provider_message_id: Annotated[str, Field(title="Provider Message Id")] = ""

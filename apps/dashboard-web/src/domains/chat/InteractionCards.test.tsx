@@ -1138,6 +1138,27 @@ describe("approval card decisions", () => {
     return { container, root };
   }
 
+  it("says that an approval still runs after the code that asked has ended", async () => {
+    const note = "The code that asked has ended. If you allow this, it still runs and the Agent reads the result.";
+    const waiting = { state: "awaiting_response" as const, delivery_id: "", provider_message_id: "", error: null };
+    const ended = await renderCard({ ...fileRequest(), interactionLifecycle: { ...waiting, asker: "code_ended" } });
+    expect(ended.container.textContent).toContain(note);
+    expect(ended.container.querySelector(".approval-actions button[data-decision]")).not.toBeNull();
+    const still = await renderCard({ ...fileRequest(), interactionLifecycle: waiting });
+    expect(still.container.textContent).not.toContain(note);
+    await act(async () => { ended.root.unmount(); still.root.unmount(); });
+  });
+
+  it.each([
+    ["code_ended", "only that code could use this. Nothing was done."],
+    ["taken_back", "The Agent no longer asks for this. Nothing was done."],
+  ] as const)("says why an approval closed when it is %s", async (asker, reason) => {
+    const { container, root } = await renderCard({ ...fileRequest(), interactionLifecycle: { state: "unanswerable", delivery_id: "", provider_message_id: "", error: null, asker } });
+    expect(container.textContent).toContain(reason);
+    expect(container.querySelector(".approval-actions")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("renders the approval card in the final single-card hierarchy", async () => {
     const { container, root } = await renderCard(fileRequest({ title: null }));
 

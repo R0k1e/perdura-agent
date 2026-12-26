@@ -184,6 +184,12 @@ export function InteractionCard({
   return <ExactInteractionCard key={interactionResponseIdentity(context.api, draftKey)} inline={inline} event={event} context={context} footer={footer} checklist={checklist} />;
 }
 
+const UNANSWERABLE_DETAIL = {
+  code_ended: "chat.interactionCards.codeEndedDetail",
+  taken_back: "chat.interactionCards.takenBackDetail",
+  gone: "chat.interactionCards.unanswerableDetail",
+} as const;
+
 type DeliveryError = NonNullable<NonNullable<ChannelChatEventViewModel["interactionLifecycle"]>["error"]>;
 
 /** A send nobody confirmed may have arrived, so it is never called failed. */
@@ -243,7 +249,7 @@ function ExactInteractionCard({ inline, event, context, footer, checklist }: { i
       >
         <Grid columns="single" className="agent-ask-status">
           <Text role="metadata" className="agent-ask-meta">
-            {t("chat.interactionCards.unanswerableDetail")}
+            {t(UNANSWERABLE_DETAIL[lifecycle.asker ?? "gone"])}
           </Text>
         </Grid>
       </CardShell>
@@ -387,6 +393,12 @@ function recordedResponse(decision: SandboxApprovalAnswer["decision"], comment: 
 }
 
 /** One sandbox leaving, or the checklist of every one its Run is waiting on. */
+/** Nobody waits for this approval any more, and it still has its effect. */
+function EndedCodeNote({ event }: { event: ChannelChatEventViewModel }) {
+  if (event.interactionLifecycle?.asker !== "code_ended") return null;
+  return <Text as="p" role="metadata" className="agent-ask-meta">{t("chat.interactionCards.codeEndedNote")}</Text>;
+}
+
 function SandboxRequestCard({ checklist, request, ...card }: RequestCardProps & {
   checklist: readonly ChannelChatEventViewModel[];
   request: Extract<InteractionRequestView, { intent: "approval" }>;
@@ -425,6 +437,7 @@ function SandboxRequestCard({ checklist, request, ...card }: RequestCardProps & 
     <CardShell badge={null} event={event} footer={footer} heading={heading} pending>
       <Grid columns="single" className="agent-ask-status">
         {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={approvalDeliveryNote(event.interactionLifecycle.error)} /> : null}
+        <EndedCodeNote event={event} />
         <SandboxApprovalCard busy={busy} error={error} items={items} onAnswer={answer} submitted={submitted} />
       </Grid>
     </CardShell>
@@ -521,6 +534,7 @@ function ApprovalRequestCard({ request, ...card }: RequestCardProps & {
     <CardShell badge={null} event={event} footer={footer} pending={request.waits_for_decision}>
       <Grid columns="single" className="agent-ask-status">
         {event.interactionLifecycle?.state === "delivery_failed" ? <FailureNote failure={approvalDeliveryNote(event.interactionLifecycle.error)} /> : null}
+        <EndedCodeNote event={event} />
         {request.blocks.length > 0 ? <p className="perdura-text-loud perdura-text-label approval-status" role={reviewChanged ? "status" : undefined}>{t(!reviewChanged && reviewedBlocks.some(block => block.level === "none") ? "chat.interactionCards.blockedGrant" : "chat.interactionCards.reviewUpdated")}</p> : null}
         {request.waits_for_decision ? null : <Text as="p" role="label" tone="loud" className="approval-status">{t("chat.interactionCards.attemptStopped")}</Text>}
         {request.permissions.map((permission, index) => (

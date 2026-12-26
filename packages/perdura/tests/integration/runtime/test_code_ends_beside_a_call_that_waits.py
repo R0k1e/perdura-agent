@@ -61,6 +61,10 @@ def _leave_a_mark(folder: Path, ending: str) -> str:
     )
 
 
+def _asker(card: Json) -> object:
+    return member(member(card, "data"), "lifecycle").get("asker")
+
+
 async def _ended(person: Person, agent: str, number: int = 1) -> Json:
     """The code that ran, once `number` CodeRuns ended."""
 
@@ -111,6 +115,7 @@ async def test_code_ends_while_a_person_has_not_decided(
             await person.rests(agent)
             [still] = await person.cards(agent)
             assert still["message_id"] == card["message_id"]
+            assert _asker(still) == "code_ended"
             assert list(folder.iterdir()) == []
 
             await person.write(agent, "Look again")
@@ -262,7 +267,7 @@ async def test_a_call_ended_by_a_persons_cancel_is_not_asked_for_again(
                 {"expected_revision": view["control_revision"]},
             )
             assert (await _ended(person, agent))["status"] == "cancelled"
-            await _refuses_an_approval(person, agent)
+            await _refuses_an_approval(person, agent, "code_ended")
 
             await person.write(agent, "Look again")
             await _ended(person, agent, 2)
@@ -280,7 +285,7 @@ async def _withdrawn(person: Person, script: AgentScript, agent: str) -> None:
     await person.rests(agent)
     # The end of the code is what says it; no input of its own repeats it.
     assert "call_settled" not in script.asked()
-    await _refuses_an_approval(person, agent)
+    await _refuses_an_approval(person, agent, "code_ended")
 
 
 _TAKE_BACK = (
@@ -331,19 +336,20 @@ async def _taken_back(
 
     assert await person.told(agent, "Told") == _TOLD
     await person.rests(agent)
-    await _refuses_an_approval(person, agent)
+    await _refuses_an_approval(person, agent, "taken_back")
     assert list(folder.iterdir()) == []
     # The Agent ended the call itself, so nothing tells it of the end.
     assert "call_settled" not in script.asked()
 
 
-async def _refuses_an_approval(person: Person, agent: str) -> None:
+async def _refuses_an_approval(person: Person, agent: str, asker: str) -> None:
     assert await person.cards(agent) == []
     [card] = [
         row
         for row in await person.messages(agent)
         if member(row, "data")["kind"] == "interaction_request"
     ]
+    assert _asker(card) == asker
     refused = await person.send(
         "POST",
         f"/ui-api/v1/contexts/{agent}/channels/messages/respond",

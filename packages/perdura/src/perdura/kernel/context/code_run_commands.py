@@ -24,7 +24,6 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     SyscallError,
     SyscallErrorCategory,
-    SyscallErrorCode,
     operation_outcome_certainty,
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
@@ -169,7 +168,11 @@ from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.syscall.commands import OperationEnd, RecordOperation
+from perdura.kernel.syscall.commands import (
+    CODE_ENDED_BEFORE_APPROVAL,
+    OperationEnd,
+    RecordOperation,
+)
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.kernel.syscall.operation_rows import record_operation
 from perdura.primitive.identities import (
@@ -446,7 +449,7 @@ def _end_calls_that_need_this_code(
                     outcome=OperationOutcome.CANCELLED,
                     error=SyscallError(
                         category=SyscallErrorCategory.EXTERNAL,
-                        code=SyscallErrorCode("code_ended_before_approval"),
+                        code=CODE_ENDED_BEFORE_APPROVAL,
                         developer=DeveloperDiagnostic(
                             summary="The code that needed this call ended before "
                             "a person decided"

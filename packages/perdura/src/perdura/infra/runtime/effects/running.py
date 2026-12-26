@@ -25,6 +25,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.infra.runtime.effects.outcomes import (
+    call_taken_back_error,
     end_not_recorded_error,
     work_stopped_error,
 )
@@ -306,7 +307,9 @@ class _Running:
             if end is None and self.cancelled_by_agent:
                 end = self.stated(
                     OperationOutcome.CANCELLED,
-                    work_stopped_error(self.row.operation_id),
+                    work_stopped_error(self.row.operation_id)
+                    if self.row.started
+                    else call_taken_back_error(self.row.operation_id),
                 )
             if end is None:
                 # Its code, its Context or the Host stopped. What stopped it
