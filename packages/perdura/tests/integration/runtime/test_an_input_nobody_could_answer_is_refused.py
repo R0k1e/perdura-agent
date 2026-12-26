@@ -118,7 +118,7 @@ async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
             await converse(host, workspace, "And once more")
             stored = _facts(root, workspace, "command", _POST)
 
-            with damaged_rows(root, workspace, kind.name):
+            async with damaged_rows(root, workspace, kind.name):
                 refused = await _post(host, workspace, "Still there?", "ask")
                 assert refused.status_code == 503, refused.text
                 detail = refused.json()["detail"]["detail"]
@@ -147,7 +147,7 @@ async def test_a_damaged_row_that_no_answer_needs_blocks_nothing(
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             await converse(host, workspace, "Hello")
-            with damaged_rows(root, workspace, kind.name):
+            async with damaged_rows(root, workspace, kind.name):
                 posted = await _post(host, workspace, "Still there?", "ask")
                 assert posted.status_code == 200, posted.text
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -171,7 +171,7 @@ async def test_damaged_code_refuses_the_input_and_leaves_the_rest_readable(
             await converse(host, workspace, "Count it")
             stored = _facts(root, workspace, "command", _POST)
 
-            with damaged_rows(root, workspace, CODE_RUN.name):
+            async with damaged_rows(root, workspace, CODE_RUN.name):
                 refused = await _post(host, workspace, "Still there?", "ask")
                 assert refused.status_code == 503, refused.text
                 detail = refused.json()["detail"]["detail"]
@@ -233,7 +233,7 @@ async def test_an_agent_reads_why_the_agent_below_cannot_take_its_request(
             personal = await personal_context_id(host)
             await converse(host, workspace, "Hello")
             stored = _facts(root, workspace, "command", _POST)
-            with damaged_rows(root, workspace, CONFIGURATION.name):
+            async with damaged_rows(root, workspace, CONFIGURATION.name):
                 inference.answer_when("ask-it", _ask(workspace))
                 inference.answer_when("both refused", "It cannot take the request.")
                 await converse(host, personal, "ask-it")
@@ -264,7 +264,7 @@ async def test_a_due_timer_waits_until_its_firing_can_be_answered(
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             await converse(host, workspace, "Set a timer")
-            with damaged_rows(root, workspace, CONFIGURATION.name):
+            async with damaged_rows(root, workspace, CONFIGURATION.name):
                 now = OccurredAt(time() + 1)
                 await _until_stated(refusals)
                 assert _facts(root, workspace, "fact", _FIRED) == 0
@@ -294,7 +294,7 @@ await events.subscribe(
             workspace = await permitted_workspace_context(host)
             await converse(host, workspace, "Watch the inbox")
             inbox = context_workspace_root(root, ContextId(workspace)) / "inbox"
-            with damaged_rows(root, workspace, CONFIGURATION.name):
+            async with damaged_rows(root, workspace, CONFIGURATION.name):
                 (inbox / "one.txt").write_text("arrived", encoding="utf-8")
                 await _until_stated(refusals)
                 assert _facts(root, workspace, "fact", _FIRED) == 0

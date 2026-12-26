@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Collection, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import AsyncIterator, Collection, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager
+from functools import partial
 from pathlib import Path
 
+import anyio
 import pytest
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -36,32 +38,39 @@ def captured_refusals(monkeypatch: pytest.MonkeyPatch) -> list[RuntimeDiagnostic
     return stated
 
 
-@contextmanager
-def damaged_rows(
+@asynccontextmanager
+async def damaged_rows(
     root: Path, context_id: str, kind: str, *, keys: Collection[str] | None = None
-) -> Iterator[None]:
+) -> AsyncIterator[None]:
     """Rows of one kind are unreadable inside, and as they were afterwards.
 
     ``keys`` are the rows of that kind to damage; without it all of them are.
+    The Host may commit meanwhile. It crosses the event loop between what it
+    writes and its COMMIT, so a wait for its lock must leave the loop free.
     """
 
     store = context_store_path(root, ContextId(context_id))
-    with damaged_store_rows(store, kind, keys=keys):
-        yield
+    kept = await anyio.to_thread.run_sync(partial(_damage, store, kind, keys=keys))
+    yield
+    await anyio.to_thread.run_sync(_restore, store, kept)
 
 
 @contextmanager
 def damaged_store_rows(
     store: Path, kind: str, *, keys: Collection[str] | None = None
 ) -> Iterator[None]:
-    """`damaged_rows` for a store that no Host holds."""
+    """`damaged_rows` for a store that nothing writes meanwhile."""
 
-    with (
-        closing(
-            sqlite3.connect(store, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        ) as connection,
-        connection,
-    ):
+    kept = _damage(store, kind, keys=keys)
+    yield
+    _restore(store, kept)
+
+
+type _Kept = list[tuple[bytes, int]]
+
+
+def _damage(store: Path, kind: str, *, keys: Collection[str] | None) -> _Kept:
+    with _writes(store) as connection:
         kept = [
             (body, number)
             for body, number, key in connection.execute(
@@ -74,11 +83,20 @@ def damaged_store_rows(
             "UPDATE object SET body = ? WHERE number = ?",
             [(_UNREADABLE, number) for _body, number in kept],
         )
-    yield
+    return kept
+
+
+def _restore(store: Path, kept: _Kept) -> None:
+    with _writes(store) as connection:
+        connection.executemany("UPDATE object SET body = ? WHERE number = ?", kept)
+
+
+@contextmanager
+def _writes(store: Path) -> Iterator[sqlite3.Connection]:
     with (
         closing(
             sqlite3.connect(store, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)
         ) as connection,
         connection,
     ):
-        connection.executemany("UPDATE object SET body = ? WHERE number = ?", kept)
+        yield connection

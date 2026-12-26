@@ -1685,7 +1685,7 @@ async def test_a_refused_pause_lets_the_other_firings_run_at_once(
                 if "door" in row.model_dump_json()
             ],
         )
-        with damaged_rows(tmp_path, str(_OWNER), damaged_kind.name, keys=(key,)):
+        async with damaged_rows(tmp_path, str(_OWNER), damaged_kind.name, keys=(key,)):
             async with build_native_scheduler(
                 contexts, tmp_path, owner=_OWNER, execute_code=execute
             ) as supervisor:

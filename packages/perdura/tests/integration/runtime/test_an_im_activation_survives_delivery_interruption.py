@@ -904,7 +904,7 @@ async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_t
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await adapter.consumed.wait()
 
-            with damaged_rows(root, context_id, CONFIGURATION.name):
+            async with damaged_rows(root, context_id, CONFIGURATION.name):
                 await say("first-refused")
                 await say("second-refused")
             (stated,) = refusals
@@ -916,7 +916,7 @@ async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_t
             await say("taken")
             await rested()
             assert len(refusals) == 1
-            with damaged_rows(root, context_id, CONFIGURATION.name):
+            async with damaged_rows(root, context_id, CONFIGURATION.name):
                 await say("third-refused")
             assert len(refusals) == 2
 

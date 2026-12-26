@@ -305,7 +305,7 @@ async def test_a_delivery_refused_for_a_damaged_row_is_stated_once(
                         await anyio.sleep(0.05)
 
             await _subscribed(host, context)
-            with damaged_rows(tmp_path, context, NOTE.name):
+            async with damaged_rows(tmp_path, context, NOTE.name):
                 for count, order in enumerate(("secret-one", "secret-two"), start=1):
                     await _deliver(host, tmp_path, state, endpoint, order)
                     assert set(await outcomes(count)) == {

@@ -118,7 +118,7 @@ async def test_a_damaged_function_and_a_damaged_firing_pause_their_trigger(
                 if row["name"] == "door"
             ]
 
-            with damaged_rows(root, context, EVENT_ACTION.name, keys=(function,)):
+            async with damaged_rows(root, context, EVENT_ACTION.name, keys=(function,)):
                 door = await pauses(function)
                 assert door["action"] is None
                 assert door["unreadable"] == {
@@ -142,7 +142,9 @@ async def test_a_damaged_function_and_a_damaged_firing_pause_their_trigger(
                 if row.get("waits") and row["subscription_id"] == door["event_id"]
             ]
             assert waiting
-            with damaged_rows(root, context, EVENT_OCCURRENCE.name, keys=waiting[:1]):
+            async with damaged_rows(
+                root, context, EVENT_OCCURRENCE.name, keys=waiting[:1]
+            ):
                 await resume(door["event_id"])
                 door = await pauses(waiting[0])
                 assert door["unreadable"] is None

@@ -164,13 +164,13 @@ async def test_old_code_that_is_damaged_stops_nothing(
             assert all(row == {"kind": kind, "key": old} for row in unreadable)
 
         if restarted:
-            with damaged_rows(root, workspace, kind, keys=(old,)):
+            async with damaged_rows(root, workspace, kind, keys=(old,)):
                 async with open_served_lane_host(root) as host:
                     await works(host)
         else:
             async with open_served_lane_host(root) as host:
                 await converse(host, workspace, "Still there?")
-                with damaged_rows(root, workspace, kind, keys=(old,)):
+                async with damaged_rows(root, workspace, kind, keys=(old,)):
                     await works(host)
 
 
@@ -185,7 +185,7 @@ async def test_a_refusal_names_the_damaged_row(
             state = await _state(host, workspace, lambda _: True, "the Context")
             (ran,) = state.code_runs
             key = str(ran.code_run_id)
-            with damaged_rows(root, workspace, CODE_RUN.name, keys=(key,)):
+            async with damaged_rows(root, workspace, CODE_RUN.name, keys=(key,)):
                 channel = operator_channel_id(ContextId(workspace))
                 refused = await host.http.post(
                     f"/api/v1/contexts/{workspace}/channels/{channel}/messages",
@@ -221,7 +221,9 @@ async def test_the_lists_of_code_show_the_others_beside_a_damaged_settlement(
                     item["code_run_id"]: item for item in items if "code_run_id" in item
                 }
 
-            with damaged_rows(root, workspace, CODE_RUN_SETTLEMENT.name, keys=(old,)):
+            async with damaged_rows(
+                root, workspace, CODE_RUN_SETTLEMENT.name, keys=(old,)
+            ):
                 for path in (
                     "code-runs",
                     f"channels/{channel}/activity",
@@ -291,7 +293,7 @@ async def test_a_damaged_delegation_leaves_the_rest_working(
                     and not state.open_code_runs,
                     "the first helper to begin",
                 )
-            with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
+            async with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
                 message = await post_directed_message(host, workspace, "Still there?")
 
                 def replied(state: ContextView) -> bool:
@@ -396,7 +398,7 @@ async def test_a_result_of_a_damaged_delegation_waits_and_a_person_is_answered(
             await _controls(host, workspace, "pause")
             (context_workspace_root(root, ContextId(workspace)) / "finish").touch()
             await _state(host, workspace, _result_waits, "the result to arrive")
-            with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
+            async with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
                 await _controls(host, workspace, "resume")
                 await converse(host, workspace, "Still there?")
                 state = await _state(host, workspace, lambda _: True, "the Context")
@@ -475,7 +477,7 @@ async def test_a_reply_under_a_damaged_delegation_waits_and_the_next_message_is_
                 host, helper, lambda state: bool(state.open_code_runs), "the helper"
             )
             key = str(record.delegation_id)
-            with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
+            async with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
                 (context_workspace_root(root, ContextId(workspace)) / "finish").touch()
                 state = await _state(
                     host,

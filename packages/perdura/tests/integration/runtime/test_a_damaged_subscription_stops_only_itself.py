@@ -87,7 +87,7 @@ async def test_the_other_triggers_and_the_agent_go_on(
             await _fires(host, events, "bell", context)
 
         harmed = (ids["door"], ids["gate"])
-        with damaged_rows(root, context, SUBSCRIPTION.name, keys=harmed):
+        async with damaged_rows(root, context, SUBSCRIPTION.name, keys=harmed):
             for _start in range(2):
                 async with open_lane_host(root) as host:
                     person = Person(host)
