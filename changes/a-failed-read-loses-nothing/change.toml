@@ -4,7 +4,7 @@ id = "a-failed-read-loses-nothing"
 
 [change.source]
 kind = "human_direction"
-summary = "Five older handlers take a failed read for an answer: a saved namespace and the reply tokens of a chat account are lost for good, a diagnosis is written without masking the secrets it could not read, and a mail or an outage that could not be taken in is told to nobody."
+summary = "Eight older handlers take a failed read for an answer: a saved namespace and the reply tokens of a chat account are lost for good, installed packages are thrown away unsaid, unread file changes are reported as none, a diagnosis is written without masking the secrets it could not read, and a mail or an outage that could not be taken in is told to nobody."
 
 [change.approval]
 actor = "coordinating Agent"
@@ -12,8 +12,8 @@ recorded_at = 2026-12-26
 statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolidation of the core. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 1
 approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
+version = 2
 
 [[change.contract.requirements]]
 id = "REQ-001"
@@ -40,6 +40,16 @@ id = "REQ-005"
 outcome = "Every Context hears of an outage of its connection and of its end."
 acceptance = ["A Context that cannot be read does not keep the others from being told.", "It is told when it can be read, and one told of an outage is told of its end."]
 
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "The packages an Agent installed are lost only when they are absent or damaged, and it is told."
+acceptance = ["Code whose Python environment or package list cannot be read does not start and names the cause; both stay and the next start uses them.", "Packages that could not be installed again stay listed, also after further installs, and the next start tries again.", "The first code on an environment that lacks packages is told so."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "File changes that could not be determined are told as unknown."
+acceptance = ["Code whose changed files could not be compared is told that the workspace could not be compared fully."]
+
 [change.contract.autonomy]
 allowed = ["Choose names and the wording of messages", "Adapt tests that call a changed function without changing what they promise"]
 requires_confirmation = ["Any new store", "Any relaxed expectation", "Any change to the released store generation number"]
@@ -58,3 +68,13 @@ action = "Tell a failed read from an absent or damaged file in the saved namespa
 id = "STEP-003"
 requirements = ["REQ-004", "REQ-005"]
 action = "State refused mails and the outages of connections to every Context they concern, again until each has heard."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-006"]
+action = "Tell a failed read from an absent or damaged file in the Python environment, keep the packages it lacks in its receipt, and tell the Agent."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-007"]
+action = "Settle code whose changes could not be read with an incomplete comparison."
