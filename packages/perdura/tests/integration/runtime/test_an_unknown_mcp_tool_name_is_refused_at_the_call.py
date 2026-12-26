@@ -65,6 +65,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.runtime_settings import MCPServerConfig as NativeMCPServerConfig
 from perdura.api.http.deps import HostServerState
+from perdura.app import context_settings_use_cases
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -536,12 +537,17 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             level=PermissionLevel.NONE,
             lifetime=PermissionRuleLifetime.TASK,
         )
-        await patch_context_permission_rules(
-            operator,
-            str(created.context_id),
-            PermissionRulesDraft(rules=[granted, session_none]),
-            idempotency_key="mcp-session-none",
-        )
+        with monkeypatch.context() as earlier:
+            # An earlier version stored such a rule without this check.
+            earlier.setattr(
+                context_settings_use_cases, "rule_without_effect", lambda _: None
+            )
+            await patch_context_permission_rules(
+                operator,
+                str(created.context_id),
+                PermissionRulesDraft(rules=[granted, session_none]),
+                idempotency_key="mcp-session-none",
+            )
         await _resume_catalog(client, created, second, "mcp-close-blocked")
         third = await _catalog_checkpoint(state, client, created)
         await patch_context_permission_rules(

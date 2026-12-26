@@ -32,6 +32,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
+from perdura.app import context_settings_use_cases
 from perdura.contracts.dashboard.context_permissions import (
     DashboardContextPermissionsView,
 )
@@ -187,22 +188,29 @@ except Exception as error:
                             platform="weixin",
                             name="main",
                         )
-                        response = await dashboard.patch(
-                            path,
-                            headers={"Idempotency-Key": "refuse-manual-setup"},
-                            json={
-                                "expected_revision": current.revision,
-                                "permissions": PermissionRulesDraft(
-                                    rules=(
-                                        ObjectPermissionRuleDraft(
-                                            object=requirement.object,
-                                            level=PermissionLevel.NONE,
-                                            lifetime=PermissionRuleLifetime.CONTINUING,
-                                        ),
-                                    )
-                                ).model_dump(mode="json"),
-                            },
-                        )
+                        with monkeypatch.context() as earlier:
+                            # An earlier version stored such a rule without this check.
+                            earlier.setattr(
+                                context_settings_use_cases,
+                                "rule_without_effect",
+                                lambda _: None,
+                            )
+                            response = await dashboard.patch(
+                                path,
+                                headers={"Idempotency-Key": "refuse-manual-setup"},
+                                json={
+                                    "expected_revision": current.revision,
+                                    "permissions": PermissionRulesDraft(
+                                        rules=(
+                                            ObjectPermissionRuleDraft(
+                                                object=requirement.object,
+                                                level=PermissionLevel.NONE,
+                                                lifetime=PermissionRuleLifetime.CONTINUING,
+                                            ),
+                                        )
+                                    ).model_dump(mode="json"),
+                                },
+                            )
                         assert response.status_code == 200, response.text
                         response = await dashboard.post(
                             f"/api/v1/contexts/{context_id}/channels/{workspace.channel_id}/messages",
