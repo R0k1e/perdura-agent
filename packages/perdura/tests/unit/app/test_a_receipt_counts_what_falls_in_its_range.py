@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import SOURCE
+from helpers.damaged_rows import damaged_store_rows
 from helpers.dashboard_queries import dashboard_queries
 from helpers.dated_receipt_history import DAY, END, FIRST, WORKSPACES, receipts
 from helpers.histories_on_rows import (
@@ -46,6 +47,7 @@ from perdura.kernel.context.events.models import (
 )
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
+    SUBSCRIPTION,
     ContextTransaction,
     context_record,
 )
@@ -370,6 +372,14 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
         )
         assert total_reported == 300
         assert not any(str(mid).startswith("fire-other-") for mid in reads.messages)
+
+        # A damaged subscription leaves out its firings, and the rest is told.
+        with damaged_store_rows(
+            tmp_path / "workspace.db", SUBSCRIPTION.name, keys=(str(sub_a),)
+        ):
+            reduced = await query.item_receipt(call_context(), owner, item_a)
+        assert reduced.event_fire_counts == {}
+        assert reduced.item.summary.code_run_count == 1
     finally:
         await workspace.store.log.close()
         await personal.store.log.close()
