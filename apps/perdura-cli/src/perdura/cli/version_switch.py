@@ -527,6 +527,12 @@ def _return_checkout(
                 "The version and its Instance are back, but the check of them "
                 f"failed: {_describe(failed_check)}"
             )
+            if damaged:
+                names = ", ".join(map(described_context, damaged.values()))
+                _report(
+                    "Already missing or unreadable before the conversion, which can "
+                    f"keep that version from starting: {names}."
+                )
             return failed_check.exit_code
         for context_id in sorted(failed_check.refused):
             _report(
