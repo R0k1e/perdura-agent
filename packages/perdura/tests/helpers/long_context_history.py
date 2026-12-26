@@ -17,13 +17,15 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import (
-    AgentDataPlaneFunction,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
-    AgentDataPlaneVariable,
     SectionPlacement,
     TimezonePolicy,
+)
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneFunction,
+    AgentDataPlaneNamespaceObservation,
+    AgentDataPlaneVariable,
 )
 from perdura.abi.notice.message import (
     MessageAuthority,

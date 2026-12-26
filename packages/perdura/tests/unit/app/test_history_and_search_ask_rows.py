@@ -13,9 +13,9 @@ from perdura.abi.context_resources import (
     ResourceAudience,
     SharedContextResource,
 )
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     parse_context_request,
 )
 from perdura.abi.execution.workdir import FileAccess

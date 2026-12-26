@@ -13,15 +13,15 @@ from types import ModuleType
 from typing import Never
 
 import greenback
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.catalog import absent_name_statement
+from perdura.abi.tool.context_history import read_context_history
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
+from perdura.abi.tool.surface_reachability import absent_name_statement
 from perdura.infra.runtime.sandbox.code_run_context import (
     CONTEXT_READ,
     MAINTAIN,
@@ -147,17 +147,6 @@ class CodeRunMe:
             )
         return run.context
 
-    def _agent(self) -> AgentHandle:
-        handle = resolve_declared_handle_class("AgentHandle").model_validate(
-            {
-                "context_id": self._binding.context_id,
-                "instructions": self._binding.instructions,
-            }
-        )
-        if not isinstance(handle, AgentHandle):
-            raise TypeError("Declared AgentHandle lacks its native Context identity")
-        return handle
-
     @property
     def dashboard(self) -> StepDashboardHandle:
         return build_dashboard_handle(
@@ -220,17 +209,13 @@ class CodeRunMe:
         those ids name; otherwise recorded execution, newest first.
         """
 
-        if refs:
-            return _JSON_OBJECT.validate_python(
-                await get_sandbox_ctx().sys_call(
-                    ContextHostOperation.HISTORY.value,
-                    {"context_id": self.context_id, "refs": [str(ref) for ref in refs]},
-                )
-            )
-        page = await self._agent().history(
-            limit=limit, before=before, work_item_id=work_item_id
+        return await read_context_history(
+            self._binding.context_id,
+            limit=limit,
+            before=before,
+            work_item_id=work_item_id,
+            refs=refs,
         )
-        return _JSON_OBJECT.validate_python(page)
 
     async def maintain(self, reason: str) -> JsonObject:
         """Ask for Maintenance; it starts once this Context is free."""

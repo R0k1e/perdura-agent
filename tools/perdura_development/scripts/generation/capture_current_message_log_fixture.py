@@ -20,6 +20,7 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscription,
@@ -30,7 +31,6 @@ from perdura.abi.plugin.events import (
     TimerAtSource,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionLevel,

@@ -9,6 +9,7 @@ from perdura.abi.execution.sandbox_policy import (
     EscalationKind,
     command_text,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
@@ -22,7 +23,6 @@ from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
     FileAction,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     McpServerPermissionObject,
     MessagingAccountPermissionObject,

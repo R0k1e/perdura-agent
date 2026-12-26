@@ -25,8 +25,8 @@ from perdura.kernel.context.code_run_definitions import (
     EndFullInference,
     RemindCodeRun,
 )
+from perdura.kernel.context.code_run_primitives import CodeDecisionRequest
 from perdura.kernel.context.code_run_state import (
-    CodeDecisionRequest,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunStillRunning,

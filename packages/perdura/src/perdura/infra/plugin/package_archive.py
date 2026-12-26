@@ -22,6 +22,7 @@ from perdura.abi import __abi__ as ABI_VERSION
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, validate_json_object_projection
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
 from perdura.abi.plugin.declarations import PluginUiSurfaceDeclaration
 from perdura.abi.plugin.filesystem import (
@@ -31,7 +32,6 @@ from perdura.abi.plugin.filesystem import (
 from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionRequirement,
 )

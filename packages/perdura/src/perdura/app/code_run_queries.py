@@ -66,8 +66,8 @@ from perdura.kernel.context.code_run_definitions import (
     InferenceEnded,
     InferenceRequestRecorded,
 )
+from perdura.kernel.context.code_run_primitives import OUTPUT_TAIL_CHARS
 from perdura.kernel.context.code_run_state import (
-    OUTPUT_TAIL_CHARS,
     CodeRunId,
     InferenceAdmission,
     InferenceTurnRecord,

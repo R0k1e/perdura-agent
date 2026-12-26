@@ -12,10 +12,8 @@ from typing import NamedTuple, Protocol
 from anyio import CancelScope, Lock, to_thread
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import (
-    ContextCaller,
-    ContextHostOperation,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.handle_work import EffectEntry
@@ -45,9 +43,7 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.filesystem import ArtifactCopyScope
-from perdura.abi.plugin.interaction_protocol import (
-    INTERACTION_REQUEST_HANDLE_TYPES,
-)
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -211,11 +207,11 @@ from perdura.kernel.context.code_run_binding_rows import code_run_context_bindin
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
+from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
-    CodeRunStopPoint,
     CodeRunSubmission,
 )
 from perdura.kernel.context.context_view_rows import context_view

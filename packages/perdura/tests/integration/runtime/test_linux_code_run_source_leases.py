@@ -37,8 +37,8 @@ from perdura.abi.execution.sandbox import (
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionDeniedError,
     PermissionLevel,

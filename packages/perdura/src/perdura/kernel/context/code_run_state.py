@@ -7,7 +7,6 @@ not a queue, and a CodeRun never waits for another one to finish.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, NewType
@@ -22,7 +21,9 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
     SyscallName,
 )
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneNamespaceObservation,
+)
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
@@ -30,6 +31,12 @@ from perdura.abi.observability import FailedCallReason
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     UsageMetrics,
+)
+from perdura.kernel.context.code_run_primitives import (
+    OUTPUT_TAIL_CHARS,
+    TRACEBACK_CHARS,
+    CodeDecisionRequest,
+    CodeRunStopPoint,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import ContextEdit
@@ -102,12 +109,6 @@ DEFAULT_PROGRESS_REMINDER_SECONDS = 600.0
 # The shortest reminder interval a submitter may ask for: reminders wake the
 # model, so a smaller figure would only flood its context.
 MIN_PROGRESS_REMINDER_SECONDS = 60.0
-# How long synchronous code may hold its Agent's event loop before the model is
-# told which CodeRun holds it and where.
-CODE_LOOP_BLOCKED_SECONDS = 5.0
-# The tail of each output stream a settlement keeps for its reader.
-OUTPUT_TAIL_CHARS = 4000
-TRACEBACK_CHARS = 8000
 CODE_RUN_TITLE_CHARS = 200
 # The model's own text an inference ended with, as later prompts show it.
 INFERENCE_NOTE_CHARS = 8000
@@ -467,21 +468,6 @@ class CodeRunOutcome(StrEnum):
     NEEDS_DECISION = "needs_decision"
 
 
-class CodeDecisionRequest(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
-
-    reason: str = Field(min_length=1, max_length=2000)
-    evidence: tuple[MessageId, ...] = Field(default=(), max_length=32)
-
-
-class NeedsDecision(Exception):
-    """Ask for a new inference after this code invocation settles."""
-
-    def __init__(self, reason: str, *, evidence: Sequence[MessageId] = ()) -> None:
-        self.request = CodeDecisionRequest(reason=reason, evidence=tuple(evidence))
-        super().__init__(self.request.reason)
-
-
 ENDED_WITH_ITS_CODE = (
     "not done: nobody had decided when this code ended, and only this code could "
     "use it. Its request is withdrawn; ask again if it is still needed"
@@ -508,16 +494,6 @@ class CodeRunOperationSummary(BaseModel):
             self.outcome is None
             and self.certainty is OperationOutcomeCertainty.NOT_STARTED
         )
-
-
-class CodeRunStopPoint(BaseModel):
-    """Where a CodeRun was when its process stopped running it."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    line: int | None = Field(default=None, ge=1)
-    text: str | None = None
-    waiting_for: str | None = None
 
 
 class CodeRunStillRunning(InputFact):

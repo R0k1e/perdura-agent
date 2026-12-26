@@ -5,12 +5,12 @@ from __future__ import annotations
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.agent_context import (
     AgentCapability,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentPromptWindowPolicy,
     TimezonePolicy,
     TranscriptPresentation,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessage,
     MediaRefBlock,

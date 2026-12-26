@@ -15,7 +15,7 @@ from math import inf
 from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message import MessageAuthority

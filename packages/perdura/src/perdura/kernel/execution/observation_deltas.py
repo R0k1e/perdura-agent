@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum, unique
 from typing import NamedTuple
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,

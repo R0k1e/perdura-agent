@@ -3,10 +3,10 @@
 from collections.abc import Callable, Collection
 
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCreateOptions,
     ContextCreateReceipt,
-    ContextHostOperation,
 )
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject

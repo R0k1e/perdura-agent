@@ -17,7 +17,7 @@ from perdura.abi.execution.file_write_capture import (
     WriteContentCaptureStatus,
 )
 from perdura.abi.execution.source_version import SourceRead
-from perdura.abi.notice.agent_context import AgentDataPlaneHandleObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneHandleObservation
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     FIRE_EVENT_TIMER,

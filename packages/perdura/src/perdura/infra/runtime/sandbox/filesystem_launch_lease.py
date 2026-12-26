@@ -15,7 +15,7 @@ from perdura.abi.execution.filesystem_plan import (
 )
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.execution.sandbox import SandboxProfile
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
     NativeFilesystemBinding,
     NativeFilesystemDenialMask,

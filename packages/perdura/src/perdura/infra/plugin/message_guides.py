@@ -292,7 +292,9 @@ class PluginMessageGuides:
         if key in self._late:
             return ()
         try:
-            callback = await PLUGIN_MODULE_LOADER.prepare(package, guide.contributor)
+            callback = await to_thread.run_sync(
+                PLUGIN_MODULE_LOADER.resolve, package, guide.contributor
+            )
             with move_on_after(self._seconds):
                 produced = await to_thread.run_sync(
                     partial(_answer, callback, message, context),

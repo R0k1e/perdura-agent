@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from functools import partial
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.tool.search_plane import SearchPlane

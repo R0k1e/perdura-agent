@@ -9,12 +9,10 @@ this one selection, so each names exactly what code can call.
 import re
 
 from perdura.abi.notice.agent_context import AgentCapability
-from perdura.abi.tool.catalog import (
-    project_callable_capabilities,
-    reachable_handle_specs,
-)
+from perdura.abi.tool.catalog import project_callable_capabilities
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.abi.tool.specification import ToolSpec
+from perdura.abi.tool.surface_reachability import reachable_handle_specs
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.kernel.context.resolution import ResolvedContext
 

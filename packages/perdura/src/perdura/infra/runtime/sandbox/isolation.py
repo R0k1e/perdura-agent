@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Final, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
@@ -25,7 +25,7 @@ from perdura.abi.execution.sandbox import (
     process_home_has_host_lower,
     task_upper_entry,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent, PermissionLevel
 from perdura.infra.process.descriptor_tokens import descriptor_token
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
     NativeFilesystemBinding,
@@ -1528,35 +1528,6 @@ def _seatbelt_network_rules(request: IsolationRequest) -> tuple[str, ...]:
         "(allow network-bind)",
         *_seatbelt_task_network_rules(request),
     )
-
-
-# File metadata and FIFO operations admitted by Seatbelt's `(allow file-read* ...)`
-# and `(allow file-write* ...)` rules on writable roots in `_render_seatbelt_profile`.
-# Shared with `syscall_refusal` so an ordinary EPERM on an unowned file never
-# blames the Seatbelt profile for a call it admits.
-SEATBELT_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
-    "chmod",
-    "fchmod",
-    "fchmodat",
-    "fchmodat2",
-    "utimensat",
-    "utimes",
-    "utime",
-    "futimesat",
-    "listxattr",
-    "llistxattr",
-    "flistxattr",
-    "getxattr",
-    "lgetxattr",
-    "fgetxattr",
-    "setxattr",
-    "lsetxattr",
-    "fsetxattr",
-    "removexattr",
-    "lremovexattr",
-    "fremovexattr",
-)
-SEATBELT_ADMITTED_OPERATIONS: Final[frozenset[str]] = frozenset({"os.mkfifo"})
 
 
 def _render_seatbelt_profile(

@@ -7,13 +7,13 @@ import anyio
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.event_operations import EventRequest
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
     HostOperation,
     HostOperationRequest,
     InteractionOperation,
-    OperationOperation,
     PluginOperation,
     RunOperation,
     SkillOperation,
@@ -41,9 +41,7 @@ from perdura.abi.plugin.host_ports import (
 from perdura.abi.plugin.ownership import (
     IMProfileOwner,
 )
-from perdura.abi.plugin.permission import (
-    PermissionLevel,
-)
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.abi.plugin.security import (
     NamedSecretBindings,
     SecretBindingMetadata,

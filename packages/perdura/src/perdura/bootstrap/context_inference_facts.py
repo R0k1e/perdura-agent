@@ -23,9 +23,9 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.data_plane import HOST_DATA_PLANE_OWNER
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     NetworkEndpointPermissionObject,
     NetworkNamespace,
     PermissionLevel,

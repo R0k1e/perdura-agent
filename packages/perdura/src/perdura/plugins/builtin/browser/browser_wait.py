@@ -10,7 +10,8 @@ from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.availability import WORKERS_ONLY
 from perdura.abi.tool.gist import gist_of, shape_digest
 from perdura.abi.tool.handle import BaseHandle
-from perdura.abi.tool.handle_ready import BrowserWaitKind, HandleIdentityKind
+from perdura.abi.tool.handle_ready import BrowserWaitKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,

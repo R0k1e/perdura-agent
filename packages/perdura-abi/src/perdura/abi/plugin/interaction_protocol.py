@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum, unique
 from pathlib import PurePath
-from types import MappingProxyType
 from typing import Annotated, Literal, Self
 
 from perdura.abi.execution.sandbox_policy import (
@@ -14,7 +12,10 @@ from perdura.abi.execution.sandbox_policy import (
     allow_covers,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.interaction_intent import InteractionIntent
+from perdura.abi.plugin.interaction_intent import (
+    INTERACTION_REQUEST_HANDLE_TYPES,
+    InteractionIntent,
+)
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AuthorizationBlock,
@@ -41,25 +42,6 @@ def require_context_scope(scope: OwnerScopeKind) -> OwnerScopeKind:
             f"operator-only and never card-selectable; scope={scope.value!r}"
         )
     return scope
-
-
-# The Handle type each interaction request returns. One type per intent, so the
-# type an Agent holds already says which answer awaiting it returns.
-INTERACTION_REQUEST_HANDLE_TYPES: Mapping[InteractionIntent, str] = MappingProxyType(
-    {
-        InteractionIntent.APPROVAL: "ApprovalRequestHandle",
-        InteractionIntent.CONFIRMATION: "ConfirmationRequestHandle",
-        InteractionIntent.COLLECT_INPUT: "InputRequestHandle",
-        InteractionIntent.COLLECT_SECRET: "SecretRequestHandle",  # pragma: allowlist secret
-        InteractionIntent.CHOOSE_ONE: "ChooseOneRequestHandle",
-        InteractionIntent.CHOOSE_MANY: "ChooseManyRequestHandle",
-    }
-)
-if INTERACTION_REQUEST_HANDLE_TYPES.keys() != set(InteractionIntent):
-    raise ValueError(
-        "interaction_protocol: every InteractionIntent needs a request Handle "
-        f"type; mapped={sorted(INTERACTION_REQUEST_HANDLE_TYPES)!r}"
-    )
 
 
 PERSON_PRESENT_TOOL_MODULE = "communication.person_present"
@@ -582,6 +564,7 @@ def interaction_answer(
 
 
 __all__ = [
+    # Plugins of release 0.1.4 import it here.
     "INTERACTION_REQUEST_HANDLE_TYPES",
     "PERSON_PRESENT_HANDLE_TYPES",
     "PERSON_PRESENT_METHODS",

@@ -6,7 +6,7 @@ Prompt, Message-projection and compaction boundaries.
 
 from __future__ import annotations
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneVariable,
 )

@@ -35,7 +35,7 @@ from perdura.infra.persistence.message_log.released_upgrade.object_tables import
 from perdura.infra.persistence.message_log.retired_waits_and_actions_upgrade import (
     retire_waits_and_event_actions,
 )
-from perdura.kernel.context.code_run_state import NeedsDecision
+from perdura.kernel.context.code_run_primitives import NeedsDecision
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     HeldSubscription,

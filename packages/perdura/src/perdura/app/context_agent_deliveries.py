@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextFetchRequest,
-    ContextHostOperation,
     DeliveredFile,
 )
 from perdura.abi.execution.workdir import FileAccess

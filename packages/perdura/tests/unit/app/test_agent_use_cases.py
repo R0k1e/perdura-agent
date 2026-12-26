@@ -9,7 +9,8 @@ import pytest
 from helpers.context_store import CONTEXT as TARGET
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.context import ContextControlAction
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_agent_run_control import ContextAgentRunControl

@@ -15,13 +15,11 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_allows,
     sandbox_profile_excludes_path,
 )
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.abi.plugin.module_reference import PluginModulePackage
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.abi.tool.availability import AgentRole
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-)
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     ContextRunSandboxProfileResolver,

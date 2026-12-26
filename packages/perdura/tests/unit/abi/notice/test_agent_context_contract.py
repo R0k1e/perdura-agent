@@ -5,11 +5,11 @@ from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentCapabilityMember,
     AgentCapabilityMemberKind,
-    AgentDataPlaneFunction,
     AgentDataPlaneSection,
     AgentPromptWindowPolicy,
     SectionPlacement,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneFunction
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.primitive.identities import StepId
 from pydantic import ValidationError

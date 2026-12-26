@@ -27,7 +27,7 @@ from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.bootstrap_commands import resolve_sandbox_reference
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.context.code_run_state import NeedsDecision
+from perdura.kernel.context.code_run_primitives import NeedsDecision
 from perdura.kernel.execution.inference_prompt import (
     EXECUTION_PROTOCOL,
     MAINTENANCE_PROTOCOL,

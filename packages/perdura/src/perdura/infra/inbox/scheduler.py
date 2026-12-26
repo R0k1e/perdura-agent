@@ -28,9 +28,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
 )
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -98,6 +96,7 @@ from perdura.kernel.context.code_run_definitions import (
     SubmitCodeRun,
     code_run_settlement_command_id,
 )
+from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     FIRING_CODE_FOLLOWS,
@@ -108,7 +107,6 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStillRunning,
-    CodeRunStopPoint,
     CodeRunSubmission,
     InferenceAdmission,
     InferenceExecution,

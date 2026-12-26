@@ -30,6 +30,7 @@ from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.task_environment import PreparedTaskEnvironmentPort
 from perdura.abi.execution.verified_route import VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.host_ports import PermissionTargetEvidence
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.package_runtime import (
@@ -39,7 +40,6 @@ from perdura.abi.plugin.package_runtime import (
     PreparedPackageExecution,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     NetworkNamespace,
     PermissionDeniedError,

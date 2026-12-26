@@ -14,6 +14,7 @@ from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.workdir import (
     PRIVATE_DOWNLOADS_ROOT_RELATIVE,
     RUNTIME_MEDIA_INPUTS_DIRECTORY,
+    runtime_environment_root,
     staged_download_name,
 )
 from perdura.abi.plugin.manifest import plugin_name
@@ -236,18 +237,6 @@ class ContextDirectories:
         )
 
 
-def writable_media_inputs_root(
-    media_inputs_root: Path, *, is_symlink: Callable[[Path], bool]
-) -> Path:
-    """The media inputs directory, which the sandbox itself writes."""
-    if is_symlink(media_inputs_root):
-        raise ValueError(
-            "Sandbox writable artifact root cannot be a symbolic link; "
-            f"path={str(media_inputs_root)!r}"
-        )
-    return media_inputs_root
-
-
 def core_dump_root(runtime_artifacts_root: Path, runtime_identity: str) -> Path:
     """The current residency's trusted diagnostic writer directory."""
     root = core_dump_path(runtime_artifacts_root, runtime_identity).parent
@@ -317,10 +306,6 @@ def context_protected_storage_files(instance_root: Path) -> tuple[Path, ...]:
 
 BOOT_PROFILE_FILENAME = "sandbox-profile.txt"
 BOOT_PATCH_CONFIG_FILENAME = "patch-config.json"
-
-
-def runtime_environment_root(runtime_root: Path) -> Path:
-    return runtime_root / ".venv"
 
 
 def runtime_environment_uv_cache(runtime_root: Path) -> Path:

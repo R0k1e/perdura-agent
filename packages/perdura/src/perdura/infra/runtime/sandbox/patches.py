@@ -67,11 +67,11 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_excludes_path,
     sandbox_profile_write_veto,
 )
-from perdura.abi.plugin.capability import AccessScope
-from perdura.infra.persistence.context.layout import (
+from perdura.abi.execution.workdir import (
     runtime_environment_root,
     writable_media_inputs_root,
 )
+from perdura.abi.plugin.access_level import AccessScope
 from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.code_run_protocol import CODE_RUN_FILENAME_PREFIX

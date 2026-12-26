@@ -18,7 +18,7 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,

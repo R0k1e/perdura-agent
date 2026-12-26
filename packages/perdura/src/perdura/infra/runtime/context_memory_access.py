@@ -11,13 +11,13 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_resources import SharedContextResource
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
     MemoryFilesystemPort,
     MemoryFilesystemResource,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionDeniedError,
     PermissionLevel,

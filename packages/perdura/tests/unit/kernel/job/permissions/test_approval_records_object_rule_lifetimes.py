@@ -12,6 +12,7 @@ from perdura.abi.execution.sandbox_policy import (
     ApprovalPolicy,
     EscalationKind,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalResponse,
@@ -21,7 +22,6 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     NetworkEndpointPermissionObject,

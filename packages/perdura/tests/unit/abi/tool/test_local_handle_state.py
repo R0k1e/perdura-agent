@@ -70,7 +70,7 @@ async def test_agent_history_retains_the_code_and_step_outcome(
             ],
         }
     )
-    monkeypatch.setattr("perdura.abi.tool.agent_handle.get_sandbox_ctx", lambda: ctx)
+    monkeypatch.setattr("perdura.abi.tool.context_history.get_sandbox_ctx", lambda: ctx)
     child = AgentHandle(context_id=ContextId("child"))
     result = await child.history()
     assert result == {

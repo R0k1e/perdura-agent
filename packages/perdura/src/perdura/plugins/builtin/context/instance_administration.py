@@ -1,6 +1,6 @@
 """Personal's instance operations, each asked on a card naming the exact change."""
 
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority

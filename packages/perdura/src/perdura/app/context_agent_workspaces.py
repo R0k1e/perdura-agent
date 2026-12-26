@@ -10,7 +10,8 @@ from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle, ContextTitleSource
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind

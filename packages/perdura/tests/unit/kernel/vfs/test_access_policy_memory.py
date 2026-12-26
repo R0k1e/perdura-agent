@@ -13,9 +13,9 @@ from helpers.memory_authority import (
 )
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.memory_records import MemoryRecord
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     ObjectPermissionRule,
     PermissionLevel,
     PermissionRuleLifetime,

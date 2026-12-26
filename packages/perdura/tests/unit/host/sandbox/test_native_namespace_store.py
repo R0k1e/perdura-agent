@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
     namespace_generation_dir,

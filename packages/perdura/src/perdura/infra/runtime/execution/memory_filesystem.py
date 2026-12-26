@@ -11,6 +11,7 @@ from pathlib import Path
 from secrets import token_hex
 
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
     MemoryFileStatus,
@@ -18,7 +19,6 @@ from perdura.abi.plugin.memory_provider import (
     MemoryFilesystemPort,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,

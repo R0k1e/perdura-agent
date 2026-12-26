@@ -4,7 +4,8 @@ from collections.abc import Callable
 from pathlib import Path
 from time import time
 
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
     OperationPhase,

@@ -42,6 +42,7 @@ from perdura.abi.execution.verified_route import (
     VerifiedRoute,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.email import (
     EmailConnectionLifecyclePort,
     EmailOperationPort,
@@ -54,7 +55,6 @@ from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.observation_shown import ObservationShownFact
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     PermissionDisclosureContext,

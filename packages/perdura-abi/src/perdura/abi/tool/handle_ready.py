@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationOutcome, SyscallError, SyscallResult
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -16,25 +17,6 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field
-
-
-@unique
-class HandleIdentityKind(StrEnum):
-    CODE = "code"
-    SHELL_INVOCATION = "shell_invocation"
-    MCP_CALL = "mcp_call"
-    WEB_DOWNLOAD = "web_download"
-    RUNTIME_INSTALL = "runtime_install"
-    RUNTIME_PACKAGE = "runtime_package"
-    WEB_SEARCH = "web_search"
-    WEB_REQUEST = "web_request"
-    EMAIL_CONNECT = "email_connect"
-    IM_SETUP = "im_setup"
-    IM_ACTIVATION = "im_activation"
-    # Readiness recorded for a creator's goal result before Contexts lost
-    # their goal; no Handle produces it now, and recorded facts still decode.
-    CONTEXT_GOAL = "context_goal"
-    BROWSER_WAIT = "browser_wait"
 
 
 @unique
@@ -333,7 +315,6 @@ __all__ = [
     "HandleCompletionKind",
     "HandleCompletionWithError",
     "HandleCompletionWithResult",
-    "HandleIdentityKind",
     "HandleOperationSubmission",
     "HandlePublicIdentity",
     "HandleReady",

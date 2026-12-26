@@ -6,7 +6,8 @@ from perdura.abi.execution.context import (
     ExecutionContextSettingsPatch,
     ExecutionSettings,
 )
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.settings_fields import (
     SETTINGS_FIELDS,
     SettingReading,

@@ -24,6 +24,7 @@ from perdura.abi.execution.sandbox_policy import (
     EscalationKind,
     GrantExtent,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -31,7 +32,6 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     PermissionDeniedError,
     PermissionLevel,
     PermissionUnavailableError,

@@ -25,8 +25,8 @@ from collections.abc import Callable
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcomeCertainty,

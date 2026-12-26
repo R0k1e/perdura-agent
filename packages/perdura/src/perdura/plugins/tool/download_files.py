@@ -31,8 +31,8 @@ from perdura.abi.execution.context import (
 )
 from perdura.abi.execution.verified_route import FilesystemAdmission, VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess, staged_download_name
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     PermissionRequirement,

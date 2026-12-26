@@ -33,6 +33,7 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.api.http.deps import HostServerState
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -48,7 +49,6 @@ from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_path,
     context_store_root,
-    runtime_environment_root,
 )
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,

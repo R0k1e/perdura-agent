@@ -7,7 +7,7 @@ import anyio
 import pytest
 from anyio.abc import TaskStatus
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,

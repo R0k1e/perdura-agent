@@ -9,10 +9,8 @@ from types import SimpleNamespace
 import pytest
 from helpers.window_policies import window_policy
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-    TimezonePolicy,
-)
+from perdura.abi.notice.agent_context import TimezonePolicy
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import Message, MessageMeta
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow

@@ -4,7 +4,8 @@ from collections.abc import Callable
 
 from perdura.abi.context_secrets import ContextSecretBindingView
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.plugin.endpoint import context_endpoint_id

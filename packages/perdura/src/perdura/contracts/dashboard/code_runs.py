@@ -16,7 +16,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.agent_context import CheckpointOmissionKind
+from perdura.abi.notice.data_plane_observation import CheckpointOmissionKind
 from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.tool.handle_status import ReferenceState, ResultState, SessionState
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileTouch

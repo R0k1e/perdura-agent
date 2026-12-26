@@ -1,8 +1,8 @@
 """Bind native Handle calls to the shared Context Plugin mutation authority."""
 
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     ContextRegisterMcpServerRequest,
 )
 from perdura.abi.execution.workdir import FileAccess

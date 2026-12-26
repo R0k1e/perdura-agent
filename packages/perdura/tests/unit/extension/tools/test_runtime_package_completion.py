@@ -31,7 +31,7 @@ from perdura.abi.execution.process_environment import (
 )
 from perdura.abi.execution.sandbox import sandbox_profile_allows
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.abi.plugin.package_runtime import (
     PackageAction,
     PackageListRequest,
@@ -41,7 +41,6 @@ from perdura.abi.plugin.package_runtime import (
     PreparedPackageExecution,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
     ObjectPermissionRuleDraft,

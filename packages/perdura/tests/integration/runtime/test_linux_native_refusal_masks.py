@@ -25,7 +25,8 @@ from perdura.abi.execution.sandbox import (
     SandboxFileRange,
     SandboxProfile,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.process.descriptor_tokens import substitute_descriptor_tokens
 from perdura.infra.runtime.sandbox.access_profile import (
     access_seed_from_sandbox,

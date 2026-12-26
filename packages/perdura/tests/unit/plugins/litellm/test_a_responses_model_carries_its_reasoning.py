@@ -22,10 +22,8 @@ from helpers.config_service import build_test_runtime_config
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.window_policies import window_policy
 from litellm.llms.custom_httpx.aiohttp_transport import LiteLLMAiohttpTransport
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-    TimezonePolicy,
-)
+from perdura.abi.notice.agent_context import TimezonePolicy
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.provider import (
     ModelCompletion,

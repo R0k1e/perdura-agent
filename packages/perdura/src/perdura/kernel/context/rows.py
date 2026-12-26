@@ -15,7 +15,7 @@ from hashlib import sha256
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     HostOperationOrigin,

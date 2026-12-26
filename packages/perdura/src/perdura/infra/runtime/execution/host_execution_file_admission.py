@@ -25,8 +25,8 @@ from perdura.abi.execution.verified_route import (
     mint_verified_route,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     PermissionDeniedError,

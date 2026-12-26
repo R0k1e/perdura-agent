@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import anyio
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.plugin.channel import ChannelOperation
 from perdura.kernel.communication.context_opening import (

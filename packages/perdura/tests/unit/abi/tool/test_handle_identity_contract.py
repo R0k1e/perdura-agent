@@ -6,7 +6,7 @@ from typing import ClassVar
 
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
 )

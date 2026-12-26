@@ -2,17 +2,10 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-
 from perdura.abi.execution.syscall import SyscallError
+from perdura.abi.plugin.access_level import AccessScope
 from perdura.abi.plugin.permission import PermissionRequest
 from pydantic import TypeAdapter
-
-
-class AccessScope(StrEnum):
-    FILE = "FILE"
-    PROCESS = "PROCESS"
-
 
 REQUESTABLE_PERMISSIONS_KEY = "requestable_permissions"
 

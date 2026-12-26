@@ -32,13 +32,11 @@ from perdura.abi.execution.handle_work import (
     PreparedHandleWork,
 )
 from perdura.abi.execution.network import TaskSessionControlledEgressRoute
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
-from perdura.abi.execution.run_owned_operations import (
-    OperationOperation,
-    RunOwnedOperationPort,
-)
+from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.sandbox import (
     SandboxBoundaryValue,
     SandboxProfile,

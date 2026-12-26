@@ -23,7 +23,7 @@ from perdura.abi.tool.handle import (
     CancellableMixin,
     HandleTool,
 )
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,

@@ -18,7 +18,8 @@ from helpers.code_call_operations import (
     records_shell_handle,
 )
 from helpers.recorded_call_operations import with_call
-from perdura.abi.execution.run_owned_operations import OperationOperation, WorkOperation
+from perdura.abi.execution.operation_names import OperationOperation
+from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,

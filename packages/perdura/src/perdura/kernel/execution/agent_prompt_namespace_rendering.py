@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneCheckpointOmission,
     AgentDataPlaneFunction,

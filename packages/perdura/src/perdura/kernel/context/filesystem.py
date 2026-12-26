@@ -10,11 +10,8 @@ from typing import Self
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.reference_input import REFERENCE_INPUTS_DIRECTORY
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    PermissionLevel,
-    PermissionRequirement,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel, PermissionRequirement
 from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceBinding,
     FilesystemSourceRegistry,

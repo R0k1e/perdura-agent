@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from hashlib import blake2b
 from typing import TYPE_CHECKING
 
-from perdura.abi.notice.agent_context import AgentDataPlaneFunction
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneFunction
 from perdura.primitive.identities import StepId
 from pydantic import BaseModel, ConfigDict
 

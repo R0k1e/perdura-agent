@@ -73,7 +73,9 @@ from perdura.kernel.execution.namespace_value_graph import (
 )
 
 if TYPE_CHECKING:
-    from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+    from perdura.abi.notice.data_plane_observation import (
+        AgentDataPlaneNamespaceObservation,
+    )
     from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 
 

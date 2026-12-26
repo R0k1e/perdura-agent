@@ -19,10 +19,10 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.subprocess_environment import subprocess_environment
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV,
 )
-from perdura.infra.persistence.context.layout import runtime_environment_root
 from perdura.infra.process.managed_process import ProcessOutput
 from perdura.infra.runtime.execution.task_environment import (
     SealedRuntime,

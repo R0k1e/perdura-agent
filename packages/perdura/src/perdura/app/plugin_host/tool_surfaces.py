@@ -24,7 +24,7 @@ from perdura.abi.plugin.sandbox_bindings import (
 from perdura.abi.tool.availability import AgentRole, CallableAvailability
 from perdura.abi.tool.documentation_snapshot import AbsentModule, ToolDocsSnapshot
 from perdura.abi.tool.handle import handle_tool_result_name_for_spec
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import ContractRegistry
 from perdura.abi.tool.released_call import ReleasedCall, released_result_read
 from perdura.abi.tool.specification import (

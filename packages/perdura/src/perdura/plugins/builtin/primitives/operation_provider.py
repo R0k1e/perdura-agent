@@ -2,8 +2,8 @@
 
 from collections.abc import Sequence
 
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_owned_operations import (
-    OperationOperation,
     RunOperation,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling

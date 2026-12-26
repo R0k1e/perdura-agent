@@ -39,10 +39,8 @@ from helpers.sandbox_process_launch import (
 )
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
-from perdura.abi.execution.context_operations import (
-    ContextHostOperation,
-    ContextSendRequest,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextSendRequest
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import (
@@ -66,7 +64,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics

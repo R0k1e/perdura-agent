@@ -28,7 +28,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,

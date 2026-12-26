@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,

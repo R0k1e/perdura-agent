@@ -5,10 +5,8 @@ from pathlib import Path
 
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.sandbox import ProcessMode, SandboxProfile
-from perdura.infra.persistence.context.layout import (
-    core_dump_root,
-    runtime_environment_root,
-)
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.infra.persistence.context.layout import core_dump_root
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
 from perdura.infra.process.managed_process import (
     ManagedProcess,

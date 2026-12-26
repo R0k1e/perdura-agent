@@ -11,7 +11,7 @@ import asyncio
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,

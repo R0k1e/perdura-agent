@@ -17,7 +17,6 @@ from perdura.abi.execution.reference_input import StepReferenceAvailable
 from perdura.abi.notice.agent_context import (
     AgentDataPlane,
     AgentDataPlaneContribution,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneNamespaceRecovery,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
@@ -27,6 +26,7 @@ from perdura.abi.notice.agent_context import (
     SectionPlacement,
     TranscriptPresentation,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
     FileEventSource,

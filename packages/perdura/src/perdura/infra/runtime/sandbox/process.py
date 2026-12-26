@@ -69,10 +69,10 @@ from perdura.abi.execution.syscall import (
     SandboxSyscallRequest,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,
@@ -200,7 +200,8 @@ from perdura.infra.runtime.sandbox.spare_sandbox import (
 from perdura.infra.runtime.sandbox.task_namespace_entry import NamespaceCredential
 from perdura.infra.telemetry.otel import get_tracer, inject_trace_context
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.code_run_state import CodeRunId, CodeRunStopPoint
+from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (

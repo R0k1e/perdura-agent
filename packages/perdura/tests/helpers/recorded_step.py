@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from functools import cached_property
 
-from perdura.abi.notice.agent_context import (
-    AgentCapability,
+from perdura.abi.notice.agent_context import AgentCapability, AgentDataPlaneSection
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
-    AgentDataPlaneSection,
     AgentDataPlaneVariable,
 )
 from perdura.abi.notice.message_transform import AgentVisibleMessage

@@ -1,14 +1,16 @@
 """Recorded namespace and prompt fixtures independent of an actor hierarchy."""
 
 from perdura.abi.notice.agent_context import (
+    AgentDataPlaneSection,
+    AgentDataPlaneSectionKind,
+    SectionPlacement,
+    TimezonePolicy,
+)
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneSection,
-    AgentDataPlaneSectionKind,
     AgentDataPlaneVariable,
-    SectionPlacement,
-    TimezonePolicy,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics

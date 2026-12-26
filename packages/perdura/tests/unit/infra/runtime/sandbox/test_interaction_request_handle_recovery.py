@@ -9,9 +9,7 @@ from helpers.context_store import CONTEXT
 from helpers.handle_classes import hold_handle_class
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.interaction_protocol import (
     ConfirmationRequest,

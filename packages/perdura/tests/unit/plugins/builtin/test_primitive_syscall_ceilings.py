@@ -1,10 +1,10 @@
 """Local primitive budgets remain distinct from bounded secret settlement."""
 
 import pytest
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_owned_operations import (
     InteractionOperation,
-    OperationOperation,
     PluginOperation,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling

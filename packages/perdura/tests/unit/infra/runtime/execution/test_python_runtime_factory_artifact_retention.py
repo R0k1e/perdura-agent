@@ -9,7 +9,8 @@ from perdura.abi.execution.sandbox import (
     SandboxFileRange,
     SandboxProfile,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.persistence.context.layout import context_media_inputs_root
 from perdura.infra.runtime.retained_directory import reconcile_retained_children
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import PlannedFilesystemBinding

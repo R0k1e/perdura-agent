@@ -14,14 +14,13 @@ from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
 from types import CodeType, ModuleType
 
-from anyio import to_thread
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
     normalize_plugin_module,
     plugin_builtin_module_prefix,
 )
-from perdura.infra.runtime.instance_cache import hold_existing_cache_entry
+from perdura.infra.runtime.cache_entry_lock import hold_existing_cache_entry
 from perdura.primitive.identities import PluginContentDigest
 from pydantic import BaseModel
 
@@ -239,13 +238,6 @@ class PluginModuleLoader:
         for attribute in binding.attribute.split("."):
             resolved = getattr(resolved, attribute)
         return resolved
-
-    async def prepare(
-        self,
-        package: PluginModulePackage,
-        reference: str | PluginCallableReference,
-    ) -> object:
-        return await to_thread.run_sync(self.resolve, package, reference)
 
     def _parent(self, package: PluginModulePackage, local: str) -> ModuleType:
         with self._lock:

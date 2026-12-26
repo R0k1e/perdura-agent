@@ -5,7 +5,7 @@ from __future__ import annotations
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
@@ -13,7 +13,7 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.events import EventSourceKind
-from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.tool.handle_status import (
     ReferenceState,
     ResultState,

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.implementation import PluginImplementationResolver
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -26,7 +27,6 @@ from perdura.abi.plugin.memory_records import (
     MemorySearchHit,
 )
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionDeniedError,
     PermissionLevel,

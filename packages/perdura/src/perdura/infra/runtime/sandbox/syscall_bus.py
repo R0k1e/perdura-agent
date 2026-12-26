@@ -44,9 +44,9 @@ sends a request identified by canonical StepId plus operation ordinal.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from typing import (
     TYPE_CHECKING,
     Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
@@ -54,9 +54,8 @@ from typing import (
 from uuid import uuid4
 
 import greenback
-from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.file_write_capture import WriteContentCaptureStatus
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
 from perdura.abi.execution.syscall import (
@@ -137,6 +136,37 @@ if TYPE_CHECKING:
         SandboxProcessContext,
         _ToolInvocation,
     )
+
+
+async def _run_in_thread_unabandoned[ThreadResult](
+    fn: Callable[..., ThreadResult], /, *args: object
+) -> ThreadResult:
+    """Run ``fn`` in a worker thread and wait for it to finish even on cancel.
+
+    Matches ``anyio.to_thread.run_sync(..., abandon_on_cancel=False)`` without
+    importing ``anyio`` into the sandbox process, so a cancelled caller never
+    leaves the worker thread still reading a buffer or resource it owns.
+    """
+
+    loop = asyncio.get_running_loop()
+    context = copy_context()
+    future = loop.run_in_executor(None, context.run, fn, *args)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                continue
+            except Exception as error:
+                logger.debug(
+                    f"[syscall_bus] off-thread decode failed during cancel: {error!r}"
+                )
+                break
+        if not future.cancelled():
+            future.exception()
+        raise
 
 
 def _json_default(obj: SyscallBoundaryValue) -> SyscallBoundaryValue:
@@ -549,10 +579,8 @@ class SandboxCtxBus:
         self,
         transfer: PythonValueTransfer,
     ) -> object:
-        value = await to_thread.run_sync(
-            load_namespace,
-            self._inner.arrived_values.pop(transfer.shared_memory_uid),
-        )
+        payload = self._inner.arrived_values.pop(transfer.shared_memory_uid)
+        value = await _run_in_thread_unabandoned(load_namespace, payload)
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
             handle = self.restore_local_handle(reference)

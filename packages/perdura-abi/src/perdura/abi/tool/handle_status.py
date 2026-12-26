@@ -9,6 +9,25 @@ from pydantic import BaseModel, ConfigDict
 
 
 @unique
+class HandleIdentityKind(StrEnum):
+    CODE = "code"
+    SHELL_INVOCATION = "shell_invocation"
+    MCP_CALL = "mcp_call"
+    WEB_DOWNLOAD = "web_download"
+    RUNTIME_INSTALL = "runtime_install"
+    RUNTIME_PACKAGE = "runtime_package"
+    WEB_SEARCH = "web_search"
+    WEB_REQUEST = "web_request"
+    EMAIL_CONNECT = "email_connect"
+    IM_SETUP = "im_setup"
+    IM_ACTIVATION = "im_activation"
+    # Readiness recorded for a creator's goal result before Contexts lost
+    # their goal; no Handle produces it now, and recorded facts still decode.
+    CONTEXT_GOAL = "context_goal"
+    BROWSER_WAIT = "browser_wait"
+
+
+@unique
 class HandleCapability(StrEnum):
     """The lifecycles a Handle can declare, one per state vocabulary below."""
 
@@ -127,6 +146,7 @@ def handle_state_summary(kind: str, states: HandleStates) -> str:
 
 __all__ = [
     "HandleCapability",
+    "HandleIdentityKind",
     "HandleStates",
     "ReferenceState",
     "ResultState",

@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import cloudpickle
 import pytest
-from perdura.abi.plugin.interaction_protocol import (
-    INTERACTION_REQUEST_HANDLE_TYPES,
-    InteractionIntent,
-)
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.visible_handles import (

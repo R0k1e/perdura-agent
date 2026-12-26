@@ -8,10 +8,8 @@ from pathlib import Path
 
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    PermissionDeniedError,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionDeniedError
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceLocation, ResourceLocationRoot
 from perdura.infra.runtime.execution.host_execution_file_admission import (

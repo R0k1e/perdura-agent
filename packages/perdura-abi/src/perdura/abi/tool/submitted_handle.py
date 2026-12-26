@@ -19,7 +19,7 @@ from contextvars import Context, ContextVar, copy_context
 from inspect import isawaitable
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
-from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.syscall import OperationFailure
 from perdura.abi.execution.syscall_wait import AUTHORIZATION_WAIT_LEFT_OPEN
 from perdura.abi.json import validate_json_object_projection

@@ -61,7 +61,7 @@ from perdura.abi.json import (
     JsonValue,
     validate_json_value,
 )
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneCheckpointOmission,
     AgentDataPlaneFunction,
     AgentDataPlaneHandleObservation,

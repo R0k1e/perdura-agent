@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers.tool_surfaces import register_tool_classes
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.syscall import SyscallName, SyscallRequest
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority

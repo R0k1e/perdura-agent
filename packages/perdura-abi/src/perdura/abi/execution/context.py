@@ -22,9 +22,9 @@ from perdura.abi.execution.verified_route import (
     VerifiedRoute,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     PermissionDisclosureContext,

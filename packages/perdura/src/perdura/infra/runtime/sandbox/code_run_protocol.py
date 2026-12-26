@@ -23,7 +23,7 @@ from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.json import JsonObject
-from perdura.kernel.context.code_run_state import (
+from perdura.kernel.context.code_run_primitives import (
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
     CodeDecisionRequest,

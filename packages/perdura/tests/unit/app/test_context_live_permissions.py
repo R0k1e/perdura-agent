@@ -16,11 +16,11 @@ from perdura.abi.execution.sandbox_policy import (
 )
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     NetworkNamespace,
     ObjectPermissionRule,

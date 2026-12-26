@@ -16,11 +16,11 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     SandboxCodeRunResult,
 )
+from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
-    CodeRunStopPoint,
     CodeRunSubmission,
     ended_without_result,
 )

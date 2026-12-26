@@ -6,12 +6,12 @@ from typing import assert_never
 
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextConfigureRequest,
     ContextEnableRequest,
     ContextFetchRequest,
-    ContextHostOperation,
     ContextListRequest,
     ContextPluginConfigureRequest,
     ContextPluginRequest,

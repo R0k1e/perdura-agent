@@ -20,6 +20,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.notice.message import Message
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     im_session_endpoint_id,
@@ -42,7 +43,6 @@ from perdura.abi.plugin.gateway import (
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest, InteractionIntent
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     PermissionLevel,

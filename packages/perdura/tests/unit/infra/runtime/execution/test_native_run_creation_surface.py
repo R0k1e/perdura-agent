@@ -10,10 +10,8 @@ from helpers.context_plugin_services import _call
 from helpers.native_creation_scenario import native_creation_scenario as _scenario
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.context import ContextControlAction
-from perdura.abi.execution.context_operations import (
-    ContextCreateOptions,
-    ContextHostOperation,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCreateOptions
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,

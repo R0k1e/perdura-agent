@@ -1,4 +1,4 @@
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.plugins.builtin.context.workspace_management import (
     WorkspaceSecretsTool,

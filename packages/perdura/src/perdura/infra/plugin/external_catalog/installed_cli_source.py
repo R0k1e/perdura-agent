@@ -28,6 +28,7 @@ import anyio
 from perdura.abi.execution.context import FilesystemTargetPort, StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.external import (
     PluginExternalCandidateId,
     PluginExternalCandidateKind,
@@ -38,7 +39,6 @@ from perdura.abi.plugin.external import (
 )
 from perdura.abi.plugin.host_cli import HostCliExecutorPort
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemRefusalAliases,
     PermissionLevel,
     PermissionRequirement,

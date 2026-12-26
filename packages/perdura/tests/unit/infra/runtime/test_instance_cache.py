@@ -10,11 +10,11 @@ import anyio
 import psutil
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.infra.runtime.cache_entry_lock import hold_existing_cache_entry
 from perdura.infra.runtime.instance_cache import (
     DISCARDED_AREA,
     CacheEntryCorrupt,
     InstanceCache,
-    hold_existing_cache_entry,
 )
 from perdura.infra.runtime.process_scratch import open_process_scratch
 from perdura.infra.runtime.tree_discard import TreeDiscard

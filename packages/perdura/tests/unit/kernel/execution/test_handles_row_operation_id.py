@@ -13,7 +13,7 @@ import re
 
 import pytest
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneHandleOperation,
 )

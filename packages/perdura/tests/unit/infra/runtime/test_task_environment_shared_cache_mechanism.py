@@ -21,6 +21,7 @@ from anyio import to_thread
 from helpers.held_loop_clock import held_loop_clock
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.abi.plugin.provider_stream_liveness import (
     ProviderStop,
     bind_provider_stop,
@@ -28,10 +29,7 @@ from perdura.abi.plugin.provider_stream_liveness import (
 from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_CACHE_DIR_ENV,
 )
-from perdura.infra.persistence.context.layout import (
-    context_runtime_root,
-    runtime_environment_root,
-)
+from perdura.infra.persistence.context.layout import context_runtime_root
 from perdura.infra.persistence.instance.store_layout import (
     instance_task_environments_root,
 )

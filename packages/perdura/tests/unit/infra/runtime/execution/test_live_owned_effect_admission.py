@@ -22,9 +22,9 @@ from helpers.task_environment import host_file_service_context
 from helpers.unused_execution import reject_unused_execution_profile
 from helpers.verified_routes import bind_filesystem_admission
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     ContextOperationPort,
     ContextTargetRequest,
 )
@@ -36,12 +36,12 @@ from perdura.abi.execution.handle_work import (
     PreparedHandleWork,
 )
 from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
-from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (

@@ -28,7 +28,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
 )

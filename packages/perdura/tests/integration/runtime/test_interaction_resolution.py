@@ -26,6 +26,7 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.channel import (
     ChannelInteractionRequestData,
     ChannelMessageView,
@@ -67,7 +68,6 @@ from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import (
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     PermissionLevel,

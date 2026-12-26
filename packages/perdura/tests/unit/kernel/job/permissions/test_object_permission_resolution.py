@@ -8,6 +8,7 @@ from helpers.lived_context import open_lived_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.credential_admission import (
     MessagingCredentialAdmission,
     MessagingCredentialAdmissionOrigin,
@@ -18,7 +19,6 @@ from perdura.abi.plugin.gateway import IMAccountPermissionIdentity
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMPluginProfileConfig
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartKind,

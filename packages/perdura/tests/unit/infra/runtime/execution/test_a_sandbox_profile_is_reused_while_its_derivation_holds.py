@@ -23,8 +23,8 @@ from perdura.abi.execution.process_environment import (
     HostExecutionPolicy,
     HostFilesystemMode,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionConfiguration,

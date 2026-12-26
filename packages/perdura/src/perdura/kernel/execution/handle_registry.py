@@ -15,8 +15,8 @@ from perdura.abi.plugin.module_reference import (
 )
 from perdura.abi.plugin.sandbox_bindings import ClassBindingSpec
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.retired_handles import RETIRED_CHANNEL_HANDLE_TYPES
 from perdura.abi.tool.specification import HandleSpec
-from perdura.abi.tool.visible_handles import RETIRED_CHANNEL_HANDLE_TYPES
 
 
 def handle_spec_for_class(handle_cls: type[object]) -> HandleSpec:

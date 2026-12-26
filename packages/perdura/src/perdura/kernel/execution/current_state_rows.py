@@ -17,7 +17,7 @@ from enum import StrEnum, unique
 from perdura.abi.context_observation import (
     subscription_line,
 )
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.events import (
     SubscriptionHoldReason,
 )

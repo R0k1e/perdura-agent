@@ -6,10 +6,12 @@ from hashlib import sha256
 
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleRecovery,
+    AgentHandleRecoveryOutcome,
+)
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneNamespaceObservation,
     AgentDataPlaneUnserializableOmission,
     AgentDataPlaneVariable,
-    AgentHandleRecoveryOutcome,
     CheckpointOmissionKind,
 )
 from perdura.kernel.execution.namespace_generation import (

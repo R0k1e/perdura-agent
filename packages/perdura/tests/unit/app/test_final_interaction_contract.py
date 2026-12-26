@@ -6,8 +6,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.plugin.interaction_protocol import (
-    INTERACTION_REQUEST_HANDLE_TYPES,
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResponse,

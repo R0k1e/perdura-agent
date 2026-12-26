@@ -23,7 +23,8 @@ from perdura.abi.execution.sandbox import (
     SandboxFileRange,
     SandboxProfile,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker, ProcessSpawnError
 from perdura.infra.process.protocol import ManagedProcessKind

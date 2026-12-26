@@ -8,8 +8,8 @@ import pytest
 from helpers.file_watch_authority import file_watch_authority
 from helpers.watched_context import open_watched_context
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.events import FileWatchDirectoryMissing
-from perdura.abi.plugin.permission import FilesystemObjectExtent
 from perdura.infra.runtime.sandbox.held_filesystem_view import HostFilesystemResources
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.plugins.builtin.events.events import FileWatchSourceTool

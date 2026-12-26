@@ -14,9 +14,9 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.execution.sandbox import SandboxProfile
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionConfiguration,

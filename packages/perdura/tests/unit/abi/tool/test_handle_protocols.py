@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import pytest
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.interaction_protocol import (
-    INTERACTION_REQUEST_HANDLE_TYPES,
-    InteractionIntent,
-)
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,
     CancellableProtocol,

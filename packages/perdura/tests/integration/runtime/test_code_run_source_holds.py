@@ -11,8 +11,8 @@ import pytest
 from helpers.native_filesystem_views import acquired_native_filesystem_view
 from helpers.verified_routes import route_for
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,

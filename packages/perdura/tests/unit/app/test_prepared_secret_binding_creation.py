@@ -37,9 +37,9 @@ from perdura.abi.context_resources import (
     SharedContextResource,
 )
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     ContextStoreSecretRequest,
 )
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace

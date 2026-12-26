@@ -6,7 +6,7 @@ from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationPhase,
 )
-from perdura.abi.notice.agent_context import AgentDataPlaneHandleOperation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneHandleOperation
 from perdura.primitive.identities import OccurredAt
 
 from .records import NativeOperationRecord

@@ -30,8 +30,9 @@ from perdura.abi.execution.sandbox_policy import (
 from perdura.abi.execution.verified_route import VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonValue, validate_json_value
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
-from perdura.abi.plugin.permission import FileAction, FilesystemObjectExtent
+from perdura.abi.plugin.permission import FileAction
 from perdura.primitive.hash import sha256_hex_bytes
 from perdura.primitive.identities import ContextId, InstanceId, RunId
 

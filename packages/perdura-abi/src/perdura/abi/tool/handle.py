@@ -12,7 +12,7 @@ from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
     get_sandbox_ctx_optional,
 )
-from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection

@@ -26,7 +26,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneUnserializableOmission,
     CheckpointOmissionKind,

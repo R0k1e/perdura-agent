@@ -28,12 +28,12 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_resources_root,
     context_store_root,
     context_workspace_root,
-    runtime_environment_root,
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,

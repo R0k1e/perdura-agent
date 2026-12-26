@@ -42,10 +42,10 @@ from perdura.abi.execution.process_environment import (
 )
 from perdura.abi.execution.sandbox import ProcessMode
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
-    runtime_environment_root,
 )
 from perdura.infra.process.managed_process import (
     ManagedProcess,

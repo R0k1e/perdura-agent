@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 from perdura.abi.execution.context import FilesystemCreationPort, FilesystemTargetPort
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     ObjectPermissionRule,

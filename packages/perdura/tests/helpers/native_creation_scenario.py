@@ -3,11 +3,8 @@
 from contextlib import asynccontextmanager
 
 from perdura.abi.context import ContextControlAction
-from perdura.abi.execution.context_operations import (
-    ContextCaller,
-    ContextCreateOptions,
-    ContextHostOperation,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller, ContextCreateOptions
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     SyscallName,

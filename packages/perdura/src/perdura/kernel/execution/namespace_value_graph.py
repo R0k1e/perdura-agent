@@ -38,7 +38,7 @@ from hashlib import sha256
 from pickle import PickleBuffer
 from types import BuiltinFunctionType, FunctionType, MappingProxyType, ModuleType
 
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneBufferOverLimitOmission,
     AgentDataPlaneCheckpointOmission,
     AgentDataPlaneUnserializableOmission,

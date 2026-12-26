@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Literal, Protocol, Self
 from perdura.abi.execution.admitted_egress import AdmittedEgress
 from perdura.abi.execution.verified_route import GrantedObject, VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     NetworkEndpointPermissionObject,

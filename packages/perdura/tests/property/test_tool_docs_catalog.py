@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 import pytest
 from helpers.builtin_plugins import register_standard_plugins
 from perdura.abi.execution.current_context import set_sandbox_ctx
-from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.abi.tool.registration import ContractRegistry, validate_handle_attributes
 from perdura.abi.tool.specification import (
@@ -16,6 +15,7 @@ from perdura.abi.tool.specification import (
     HandleDisclosureTier,
     HandleSpec,
 )
+from perdura.abi.tool.surface_reachability import reachable_handle_specs
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress

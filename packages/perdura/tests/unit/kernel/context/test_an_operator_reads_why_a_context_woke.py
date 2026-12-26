@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.lived_context import LivedContext, open_lived_context
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,

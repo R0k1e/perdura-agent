@@ -8,9 +8,9 @@ from hashlib import sha256
 
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextDelegateRequest,
-    ContextHostOperation,
     ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline

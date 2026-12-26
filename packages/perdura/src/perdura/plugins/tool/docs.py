@@ -13,7 +13,6 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.catalog import (
     ABSENT_MODULE_STATE,
     absent_module_statement,
-    absent_name_statement,
     first_paragraph,
     handle_state_definition_lines,
     included_module_names,
@@ -45,6 +44,7 @@ from perdura.abi.tool.specification import (
     ToolGist,
     ToolSpec,
 )
+from perdura.abi.tool.surface_reachability import absent_name_statement
 from perdura.plugins.builtin.browser.info_disclosure import HANDLE_INFO_ENTRY_METHODS
 from perdura.primitive.text import clip_cell
 

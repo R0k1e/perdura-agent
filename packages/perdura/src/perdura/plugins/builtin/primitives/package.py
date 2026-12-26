@@ -10,7 +10,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import BaseHandle, CancellableMixin, HandleTool
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,

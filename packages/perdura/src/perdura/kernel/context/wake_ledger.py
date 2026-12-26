@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from statistics import median
 
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message_name import parse_message_name

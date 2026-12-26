@@ -23,7 +23,7 @@ from perdura.abi.plugin.provider_search import (
 )
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.handle_records import HandleRecords

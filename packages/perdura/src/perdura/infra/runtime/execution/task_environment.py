@@ -26,13 +26,13 @@ from loguru import logger
 from packaging.requirements import Requirement
 from packaging.utils import NormalizedName, canonicalize_name
 from perdura.abi.execution.process_environment import CORE_ENVIRONMENT_NAMES
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.abi.plugin.permission import PythonEnvironmentPermissionObject
 from perdura.infra.config.host_environment import (
     PERDURA_TASK_ENVIRONMENT_BUILD_PROFILE_ENV,
     TASK_ENVIRONMENT_SEED_ENV_ALLOWLIST,
     bounded_child_environment,
 )
-from perdura.infra.persistence.context.layout import runtime_environment_root
 from perdura.infra.process.managed_process import ProcessOutput, ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
 from perdura.infra.runtime.concurrent_preparation import ConcurrentPreparation

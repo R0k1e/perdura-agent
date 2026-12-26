@@ -15,10 +15,8 @@ import pytest
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox import SandboxProfile, sandbox_profile_allows
-from perdura.abi.plugin.capability import AccessScope
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-)
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.abi.plugin.access_level import AccessScope
 from perdura.infra.runtime.sandbox import patches
 from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext

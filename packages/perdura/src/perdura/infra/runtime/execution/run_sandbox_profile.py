@@ -27,17 +27,17 @@ from perdura.abi.execution.sandbox_policy import (
     GrantExtent,
     path_is_protected,
 )
-from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.execution.workdir import (
+    FileAccess,
+    runtime_environment_root,
+    writable_media_inputs_root,
+)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,
-)
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-    writable_media_inputs_root,
 )
 from perdura.infra.persistence.instance.protected_storage import private_storage_roots
 from perdura.infra.persistence.instance.store_layout import instance_api_token_path

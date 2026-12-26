@@ -14,7 +14,7 @@ from perdura.abi.execution.verified_route import (
     mint_verified_route,
 )
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.filesystem_grant import filesystem_requirement
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
 from perdura.kernel.context.maintenance_effect import MaintenanceEffect
 from perdura.kernel.context.rows import INFERENCE, OPERATION, context_of

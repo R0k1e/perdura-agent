@@ -6,10 +6,12 @@ import posixpath
 from collections.abc import Sequence
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.context_operations import (
+from perdura.abi.execution.context_operation_names import (
     DELEGATED_CONTEXT_OPERATIONS,
-    ContextFetchRequest,
     ContextHostOperation,
+)
+from perdura.abi.execution.context_operations import (
+    ContextFetchRequest,
     context_caller,
     parse_context_request,
     require_context_operations,

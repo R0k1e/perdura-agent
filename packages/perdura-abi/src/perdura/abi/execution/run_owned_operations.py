@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.verified_route import GrantedObject
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -85,12 +86,6 @@ def im_setup_lifecycle_id(operation_id: OperationId) -> OperationId:
 
 class RunOperation(StrEnum):
     CANONICAL_CODE = "run.canonical_code"
-
-
-class OperationOperation(StrEnum):
-    RESULT_READ = "operation.result.read"
-    STATE_READ = "operation.state.read"
-    CANCEL = "operation.cancel"
 
 
 class WorkOperation(StrEnum):

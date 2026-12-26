@@ -17,8 +17,8 @@ from perdura.abi.execution.web_transfer_admission import (
     WebTransferGrant,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     FilesystemRefusalAliases,
     NetworkEndpointPermissionObject,

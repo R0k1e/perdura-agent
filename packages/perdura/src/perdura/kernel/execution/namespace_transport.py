@@ -5,7 +5,9 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Annotated
 
-from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneNamespaceObservation,
+)
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,

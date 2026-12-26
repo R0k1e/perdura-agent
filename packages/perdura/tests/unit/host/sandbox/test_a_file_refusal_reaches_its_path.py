@@ -8,8 +8,7 @@ from perdura.abi.execution.sandbox import (
     SandboxProfile,
     sandbox_profile_allows,
 )
-from perdura.abi.plugin.capability import AccessScope
-from perdura.abi.plugin.permission import FilesystemObjectExtent
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 
 
 def _allows(profile: SandboxProfile, path: Path, operation: str = "read") -> bool:

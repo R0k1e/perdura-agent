@@ -9,10 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from perdura.infra.persistence.context.layout import (
-    context_environment_root,
-    runtime_environment_root,
-)
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.infra.persistence.context.layout import context_environment_root
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_task_environments_root,

@@ -7,9 +7,9 @@ import pytest
 from helpers.builtin_plugins import load_builtin_plugin
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.context_capabilities import ContextCapabilitiesView
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
-    ContextHostOperation,
     context_caller,
 )
 from perdura.abi.execution.python_value import PythonValueTransfer

@@ -11,7 +11,7 @@ from perdura.abi.context_observation import (
     ContextWorkObservation,
     UnreadableSubscription,
 )
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
 )
@@ -28,6 +28,7 @@ from perdura.abi.tool.communication_message import (
     CommunicationMessageHandle,
     communication_message_handle,
 )
+from perdura.abi.tool.context_history import read_context_history
 from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
@@ -435,37 +436,16 @@ class AgentHandle(BaseHandle):
             work_item_id: str | None = None,
             refs: list[str] | tuple[str, ...] | None = None,
         ) -> JsonObject:
-            if refs:
-                # The exact records the ids name, read alone as me.history does.
-                return _JSON_OBJECT.validate_python(
-                    await _context_call(
-                        self._handle,
-                        ContextHostOperation.HISTORY,
-                        {"refs": [str(ref) for ref in refs]},
-                    )
-                )
-            arguments: JsonObject = {"limit": limit}
-            if before is not None:
-                arguments["before"] = before
-            if work_item_id is not None:
-                arguments["work_item_id"] = work_item_id
-            result = _JSON_OBJECT.validate_python(
-                await _context_call(
-                    self._handle,
-                    ContextHostOperation.HISTORY,
-                    arguments,
-                )
+            handle = self._handle
+            if not isinstance(handle, AgentHandle):
+                raise TypeError("history requires an AgentHandle receiver")
+            return await read_context_history(
+                handle.context_id,
+                limit=limit,
+                before=before,
+                work_item_id=work_item_id,
+                refs=refs,
             )
-            page: JsonObject = {
-                "n": result["n"],
-                "items": [
-                    {key: value for key, value in row.items() if key != "step_id"}
-                    for row in _JSON_ROWS.validate_python(result["items"])
-                ],
-            }
-            if "next_before" in result:
-                page["next_before"] = result["next_before"]
-            return page
 
     class search(HandleTool):
         async def __call__(

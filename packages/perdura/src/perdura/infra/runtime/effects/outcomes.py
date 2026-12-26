@@ -21,10 +21,8 @@ from perdura.abi.execution.agent_failure import (
     stated_text_sentence,
     validation_issues,
 )
-from perdura.abi.execution.context_operations import (
-    ContextHostOperation,
-    ContextRegisterMcpServerRequest,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextRegisterMcpServerRequest
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import (
     build_syscall_error,

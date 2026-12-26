@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, SandboxMode
@@ -64,10 +64,10 @@ from perdura.kernel.context.archived_code_run import (
     ArchivedContextBudget,
     ArchivedToolCall,
 )
+from perdura.kernel.context.code_run_primitives import OUTPUT_TAIL_CHARS
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_TITLE_CHARS,
     FAILED_REQUEST_FINISH_REASON,
-    OUTPUT_TAIL_CHARS,
     CodeRunClaim,
     CodeRunOrigin,
     CodeRunOutcome,

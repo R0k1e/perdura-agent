@@ -13,10 +13,10 @@ from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_owned_operations import (
     InteractionOperation,
-    OperationOperation,
     RunOperation,
 )
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity

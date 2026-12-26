@@ -19,15 +19,13 @@ import pytest
 from helpers.directory_storage_owner import directory_storage_guard
 from helpers.subprocess_environment import subprocess_environment
 from helpers.task_environment import ensure_task_environment
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.abi.plugin.filesystem import (
     ArtifactCopyDisposition,
     ArtifactCopyScope,
 )
 from perdura.app.plugin.package import CanonicalPluginPackage
-from perdura.infra.persistence.context.layout import (
-    context_environment_root,
-    runtime_environment_root,
-)
+from perdura.infra.persistence.context.layout import context_environment_root
 from perdura.infra.plugin.artifact_materializer import (
     materialize_pinned_plugin_artifacts,
 )

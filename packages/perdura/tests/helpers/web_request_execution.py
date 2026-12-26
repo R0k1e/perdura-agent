@@ -16,9 +16,7 @@ from perdura.abi.execution.network import (
 )
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
-from perdura.abi.plugin.permission import (
-    PermissionLevel,
-)
+from perdura.abi.plugin.permission import PermissionLevel
 from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )

@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_artifacts_root,
     context_runtime_root,
     context_store_path,
     is_context_store_directory,
-    runtime_environment_root,
     sandbox_boot_root,
     sandbox_patch_config_path,
     sandbox_profile_path,

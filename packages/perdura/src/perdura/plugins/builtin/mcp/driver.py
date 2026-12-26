@@ -41,8 +41,8 @@ from perdura.abi.execution.agent_failure import (
     failure_clause,
 )
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
-    ContextHostOperation,
     ContextRegisterMcpServerRequest,
     require_context_operations,
 )

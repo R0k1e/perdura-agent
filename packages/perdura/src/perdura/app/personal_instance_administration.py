@@ -12,9 +12,9 @@ import json
 from collections.abc import Callable
 from typing import Protocol
 
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHostOperation,
     InstancePluginConfigureRequest,
     InstancePluginRequest,
     InstancePluginVersionRequest,

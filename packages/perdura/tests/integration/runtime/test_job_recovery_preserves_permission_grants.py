@@ -13,10 +13,10 @@ from helpers.native_active_run import admit_active_run
 from helpers.native_external_runs import native_external_runs
 from helpers.native_permission_approval import resolve_native_approval
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
     NetworkNamespace,

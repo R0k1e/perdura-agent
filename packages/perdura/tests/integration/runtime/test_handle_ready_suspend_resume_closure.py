@@ -35,7 +35,7 @@ from helpers.tool_sandbox_lane_support import (
     patch_context_permission_rules,
     read_written_json_object,
 )
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_owned_operations import PluginOperation
 from perdura.abi.execution.run_phase import RunPhase

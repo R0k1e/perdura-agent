@@ -6,10 +6,8 @@ from math import isfinite
 
 import anyio
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.run_owned_operations import (
-    OperationOperation,
-    RunOperation,
-)
+from perdura.abi.execution.operation_names import OperationOperation
+from perdura.abi.execution.run_owned_operations import RunOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
 )

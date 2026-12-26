@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import OperationRecord
-from perdura.abi.tool.handle_ready import HandleIdentityKind, HandlePublicIdentity
+from perdura.abi.tool.handle_ready import HandlePublicIdentity
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from pydantic import TypeAdapter
 
 _HANDLE_IDENTITY: TypeAdapter[HandlePublicIdentity] = TypeAdapter(HandlePublicIdentity)

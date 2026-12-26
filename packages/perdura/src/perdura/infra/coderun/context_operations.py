@@ -10,14 +10,16 @@ from functools import partial
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.context_operations import (
+from perdura.abi.execution.context_operation_names import (
     CONTEXT_CREATION_OPERATIONS,
+    ContextHostOperation,
+)
+from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextCreateOptions,
     ContextDelegateRequest,
     ContextFetchRequest,
     ContextHistoryRequest,
-    ContextHostOperation,
     ContextRequest,
     ContextSendRequest,
     ContextTargetRequest,

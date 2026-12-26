@@ -7,10 +7,10 @@ from typing import Self
 
 from perdura.abi.notice.agent_context import (
     AgentCapability,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     TranscriptPresentation,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.kernel.execution.agent_prompt_media import PromptContentSegment

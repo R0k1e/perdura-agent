@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from pathlib import PurePath
 
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionLevel,

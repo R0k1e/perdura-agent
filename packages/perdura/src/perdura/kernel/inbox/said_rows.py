@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.agent_context import AgentDataPlaneHandleObservation
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneHandleObservation
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id

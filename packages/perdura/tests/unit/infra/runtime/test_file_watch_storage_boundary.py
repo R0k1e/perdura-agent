@@ -13,6 +13,7 @@ from helpers.file_watch_authority import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.watched_context import open_watched_context
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -21,7 +22,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionLevel,

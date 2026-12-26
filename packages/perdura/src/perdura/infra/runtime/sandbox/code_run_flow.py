@@ -82,7 +82,7 @@ from perdura.infra.runtime.sandbox.workdir_traversal import (
     walk_workdir,
     workdir_snapshot_delta,
 )
-from perdura.kernel.context.code_run_state import (
+from perdura.kernel.context.code_run_primitives import (
     CODE_LOOP_BLOCKED_SECONDS,
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,

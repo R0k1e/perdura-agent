@@ -15,6 +15,7 @@ from helpers.stored_cards import StoredCards, open_cards, operator_call
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
@@ -41,7 +42,6 @@ from perdura.abi.plugin.interaction_protocol import (
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     AuthorizationBlock,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRule,
     PermissionLevel,

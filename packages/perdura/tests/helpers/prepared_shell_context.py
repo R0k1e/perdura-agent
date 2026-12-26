@@ -12,8 +12,8 @@ from unittest.mock import MagicMock
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     ObjectPermissionRuleDraft,
     PermissionLevel,

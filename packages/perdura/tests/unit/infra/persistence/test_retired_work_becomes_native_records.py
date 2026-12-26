@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (

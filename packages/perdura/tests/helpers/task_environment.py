@@ -31,10 +31,8 @@ from perdura.abi.execution.filesystem_identity import (
     FilesystemNamespace,
 )
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
-    PythonEnvironmentPermissionObject,
-)
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PythonEnvironmentPermissionObject
 from perdura.infra.process.managed_process import ProcessOutput
 from perdura.infra.runtime.execution.live_step_context import (
     CurrentFilePolicyResolver,

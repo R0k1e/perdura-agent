@@ -19,6 +19,7 @@ from perdura.abi.execution.process_boundary import (
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import AppPortOperationOrigin
+from perdura.abi.execution.workdir import runtime_environment_root
 from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     PermissionRequirement,
@@ -30,7 +31,6 @@ from perdura.infra.persistence.context.layout import (
     context_media_inputs_root,
     context_runtime_cache_key,
     context_runtime_root,
-    runtime_environment_root,
 )
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     CurrentFilePolicyResolver,

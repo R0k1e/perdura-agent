@@ -29,13 +29,13 @@ import types
 from collections.abc import Mapping
 from typing import Final
 
-from perdura.infra.runtime.sandbox.isolation import (
-    SEATBELT_ADMITTED_OPERATIONS,
-    SEATBELT_ADMITTED_SYSCALLS,
-)
 from perdura.infra.runtime.sandbox.patches import (
     SECCOMP_ADMITTED_SYSCALLS,
     SECCOMP_CONDITIONALLY_ADMITTED_OPERATIONS,
+)
+from perdura.infra.runtime.sandbox.seatbelt_admitted import (
+    SEATBELT_ADMITTED_OPERATIONS,
+    SEATBELT_ADMITTED_SYSCALLS,
 )
 
 # The timestamp syscalls behind every "preserve mtime" operation. An

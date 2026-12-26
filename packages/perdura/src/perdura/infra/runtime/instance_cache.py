@@ -23,10 +23,8 @@ lands there and the next open removes it if nothing else does first.
 
 from __future__ import annotations
 
-import os
 import re
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -34,21 +32,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-import portalocker
+from perdura.infra.runtime.cache_entry_lock import (
+    LOCK_SUFFIX,
+    acquire_shared_lock,
+    release_file_lock,
+    try_lock_file,
+)
 from perdura.infra.runtime.instance_root_lease import InstanceRootLease
 from perdura.infra.runtime.retained_directory import reconcile_retained_children
 from perdura.primitive.durable_io import make_directories
 
 _NAME = re.compile(r"[0-9a-z][0-9a-z_-]{0,127}")
-_LOCK_SUFFIX = ".lock"
 _STAGING_PREFIX = "staging-"
 _STAGING_NAME = re.compile(r"staging-(?P<key>[0-9a-z][0-9a-z_-]{0,127})-[0-9a-f]{32}")
 _ENTRY_NAME = re.compile(r"(?P<key>[0-9a-z][0-9a-z_-]{0,127})(?:\.lock)?")
-# An exclusive holder only removes or rebuilds one entry, so a shared holder
-# waits for milliseconds; the bound turns a wedged holder into an error.
-SHARED_LOCK_WAIT_SECONDS = 30.0
 DISCARDED_AREA = "discarded"
-_LOCK_RETRY_SECONDS = 0.01
 
 type EntryBuilder = Callable[[Path], None]
 type EntryVerifier = Callable[[Path], bool]
@@ -67,19 +65,6 @@ class CacheEntryCorrupt(RuntimeError):
         )
         self.entry = entry
         self.key = key
-
-
-class CacheEntryLockTimeout(RuntimeError):
-    """A shared hold waited longer than its bound for an exclusive holder."""
-
-    def __init__(self, *, lock: Path, waited_seconds: float) -> None:
-        super().__init__(
-            "location=CacheArea.hold "
-            "cause=a cache entry lock stayed exclusively held "
-            f"context=lock={lock!s} waited_seconds={waited_seconds} "
-            "expected=an exclusive holder releases within the bound"
-        )
-        self.lock = lock
 
 
 @dataclass(slots=True)
@@ -155,7 +140,7 @@ class CacheArea:
                     held.holders -= 1
                     if held.holders == 0 and held.stream is not None:
                         stream, held.stream = held.stream, None
-                        _release(stream)
+                        release_file_lock(stream)
         finally:
             with self._guard:
                 held.users -= 1
@@ -190,12 +175,12 @@ class CacheArea:
             if not entry.exists():
                 self._publish(key, entry, build)
             if not verify(entry):
-                _release(stream)
+                release_file_lock(stream)
                 stream = None
                 stream = self._repair(key, entry, build, verify)
         except BaseException:
             if stream is not None:
-                _release(stream)
+                release_file_lock(stream)
             raise
         held.stream = stream
         held.holders = 1
@@ -267,7 +252,9 @@ class CacheArea:
         exclusive_locks: list[BinaryIO] = []
         try:
             for key, names in sorted(groups.items()):
-                exclusive = _try_lock(self.lock_path(key), shared=False, create=True)
+                exclusive = try_lock_file(
+                    self.lock_path(key), shared=False, create=True
+                )
                 if exclusive is None:
                     continue
                 exclusive_locks.append(exclusive)
@@ -277,19 +264,19 @@ class CacheArea:
                     )
                 else:
                     removable.update(names)
-                    removable.add(f"{key}{_LOCK_SUFFIX}")
+                    removable.add(f"{key}{LOCK_SUFFIX}")
             self._remove(removable)
         finally:
             for exclusive in exclusive_locks:
-                _release(exclusive)
+                release_file_lock(exclusive)
 
     def lock_path(self, key: str) -> Path:
         """The lock retained by every user of one existing entry."""
 
-        return self._root / f"{_require_name(key)}{_LOCK_SUFFIX}"
+        return self._root / f"{_require_name(key)}{LOCK_SUFFIX}"
 
     def _acquire_shared(self, key: str) -> BinaryIO:
-        return _acquire_shared(
+        return acquire_shared_lock(
             self.lock_path(key), create=True, require_available=self.require_available
         )
 
@@ -315,7 +302,7 @@ class CacheArea:
         build: EntryBuilder,
         verify: EntryVerifier,
     ) -> BinaryIO:
-        exclusive = _try_lock(self.lock_path(key), shared=False, create=True)
+        exclusive = try_lock_file(self.lock_path(key), shared=False, create=True)
         if exclusive is None:
             raise CacheEntryCorrupt(entry=entry, key=key)
         try:
@@ -326,10 +313,10 @@ class CacheArea:
                     self._remove({aside.name})
                 self._publish(key, entry, build)
         finally:
-            _release(exclusive)
+            release_file_lock(exclusive)
         shared = self._acquire_shared(key)
         if not verify(entry):
-            _release(shared)
+            release_file_lock(shared)
             raise CacheEntryCorrupt(entry=entry, key=key)
         return shared
 
@@ -469,106 +456,20 @@ def hold_staging_directory(cache_root: Path, area: str, key: str) -> Iterator[Pa
 
     area_root = cache_root / _require_name(area)
     area_root.mkdir(parents=True, exist_ok=True)
-    lock_path = area_root / f"{_require_name(key)}{_LOCK_SUFFIX}"
-    stream = _acquire_shared(lock_path, create=True)
+    lock_path = area_root / f"{_require_name(key)}{LOCK_SUFFIX}"
+    stream = acquire_shared_lock(lock_path, create=True)
     try:
         yield area_root / f"{_STAGING_PREFIX}{key}-{uuid.uuid4().hex}"
     finally:
-        _release(stream)
-
-
-@contextmanager
-def hold_existing_cache_entry(entry: Path, lock_path: Path) -> Iterator[Path]:
-    """Retain a verified entry beyond the lifetime of its originating cache."""
-
-    if lock_path != entry.with_name(f"{entry.name}{_LOCK_SUFFIX}"):
-        raise ValueError("An existing cache entry requires its own lease lock")
-    stream = _acquire_shared(lock_path, create=False)
-    try:
-        if not entry.is_dir():
-            raise FileNotFoundError(f"The held cache entry is absent: {entry!s}")
-        yield entry
-    finally:
-        _release(stream)
-
-
-def _acquire_shared(
-    lock_path: Path,
-    *,
-    create: bool,
-    require_available: Callable[[], None] | None = None,
-) -> BinaryIO:
-    started = time.monotonic()
-    while True:
-        if require_available is not None:
-            require_available()
-        try:
-            stream = _try_lock(lock_path, shared=True, create=create)
-        except FileNotFoundError:
-            if not create:
-                raise
-            # The cache area itself can have been discarded since it opened.
-            # Recreate only the area, beneath the still-owned cache root.
-            lock_path.parent.mkdir(exist_ok=True)
-            stream = None
-        if stream is not None:
-            return stream
-        waited = time.monotonic() - started
-        if waited > SHARED_LOCK_WAIT_SECONDS:
-            raise CacheEntryLockTimeout(lock=lock_path, waited_seconds=waited)
-        time.sleep(_LOCK_RETRY_SECONDS)
-
-
-def _try_lock(path: Path, *, shared: bool, create: bool) -> BinaryIO | None:
-    """Take one non-blocking lock on the file that is at `path` now.
-
-    A reclaimer removes a lock file while it holds it exclusively, so a stream
-    opened before that removal can be locked after it; such a lock guards
-    nothing, and the attempt is repeated against the file now at the path.
-    Existing-entry consumers only read the publisher's lock file; they cannot
-    create a replacement for an entry whose lease authority has disappeared.
-    """
-
-    flags = (
-        portalocker.LockFlags.SHARED if shared else portalocker.LockFlags.EXCLUSIVE
-    ) | portalocker.LockFlags.NON_BLOCKING
-    stream = path.open("a+b" if create else "rb")
-    try:
-        portalocker.lock(stream, flags)
-    except portalocker.LockException:
-        stream.close()
-        return None
-    try:
-        opened = os.fstat(stream.fileno())
-        current = os.stat(path)
-    except FileNotFoundError:
-        _release(stream)
-        return None
-    except BaseException:
-        _release(stream)
-        raise
-    if (current.st_dev, current.st_ino) == (opened.st_dev, opened.st_ino):
-        return stream
-    _release(stream)
-    return None
-
-
-def _release(stream: BinaryIO) -> None:
-    try:
-        portalocker.unlock(stream)
-    finally:
-        stream.close()
+        release_file_lock(stream)
 
 
 __all__ = [
     "DISCARDED_AREA",
-    "SHARED_LOCK_WAIT_SECONDS",
     "CacheArea",
     "CacheEntryCorrupt",
-    "CacheEntryLockTimeout",
     "EntryBuilder",
     "EntryVerifier",
     "InstanceCache",
-    "hold_existing_cache_entry",
     "hold_staging_directory",
 ]

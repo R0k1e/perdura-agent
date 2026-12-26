@@ -47,7 +47,6 @@ from perdura.abi.execution.tool_outcome import (
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import secret_parameter_names
 from perdura.abi.tool.based_on import based_on_scope, source_references
-from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.released_call import released_names_scope
@@ -67,6 +66,7 @@ from perdura.abi.tool.submitted_handle import (
     resolve_submitted,
     submitting_or_awaitable,
 )
+from perdura.abi.tool.surface_reachability import reachable_handle_specs
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     call_label_scope,

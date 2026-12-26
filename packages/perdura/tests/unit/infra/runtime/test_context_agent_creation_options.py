@@ -4,10 +4,8 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from perdura.abi.execution.context_operations import (
-    ContextCreateOptions,
-    ContextHostOperation,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCreateOptions
 from perdura.app.workspace_folder import WorkspaceFolderPolicy, WorkspaceFolderRefused
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 

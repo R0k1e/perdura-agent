@@ -18,16 +18,14 @@ from perdura.abi.execution.process_environment import (
     HostExecutionSnapshot,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
+from perdura.abi.execution.workdir import runtime_environment_root
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.infra.persistence.context.layout import (
-    runtime_environment_root,
-)
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
 )

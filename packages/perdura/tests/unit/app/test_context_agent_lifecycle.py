@@ -13,7 +13,8 @@ from helpers.context_directory import (
 )
 from helpers.context_execution import responsible_descriptor
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied

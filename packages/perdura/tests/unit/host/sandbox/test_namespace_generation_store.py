@@ -11,9 +11,7 @@ from threading import Barrier
 
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
     demoted_namespace_generation_dir,

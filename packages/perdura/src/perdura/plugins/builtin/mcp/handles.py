@@ -45,7 +45,7 @@ from perdura.abi.tool.handle import (
     HandleTool,
     SessionHandle,
 )
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle_status import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,

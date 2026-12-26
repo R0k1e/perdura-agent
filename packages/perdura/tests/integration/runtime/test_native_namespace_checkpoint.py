@@ -9,7 +9,9 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.notice.agent_context import AgentDataPlaneBufferOverLimitOmission
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneBufferOverLimitOmission,
+)
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 

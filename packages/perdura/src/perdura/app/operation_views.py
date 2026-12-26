@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
     InteractionOperation,
-    OperationOperation,
     RunOperation,
     SkillOperation,
     WorkOperation,

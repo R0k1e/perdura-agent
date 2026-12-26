@@ -9,9 +9,7 @@ from helpers.handle_classes import hold_handle_class
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
 from helpers.stored_context import StoredContext
-from perdura.abi.notice.agent_context import (
-    AgentDataPlaneNamespaceObservation,
-)
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import ReferenceState, SessionState

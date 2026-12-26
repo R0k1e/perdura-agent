@@ -5,8 +5,8 @@ from typing import Protocol
 
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.events import FilesystemWatchSource
-from perdura.abi.plugin.permission import FilesystemObjectExtent
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry

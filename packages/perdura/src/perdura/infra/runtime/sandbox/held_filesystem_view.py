@@ -38,7 +38,8 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_write_veto,
 )
 from perdura.abi.execution.verified_route import RouteObservation, VerifiedRoute
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionRequirement
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
+from perdura.abi.plugin.permission import PermissionRequirement
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.sandbox.bootstrap_view import (
     BootstrapViewObservation,

@@ -5,8 +5,8 @@ from typing import Protocol
 
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.sandbox import SandboxFileRange, SandboxProfile
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,

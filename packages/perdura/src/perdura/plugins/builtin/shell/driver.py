@@ -121,7 +121,7 @@ from perdura.abi.execution.verified_route import RefusalKind
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject, JsonValue, is_string_object_dict
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.plugin.access_level import AccessScope
 from perdura.abi.plugin.host_ports import (
     ContextExecutionRegistrarSource,
     KernelOperationRegistration,
@@ -212,12 +212,11 @@ from perdura.abi.tool.handle_ready import (
     HandleCompletion,
     HandleCompletionWithError,
     HandleCompletionWithResult,
-    HandleIdentityKind,
     ShellInvocationExecutionBoundary,
     ShellInvocationExecutionKind,
     ShellInvocationIdentity,
 )
-from perdura.abi.tool.handle_status import ResultState, SessionState
+from perdura.abi.tool.handle_status import HandleIdentityKind, ResultState, SessionState
 from perdura.abi.tool.observe import agent_observe
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.released_call import ReleasedCall

@@ -25,10 +25,10 @@ from perdura.infra.runtime.context_observer_supervisor import (
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunLoopBlock
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
+from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSettlement,
-    CodeRunStopPoint,
     CodeRunSubmission,
     InferenceExecution,
 )

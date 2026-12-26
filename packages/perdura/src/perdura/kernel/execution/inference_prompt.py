@@ -23,12 +23,12 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentDataPlane,
-    AgentDataPlaneNamespaceObservation,
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     SectionPlacement,
     TimezonePolicy,
 )
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,

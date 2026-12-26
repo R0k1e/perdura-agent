@@ -12,18 +12,18 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority, require_record_authority
-from perdura.abi.plugin.interaction_protocol import (
+from perdura.abi.plugin.interaction_intent import (
     INTERACTION_REQUEST_HANDLE_TYPES,
     InteractionIntent,
 )
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.bounds import DeclaredBound
 from perdura.abi.tool.effect import ToolEffect
-from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.handle_status import (
+    HandleIdentityKind,
     HandleStates,
     ReferenceState,
     ResultState,

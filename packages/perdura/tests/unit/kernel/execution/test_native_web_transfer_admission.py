@@ -23,9 +23,9 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     SyscallName,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     NetworkNamespace,
     PermissionDeniedError,

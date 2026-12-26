@@ -47,9 +47,8 @@ from perdura.abi.execution.sandbox import (
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.plugin.access_level import AccessScope, FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     PermissionLevel,
     PermissionRequirement,

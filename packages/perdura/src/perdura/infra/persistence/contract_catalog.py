@@ -767,6 +767,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # canonical state plus an immutable identity, and its flagged
                 # sites create an area, an entry's staging directory or a
                 # holder's lock file, so it declares no durable meaning.
+                "packages/perdura/src/perdura/infra/runtime/cache_entry_lock.py",
                 "packages/perdura/src/perdura/infra/runtime/instance_cache.py",
                 # Marketplace manifest records inside one Instance cache entry:
                 # a body refetched from its URL, whose record is a miss on any

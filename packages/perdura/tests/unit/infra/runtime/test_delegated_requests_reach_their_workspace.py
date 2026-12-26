@@ -13,10 +13,8 @@ from helpers.native_run_execution import (
 )
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.context_operations import (
-    ContextDelegateRequest,
-    ContextHostOperation,
-)
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.context_operations import ContextDelegateRequest
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -59,9 +57,9 @@ from perdura.kernel.context.code_run_definitions import (
     SettleCodeRun,
     SubmitCodeRun,
 )
+from perdura.kernel.context.code_run_primitives import CodeDecisionRequest
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
-    CodeDecisionRequest,
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,

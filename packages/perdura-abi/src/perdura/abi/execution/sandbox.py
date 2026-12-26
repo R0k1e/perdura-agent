@@ -25,10 +25,11 @@ from perdura.abi.execution.namespace import ITaskExecutionNamespace
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
 from perdura.abi.execution.sandbox_policy import one_spelling
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
-from perdura.abi.plugin.capability import (
+from perdura.abi.plugin.access_level import (
     AccessScope,
+    FilesystemObjectExtent,
+    PermissionLevel,
 )
-from perdura.abi.plugin.permission import FilesystemObjectExtent, PermissionLevel
 from perdura.abi.tool.specification import ToolSpec
 from perdura.primitive.identities import (
     ContextId,

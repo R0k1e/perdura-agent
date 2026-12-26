@@ -26,12 +26,12 @@ from perdura.abi.execution.sandbox_policy import (
     path_lies_in,
     protected_path_roots,
 )
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
-    FilesystemObjectExtent,
     FilesystemPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,

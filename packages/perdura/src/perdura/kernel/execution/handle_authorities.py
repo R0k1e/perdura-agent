@@ -13,10 +13,8 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.plugin.interaction_protocol import (
-    INTERACTION_REQUEST_HANDLE_TYPES,
-    InteractionIntent,
-)
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.abi.tool.async_result import result_state_for_operation_outcome

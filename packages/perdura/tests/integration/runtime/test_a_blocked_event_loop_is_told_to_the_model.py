@@ -21,8 +21,8 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.kernel.context.code_run_primitives import CODE_LOOP_BLOCKED_SECONDS
 from perdura.kernel.context.code_run_state import (
-    CODE_LOOP_BLOCKED_SECONDS,
     CODE_RUN_STILL_RUNNING,
     CodeRunStillRunning,
 )

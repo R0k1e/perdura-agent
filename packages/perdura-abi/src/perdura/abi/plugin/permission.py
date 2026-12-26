@@ -8,6 +8,10 @@ from typing import Annotated, ClassVar, Literal, Protocol
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
+from perdura.abi.plugin.access_level import (
+    FilesystemObjectExtent,
+    PermissionLevel,
+)
 from perdura.abi.plugin.interaction_intent import InteractionIntent
 from perdura.abi.plugin.localized_text import LocalizedText
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -41,12 +45,6 @@ for a leaving and is not that teaching.
 """
 
 PERMISSIONS_METHODS = frozenset({"request_approval"})
-
-
-class PermissionLevel(StrEnum):
-    NONE = "none"
-    READ = "read"
-    READ_WRITE = "read_write"
 
 
 class PermissionDisclosure(StrEnum):
@@ -92,11 +90,6 @@ class PermissionObjectKind(StrEnum):
     WEBHOOK_ENDPOINT = "webhook_endpoint"
     RUNTIME_RESOURCE = "runtime_resource"
     SERVICE = "service"
-
-
-class FilesystemObjectExtent(StrEnum):
-    EXACT = "exact"
-    DIRECTORY = "directory"
 
 
 class MessagingCounterpartKind(StrEnum):
@@ -1014,6 +1007,8 @@ __all__ = [
     "PermissionConfiguration",
     "PermissionDisclosure",
     "PermissionDisclosureContext",
+    # Plugins of release 0.1.4 import it here.
+    "PermissionLevel",
     "PermissionRequest",
     "RequestDisplay",
     "SubscriptionAction",

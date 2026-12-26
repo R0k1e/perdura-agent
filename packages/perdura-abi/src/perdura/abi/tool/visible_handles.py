@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Mapping
-from types import MappingProxyType
 from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
@@ -15,10 +14,12 @@ from perdura.abi.plugin.channel import (
     ChannelOperation,
     ProjectedAttachment,
 )
-from perdura.abi.plugin.interaction_protocol import (
+from perdura.abi.plugin.interaction_intent import (
     INTERACTION_REQUEST_HANDLE_TYPES,
-    PERSON_PRESENT_METHODS,
     InteractionIntent,
+)
+from perdura.abi.plugin.interaction_protocol import (
+    PERSON_PRESENT_METHODS,
 )
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
@@ -1204,20 +1205,6 @@ class ChannelHandle(BaseHandle):
             )
 
 
-RETIRED_CHANNEL_HANDLE_TYPES: Mapping[str, Mapping[str, JsonValue]] = MappingProxyType(
-    {
-        "ChannelReplyHandle": MappingProxyType({}),
-        "UserChannelHandle": MappingProxyType({"person_present": True}),
-        "UserChannelReplyHandle": MappingProxyType({"person_present": True}),
-    }
-)
-"""Earlier channel Handle type names stored data may still carry.
-
-Each decodes as a ``ChannelHandle`` with the capability flags its old type
-stood for; the reply anchor was already part of the stored identity.
-"""
-
-
 class _InteractionRequestHandle(ResultCapability, BaseHandle):
     """Recoverable capability for one canonical interaction request Message.
 
@@ -1424,7 +1411,6 @@ def interaction_request_handle_classes() -> tuple[type[_InteractionRequestHandle
 
 
 __all__ = [
-    "RETIRED_CHANNEL_HANDLE_TYPES",
     "ApprovalRequestHandle",
     "ChannelHandle",
     "ChooseManyRequestHandle",

@@ -22,7 +22,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleRecovery,
     AgentHandleRecoveryOutcome,
 )
-from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_intent import INTERACTION_REQUEST_HANDLE_TYPES
 from perdura.abi.plugin.ownership import (
     ContributionOwnerChain,
 )

@@ -26,7 +26,7 @@ from perdura.abi.execution.sandbox import (
     SandboxProfile,
     sandbox_profile_allows,
 )
-from perdura.abi.plugin.capability import AccessScope
+from perdura.abi.plugin.access_level import AccessScope
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
 from perdura.infra.process.managed_process import ManagedProcess, ProcessRegistry
 from perdura.infra.runtime.execution.python_runtime_source import (

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 import pytest
 from helpers.recorded_calls import RecordedCalls
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -28,7 +28,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.json import JsonObject, JsonValue
-from perdura.abi.notice.agent_context import (
+from perdura.abi.notice.data_plane_observation import (
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
 )
