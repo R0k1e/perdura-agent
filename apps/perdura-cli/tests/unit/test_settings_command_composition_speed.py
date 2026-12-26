@@ -33,7 +33,11 @@ from perdura.app.application_boundary import (
 from perdura.app.provider_configuration import ProviderSetRequest
 from perdura.bootstrap.application_host import DefaultApplicationServicesFactory
 from perdura.contracts.config.models import ModelEntryPatch
-from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
+from perdura.infra.process.process_broker import (
+    ProcessBroker,
+    ProcessBrokerLost,
+    ProcessRecord,
+)
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     ProcessBoundaryResolver,
     ResolvedProcessBoundary,
@@ -60,10 +64,12 @@ def _record_resident_machinery(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     @asynccontextmanager
     async def _running(
-        *, on_lost: Callable[[ProcessBrokerLost], None] | None = None
+        *,
+        on_lost: Callable[[ProcessBrokerLost], None] | None = None,
+        record: ProcessRecord | None = None,
     ) -> AsyncIterator[ProcessBroker]:
         started.append("process_broker")
-        async with real_running(on_lost=on_lost) as broker:
+        async with real_running(on_lost=on_lost, record=record) as broker:
             yield broker
 
     async def _resolve(self: ProcessBoundaryResolver) -> ResolvedProcessBoundary:
