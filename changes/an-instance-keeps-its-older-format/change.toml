@@ -1,0 +1,60 @@
+[change]
+schema_version = 2
+id = "an-instance-keeps-its-older-format"
+
+[change.source]
+kind = "human_direction"
+summary = "A new version that is started directly, after a pull or a manual install, converts an Instance of an older format without a backup, and the older version cannot open it afterwards. perdura update takes a snapshot and removes it as soon as the new version has opened the Instance."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized that every start which would change the stored format backs the Instance up first, whichever way the version was installed, and converts nothing when the backup fails."
+
+[change.contract]
+version = 1
+approved_base = "4eafeb047f3b890b4a12d7e13432495e9e352a7c" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Before the first store is converted, one backup of the Instance in its older format is complete, whether the version came by perdura update or was started directly. A start that converts nothing takes none."
+acceptance = ["A direct start on stores of v0.1.4 leaves a backup from which they are restored byte for byte in content.", "perdura update copies the stores once.", "A start on current stores takes no backup and costs no measurable time.", "Too little free space or another failure ends the start with one sentence and leaves every store as it was."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A start killed during the backup, between backup and conversion, or during the conversion never loses the older format, and leaves no partial copy behind for good."
+acceptance = ["At each cut the next start converts the Instance, and its backup holds only stores of the older format.", "Partial copies are gone after the next start."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The backup stays until the next conversion has completed its own or the person removes it. The person is told once where it lies, and perdura status names its version, day, size and the command that removes it."
+acceptance = ["The backup is there after a confirmed update and after later starts.", "perdura update --remove-backup removes it."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "perdura update --rollback returns to the backup for both ways. It says first what is lost and asks, sets the present stores and the workspaces created since aside, and finishes at its next call when it was killed."
+acceptance = ["v0.1.4 opens the restored Instance, tried with the released build on a copy.", "Without a terminal it needs --yes.", "A restore killed at each cut is finished by the next call.", "Without a recorded commit the stores are restored and the version to install is named."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Damage does not prevent the backup: a store SQLite cannot copy is copied byte for byte, and a workspace whose store is missing is recorded by name."
+acceptance = ["An Instance with a damaged workspace and a child without a folder is upgraded and has a backup."]
+
+[change.contract.autonomy]
+allowed = ["Choose where the backup lies and which files besides the stores belong to it", "Choose the option that removes the backup", "Choose the wording of the messages"]
+requires_confirmation = ["Any change of a step of the upgrade", "Removing a backup after a time"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-005"]
+action = "Take the backup under the Instance lock before the upgrade runs, and prove each cut and each failure on stores of v0.1.4."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003", "REQ-004"]
+action = "Return to the backup, name it and remove it through perdura update and perdura status, and open the restored Instance with the released build."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-003", "REQ-004"]
+action = "State the backup, its care and the way back in the documents about upgrading."
