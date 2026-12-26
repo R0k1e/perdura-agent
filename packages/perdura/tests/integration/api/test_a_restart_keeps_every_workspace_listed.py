@@ -21,6 +21,7 @@ from helpers.conversation_runs import (
     permitted_personal_context,
     post_directed_message,
 )
+from helpers.damaged_rows import damaged_rows
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -33,11 +34,10 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
-from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.observability import ContextOwnerFailure
-from perdura.infra.persistence.context.layout import context_store_path
+from perdura.kernel.context.rows import CONTEXT, INFERENCE
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -256,23 +256,36 @@ _NOTED = execute_python_turn("Noted.", return_expression())
 async def test_a_row_that_cannot_be_read_leaves_the_others_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Without its own record a workspace is unavailable; without Inferences it works."""
+
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, ()) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
-            unreadable, readable = [
+            unreadable, forgetful, readable = [
                 await _hand_off(host, inference, personal_id, goal, (_NOTED,))
-                for goal in ("Keep the reading list", "Keep the second list")
-            ]
-            store = context_store_path(root, ContextId(unreadable))
-            with sqlite_transaction(store) as connection:
-                connection.execute(
-                    "UPDATE object SET body = '{}' WHERE kind = 'inference'"
+                for goal in (
+                    "Keep the reading list",
+                    "Keep the second list",
+                    "Keep the third list",
                 )
-            items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+            ]
+            async with (
+                damaged_rows(root, unreadable, CONTEXT.name),
+                damaged_rows(root, forgetful, INFERENCE.name),
+            ):
+                items = (await _read(host, "/ui-api/v1/workspaces"))["items"]
+                shown = await _read(host, f"/ui-api/v1/contexts/{forgetful}/inferences")
     assert isinstance(items, list), items
     listed = {str(item["context_id"]): item for item in items}
     assert listed[readable]["availability"] == "available"
+    assert listed[forgetful]["availability"] == "available"
+    assert listed[forgetful]["title"] == "Keep the second list"
+    assert listed[forgetful]["latest_inference"] is None
+    assert shown["items"] == []
+    assert [
+        row["kind"] for row in as_list(shown["unreadable"], description="unreadable")
+    ] == [INFERENCE.name]
     assert listed[unreadable]["availability"] == "unavailable"
     assert (
         listed[unreadable]["unavailable_failure"]

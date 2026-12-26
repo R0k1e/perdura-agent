@@ -102,7 +102,7 @@ async def _post(host: LaneHost, context_id: str, text: str, key: str) -> Respons
 
 @pytest.mark.parametrize(
     "kind",
-    [CONFIGURATION, CONFIGURATION_PART, INFERENCE, TURN, NOTE, SECTION_ENTRY, MESSAGE],
+    [CONFIGURATION, CONFIGURATION_PART, TURN, NOTE, SECTION_ENTRY, MESSAGE],
     ids=lambda kind: kind.name,
 )
 async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
@@ -138,23 +138,31 @@ async def test_a_message_whose_answer_needs_a_damaged_row_is_not_stored(
             await converse(host, workspace, "Readable again?")
 
 
-@pytest.mark.parametrize("kind", [INPUT], ids=lambda kind: kind.name)
+@pytest.mark.parametrize("kind", [INPUT, INFERENCE], ids=lambda kind: kind.name)
 async def test_a_damaged_row_that_no_answer_needs_blocks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind
 ) -> None:
+    """The new message is answered, and nothing answered before comes again."""
+
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6) as inference:
         async with open_lane_host(root) as host:
             workspace = await permitted_workspace_context(host)
             await converse(host, workspace, "Hello")
+            await converse(host, workspace, "Hello again")
+            asked = inference.request_count
+            inference.answer_when("Still there?", "Yes, I am.")
             async with damaged_rows(root, workspace, kind.name):
                 posted = await _post(host, workspace, "Still there?", "ask")
                 assert posted.status_code == 200, posted.text
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while (
-                        _facts(root, workspace, "fact", "inference.reply_recorded") < 2
+                        _facts(root, workspace, "fact", "inference.reply_recorded") < 3
                     ):
                         await anyio.sleep(0.05)
+                await converse(host, workspace, "One more")
+                assert _facts(root, workspace, "fact", "inference.reply_recorded") == 4
+            assert inference.request_count == asked + 2
 
 
 async def test_damaged_code_refuses_the_input_and_leaves_the_rest_readable(
