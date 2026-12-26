@@ -13,6 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import converse
 from helpers.delegated_work import DelegatedWorkInference
@@ -30,7 +31,9 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
 from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
+from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.inbox.next_inference import forgotten_work
 from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
@@ -137,3 +140,46 @@ async def test_a_lived_instance_works_on(
     ]
     assert len(_transfers(opened)) == 4
     assert second == first
+
+
+def _reminded(state: ContextView) -> list[WorkIdleReminded]:
+    return [
+        WorkIdleReminded.model_validate(entry.body)
+        for entry in state.inputs_named(WORK_IDLE_REMINDED)
+    ]
+
+
+async def test_an_agent_that_rested_before_the_upgrade_is_not_reminded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v0.1.4 left Agents at rest beside open work, and an upgrade asks nothing."""
+
+    lived = LivedInstance(tmp_path, monkeypatch)
+    watching = ContextId(lived.ids["watch_id"])
+    with DelegatedWorkInference(*["Seen."] * 12, tasks={}) as inference:
+        await configure_local_provider(lived.root, inference.port, monkeypatch)
+        async with lived.opened() as host:
+            server = host_server_state(host.app)
+            rested = await wait_for_context_state(
+                server, context_id=watching, predicate=parked, what="the Agent to rest"
+            )
+            await converse(host, lived.ids["watch_id"], "What do you wait for?")
+            told = await wait_for_context_state(
+                server,
+                context_id=watching,
+                predicate=lambda state: bool(_reminded(state)) and parked(state),
+                what="the Agent to hear of its open work after its answer",
+            )
+    assert rested.open_work
+    assert _reminded(rested) == []
+    assert (
+        rested.ask(lambda rows: forgotten_work(rows, context_message_registry()))
+        is None
+    )
+    (reminder,) = _reminded(told)
+    (answered,) = (
+        item
+        for item in told.inferences
+        if item.origin.operation_id == reminder.after_inference_id
+    )
+    assert answered.origin.run_id is None

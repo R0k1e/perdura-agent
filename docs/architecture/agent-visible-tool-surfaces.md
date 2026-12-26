@@ -1380,7 +1380,7 @@ cost follow the CodeRuns that called the item's methods. `me` has no goal: the
 Agent's instructions describe what it is responsible for, and no root item is
 implicit. An Agent that becomes idle -- no running code, no pending input, no
 declared wait -- while a WorkItem it owns is open is reminded once, with those
-items listed.
+items listed. A Run that a released build ended is followed by no reminder.
 
 Handle state reads return the declared flat fields. Messages include their text,
 reply count and delivery state; subscriptions include their status, firing count,

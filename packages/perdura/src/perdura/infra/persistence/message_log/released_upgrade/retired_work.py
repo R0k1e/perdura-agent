@@ -550,6 +550,7 @@ def _admission(
             # upgrade ends it or it goes on.
             "owes_results": ending.settlement is not None
             or ending.lifecycle == InferenceLifecycle(),
+            "ended_before_upgrade": ending.lifecycle != InferenceLifecycle(),
             "released_started_at": run.started_at,
         }
     )

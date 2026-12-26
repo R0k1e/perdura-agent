@@ -149,7 +149,8 @@ def forgotten_work(
     starts another one. Maintenance between them changes nothing. The time is
     when that Inference ended. An item that waits for something is not
     forgotten. The Inference that a reminder starts is never followed by
-    another reminder.
+    another reminder. Neither is a Run a released build ended: it reminded
+    nobody, and an upgrade by itself asks no model.
     """
 
     last = last_ended_turn(rows)
@@ -157,6 +158,7 @@ def forgotten_work(
         last is None
         or last.lifecycle is None
         or last.lifecycle.settled_at is None
+        or last.ended_before_upgrade
         or not may_start_inference(rows)
         or has_open_code(rows)
         or work_waits(rows)
