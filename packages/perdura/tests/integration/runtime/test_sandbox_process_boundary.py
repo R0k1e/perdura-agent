@@ -15,7 +15,6 @@ import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,7 +122,6 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import HostApprovalGrants
-from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
@@ -1255,9 +1253,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     values,
                     lambda: OccurredAt(time.time()),
                     _code_run_context(owner, root),
-                    lambda code_run_id: opened.contexts.read(
-                        owner, partial(code_of, code_run_id=code_run_id)
-                    ),
                 )
             )
         finally:
@@ -1708,16 +1703,12 @@ async def test_managed_code_reuses_one_live_python_process(
             ),
         }
 
-        async def program(code_run_id: CodeRunId) -> str:
-            return programs[code_run_id]
-
         execute = ResidentCodeRunExecutor(
             _CONTEXT_ID,
             sandbox,
             values,
             lambda: OccurredAt(time.time()),
             _code_run_context(_CONTEXT_ID, tmp_path),
-            program,
         )
         settlement = await execute(
             CodeRunSubmission(

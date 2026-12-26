@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from helpers.damaged_rows import damaged_rows
+from helpers.damaged_rows import damaged_as_its_code_is_submitted, damaged_rows
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
@@ -176,3 +176,81 @@ async def test_a_damaged_function_and_a_damaged_firing_pause_their_trigger(
             figures = await person.view(f"/ui-api/v1/contexts/{context}/observability")
             assert figures["failed_code_run_count"] == 0
         assert "record" in script.asked() and function in script.asked()
+
+
+async def test_a_function_damaged_after_its_code_was_submitted_pauses_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warned: list[str]
+) -> None:
+    """The firing met by the damage waits like the ones after it, and runs once."""
+
+    root = tmp_path / "instance"
+    with AgentScript() as script:
+        await configure_local_provider(root, script.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            person = Person(host, may_fail="door")
+            context = await person.workspace("Archive")
+            events = f"/ui-api/v1/contexts/{context}/events"
+
+            async def trigger(name: str) -> Json:
+                rows = await person.rows(events)
+                [row] = [row for row in rows if row["name"] == name]
+                return row
+
+            async def fires(name: str, more: int) -> None:
+                before = int(str((await trigger(name))["fire_count"]))
+
+                async def fired() -> bool | None:
+                    count = int(str((await trigger(name))["fire_count"]))
+                    return count >= before + more or None
+
+                await person.until(fired, f"{name} to fire", context=context)
+
+            async def paused() -> Json | None:
+                row = await trigger("door")
+                return row if row["status"] == "paused" else None
+
+            def firings() -> dict[str, Json]:
+                return {
+                    key: row
+                    for key, row in _stored(
+                        root, context, EVENT_OCCURRENCE.name
+                    ).items()
+                    if row["subscription_id"] == door["event_id"]
+                }
+
+            script.when("Watch the door", _WATCH)
+            await person.write(context, "Watch the door")
+            await person.told(context, "Watching.")
+            await fires("door", 1)
+            door = await trigger("door")
+            [function] = [
+                key
+                for key, row in _stored(root, context, EVENT_ACTION.name).items()
+                if row["name"] == "door"
+            ]
+            async with damaged_as_its_code_is_submitted(
+                root, context, function, subscription_id=str(door["event_id"])
+            ):
+                held = await person.until(paused, "a pause", context=context)
+                assert held["pause_reason"] == "record_unreadable"
+                assert held["unreadable"] == {
+                    "kind": EVENT_ACTION.name,
+                    "key": function,
+                }
+                await fires("bell", 3)
+                assert sum(function in said for said in warned) == 1, warned
+                waiting = [key for key, row in firings().items() if row.get("waits")]
+                assert waiting
+
+            await person.change("POST", f"{events}/{door['event_id']}/resume")
+
+            async def ran() -> bool | None:
+                rows = await person.rows(
+                    f"{events}/activity", event_id=door["event_id"]
+                )
+                ended = {row["activity_id"]: row.get("outcome") for row in rows}
+                return {ended[key] for key in waiting} == {"succeeded"} or None
+
+            await person.until(ran, "the firing that met the damage", context=context)
+            figures = await person.view(f"/ui-api/v1/contexts/{context}/observability")
+            assert figures["failed_code_run_count"] == 0

@@ -216,7 +216,10 @@ name. `events.list_subscriptions()`, the observation of an Agent and the
 Dashboard's list of triggers show a subscription whose function is damaged with
 `unreadable`, and its activity marks a damaged occurrence; an input whose
 occurrence is damaged reaches the model with `unreadable` in place of the event.
-The subscription itself pauses, and the others go on. A subscription whose own row
+The subscription itself pauses, and the others go on. Whichever reader meets the
+damaged function first, a new firing or submitted code that has not begun, pauses it
+and tells it once; all its firings without running code wait for the repair.
+Code that begins has read its function. A subscription whose own row
 is damaged is listed with its identity and `unreadable` alone, and the current
 state in the prompt names it. The delegations of an Agent are brought up to date each on its own.
 A damaged one is left alone and logged once by name, code that awaits it is

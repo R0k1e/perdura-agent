@@ -115,7 +115,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     code_run_id_of,
     ended_without_result,
-    event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.firing_rows import startable_firings
@@ -127,6 +126,7 @@ from perdura.kernel.context.events.registration import (
     canonical_action_program,
     readable_action,
 )
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.flag_rows import (
     limit_beside_running_code,
@@ -1230,7 +1230,11 @@ class ContextLanes:
                     if action is None
                     else code_head_call(canonical_action_program(action))
                 )
-            command_id = event_code_command_id(fire.message_id)
+            # The firing starts code only while it waits. One that waits again
+            # after its code was taken back starts it by another command.
+            command_id = CommandId(
+                derive_intent_digest("event.code", str(fire.code_run_id), str(position))
+            )
             code_run_id = fire.code_run_id
             if fire.action is None:
                 raise ValueError(
@@ -1244,7 +1248,7 @@ class ContextLanes:
                     partial(firing_notify, occurrence=fire, record=record)
                 )
             now = self._clock()
-            message_id = derive_message_id(CommandId(str(code_run_id)), 0)
+            message_id = derive_message_id(command_id, 0)
             await self._submit_retry(
                 Command(
                     command_id=command_id,
@@ -1296,6 +1300,32 @@ class ContextLanes:
             )
         )
         await self._submit_retry(command)
+
+    async def _waits_for_a_repair(
+        self,
+        submission: CodeRunSubmission,
+        damage: StoredRowInvalid,
+        position: LogPosition,
+    ) -> bool:
+        """Pause the subscription of code that does not read; whether it did.
+
+        The firing waits again. Nothing is kept for a subscription that ended or
+        runs another function.
+        """
+
+        subscription_id = submission.subscription_id
+        if subscription_id is None:
+            return False
+        record = await self._read(
+            lambda rows: sound_subscription(rows, subscription_id)
+        )
+        if record is None:
+            return False
+        try:
+            await self._pause_unreadable(record.subscription, damage, position)
+        except EventFiringDispatchRefused:
+            return False
+        return True
 
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         """Claim every submitted CodeRun and run it beside the others.
@@ -1395,6 +1425,18 @@ class ContextLanes:
                             await subscription.receive()
                             continue
                         submission = unclaimed[0]
+                        # From here on the code runs as it was read now.
+                        code = await self._read(
+                            partial(
+                                readable_code_of, code_run_id=submission.code_run_id
+                            )
+                        )
+                        if isinstance(code, StoredRowInvalid) and (
+                            await self._waits_for_a_repair(
+                                submission, code, now.position
+                            )
+                        ):
+                            continue
                         security, _reason = await self._read(
                             partial(submitted_flags, code_run_id=submission.code_run_id)
                         )
@@ -1436,6 +1478,22 @@ class ContextLanes:
                             raise
                         if await self._ended_before_code(*opening):
                             continue
+                        if isinstance(code, StoredRowInvalid):
+                            await self._settle_code_run(
+                                ended_without_result(
+                                    claim,
+                                    CodeRunOutcome.CANCELLED,
+                                    work.cancelled.get(claim.code_run_id)
+                                    or "This code did not run, because it is stored "
+                                    f"damaged: {code.kind} {code.key}",
+                                    exception_type=None,
+                                    stopped_at=None,
+                                )
+                            )
+                            continue
+                        submission = submission.model_copy(
+                            update={"canonical_code": code, "event_action": None}
+                        )
                         opened: ExecuteCodeRun | None = None
                         while opened is None:
                             current: CurrentFilePolicy | None = None

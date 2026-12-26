@@ -78,12 +78,14 @@ from perdura.kernel.context.events.subscription_reads import (
     sound_subscription,
     sound_subscriptions,
 )
+from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.routing import (
     CLAIM_MESSAGE_FOR_SUBSCRIPTION,
     ClaimMessageForSubscription,
 )
 from perdura.kernel.context.rows import (
     CODE_RUN,
+    CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     EVENT_ACTION,
     EVENT_OCCURRENCE,
@@ -495,8 +497,9 @@ def pause_unreadable(
 ) -> None:
     """Pause a subscription that needs a damaged row; its firings keep waiting.
 
-    One whose own row is damaged is stopped by that alone, and this code only
-    tells its Agent. Refused when the subscription changed since the row was read.
+    A firing whose code was submitted and has not begun waits again. One whose
+    own row is damaged is stopped by that alone, and this code only tells its
+    Agent. Refused when the subscription changed since the row was read.
     """
 
     record = (
@@ -512,12 +515,49 @@ def pause_unreadable(
         record is None
         or row.kind == SUBSCRIPTION.name
         or record.cancelled
-        or record.hold is not None
-        or tx.context.paused
         or (row.kind == EVENT_ACTION.name and record.subscription.action != row.key)
+        or not (
+            _wait_again(tx, record.subscription.subscription_id, row)
+            or (record.hold is None and not tx.context.paused)
+        )
     ):
         raise EventFiringDispatchRefused("The subscription no longer needs this row")
-    tx.put(record.model_copy(update={"hold": SubscriptionHoldReason.RECORD_UNREADABLE}))
+    if record.hold is None:
+        tx.put(
+            record.model_copy(update={"hold": SubscriptionHoldReason.RECORD_UNREADABLE})
+        )
+
+
+def _wait_again(
+    tx: ContextTransaction, subscription_id: SubscriptionId, row: UnreadableRow
+) -> bool:
+    """Take back the submitted code that calls a damaged function; whether any was.
+
+    Code that began read its function before, and code asked to stop ends.
+    """
+
+    if row.kind != EVENT_ACTION.name:
+        return False
+    taken = False
+    for submission in open_code_runs(tx):
+        code_run = str(submission.code_run_id)
+        record = tx.get(CODE_RUN_RECORD, code_run)
+        if (
+            submission.subscription_id != subscription_id
+            or submission.event_action != row.key
+            or record is None
+            or record.claim_id is not None
+            or record.cancel_reason is not None
+        ):
+            continue
+        for _number, firing in tx.readable(
+            EVENT_OCCURRENCE, RowPage(lookup=("code_run", code_run))
+        ):
+            if isinstance(firing, EventOccurrence):
+                tx.put(firing.model_copy(update={"waits": True}))
+                tx.delete(submission, record)
+                taken = True
+    return taken
 
 
 def hand_over_firings(

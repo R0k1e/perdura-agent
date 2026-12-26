@@ -66,6 +66,56 @@ def damaged_store_rows(
     _restore(store, kept)
 
 
+@asynccontextmanager
+async def damaged_as_its_code_is_submitted(
+    root: Path, context_id: str, action: str, *, subscription_id: str
+) -> AsyncIterator[None]:
+    """A function is damaged by the commit that submits its subscription's next code.
+
+    So that code is stored, and nothing has read its function since.
+    """
+
+    store = context_store_path(root, ContextId(context_id))
+    damage = partial(_damage_at_submission, store, action, subscription_id)
+    kept = await anyio.to_thread.run_sync(damage)
+    yield
+    await anyio.to_thread.run_sync(_restore, store, kept)
+
+
+_DAMAGE_AT_SUBMISSION = (
+    "CREATE TABLE damaged_at_submission (number INTEGER, subscription TEXT)",
+    """
+    CREATE TRIGGER damage_at_submission AFTER INSERT ON object
+    WHEN NEW.kind = 'code_run'
+    BEGIN
+        UPDATE object SET body = CAST('{}' AS BLOB) WHERE number IN (
+            SELECT d.number FROM damaged_at_submission AS d
+            JOIN object_lookup AS s ON s.value = d.subscription
+            JOIN object_lookup AS c ON c.number = s.number
+            WHERE s.kind = 'event_occurrence' AND s.name = 'subscription'
+            AND c.name = 'code_run' AND c.value = NEW.key
+        );
+    END
+    """,
+)
+
+
+def _damage_at_submission(store: Path, action: str, subscription_id: str) -> _Kept:
+    with _writes(store) as connection:
+        kept = connection.execute(
+            "SELECT body, number FROM object WHERE kind = 'event_action' AND key = ?",
+            (action,),
+        ).fetchall()
+        assert len(kept) == 1
+        for statement in _DAMAGE_AT_SUBMISSION:
+            connection.execute(statement)
+        connection.execute(
+            "INSERT INTO damaged_at_submission VALUES (?, ?)",
+            (kept[0][1], subscription_id),
+        )
+    return kept
+
+
 type _Kept = list[tuple[bytes, int]]
 
 
@@ -88,6 +138,8 @@ def _damage(store: Path, kind: str, *, keys: Collection[str] | None) -> _Kept:
 
 def _restore(store: Path, kept: _Kept) -> None:
     with _writes(store) as connection:
+        connection.execute("DROP TRIGGER IF EXISTS damage_at_submission")
+        connection.execute("DROP TABLE IF EXISTS damaged_at_submission")
         connection.executemany("UPDATE object SET body = ? WHERE number = ?", kept)
 
 

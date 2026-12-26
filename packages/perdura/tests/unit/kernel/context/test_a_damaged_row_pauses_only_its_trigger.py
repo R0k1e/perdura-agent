@@ -14,6 +14,7 @@ import pytest
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
 from helpers.damaged_rows import damaged_store_rows
 from helpers.event_rows import EVENT_COMMANDS, register
+from helpers.lived_context import CONTEXT_COMMANDS
 from helpers.python_values import encoded_python_value
 from helpers.stored_context import StoredContext
 from perdura.abi.plugin.events import (
@@ -36,8 +37,17 @@ from perdura.abi.plugin.events import (
 from perdura.app.application_boundary import ConflictBoundaryError, MutationCallContext
 from perdura.app.event_use_cases import EventUseCases
 from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
-from perdura.kernel.context.code_run_definitions import SUBMIT_CODE_RUN, SubmitCodeRun
+from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
+    CLAIM_CODE_RUN,
+    SUBMIT_CODE_RUN,
+    CancelCodeRun,
+    ClaimCodeRun,
+    CodeRunCancelRequested,
+    SubmitCodeRun,
+)
 from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
     CodeRunId,
     CodeRunSubmission,
     UnreadableRow,
@@ -125,12 +135,12 @@ async def _submit(
         CODE_RUN_COMMANDS,
         SUBMIT_CODE_RUN,
         SubmitCodeRun(
-            message_id=MessageId(f"{name}-submitted"),
+            message_id=MessageId(f"{name}-submitted-{at}"),
             occurred_at=OccurredAt(at),
             source=SOURCE,
             submission=submission,
         ),
-        command_id=f"submit-{name}",
+        command_id=f"submit-{name}-{at}",
     )
 
 
@@ -246,6 +256,68 @@ async def test_what_waited_runs_once_after_a_repair(
     assert firing.action == event_action_id(ran)
     await _submit(store, _firing_code(firing))
     assert len(await _startable(store)) == 2
+
+
+async def _submits_its_firing(store: ContextStore, at: float) -> CodeRunId:
+    firing = (await _startable(store))[0].firing
+    assert isinstance(firing, EventOccurrence)
+    assert firing.message_id == _FIRED
+    # Another command than the one before: the firing waited again since.
+    await _submit(store, _firing_code(firing), at)
+    return firing.code_run_id
+
+
+async def test_submitted_code_that_has_not_begun_waits_again(
+    store: ContextStore, tmp_path: Path
+) -> None:
+    submitted = await _submits_its_firing(store, 21.0)
+    await _fire(store, "first", "first-again")
+    with _damage(tmp_path, EVENT_ACTION.name, _FUNCTION):
+        await _submit(store, _pause("pause", EVENT_ACTION.name, _FUNCTION))
+        record = await store.read(lambda rows: subscription_row(rows, _DAMAGED))
+        assert record.hold is SubscriptionHoldReason.RECORD_UNREADABLE
+        # The next reader has nothing left to tell.
+        with pytest.raises(EventFiringDispatchRefused):
+            await _submit(store, _pause("again", EVENT_ACTION.name, _FUNCTION))
+    await _resume(store)
+    waiting = [
+        one.firing.message_id
+        for one in await _startable(store)
+        if isinstance(one.firing, EventOccurrence)
+        and one.firing.subscription_id == _DAMAGED
+    ]
+    assert waiting == [_FIRED, MessageId("first-again")]
+    assert await _submits_its_firing(store, 33.0) == submitted
+
+
+@pytest.mark.parametrize("change", ("begun", "asked to stop"))
+async def test_code_that_began_or_was_asked_to_stop_does_not_wait_again(
+    store: ContextStore, tmp_path: Path, change: str
+) -> None:
+    code_run = await _submits_its_firing(store, 21.0)
+    stated = {
+        "message_id": MessageId("changed"),
+        "occurred_at": OccurredAt(22.0),
+        "source": SOURCE,
+    }
+    if change == "begun":
+        claim = CodeRunClaim(
+            code_run_id=code_run,
+            context_id=CONTEXT,
+            claim_id=MessageId("changed"),
+            goal_revision=0,
+        )
+        name, data = CLAIM_CODE_RUN, ClaimCodeRun(claim=claim, **stated)
+    else:
+        cancellation = CodeRunCancelRequested(
+            code_run_id=code_run, context_id=CONTEXT, reason="Not needed"
+        )
+        name, data = CANCEL_CODE_RUN, CancelCodeRun(cancellation=cancellation, **stated)
+    await store.run(dict(CONTEXT_COMMANDS), name, data, command_id="change")
+    with _damage(tmp_path, EVENT_ACTION.name, _FUNCTION):
+        await _submit(store, _pause("pause", EVENT_ACTION.name, _FUNCTION))
+        firing = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, str(_FIRED)))
+        assert firing is not None and not firing.waits
 
 
 @pytest.mark.parametrize("overtaken_by", ("function", "cancel", "pause"))

@@ -11,7 +11,6 @@ from perdura.abi.execution.sandbox_submission import (
     SandboxSubmissionKind,
     SubmissionToken,
 )
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunExit,
     CodeRunFileLimit,
@@ -19,7 +18,6 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
-    CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunStopPoint,
@@ -110,7 +108,6 @@ class ResidentCodeRunExecutor:
         values: PythonValueRepository,
         clock: Callable[[], OccurredAt],
         context: Callable[[], Awaitable[CodeRunContextBinding]],
-        code: Callable[[CodeRunId], Awaitable[str]],
         file_limit: Callable[[CodeRunSubmission], Awaitable[CodeRunFileLimit | None]]
         | None = None,
         *,
@@ -122,7 +119,6 @@ class ResidentCodeRunExecutor:
         self._restore_notes = restore_notes
         self._context_id = context_id
         self._context = context
-        self._code = code
         self._process = process
         self._values = values
         self._clock = clock
@@ -159,22 +155,13 @@ class ResidentCodeRunExecutor:
             or claim.code_run_id != submission.code_run_id
         ):
             raise ValueError("Code claim does not belong to this resident executor")
+        if (code := submission.canonical_code) is None:
+            raise ValueError(
+                f"Code runs by its program; code_run_id={claim.code_run_id!r}"
+            )
         ordinal = self._ordinal
         self._ordinal += 1
         token = str(claim.claim_id)
-        try:
-            code = await self._code(claim.code_run_id)
-        except ContextRuntimeUnavailableError as error:
-            if (damaged := error.record) is None:
-                raise
-            return ended_without_result(
-                claim,
-                CodeRunOutcome.FAILED,
-                "This code did not run, because it is stored damaged: "
-                f"{damaged.kind} {damaged.key}",
-                exception_type=None,
-                stopped_at=None,
-            )
         try:
             result = await self._process.run_code(
                 submission=SandboxSubmission(
