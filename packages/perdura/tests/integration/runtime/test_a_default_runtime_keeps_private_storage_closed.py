@@ -1,4 +1,7 @@
-"""The default sealed runtime boots without exposing private Host storage."""
+"""The default sealed runtime boots without exposing private Host storage.
+
+Its first start installs the runtime and asks the package index for it.
+"""
 
 import platform
 from pathlib import Path
