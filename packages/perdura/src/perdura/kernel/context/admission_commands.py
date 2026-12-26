@@ -34,6 +34,11 @@ from perdura.kernel.context.flag_rows import carried_flags
 from perdura.kernel.context.inference_admission import InferenceAdmitted
 from perdura.kernel.context.inference_commands import active_inference, work_input
 from perdura.kernel.context.initial_skill import InitialRunSkill
+from perdura.kernel.context.lost_inferences import (
+    has_begun,
+    inference_phase,
+    newest_inference,
+)
 from perdura.kernel.context.open_lineage import require_open_lineage
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -46,7 +51,6 @@ from perdura.kernel.context.rows import (
     INPUT,
     ContextTransaction,
     context_record,
-    latest,
 )
 from perdura.kernel.context.section_rows import open_maintenance
 from perdura.kernel.context.settled_code import settlement_of
@@ -214,7 +218,7 @@ def _admit(
         raise ContextCommandRefused(
             "Maintenance requires its exact committed wake identity"
         )
-    if tx.get(INFERENCE, str(invocation.operation_id)) is not None:
+    if tx.number(INFERENCE, str(invocation.operation_id)) is not None:
         raise ContextCommandRefused("Inference admission identity is already committed")
     if answered is None:
         raise ContextCommandRefused("Inference admission requires its actual input")
@@ -326,7 +330,7 @@ def _continued_chain(
     seen: set[str] = set()
     prior_id = admission.continued_from
     while prior_id is not None:
-        prior = tx.get(INFERENCE, str(prior_id))
+        prior = tx.sound_row(INFERENCE, str(prior_id))
         if (
             prior is None
             or prior.lifecycle is None
@@ -348,10 +352,10 @@ def _controlled(tx: ContextTransaction) -> InferenceAdmission | None:
 
     context = tx.context
     if context.control_inference_id is not None:
-        return tx.get(INFERENCE, str(context.control_inference_id))
+        return tx.sound_row(INFERENCE, str(context.control_inference_id))
     if context.control_execution_id is None:
         return None
-    named = tx.where(INFERENCE, "legacy_run", str(context.control_execution_id))
+    named = tx.sound_where(INFERENCE, "legacy_run", str(context.control_execution_id))
     return named[0] if named else None
 
 
@@ -424,13 +428,10 @@ def _left_by_failed_inferences(
             or claim.consumer_id == kept_for_retry
         ):
             continue
-        holder = tx.get(INFERENCE, claim.consumer_id)
         if (
-            holder is not None
-            and holder.lifecycle is not None
-            and holder.lifecycle.phase is InferencePhase.FAILED
+            inference_phase(tx, claim.consumer_id) is InferencePhase.FAILED
             # One that another continued handed its input on already.
-            and not tx.where(INFERENCE, "continues", claim.consumer_id)
+            and not tx.keys(INFERENCE, "continues", claim.consumer_id)
         ):
             left.append(entry.message_id)
     return tuple(left)
@@ -443,10 +444,13 @@ def _skills(
 ) -> tuple[ExecutionSkillPin, ...]:
     """The Skills the last Inference ended with, as far as they still apply."""
 
-    last = latest(tx, INFERENCE)
-    selected: tuple[InitialRunSkill | ExecutionSkillPin, ...] = (
-        tx.context.creation_skills if last is None else last.effective_skills
-    )
+    last = newest_inference(tx)
+    selected: tuple[InitialRunSkill | ExecutionSkillPin, ...]
+    if not has_begun(tx):
+        selected = tx.context.creation_skills
+    else:
+        # What a damaged row held is unknown: the Agent loads what it needs again.
+        selected = last.effective_skills if isinstance(last, InferenceAdmission) else ()
     # A creation that perdura-agent 0.1.4 or older accepted may name one twice.
     once = {item.name: item for item in selected}
     return tuple(

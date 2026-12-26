@@ -49,7 +49,9 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     WORK_ITEM,
+    active_inference,
     context_of,
+    last_ended_turn,
 )
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.skill.commands import (
@@ -65,7 +67,7 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.delivery_wake import wake_admits
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
     HANDLE_READY_DECODABLE_VERSIONS,
@@ -137,14 +139,12 @@ def work_has_ended(rows: RowReader) -> bool:
 
     if context_of(rows).layer is AgentRole.PERSONAL:
         return False
-    if rows.where(INFERENCE, "live", "1"):
+    if active_inference(rows) is not None:
         return False
-    ended = rows.page(
-        INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
-    )
+    last = last_ended_turn(rows)
     if (
-        not ended
-        or (lifecycle := ended[0][1].lifecycle) is None
+        last is None
+        or (lifecycle := last.lifecycle) is None
         or lifecycle.phase not in {InferencePhase.SUCCEEDED, InferencePhase.FAILED}
     ):
         return False
@@ -240,7 +240,7 @@ def _changed_a_begun_run(
 
     _, change = entry.message(definitions)
     return isinstance(change.data, RunSkillActivated | RunSkillDeactivated) and bool(
-        rows.where(INFERENCE, "legacy_run", str(change.data.run_id))
+        rows.keys(INFERENCE, "legacy_run", str(change.data.run_id))
     )
 
 
@@ -268,7 +268,7 @@ def _restates_to_a_resting_agent(rows: RowReader, entry: InboxEntry) -> bool:
     if (
         context_of(rows).layer is AgentRole.PERSONAL
         or entry.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
-        or rows.where(INFERENCE, "live", "1")
+        or active_inference(rows) is not None
     ):
         return False
     ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)

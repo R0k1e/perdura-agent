@@ -58,7 +58,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     OPERATION,
     WORK_ITEM,
-    addressed_inference,
+    shown_inference,
 )
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
 from perdura.kernel.execution.handle_authorities import (
@@ -86,7 +86,7 @@ from perdura.kernel.execution.variable_memory import (
 )
 from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
 
 # The Agent's own Context Handle is omitted, matching render_handles_section.
 _SELF_CONTEXT_PATH = "me.context"
@@ -128,9 +128,7 @@ def _code_run_wake_kind(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunW
             return DashboardCodeRunWakeKind.MESSAGE
         return DashboardCodeRunWakeKind.SUBSCRIPTION
     admission = (
-        None
-        if fact.inference_id is None
-        else addressed_inference(rows, fact.inference_id)
+        None if fact.inference_id is None else shown_inference(rows, fact.inference_id)
     )
     if admission is None:
         return DashboardCodeRunWakeKind.CODE

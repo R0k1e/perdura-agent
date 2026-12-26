@@ -9251,6 +9251,14 @@
             "minimum": 0.0,
             "title": "Observed At",
             "type": "number"
+          },
+          "unreadable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UnreadableRecord"
+            },
+            "title": "Unreadable",
+            "type": "array"
           }
         },
         "required": [

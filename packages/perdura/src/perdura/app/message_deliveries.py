@@ -28,10 +28,11 @@ from perdura.kernel.context.rows import (
     INFERENCE,
     addressed_inference,
     context_of,
-    latest,
+    last_inference,
 )
 from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -97,7 +98,7 @@ def message_deliveries(
         else received.claimed_by
     )
     holder = (
-        rows.get(INFERENCE, claim.consumer_id)
+        rows.sound_row(INFERENCE, claim.consumer_id)
         if claim is not None and claim.kind is InputClaimKind.INFERENCE
         else None
     )
@@ -150,8 +151,9 @@ def _recorded(
     """What was recorded per Run, before an Inference took its input itself."""
 
     inferences = tuple(
-        (delivery, _recorded_inference(rows, delivery.run_id))
+        (delivery, admission)
         for delivery in received.run_deliveries
+        if (admission := _recorded_inference(rows, delivery.run_id)) is not None
     )
     # The Inference opened for the Message read it for every other one.
     reading = next(
@@ -191,8 +193,11 @@ def _recorded(
     return shown
 
 
-def _recorded_inference(rows: RowReader, run_id: RunId) -> InferenceAdmission:
-    admission = addressed_inference(rows, run_id)
+def _recorded_inference(rows: RowReader, run_id: RunId) -> InferenceAdmission | None:
+    try:
+        admission = addressed_inference(rows, run_id)
+    except StoredRowInvalid:
+        return None
     if admission is None:
         raise ValueError(f"A Message was delivered to an unknown Run; {run_id=!r}")
     return admission
@@ -213,7 +218,7 @@ def _readers(
     took = {
         str(admission.origin.operation_id): admission
         for input_id in {received.message_id, received.source_message_id}
-        for admission in rows.where(INFERENCE, "input", str(input_id))
+        for admission in rows.sound_where(INFERENCE, "input", str(input_id))
     }
     if holder is not None:
         identity = str(holder.origin.operation_id)
@@ -250,7 +255,7 @@ def _admitted_before(
     """The Inferences before a row's number, or all of them, newest first."""
 
     while True:
-        page = rows.page(
+        page = rows.sound(
             INFERENCE, RowPage(before=number, limit=_PAGE, newest_first=True)
         )
         for _number, admission in page:
@@ -278,7 +283,7 @@ def _running_between(
         return
     after = first - 1
     while True:
-        page = rows.page(INFERENCE, RowPage(after=after, limit=_PAGE))
+        page = rows.sound(INFERENCE, RowPage(after=after, limit=_PAGE))
         for _number, admission in page:
             if admission.admitted_at >= until:
                 return
@@ -292,7 +297,7 @@ def _running_between(
 def _first_admitted_at(rows: RowReader, at: OccurredAt) -> int | None:
     """The number of the first Inference admitted at this time or later."""
 
-    newest = latest(rows, INFERENCE)
+    newest = last_inference(rows)
     if newest is None or newest.admitted_at < at:
         return None
     found = rows.number(INFERENCE, str(newest.origin.operation_id))
@@ -302,7 +307,7 @@ def _first_admitted_at(rows: RowReader, at: OccurredAt) -> int | None:
     # Every row up to `earlier` was admitted before `at`, and `found` was not.
     while earlier + 1 < found:
         middle = (earlier + found) // 2
-        page = rows.page(
+        page = rows.sound(
             INFERENCE,
             RowPage(after=earlier, before=middle + 1, limit=1, newest_first=True),
         )

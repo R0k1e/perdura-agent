@@ -55,17 +55,19 @@ from perdura.kernel.context.code_run_state import (
     code_run_source,
     inference_public_id,
 )
-from perdura.kernel.context.flag_rows import refused_inputs
+from perdura.kernel.context.flag_rows import refused_inputs, waits_for_new_work
+from perdura.kernel.context.lost_inferences import damaged_inferences
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     DELEGATION,
     INFERENCE,
-    addressed_inference,
     context_of,
+    shown_inference,
 )
 from perdura.kernel.inbox.damaged_inputs import lost_inputs
+from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.display_name import InferenceDisplays
@@ -260,7 +262,7 @@ class _Inferences:
         if address is None:
             return None
         if address not in self._held:
-            self._held[address] = addressed_inference(self._rows, address)
+            self._held[address] = shown_inference(self._rows, address)
         return self._held[address]
 
     def phase(self, address: InferenceAddress | None) -> InferencePhase | None:
@@ -319,7 +321,7 @@ def _last_success(rows: RowReader) -> tuple[int, float] | None:
     """The newest Inference that succeeded, and when it completed."""
 
     before: int | None = None
-    while page := rows.page(
+    while page := rows.sound(
         INFERENCE, RowPage(before=before, limit=1, newest_first=True)
     ):
         before, admission = page[0]
@@ -572,7 +574,7 @@ def _inference_occurrences(
     """
 
     found: list[_Occurrence] = []
-    for admission in rows.where(INFERENCE, "phase", InferencePhase.FAILED.value):
+    for admission in rows.sound_where(INFERENCE, "phase", InferencePhase.FAILED.value):
         lifecycle = admission.lifecycle
         error = None if lifecycle is None else lifecycle.failure
         if lifecycle is None or error is None or admission.origin.run_id is not None:
@@ -599,11 +601,22 @@ def _inference_occurrences(
     return found
 
 
+def _why_it_waits(rows: RowReader, entry: InboxEntry, damage: StoredRowInvalid) -> str:
+    if damage.kind == DELEGATION.name:
+        return "What a delegated task sent back is not used"
+    if waits_for_new_work(rows, entry):
+        return (
+            "An input waits until the Agent works again: write it a new message, "
+            "and it reads both"
+        )
+    return "An input of the Agent is not answered, for its permissions are unknown"
+
+
 def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
     """What starts nothing until a damaged record reads again, by that record."""
 
     waits: list[tuple[StoredRowInvalid, float | None, str]] = [
-        (damage, float(entry.at), "What a delegated task sent back is not used")
+        (damage, float(entry.at), _why_it_waits(rows, entry, damage))
         for entry, damage in refused_inputs(rows)
     ]
     waits += [
@@ -611,6 +624,11 @@ def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
         for damage in lost_inputs(rows)
     ]
     held = {damage.key for damage, _at, _what in waits}
+    waits += [
+        (damage, None, "What this inference took and did not answer was asked again")
+        for damage in damaged_inferences(rows)
+        if damage.key not in held
+    ]
     waits += [
         (record, None, "What a delegated task sends back will not be used")
         for _number, record in rows.readable(DELEGATION, RowPage(lookup=("live", "1")))
@@ -647,7 +665,7 @@ def _diagnostic_occurrences(
         ran = (
             None
             if record.operation_id is None
-            else rows.get(INFERENCE, str(record.operation_id))
+            else rows.sound_row(INFERENCE, str(record.operation_id))
         )
         inference_id = (
             record.inference_id if ran is None else inference_public_id(ran.origin)

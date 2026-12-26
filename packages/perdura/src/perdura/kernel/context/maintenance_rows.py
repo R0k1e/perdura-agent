@@ -20,13 +20,14 @@ from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     INFERENCE,
     SECTION_ENTRY,
+    active_inference,
     context_of,
-    latest,
+    last_inference,
 )
 from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -50,7 +51,7 @@ def idle_maintenance(
     """
 
     head = sections_head(rows)
-    last = latest(rows, INFERENCE)
+    last = last_inference(rows)
     if last is None or head.maintenance is not None:
         return None
     urgent = [request for request in head.requests if request.urgent]
@@ -75,7 +76,7 @@ def idle_maintenance(
             ended.terminal_message_id, OccurredAt(ended.settled_at + idle_seconds)
         )
     ran = idle_maintenance_inference_id(context_of(rows).context_id, due.wake)
-    return None if rows.get(INFERENCE, str(ran)) is not None else due
+    return None if rows.number(INFERENCE, str(ran)) is not None else due
 
 
 def maintenance_to_start(
@@ -91,7 +92,7 @@ def maintenance_to_start(
     if (
         context.lifecycle is not ContextLifecycle.OPEN
         or context.paused
-        or rows.page(INFERENCE, RowPage(lookup=("live", "1"), limit=1))
+        or active_inference(rows) is not None
         or (has_open_code(rows) and not work_waits(rows))
     ):
         return None

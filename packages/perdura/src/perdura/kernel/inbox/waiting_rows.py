@@ -39,7 +39,7 @@ def messages_waiting_for_inference(
         and _from_someone_else(rows, entry, own=own, since=since)
         and open_to_code(rows, entry)
         and not any(
-            rows.where(INFERENCE, "input", str(input_id))
+            rows.sound_where(INFERENCE, "input", str(input_id))
             for input_id in (entry.message_id, entry.source_message_id)
         )
     )
@@ -76,7 +76,7 @@ def messages_ending_code_window(
         or record.inference_id is None
     ):
         return ()
-    inference = rows.get(INFERENCE, str(record.inference_id))
+    inference = rows.sound_row(INFERENCE, str(record.inference_id))
     if inference is None or inference.maintenance:
         return ()
     return messages_waiting_for_inference(

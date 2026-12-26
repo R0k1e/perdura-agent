@@ -478,7 +478,7 @@ def is_first_inference(
         return False
     if rows.page(CODE_RUN_RECORD, RowPage(limit=1)):
         return False
-    ended = rows.page(
+    ended = rows.sound(
         INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=2, newest_first=True)
     )
     return not any(

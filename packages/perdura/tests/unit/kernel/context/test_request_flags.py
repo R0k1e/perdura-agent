@@ -69,6 +69,7 @@ from perdura.kernel.context.flag_rows import (
     code_run_flags,
     limit_beside_running_code,
     posted_flags,
+    refused_inputs,
     submitted_flags,
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
@@ -507,6 +508,38 @@ def test_a_damaged_delegation_widens_no_flags(told_by: str) -> None:
         DELEGATION.name,
         "narrow-delegation",
     )
+
+
+def test_a_damaged_inference_widens_no_flags() -> None:
+    """The narrow request has ended and a wide one followed: neither is assumed."""
+
+    name, payload = _FACTS["code-result"]
+    state = _with_fact(_state(calls=False), name, payload("narrow"))
+    assert _carried(state, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    state.damage(INFERENCE.name, "narrow")
+    with pytest.raises(StoredRowInvalid):
+        _carried(state, "input")
+    ((_waiting, damage),) = state.ask(refused_inputs)
+    assert (damage.kind, damage.key) == (INFERENCE.name, "narrow")
+
+
+def test_code_of_a_damaged_inference_may_do_the_least() -> None:
+    least = RequestFlags(sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER)
+    running = CodeRunClaim.model_validate(_claim("wide-code"))
+    state = _put(_state(), (CODE_RUN_CLAIM, running))
+    record = state.ask(lambda rows: rows.get(CODE_RUN_RECORD, "wide-code"))
+    assert record is not None
+    state.damage(INFERENCE.name, "wide")
+    assert state.ask(lambda rows: code_run_flags(rows, record)) == least
+    # Code of another request beside it takes no more, for one process runs both.
+    limit = state.ask(
+        lambda rows: limit_beside_running_code(
+            rows,
+            RequestFlags(sandbox=SandboxMode.FULL_ACCESS),
+            instance=_INSTANCE,
+        )
+    )
+    assert limit == CodeRunLimit(flags=least, beside=running.code_run_id)
 
 
 def test_a_new_goal_ends_the_flags_of_the_old_one() -> None:

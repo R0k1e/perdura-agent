@@ -119,8 +119,20 @@ def chats_sharing_a_request(
 
 
 def _request(rows: RowReader, asker: ContextInferenceOrigin) -> _Request | None:
-    """What asked for the work of this Inference, when its inputs prove it."""
+    """What asked for the work of this Inference, when its inputs prove it.
 
+    A damaged Inference of that work proves nothing.
+    """
+
+    try:
+        return _proven_request(rows, asker)
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return None
+
+
+def _proven_request(rows: RowReader, asker: ContextInferenceOrigin) -> _Request | None:
     context_id = context_of(rows).context_id
     admission = rows.get(INFERENCE, str(asker.operation_id))
     if admission is None or admission.origin != asker:

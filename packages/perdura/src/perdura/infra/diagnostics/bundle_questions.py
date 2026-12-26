@@ -16,6 +16,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, context_of
+from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import LogPosition
 
 
@@ -32,7 +33,10 @@ class BundledContext:
 
 
 def bundled_context(rows: ContextRows) -> BundledContext:
-    admitted = sorted(rows.all(INFERENCE), key=lambda item: float(item.admitted_at))
+    admitted = sorted(
+        (row for _number, row in rows.sound(INFERENCE, RowPage())),
+        key=lambda item: float(item.admitted_at),
+    )
     return BundledContext(
         metadata=context_of(rows),
         position=rows.position,

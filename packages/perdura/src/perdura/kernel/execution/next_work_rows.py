@@ -9,10 +9,10 @@ from perdura.kernel.context.flag_rows import Arriving, arriving_flags
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.rows import (
     CONFIGURATION,
-    INFERENCE,
     MESSAGE,
     NOTE,
     TURN,
+    last_inference,
     latest,
 )
 from perdura.kernel.context.section_rows import read_sections
@@ -49,7 +49,7 @@ def read_what_answers(
         return False
     # Its admission takes the last Inference's Skills and every waiting input,
     # and its end adds to the notes.
-    latest(rows, INFERENCE)
+    last_inference(rows)
     rows.all(NOTE)
     for entry in sound_inputs(rows, "unclaimed"):
         rows.get(MESSAGE, str(entry.source_message_id))

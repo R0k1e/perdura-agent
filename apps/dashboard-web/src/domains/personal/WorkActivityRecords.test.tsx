@@ -594,3 +594,17 @@ it.each([Locale.EN, Locale.ZH_CN])("states CodeRun and session durations in the 
     expectSharedSpan(container.querySelector(".records-run .records-run-state")?.textContent ?? "", 452);
   } finally { setLocale(initial); }
 });
+
+it("says how many inferences a damaged record leaves out", async () => {
+  hooks.activity.mockReturnValue(query([]));
+  const selection: WorkHistorySelection = { filter: "inferences", range: "all", workItemId: null, eventId: null };
+  const said = t("personal.records.unreadableRuns", { count: 1 });
+  const show = async (unreadable: readonly { kind: string; key: string }[]) => {
+    hooks.inferences.mockReturnValue({ data: { items: [run("survey", "Survey", 10 * DAY, "succeeded")], unreadable } });
+    await act(async () => root.render(<QueryClientProvider client={queryClient}><WorkActivityRecords target={target} selection={selection} onSelection={vi.fn()} onNavigate={vi.fn()} /></QueryClientProvider>));
+  };
+  await show([{ kind: "inference", key: "lost" }]);
+  expect(container.textContent).toContain(said);
+  await show([]);
+  expect(container.textContent).not.toContain(said);
+});

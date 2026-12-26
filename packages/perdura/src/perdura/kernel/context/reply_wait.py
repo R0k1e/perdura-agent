@@ -13,10 +13,10 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    INFERENCE,
     MESSAGE,
     OPERATION,
     WORK_ITEM,
+    active_inference,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkWaitKind
 from perdura.kernel.messaging.rows import RowReader
@@ -26,10 +26,9 @@ from perdura.primitive.endpoint_identity import EndpointKind
 def waits_only_for_reply(rows: RowReader) -> bool:
     """Whether the Agent is idle with nothing to await but a person's answer."""
 
-    if any(
+    if active_inference(rows) is not None or any(
         rows.count(kind, lookup, "1")
         for kind, lookup in (
-            (INFERENCE, "live"),
             (CODE_RUN_RECORD, "live"),
             (OPERATION, "open"),
         )

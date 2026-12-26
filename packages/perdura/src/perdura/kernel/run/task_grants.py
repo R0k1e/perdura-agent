@@ -40,7 +40,7 @@ def refusal_stands(rows: RowReader, card: PostedCommunicationMessage) -> bool:
             admission.origin.operation_id == record.inference_id
             or admission.admitted_at >= settled_at
         )
-        for admission in rows.where(INFERENCE, "ended_turn", "1")
+        for admission in rows.sound_where(INFERENCE, "ended_turn", "1")
     )
 
 

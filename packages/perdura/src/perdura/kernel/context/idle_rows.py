@@ -27,6 +27,7 @@ from perdura.kernel.context.events.firing_rows import a_firing_waits, waiting_fi
 from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.failed_inference import failed_inference
+from perdura.kernel.context.lost_inferences import has_begun
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -79,7 +80,6 @@ from perdura.kernel.context.rows import (
     WORK_TERMINAL,
     WORKSPACE_GRANTS,
     context_of,
-    latest,
 )
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.damaged_inputs import answers_lost_input, sound_inputs
@@ -290,14 +290,14 @@ def has_not_begun(rows: RowReader) -> bool:
         or not context.instructions.strip()
     ):
         return False
-    return latest(rows, INFERENCE) is None
+    return not has_begun(rows)
 
 
 def control_waits(rows: RowReader) -> bool:
     """Whether a person asked an Inference to go on and none has yet."""
 
     context = context_of(rows)
-    if context.control_action is None or rows.where(
+    if context.control_action is None or rows.keys(
         # A message that arrived with the control may lead that Inference.
         INFERENCE,
         "request",
@@ -306,14 +306,14 @@ def control_waits(rows: RowReader) -> bool:
         return False
     ended = _GOES_ON.get(context.control_action)
     named = (
-        rows.get(INFERENCE, str(context.control_inference_id)),
-        *rows.where(INFERENCE, "legacy_run", str(context.control_execution_id)),
+        rows.sound_row(INFERENCE, str(context.control_inference_id)),
+        *rows.sound_where(INFERENCE, "legacy_run", str(context.control_execution_id)),
     )
     return ended is not None and any(
         inference is not None
         and inference.lifecycle is not None
         and inference.lifecycle.phase is ended
-        and not rows.where(INFERENCE, "continues", str(inference.origin.operation_id))
+        and not rows.keys(INFERENCE, "continues", str(inference.origin.operation_id))
         and not answers_lost_input(rows, inference)
         for inference in named
     )

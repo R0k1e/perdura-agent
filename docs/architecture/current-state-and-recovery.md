@@ -235,6 +235,25 @@ the conversation that it was not answered. Failed work that answers such an
 input is not tried again. The attention list also shows an open delegation
 whose row is damaged before anything of it has come back.
 
+An Inference whose row is damaged stops nothing either; its lookups still say
+how far it was, and `kernel/context/lost_inferences.py` owns what follows. One
+that had not ended is lost: it counts as running no more, and the next dispatch
+gives back what it took. An input its code answered, with a text sent to the
+conversation the input came from, is ended; every other one is unclaimed again
+and goes to the next Inference, each with its own permissions. A paused one is
+lost once the Context resumes. A result that still arrives of a lost Inference
+is refused. The Agent reads which Inference was lost and how each CodeRun of it
+ended, so it does not repeat an effect blindly, and loads the Skills it needs
+again, because none are taken over from the damaged row.
+
+Permissions are never guessed. An input that goes on with the work of a damaged
+Inference waits like that of a damaged delegation, and its code runs on
+read-only and without asking. An input that names no work waits only while the
+newest Inference is the damaged one: a new message starts the next, and the
+attention list says so. Failed work whose row is damaged is not tried again;
+the refusal says to write a new message. The Dashboard's list of Inferences
+names each damaged one in `unreadable`, and its detail is refused by name.
+
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a
 webhook. `ContextCommandAdmission` asks for the rows the answering Inference will

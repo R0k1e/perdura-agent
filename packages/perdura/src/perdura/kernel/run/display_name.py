@@ -150,7 +150,7 @@ class InferenceDisplays:
                 found = self._served[before]
                 break
             passed.append(before)
-            page = self._rows.page(
+            page = self._rows.sound(
                 INFERENCE, RowPage(before=before, limit=1, newest_first=True)
             )
             if not page:

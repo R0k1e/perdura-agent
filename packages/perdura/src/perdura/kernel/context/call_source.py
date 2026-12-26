@@ -78,7 +78,7 @@ def require_live_call(
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin
     if require_interactive and request is not None:
-        admission = rows.get(INFERENCE, str(request.operation_id))
+        admission = rows.sound_row(INFERENCE, str(request.operation_id))
         if (
             admission is not None
             and admission.interaction_mode is RunInteractionMode.NON_INTERACTIVE

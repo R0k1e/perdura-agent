@@ -75,6 +75,11 @@ from perdura.kernel.context.inference_prompt_record import (
     InferencePromptPurpose,
     RecordInferencePrompt,
 )
+from perdura.kernel.context.lost_inferences import (
+    held_inputs,
+    inference_to_release,
+    was_answered,
+)
 from perdura.kernel.context.maintenance_effect import measure_maintenance
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.rows import (
@@ -133,9 +138,13 @@ CODE_RUN_CANCEL_REQUESTED = parse_message_name("code_run.cancel_requested")
 def require_open_inference(
     tx: ContextTransaction, origin: ContextInferenceOrigin
 ) -> InferenceAdmission:
-    """The exact Inference a result names, which must still be open."""
+    """The exact Inference a result names, which must still be open.
 
-    admission = tx.get(INFERENCE, str(origin.operation_id))
+    One whose row is damaged is lost: its result is refused, and what it took
+    goes to the next one.
+    """
+
+    admission = tx.sound_row(INFERENCE, str(origin.operation_id))
     if (
         admission is None
         or admission.lifecycle is None
@@ -297,7 +306,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
         request.purpose is not InferencePromptPurpose.NAMING
         and request.inference_id is not None
     ):
-        admission = tx.get(INFERENCE, str(request.inference_id))
+        admission = tx.sound_row(INFERENCE, str(request.inference_id))
         if (
             admission is None
             or admission.lifecycle is None
@@ -321,6 +330,11 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
 
 def terminate_inference(tx: ContextTransaction, data: TerminateInference) -> None:
     active = active_inference(tx)
+    if data.context_id == tx.context.context_id and data.inference_id == (
+        inference_to_release(tx)
+    ):
+        _release_lost(tx, data)
+        return
     if (
         data.context_id != tx.context.context_id
         or active is None
@@ -339,6 +353,38 @@ def terminate_inference(tx: ContextTransaction, data: TerminateInference) -> Non
             failure=data.failure,
         ),
         fact_id=data.message_id,
+        at=data.occurred_at,
+        source=data.source,
+    )
+
+
+def _release_lost(tx: ContextTransaction, data: TerminateInference) -> None:
+    """End a lost Inference by all but its own row, which cannot be written.
+
+    An input its code answered is ended, and the next Inference takes the rest.
+    """
+
+    if data.phase is not InferencePhase.FAILED or data.failure is None:
+        raise ContextCommandRefused("A lost Inference ends as failed")
+    lost = str(data.inference_id)
+    for entry in held_inputs(tx, lost):
+        tx.put(
+            entry.model_copy(
+                update={"ended": True}
+                if was_answered(tx, lost, entry)
+                else {"claimed_by": None}
+            )
+        )
+    close_maintenance(tx, data.inference_id, data.phase)
+    tx.fact(
+        data.message_id,
+        INFERENCE_TERMINATED,
+        InferenceTerminated(
+            context_id=data.context_id,
+            inference_id=data.inference_id,
+            phase=data.phase,
+            failure=data.failure,
+        ),
         at=data.occurred_at,
         source=data.source,
     )
@@ -379,7 +425,7 @@ def record_request(tx: ContextTransaction, data: RecordInferenceRequest) -> None
     """
 
     request, origin = data.request, data.request.inference_origin
-    admission = tx.get(INFERENCE, str(origin.operation_id))
+    admission = tx.sound_row(INFERENCE, str(origin.operation_id))
     if request.context_id != tx.context.context_id or admission is None:
         raise ContextCommandRefused("A model request requires its own execution")
     if _has_turn(tx, origin.operation_id, request.inference_turn):
@@ -607,7 +653,7 @@ def unfinished_inputs(
                 holders.append(str(earlier.inference_origin.operation_id))
             else:
                 hand_on(entry.message_id)
-        admission = rows.get(INFERENCE, holder)
+        admission = rows.sound_row(INFERENCE, holder)
         if admission is not None and admission.continued_from is not None:
             holders.append(str(admission.continued_from))
     return tuple(left.values())

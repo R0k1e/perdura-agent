@@ -52,10 +52,9 @@ from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import (
     DELEGATION,
-    INFERENCE,
     WORK_ITEM,
     context_of,
-    latest,
+    last_inference,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.inbox.models import InboxEntry
@@ -197,7 +196,7 @@ class RestingContexts:
     def _ask(self, rows: ContextRows) -> _Idle | None:
         if work_at_hand(rows, lambda entry: self._wakes(rows, entry)) is not None:
             return None
-        last = latest(rows, INFERENCE)
+        last = last_inference(rows)
         return _Idle(
             now=context_now(rows),
             channels=shared_channels(rows),

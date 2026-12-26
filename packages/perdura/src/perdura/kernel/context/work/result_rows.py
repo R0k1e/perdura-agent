@@ -52,7 +52,7 @@ def released_results_owed(
     """
 
     owed: list[tuple[PublishedResult, ...]] = []
-    for inference in rows.where(INFERENCE, "owes_results", "1"):
+    for inference in rows.sound_where(INFERENCE, "owes_results", "1"):
         versions = tuple(
             row.version
             for row in rows.where(

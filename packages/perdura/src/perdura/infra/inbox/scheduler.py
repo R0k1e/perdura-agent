@@ -142,6 +142,7 @@ from perdura.kernel.context.lane_rows import (
     lane_work,
     open_calls,
 )
+from perdura.kernel.context.lost_inferences import inference_to_release
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_code import open_code_run
@@ -778,6 +779,8 @@ class ContextLanes:
         if self._dispatching is not None or self._stopping:
             return
         active = work.inference
+        if active is None:
+            await self._answer_what_was_lost()
         if active is None or work.now.record.lifecycle is not ContextLifecycle.OPEN:
             return
         try:
@@ -800,6 +803,22 @@ class ContextLanes:
             return
         self._dispatching = active.admission_message_id
         group.start_soon(self._dispatch_context_inference, execution)
+
+    async def _answer_what_was_lost(self) -> None:
+        """Let the next Inference take what a damaged one held.
+
+        The result of a lost Inference is refused, so its end commits nothing
+        that would start the next one.
+        """
+
+        if (
+            self._admission is not None
+            and self._group is not None
+            and await self._read(inference_to_release) is not None
+        ):
+            self._group.start_soon(
+                self._admission.dispatch_pending_context_conversation, self.context_id
+            )
 
     async def _release_generations(self) -> None:
         """Delete the saved namespaces that the newest ones have replaced.

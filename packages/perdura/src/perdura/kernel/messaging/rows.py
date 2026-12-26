@@ -278,11 +278,16 @@ class RowReader:
     def greatest[RowT: BaseModel](
         self, kind: RowKind[RowT], lookup: str
     ) -> RowT | None:
-        """The row with the greatest value of a lookup, the last one of equals."""
+        """The row with the greatest value of a lookup, the last one of equals.
+
+        A damaged row is passed over.
+        """
 
         self._require_lookup(kind, lookup)
-        value = max(self._store.values(kind.name, lookup), default=None)
-        return None if value is None else self.where(kind, lookup, value)[-1]
+        for value in sorted(set(self._store.values(kind.name, lookup)), reverse=True):
+            if held := self.sound(kind, RowPage(lookup=(lookup, value))):
+                return held[-1][1]
+        return None
 
     def count[RowT: BaseModel](
         self,
@@ -362,6 +367,47 @@ class RowReader:
                     else page._replace(after=at, limit=limit)
                 )
         return tuple(found)
+
+    def sound[RowT: BaseModel](
+        self, kind: StoredKind[RowT], page: RowPage
+    ) -> tuple[tuple[int, RowT], ...]:
+        """One page of the rows that read; its limit counts only those."""
+
+        found: list[tuple[int, RowT]] = []
+        while page.limit is None or len(found) < page.limit:
+            rows = self.readable(kind, page)
+            found += [
+                (number, row)
+                for number, row in rows
+                if not isinstance(row, StoredRowInvalid)
+            ]
+            if page.limit is None or len(rows) < page.limit:
+                break
+            page = (
+                page._replace(before=rows[-1][0])
+                if page.newest_first
+                else page._replace(after=rows[-1][0])
+            )
+        return tuple(found if page.limit is None else found[: page.limit])
+
+    def sound_where[RowT: BaseModel](
+        self, kind: StoredKind[RowT], lookup: str, value: str
+    ) -> tuple[RowT, ...]:
+        """The rows with this lookup value that read."""
+
+        self._require_lookup(kind, lookup)
+        page = RowPage(lookup=(lookup, value))
+        return tuple(row for _number, row in self.sound(kind, page))
+
+    def sound_row[RowT: BaseModel](
+        self, kind: StoredKind[RowT], *key: str
+    ) -> RowT | None:
+        """The row, or None when it is absent or does not read."""
+
+        try:
+            return self.get(kind, *key)
+        except StoredRowInvalid:
+            return None
 
 
 class Transaction(RowReader):

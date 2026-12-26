@@ -109,6 +109,7 @@ from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_json
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import (
     CONTEXT_ROW_KIND,
     KindTable,
@@ -724,9 +725,12 @@ def context_record(rows: RowReader) -> ContextRecord:
 
 
 def active_inference(rows: RowReader) -> InferenceAdmission | None:
-    """The one Inference that has not ended, if there is one."""
+    """The one Inference that has not ended, if there is one.
 
-    return next(iter(rows.where(INFERENCE, "live", "1")), None)
+    One whose row is damaged cannot go on: `lost_inferences` has it.
+    """
+
+    return next(iter(rows.sound_where(INFERENCE, "live", "1")), None)
 
 
 def addressed_inference(
@@ -739,6 +743,24 @@ def addressed_inference(
     if native is not None and retained is not None and native != retained:
         raise ValueError("Execution address ambiguously names two Inferences")
     return native or retained
+
+
+def shown_inference(
+    rows: RowReader, address: InferenceAddress | RunId
+) -> InferenceAdmission | None:
+    """The same for a list, which goes on without one that does not read."""
+
+    try:
+        return addressed_inference(rows, address)
+    except StoredRowInvalid:
+        return None
+
+
+def last_inference(rows: RowReader) -> InferenceAdmission | None:
+    """The Inference admitted last of those that read."""
+
+    page = rows.sound(INFERENCE, RowPage(limit=1, newest_first=True))
+    return page[0][1] if page else None
 
 
 def latest[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> RowT | None:
@@ -754,7 +776,7 @@ def last_ended_turn(rows: RowReader) -> InferenceAdmission | None:
     One Inference is active at a time, so the latest admitted ended latest.
     """
 
-    page = rows.page(
+    page = rows.sound(
         INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
     )
     return page[0][1] if page else None

@@ -100,7 +100,7 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     RESULT_VERSION,
     WORK_ITEM,
-    addressed_inference,
+    shown_inference,
 )
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
@@ -122,7 +122,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.kernel.messaging.message_log import PositionedMessage, StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.display_name import inference_display
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
@@ -712,8 +712,13 @@ class _Returned(NamedTuple):
     completion_ids: tuple[MessageId, ...]
 
 
-def _returned(rows: RowReader, run_id: InferenceAddress) -> _Returned:
-    admission = require_inference(rows, run_id)
+def _returned(rows: RowReader, run_id: InferenceAddress) -> _Returned | None:
+    try:
+        admission = require_inference(rows, run_id)
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return None
     released = admission.origin.run_id
     changed: dict[WorkItemId, None] = {}
     completions: list[MessageId] = []
@@ -821,7 +826,7 @@ def _asker_of_code(
     admission = (
         None
         if record.inference_id is None
-        else rows.get(INFERENCE, str(record.inference_id))
+        else rows.sound_row(INFERENCE, str(record.inference_id))
     )
     return DashboardWorkActivityTrigger.WORK_ITEM if admission is None else admission
 
@@ -860,7 +865,7 @@ class _ScopedFacts:
     async def inference_wake_message_id(
         self, run_id: InferenceAddress
     ) -> MessageId | None:
-        admission = await self._ask(lambda rows: addressed_inference(rows, run_id))
+        admission = await self._ask(lambda rows: shown_inference(rows, run_id))
         return None if admission is None else admission.origin.input_message_id
 
     async def code_run(self, code_run_id: str) -> CodeRunFact | None:
@@ -937,8 +942,10 @@ class _ScopedFacts:
 
     async def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
-    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
+    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int] | None:
         returned = await self._ask(lambda rows: _returned(rows, run_id))
+        if returned is None:
+            return None
         result_ids: set[MessageId] = set()
         for version_id in returned.version_ids:
             published = await self.message(self.context_id, version_id)
@@ -1044,7 +1051,7 @@ def _asker_of_wake(
     """The Inference whose full context, or whose code, woke another one."""
 
     if isinstance(payload, InferenceContextFull):
-        full = rows.get(INFERENCE, str(payload.inference_origin.operation_id))
+        full = rows.sound_row(INFERENCE, str(payload.inference_origin.operation_id))
         return DashboardWorkActivityTrigger.WORK_ITEM if full is None else full
     if not isinstance(payload, CodeRunSettled | CodeRunStillRunning):
         return DashboardWorkActivityTrigger.WORK_ITEM

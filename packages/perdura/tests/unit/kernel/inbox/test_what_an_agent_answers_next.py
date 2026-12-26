@@ -28,6 +28,7 @@ from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
+    ContextInferenceOrigin,
     InferenceAdmission,
     InferenceContextFull,
     InferenceLifecycle,
@@ -42,7 +43,8 @@ from perdura.kernel.context.delegation import DELEGATION_SETTLED, WORK_IDLE_REMI
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
-from perdura.kernel.context.rows import DELEGATION, INPUT, context_of
+from perdura.kernel.context.lost_inferences import has_begun
+from perdura.kernel.context.rows import DELEGATION, INFERENCE, INPUT, context_of
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
@@ -498,3 +500,27 @@ async def test_a_damaged_input_hides_the_owner_of_a_channel_only_when_it_alone_s
     _damage_input(tmp_path, "copy-2")
     with pytest.raises(StoredRowInvalid):
         await owner()
+
+
+async def test_an_opening_that_was_lost_is_begun_again(tmp_path: Path) -> None:
+    store = await _agent(
+        tmp_path,
+        queued_inference(
+            "first",
+            origin=ContextInferenceOrigin(
+                operation_id=OperationId("first"), input_message_id=MessageId("opened")
+            ),
+        ),
+        layer=AgentRole.WORKSPACE,
+        instructions="Watch the mail.",
+    )
+    assert await store.read(has_begun)
+    with closing(sqlite3.connect(tmp_path / "domain.db")) as connection, connection:
+        connection.execute(
+            "UPDATE object SET body = ? WHERE kind = ?", (b"{}", INFERENCE.name)
+        )
+    assert not await store.read(has_begun)
+    assert await _led_by(store) == ("opened", ())
+    # The next one has begun with it.
+    await store.step(lambda tx: tx.put(queued_inference("second")))
+    assert await store.read(has_begun)

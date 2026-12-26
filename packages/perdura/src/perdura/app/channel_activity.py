@@ -216,7 +216,7 @@ def _inference_channels(
             continue
         if current_id in active:
             continue
-        admission = rows.get(INFERENCE, str(current_id))
+        admission = rows.sound_row(INFERENCE, str(current_id))
         if admission is None or admission.maintenance:
             cache[current_id] = frozenset()
             continue

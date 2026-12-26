@@ -11,7 +11,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.card_queries import approval_still_applies
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.rows import addressed_inference, context_of
+from perdura.kernel.context.rows import context_of, shown_inference
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.outbound_rows import (
     MessageSend,
@@ -64,7 +64,7 @@ def _settled(
         return InteractionRequestLifecycleState.UNANSWERABLE
     # A card a subscription raised or a CodeRun asked names no Run.
     if content.run_id is not None:
-        asker = addressed_inference(rows, content.run_id) if own else None
+        asker = shown_inference(rows, content.run_id) if own else None
         if asker is None or asker.lifecycle is None:
             return InteractionRequestLifecycleState.UNANSWERABLE
     request = content.request

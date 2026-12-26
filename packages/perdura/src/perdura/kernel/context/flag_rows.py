@@ -9,6 +9,7 @@ names each kind of input once and says where it takes them from.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from functools import partial
 from typing import get_args
 
 from perdura.abi.execution.context import ExecutionSettings
@@ -66,6 +67,7 @@ from perdura.kernel.context.events.subscription_reads import (
     sound_subscription,
     sound_subscriptions,
 )
+from perdura.kernel.context.lost_inferences import has_begun, newest_inference
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.received_message import (
@@ -83,8 +85,8 @@ from perdura.kernel.context.rows import (
     OPERATION,
     SETTINGS,
     WORK_ITEM,
+    active_inference,
     context_of,
-    latest,
 )
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
@@ -107,6 +109,9 @@ from pydantic import JsonValue
 
 # An input that starts a request of its own.
 _OWN = RequestFlags()
+
+# What code may do whose request does not read.
+_NARROWEST = RequestFlags(sandbox=SandboxMode.READ_ONLY, approval=ApprovalPolicy.NEVER)
 
 # ``never`` refuses what ``on-request`` may ask for.
 _APPROVAL_ORDER = (ApprovalPolicy.NEVER, ApprovalPolicy.ON_REQUEST)
@@ -148,35 +153,46 @@ def arriving_flags(
 ) -> RequestFlags | None:
     """The flags `carried_flags` gives an input that is about to be stored.
 
-    None when it starts no Inference, or when its Command will refuse it.
+    None when it starts no Inference, or when its Command will refuse it. One
+    that belongs to a damaged Inference is kept, and waits as `refusing_damage`
+    says.
     """
 
+    try:
+        sources = _arriving(rows, arriving)
+        if sources is None:
+            return None
+        if _is_first_request(rows):
+            sources = (_opening_flags(rows),)
+        sources = sources or _unnamed_sources(rows)
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return None
+    return narrowest_flags(
+        (_source_flags(rows, item) for item in sources), instance=instance
+    )
+
+
+def _arriving(rows: RowReader, arriving: Arriving) -> _Sources | None:
     match arriving:
         case PostCommunicationMessage():
-            sources = _arriving_post(rows, arriving.message)
+            return _arriving_post(rows, arriving.message)
         case ReceiveContextMessage():
-            sources = _arriving_copy(rows, arriving)
+            return _arriving_copy(rows, arriving)
         case ReceiveDelegation():
-            sources = _arriving_delegation(rows, arriving)
+            return _arriving_delegation(rows, arriving)
         case RecordExternalEventFire():
-            sources = _arriving_event(rows, arriving.subscription_id)
+            return _arriving_event(rows, arriving.subscription_id)
         case FireEventTimer() | RecordMissedEventTimer():
             waiting = sound_subscriptions(
                 rows, RowPage(lookup=("schedule", str(arriving.schedule_id)))
             )
-            sources = (
+            return (
                 _arriving_event(rows, waiting[0].subscription.subscription_id)
                 if waiting
                 else None
             )
-    if sources is None:
-        return None
-    if _is_first_request(rows):
-        sources = (_opening_flags(rows),)
-    return narrowest_flags(
-        (_source_flags(rows, item) for item in sources or _unnamed_sources(rows)),
-        instance=instance,
-    )
 
 
 def _arriving_post(
@@ -243,7 +259,12 @@ def posted_flags(
         record = rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
         if record is not None and record.limit is not None:
             return record.limit.flags
-    source = next(iter(_author_sources(rows, posted.message_id)), None)
+    try:
+        source = next(iter(_author_sources(rows, posted.message_id)), None)
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return _NARROWEST
     return None if source is None else _source_flags(rows, source)
 
 
@@ -251,12 +272,18 @@ def code_run_flags(rows: RowReader, record: CodeRunRecord) -> RequestFlags:
     """The flags this code runs under: its request's, or those it was limited to.
 
     They stay its own when the goal changes: a call that outlived its code is
-    judged by the request it was made for.
+    judged by the request it was made for. When the row of that Inference is
+    damaged nobody knows what it was allowed, so the code may do the least.
     """
 
     if record.limit is not None:
         return record.limit.flags
-    source = next(iter(_code(rows, record.code_run_id)), _OWN)
+    try:
+        source = next(iter(_code(rows, record.code_run_id)), _OWN)
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return _NARROWEST
     return source if isinstance(source, RequestFlags) else source.request_flags
 
 
@@ -340,34 +367,47 @@ def _sources(rows: RowReader, input_message_id: MessageId | None) -> _Sources:
 
 
 def _is_first_request(rows: RowReader) -> bool:
-    return (
-        latest(rows, INFERENCE) is None
-        and context_of(rows).layer is not AgentRole.CHILD
-    )
+    return not has_begun(rows) and context_of(rows).layer is not AgentRole.CHILD
 
 
 def _unnamed_sources(rows: RowReader) -> _Sources:
     """The sources of an input that names none, as older records have it.
 
-    Its work may be any that has not ended, or the latest.
+    Its work may be any that has not ended, or the latest. When the latest does
+    not read, the input waits for the next Inference, which a new message starts.
     """
 
-    last = latest(rows, INFERENCE)
+    last = newest_inference(rows)
+    if isinstance(last, StoredRowInvalid):
+        raise last
+    active = active_inference(rows)
+    open_work = (
+        *(
+            partial(_code, rows, claim.code_run_id)
+            for claim in rows.all(CODE_RUN_CLAIM)
+        ),
+        *(
+            partial(_call, rows, operation)
+            for operation in rows.where(OPERATION, "open", "1")
+        ),
+    )
     return (
         _OWN,
         *(() if last is None else (last,)),
-        *rows.where(INFERENCE, "live", "1"),
-        *(
-            source
-            for claim in rows.all(CODE_RUN_CLAIM)
-            for source in _code(rows, claim.code_run_id)
-        ),
-        *(
-            source
-            for operation in rows.where(OPERATION, "open", "1")
-            for source in _call(rows, operation)
-        ),
+        *(() if active is None else (active,)),
+        *(source for named in open_work for source in _sound(named)),
     )
+
+
+def _sound(named: Callable[[], _Sources]) -> _Sources:
+    """These sources, or none when their Inference does not read."""
+
+    try:
+        return named()
+    except StoredRowInvalid as damage:
+        if damage.kind != INFERENCE.name:
+            raise
+        return ()
 
 
 def _opening_flags(rows: RowReader) -> RequestFlags:
@@ -686,14 +726,32 @@ def _damaged(
 
 
 def refusing_damage(rows: RowReader, entry: InboxEntry) -> StoredRowInvalid | None:
-    """The damaged delegation an input belongs to, which refuses the input.
+    """The damaged delegation or Inference an input belongs to, which refuses it.
 
-    Nothing else says which request the work was delegated for, so the input
-    could run with more permissions than that request had. It waits unclaimed
-    until the row reads again, and every other input is answered meanwhile.
+    Nothing else says which request the work was for, so the input could run
+    with more permissions than that request had. It waits unclaimed until the
+    row reads again, and every other input is answered meanwhile. One that names
+    no work waits only for the next Inference: see `waits_for_new_work`.
     """
 
-    return _damaged(rows, _delegation_of(rows, entry))
+    damage = _damaged(rows, _delegation_of(rows, entry))
+    if damage is not None:
+        return damage
+    try:
+        _sources(rows, entry.message_id)
+    except StoredRowInvalid as found:
+        # Any other damage is met, and named, where that row is needed.
+        return found if found.kind == INFERENCE.name else None
+    return None
+
+
+def waits_for_new_work(rows: RowReader, entry: InboxEntry) -> bool:
+    """Whether a refused input goes on once a new message started an Inference."""
+
+    try:
+        return not _input_sources(rows, entry.message_id)
+    except StoredRowInvalid:
+        return False
 
 
 def refused_inputs(
@@ -763,4 +821,5 @@ __all__ = [
     "refused_inputs",
     "refusing_damage",
     "submitted_flags",
+    "waits_for_new_work",
 ]

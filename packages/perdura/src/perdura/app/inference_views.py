@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+from perdura.abi.plugin.channel import UnreadableRecord
 from perdura.app.model_failure_view import dashboard_model_failure
 from perdura.contracts.dashboard.inference_configuration import (
     DashboardInferenceConfigurationView,
@@ -40,6 +41,7 @@ from perdura.kernel.context.rows import (
     addressed_inference,
 )
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.display_name import InferenceDisplays, RunDisplay
 from perdura.kernel.run.failure import RunFailure
@@ -57,12 +59,22 @@ def inference_list(
 ) -> DashboardInferenceListView:
     """Every Inference, the newest first, in the order they were admitted."""
 
-    admitted = [item for item in rows.all(INFERENCE) if item.lifecycle is not None]
+    held = [row for _number, row in rows.readable(INFERENCE, RowPage())]
+    admitted = [
+        row
+        for row in held
+        if not isinstance(row, StoredRowInvalid) and row.lifecycle is not None
+    ]
     return DashboardInferenceListView(
         context_id=rows.context.context_id,
         cursor=encode_message_log_cursor(rows.position),
         observed_at=observed_at,
         items=inference_summaries(rows, reversed(admitted), redact=redact),
+        unreadable=tuple(
+            UnreadableRecord(kind=row.kind, key=row.key)
+            for row in held
+            if isinstance(row, StoredRowInvalid)
+        ),
     )
 
 

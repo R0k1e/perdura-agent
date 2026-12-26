@@ -48,6 +48,7 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DelegationSettled,
 )
+from perdura.kernel.context.lost_inferences import inference_phase
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.operation_source import only_waits
@@ -62,13 +63,14 @@ from perdura.kernel.context.rows import (
     OPERATION,
     ContextTransaction,
     context_of,
+    last_ended_turn,
 )
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ChannelId,
@@ -440,7 +442,7 @@ def open_to_code(rows: RowReader, entry: InboxEntry) -> bool:
         admission.communication_origin is not None
         and admission.communication_origin.channel_id == entry.channel_id
         and admission.communication_origin.source_context_id == entry.source_context_id
-        for admission in rows.where(
+        for admission in rows.sound_where(
             INFERENCE, "conversation", str(entry.source_message_id)
         )
     )
@@ -538,11 +540,12 @@ def _last_turn_end(tx: ContextTransaction) -> LogPosition | None:
     One Inference is active at a time, so the latest admitted ended latest.
     """
 
-    page = RowPage(lookup=("ended_turn", "1"), limit=1, newest_first=True)
-    for _number, admission in tx.page(INFERENCE, page):
-        if admission.lifecycle is not None:
-            return admission.lifecycle.settled_position
-    return None
+    last = last_ended_turn(tx)
+    return (
+        None
+        if last is None or last.lifecycle is None
+        else last.lifecycle.settled_position
+    )
 
 
 def _code_ended(tx: ContextTransaction, operation_id: str) -> bool:
@@ -561,17 +564,12 @@ def _code_ended(tx: ContextTransaction, operation_id: str) -> bool:
 
 
 def _inference_ended(tx: ContextTransaction, inference_id: str) -> bool:
-    admission = tx.get(INFERENCE, inference_id)
-    if admission is None or admission.lifecycle is None:
-        return False
-    phase = admission.lifecycle.phase
-    if phase is InferencePhase.QUEUED:
+    phase = inference_phase(tx, inference_id)
+    if phase is None or phase is InferencePhase.QUEUED:
         return False
     if phase in {InferencePhase.FAILED, InferencePhase.PAUSED}:
-        later = tx.where(INFERENCE, "continues", inference_id)
-        if not later or not all(
-            _inference_ended(tx, str(item.origin.operation_id)) for item in later
-        ):
+        later = tx.keys(INFERENCE, "continues", inference_id)
+        if not later or not all(_inference_ended(tx, key) for _number, (key,) in later):
             return False
     return all(
         code.inference_origin is None

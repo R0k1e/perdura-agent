@@ -393,12 +393,14 @@ export function WorkActivityRecords({ target, onNavigate, selection, onSelection
   const query = useContextActivity(api, live, selection);
   const showRuns = selection.workItemId === null && selection.eventId === null && (selection.filter === "all" || selection.filter === "code_runs" || selection.filter === "inferences");
   const runs = useContextRunsQuery(api, showRuns ? live : null);
+  const unreadable = runs.data?.unreadable?.length ?? 0;
   const creationUnavailable = query.data?.pages[0]?.creation_evidence === "unavailable";
   const filtered = selection.filter !== defaultHistory.filter || selection.range !== defaultHistory.range || selection.dates != null;
   const clear = () => { const next = { ...selection, filter: defaultHistory.filter, range: defaultHistory.range, dates: null, recordKey: undefined }; query.resetSelection(next); onSelection(next); };
   if (api === null) return <SourceUnavailable />;
   return <div className="records">
     <HistoryFilters types={TYPE_FILTERS} selection={selection} onChange={(next) => { query.resetSelection(next); onSelection(next); }} />
+    {showRuns && unreadable > 0 ? <Text role="metadata">{t("personal.records.unreadableRuns", { count: unreadable })}</Text> : null}
     <ActivityContent query={query} readingKey={historyReadingKey(target.connectionId, target.contextId, selection)} observedAt={runs.data?.observed_at} receivedAt={runs.dataUpdatedAt} connectionId={target.connectionId} onNavigate={onNavigate} runs={showRuns ? runs.data?.items : null} everyInference={selection.filter === "inferences"} recordKey={selection.recordKey} recordFallback={recordFallback} creationUnavailable={creationUnavailable} empty={{ body: t("personal.records.emptyBody"), onClearFilters: filtered ? clear : null }} />
   </div>;
 }

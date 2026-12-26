@@ -402,7 +402,9 @@ def _settlement(
     """What the code reported, with everything the Context decides about it."""
 
     origin = submission.inference_origin
-    admission = None if origin is None else tx.get(INFERENCE, str(origin.operation_id))
+    admission = (
+        None if origin is None else tx.sound_row(INFERENCE, str(origin.operation_id))
+    )
     fact = data.settlement.model_copy(
         update={
             "inference_skill_pins": None

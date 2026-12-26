@@ -459,6 +459,7 @@ async def native_external_runs(
                         deadline=lambda: create_local_deadline(5),
                         execution_config=resolved_execution_config,
                         resources=resources,
+                        clock=control.command_time,
                         reopening=InboundWorkspaces(
                             coordinator=coordinator,
                             contexts=contexts,

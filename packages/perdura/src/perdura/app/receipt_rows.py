@@ -25,7 +25,6 @@ from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import (
     code_run_figures,
     require_code_run,
-    require_inference,
 )
 from perdura.app.context_receipt_period import ReceiptPeriodFacts, spend_fields
 from perdura.app.context_receipt_projection import ReceiptCodeRunIndex
@@ -80,7 +79,7 @@ from perdura.kernel.context.rows import (
     TURN,
     WORK_ITEM,
     active_inference,
-    addressed_inference,
+    shown_inference,
 )
 from perdura.kernel.context.work.end_rows import current_end
 from perdura.kernel.context.work.records import (
@@ -91,6 +90,7 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, UsageTally
 from perdura.kernel.inbox.claims import goal_revision, sound_input
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     EndpointId,
@@ -195,13 +195,17 @@ def opening_item(rows: ContextRows, ground: ReceiptGround) -> WorkItemId | None:
     ):
         return None
     items = rows.page(WORK_ITEM, RowPage(limit=2))
-    first = rows.page(INFERENCE, RowPage(limit=1))
+    first = rows.readable(INFERENCE, RowPage(limit=1))
     if len(items) != 1 or not first:
         return None
     item, opener = items[0][1], first[0][1]
-    if opener.communication_origin is not None or (
-        opener.origin.input_message_id
-        not in (None, record.opened_message_id, record.creation_message_id)
+    if (
+        isinstance(opener, StoredRowInvalid)
+        or opener.communication_origin is not None
+        or (
+            opener.origin.input_message_id
+            not in (None, record.opened_message_id, record.creation_message_id)
+        )
     ):
         return None
     served = [
@@ -265,7 +269,7 @@ def receipt_outcome(
         creator = (
             None
             if item.created_by_run_id is None
-            else addressed_inference(rows, item.created_by_run_id)
+            else shown_inference(rows, item.created_by_run_id)
         )
         working = (
             creator is not None
@@ -568,7 +572,8 @@ def _item_receipt(
     if first is not None:
         started = first.submitted_at
         if first.inference_id is not None:
-            started = require_inference(rows, first.inference_id).admitted_at
+            opener = shown_inference(rows, first.inference_id)
+            started = started if opener is None else opener.admitted_at
     settled = clock.terminal_at if item.phase.is_terminal else None
     cards = receipts.asked[item_id]
     open_cards = [
@@ -613,7 +618,7 @@ def _item_receipt(
             }
         )
     inference_id = item.created_by_run_id if last is None else last.inference_id
-    inference = None if inference_id is None else require_inference(rows, inference_id)
+    inference = None if inference_id is None else shown_inference(rows, inference_id)
     lifecycle = None if inference is None else inference.lifecycle
     events = {*clock.events, *(result.committed_at for result in results)}
     if summary.created_at is not None and (first is not None or is_opening):
@@ -824,7 +829,8 @@ def _firing_of_run(
     address = code_run_public_execution_id(run)
     if address is None:
         return None
-    waker = require_inference(rows, address).origin.input_message_id
+    woken = shown_inference(rows, address)
+    waker = None if woken is None else woken.origin.input_message_id
     if waker is None:
         return None
     entry = sound_input(rows, waker)
@@ -974,7 +980,7 @@ def served_code_runs(
     index = ReceiptCodeRunIndex.of(rows, kept_runs)
     address = code_run_public_execution_id(last)
     inference = (
-        None if not stopped or address is None else require_inference(rows, address)
+        None if not stopped or address is None else shown_inference(rows, address)
     )
     if (
         inference is None
@@ -1009,7 +1015,7 @@ def opening_words(
         CODE_RUN_RECORD, "claim", str(operation.origin.claim_message_id)
     )
     address = code_run_public_execution_id(opened_by[0]) if opened_by else None
-    inference = None if address is None else addressed_inference(rows, address)
+    inference = None if address is None else shown_inference(rows, address)
     if (
         inference is None
         or (origin := inference.communication_origin) is None

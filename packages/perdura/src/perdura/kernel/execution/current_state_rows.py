@@ -42,7 +42,12 @@ from perdura.kernel.context.events.subscription_reads import (
     PAUSED_SUBSCRIPTIONS,
     stopped_by_damage,
 )
-from perdura.kernel.context.flag_rows import refusing_damage
+from perdura.kernel.context.flag_rows import refusing_damage, waits_for_new_work
+from perdura.kernel.context.lost_inferences import (
+    code_runs_of,
+    damaged_inferences,
+    how_code_ended,
+)
 from perdura.kernel.context.observation_rows import agent_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -53,6 +58,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE,
     NAMESPACE_VIEW,
     WORK_ITEM,
+    active_inference,
     context_of,
 )
 from perdura.kernel.context.settled_code import settlement_of
@@ -120,6 +126,8 @@ def excerpt_of(
     ).text
 
 
+# How many CodeRuns of one lost Inference are named; me.history() has the rest.
+_LOST_CODE_LIMIT = 12
 # What all variables may hold together, as in render_variables_section.
 _VARIABLES_CHAR_LIMIT = 8_000
 # Bounds for [Current state] subscription entries; events.list_subscriptions() has the rest.
@@ -198,7 +206,7 @@ def _workspace_status(rows: RowReader) -> WorkspaceStatus:
         return WorkspaceStatus.WAITING_FOR_USER
     if rows.page(CODE_RUN_CLAIM, RowPage(limit=1)):
         return WorkspaceStatus.RUNNING_CODE
-    if rows.where(INFERENCE, "live", "1"):
+    if active_inference(rows) is not None:
         return WorkspaceStatus.INFERRING
     return WorkspaceStatus.IDLE
 
@@ -276,7 +284,12 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             text += (
                 f"\n  starts no work: {damage.kind} {damage.key} cannot be read, "
                 "its stored row is damaged, so the permissions of this input are "
-                "unknown; tell whoever waits for it"
+                "unknown; "
+                + (
+                    "it goes on after the next message to this Agent"
+                    if waits_for_new_work(reading.rows, item)
+                    else "tell whoever waits for it"
+                )
             )
         entries.append(
             _entry(
@@ -294,6 +307,37 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                 f"{what} {damage.key} cannot be read: its stored row is damaged, so it "
                 "starts no work; tell whoever waits for it",
             )
+        )
+    return tuple(entries)
+
+
+def lost_work_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Earlier Inferences whose rows do not read, with how their code ended."""
+
+    entries: list[ContextEntry] = []
+    for damage in damaged_inferences(reading.rows):
+        code = tuple(
+            f"{code_run_id} ({how_code_ended(reading.rows, code_run_id)})"
+            for code_run_id in code_runs_of(reading.rows, damage.key)
+        )
+        shown = code[-_LOST_CODE_LIMIT:]
+        text = [
+            f"an earlier inference {damage.key} was lost: its stored row is damaged. "
+            "What it took and did not answer comes again. Load again each skill you "
+            "still need."
+        ]
+        if code:
+            omitted = len(code) - len(shown)
+            text.append(
+                "\n  its code, whose effects stand: "
+                + (f"{omitted} earlier, " if omitted else "")
+                + ", ".join(shown)
+                + "\n  look at what it did before you repeat any of it"
+            )
+        else:
+            text.append("\n  it ran no code")
+        entries.append(
+            _entry(f"inference:unreadable:{damage.key}", INBOX_KIND, tuple(text))
         )
     return tuple(entries)
 
@@ -630,7 +674,7 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 
     rows = reading.rows
     # At most one of the two newest is the inference now rendering its prompt.
-    ended = rows.page(
+    ended = rows.sound(
         INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=2, newest_first=True)
     )
     previous = next(
@@ -705,6 +749,7 @@ def initial_workspace_entries(reading: StateReading) -> tuple[ContextEntry, ...]
 # adds its element here.
 CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     inbox_entries,
+    lost_work_entries,
     needs_decision_entries,
     work_item_entries,
     running_code_entries,

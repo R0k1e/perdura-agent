@@ -247,7 +247,7 @@ def _last_reply(rows: RowReader) -> InferenceNote | None:
     """The newest closing text of an Inference that was no Maintenance."""
 
     for note in reversed(rows.all(NOTE)):
-        said_by = rows.get(INFERENCE, str(note.inference_id))
+        said_by = rows.sound_row(INFERENCE, str(note.inference_id))
         if said_by is not None and not said_by.maintenance:
             return note
     return None
@@ -336,7 +336,7 @@ def _message(rows: RowReader, waiting: _Waiting) -> NextInference:
     resumes = (
         context.control_action is ContextControlAction.RESUME
         and context.control_message_id is not None
-        and not rows.where(INFERENCE, "request", str(context.control_message_id))
+        and not rows.keys(INFERENCE, "request", str(context.control_message_id))
     )
     beside = sorted(
         (*others, *(entry for entry in waiting.events if not _goes_on(entry))),
@@ -370,7 +370,9 @@ def _answers_a_finished_call(
         and any(
             ran.lifecycle is not None
             and ran.lifecycle.phase is InferencePhase.SUCCEEDED
-            for ran in rows.where(INFERENCE, "legacy_run", str(card.content.run_id))
+            for ran in rows.sound_where(
+                INFERENCE, "legacy_run", str(card.content.run_id)
+            )
         )
     )
 

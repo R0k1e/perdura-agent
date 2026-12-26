@@ -31,6 +31,7 @@ from perdura.kernel.context.inference_admission import (
     InferenceTerminated,
 )
 from perdura.kernel.context.inference_commands import active_inference, stop_inference
+from perdura.kernel.context.lost_inferences import newest_inference
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
@@ -45,6 +46,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import CommandName, MessageId, OccurredAt
 
@@ -200,12 +202,17 @@ def _failed_inference(
     if context.paused:
         raise ContextCommandRefused("A paused Context resumes instead")
     failed = failed_inference(tx)
+    if isinstance(newest_inference(tx), StoredRowInvalid):
+        raise ContextCommandRefused(
+            "The latest work cannot be tried again: its stored row is damaged. Write "
+            "a new message instead"
+        )
     if failed is None:
         raise ContextCommandRefused("Only a Context whose latest work failed retries")
     if answers_lost_input(tx, failed):
         raise ContextCommandRefused(
             "The failed work cannot be tried again: the stored row of the input it "
-            "answers is damaged"
+            "answers is damaged. Write a new message instead"
         )
     return failed
 
@@ -213,13 +220,18 @@ def _failed_inference(
 def _paused_inference(
     tx: ContextTransaction, context: ContextMetadata
 ) -> InferenceAdmission | None:
-    """The Inference the pause ended, which Resume goes on with."""
+    """The Inference the pause ended, which Resume goes on with.
+
+    None when its row is damaged: the next one answers what it had taken.
+    """
 
     if context.control_inference_id is not None:
-        held = tx.get(INFERENCE, str(context.control_inference_id))
+        held = tx.sound_row(INFERENCE, str(context.control_inference_id))
     elif context.control_execution_id is not None:
         # Paused as a Run, before native execution.
-        named = tx.where(INFERENCE, "legacy_run", str(context.control_execution_id))
+        named = tx.sound_where(
+            INFERENCE, "legacy_run", str(context.control_execution_id)
+        )
         held = next(iter(named), None)
     else:
         return None

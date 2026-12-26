@@ -87,9 +87,11 @@ def _calling_code(
     if record is None or (record.inference_id is None and record.run_id is None):
         return claim, None
     admission = (
-        rows.get(INFERENCE, str(record.inference_id))
+        rows.sound_row(INFERENCE, str(record.inference_id))
         if record.inference_id is not None
-        else next(iter(rows.where(INFERENCE, "legacy_run", str(record.run_id))), None)
+        else next(
+            iter(rows.sound_where(INFERENCE, "legacy_run", str(record.run_id))), None
+        )
     )
     if admission is None:
         raise PermissionError("Memory call has no admitted originating Inference")

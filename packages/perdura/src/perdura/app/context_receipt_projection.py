@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from itertools import accumulate, pairwise
 
 from perdura.app.code_run_fact import CodeRunFact
-from perdura.app.code_run_facts import require_inference
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
     DashboardWorkActivityAssociations,
@@ -26,6 +25,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
     event_code_command_id,
 )
+from perdura.kernel.context.rows import shown_inference
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition, MessageId, OccurredAt
 
@@ -46,7 +46,9 @@ class ReceiptCodeRunIndex:
     ) -> ReceiptCodeRunIndex:
         ordered = tuple(sorted(served, key=lambda run: (run.submitted_at, run.seq)))
         woken_by = {
-            identity: require_inference(rows, identity).origin.input_message_id
+            identity: None
+            if (woken := shown_inference(rows, identity)) is None
+            else woken.origin.input_message_id
             for run in ordered
             if (identity := code_run_public_execution_id(run)) is not None
         }

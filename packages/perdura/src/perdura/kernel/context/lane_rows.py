@@ -73,13 +73,13 @@ def controlled_inference(rows: RowReader) -> InferenceAdmission | None:
 
     context = context_of(rows)
     if context.control_inference_id is not None:
-        admission = rows.get(INFERENCE, str(context.control_inference_id))
-        if admission is None:
+        identity = str(context.control_inference_id)
+        if rows.number(INFERENCE, identity) is None:
             raise ValueError("Context control names an absent Inference")
-        return admission
+        return rows.sound_row(INFERENCE, identity)
     if context.control_execution_id is None:
         return None
-    ran = rows.where(INFERENCE, "legacy_run", str(context.control_execution_id))
+    ran = rows.sound_where(INFERENCE, "legacy_run", str(context.control_execution_id))
     return next(iter(ran), None)
 
 

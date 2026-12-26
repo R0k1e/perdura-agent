@@ -365,6 +365,7 @@ def compose_context_services(
             coordinator=owners.admission,
             deadline=runtime.new_deadline,
             reopening=inbound_workspaces,
+            clock=runtime.command_time,
         ),
     )
     export_reads = ContextExportReads(port=library, coordinator=owners.admission)

@@ -8,6 +8,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.channel import UnreadableRecord
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunRef,
     DashboardProviderMessageView,
@@ -112,6 +113,8 @@ class DashboardInferenceListView(BaseModel):
     cursor: MessageLogCursor
     observed_at: OccurredAt
     items: tuple[DashboardInferenceSummaryView, ...]
+    # The Inferences left out, each by its stored row that does not read.
+    unreadable: tuple[UnreadableRecord, ...] = ()
     next_cursor: MessageLogCursor | None = None
 
     @model_validator(mode="after")

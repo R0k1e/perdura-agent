@@ -44,8 +44,8 @@ def lost_inputs(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
     unanswered = _keys(rows, "unclaimed", "1")
     if any(damage.key not in unanswered for damage in damaged):
         for phase in _UNANSWERED:
-            for ended in rows.where(INFERENCE, "phase", phase.value):
-                unanswered |= _keys(rows, "claimed_by", str(ended.origin.operation_id))
+            for _number, (ended,) in rows.keys(INFERENCE, "phase", phase.value):
+                unanswered |= _keys(rows, "claimed_by", ended)
     return tuple(damage for damage in damaged if damage.key in unanswered)
 
 

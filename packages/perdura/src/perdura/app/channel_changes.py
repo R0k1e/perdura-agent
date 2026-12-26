@@ -77,7 +77,7 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
     if isinstance(payload, InferenceAdmitted):
         return _taken_by(rows, payload.admission)
     if isinstance(payload, InferenceTerminated):
-        ended = rows.get(INFERENCE, str(payload.inference_id))
+        ended = rows.sound_row(INFERENCE, str(payload.inference_id))
         return set() if ended is None else _taken_by(rows, ended)
     if isinstance(payload, CodeRunSubmitted):
         payload = rows.get(CODE_RUN, str(payload.code_run_id))

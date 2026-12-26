@@ -949,14 +949,17 @@ def _context_work(
 
     works = {
         admission.origin.operation_id: _InferenceWork(admission=admission)
-        for admission in rows.all(INFERENCE)
+        for _number, admission in rows.sound(INFERENCE, RowPage())
     }
     others = _CodeWork()
     by_address = {work.inference_id: work for work in works.values()}
     for request in recorded_requests(rows):
-        by_address[request.inference_id].spent.add_calls(request.calls)
+        # The work of an Inference whose row is damaged is counted for no one.
+        if (asked := by_address.get(request.inference_id)) is not None:
+            asked.spent.add_calls(request.calls)
     for turn in rows.figures(TURN, TurnFigures):
-        _add_turns(works[turn.inference_id], (turn,))
+        if (took := works.get(turn.inference_id)) is not None:
+            _add_turns(took, (turn,))
     failed = {
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
@@ -969,7 +972,9 @@ def _context_work(
     for call in rows.figures(OPERATION, OperationFigures):
         calls[call.claim_id].append(call)
     for run in rows.figures(CODE_RUN_RECORD, CodeRunFigures):
-        work = others if run.inference_id is None else works[run.inference_id]
+        work = (
+            others if run.inference_id is None else works.get(run.inference_id, others)
+        )
         archive = archived.get(run.code_run_id)
         _add_code_run(
             work,

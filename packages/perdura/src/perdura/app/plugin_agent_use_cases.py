@@ -62,7 +62,7 @@ from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmissi
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.rows import INFERENCE, OPERATION, latest
+from perdura.kernel.context.rows import OPERATION, last_inference
 from perdura.kernel.context.skill.commands import (
     ACTIVATE_INFERENCE_SKILL,
     DEACTIVATE_INFERENCE_SKILL,
@@ -798,7 +798,7 @@ class _SkillCall(NamedTuple):
 def _skill_call(
     rows: ContextRows, caller: ContextCaller, operation: SkillOperation
 ) -> _SkillCall:
-    inference = latest(rows, INFERENCE)
+    inference = last_inference(rows)
     if inference is None:
         raise ValueError("Skill operation requires an admitted Inference")
     record = rows.get(OPERATION, str(caller.operation_id))

@@ -11,10 +11,9 @@ from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.rows import (
-    INFERENCE,
     OPERATION,
     ContextTransaction,
-    latest,
+    last_inference,
 )
 from perdura.kernel.context.skill.commands import (
     ACTIVATE_INFERENCE_SKILL,
@@ -112,7 +111,7 @@ def _calling_inference(
 ) -> InferenceAdmission:
     """The latest Inference, when a live call of its code asks for this change."""
 
-    context, inference = tx.context, latest(tx, INFERENCE)
+    context, inference = tx.context, last_inference(tx)
     operation = tx.get(OPERATION, str(data.operation_id))
     claim = None if operation is None else calling_code(tx, operation)
     if (

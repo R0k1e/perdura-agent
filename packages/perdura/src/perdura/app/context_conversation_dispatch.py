@@ -14,6 +14,7 @@ from perdura.abi.execution.context_operations import (
     ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import (
     OperationOrigin,
@@ -74,7 +75,7 @@ from perdura.kernel.communication.shared_channels import (
     shown_under,
 )
 from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
 from perdura.kernel.context.commands import (
     ADMIT_CONVERSATION_INFERENCE,
     ADMIT_INFERENCE,
@@ -91,6 +92,14 @@ from perdura.kernel.context.flag_rows import (
     posted_flags,
     refused_inputs,
 )
+from perdura.kernel.context.inference_admission import (
+    TERMINATE_INFERENCE,
+    TerminateInference,
+)
+from perdura.kernel.context.lost_inferences import (
+    damaged_inferences,
+    inference_to_release,
+)
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_code import open_code_run
@@ -98,6 +107,7 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.rows import (
     DELEGATION,
+    INFERENCE,
     MEMBERSHIP,
     MESSAGE,
     OPERATION,
@@ -109,6 +119,7 @@ from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
 )
+from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.claims import calling_code, find_input
 from perdura.kernel.inbox.damaged_inputs import lost_inputs
 from perdura.kernel.inbox.models import InboxEntry
@@ -131,6 +142,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_inference_id,
 )
@@ -240,6 +252,25 @@ def _delegation_anchor(
     return posted.message_id
 
 
+def _conversation_id(
+    context_id: ContextId, lead: InboxEntry, previous: tuple[str, ...]
+) -> OperationId:
+    identity = sha256(
+        json.dumps(
+            (
+                "context-conversation",
+                context_id,
+                lead.channel_id,
+                lead.message_id,
+                previous,
+            ),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    return OperationId(f"conversation-{identity}")
+
+
 def _source(component: str) -> RuntimeMessageSource:
     return RuntimeMessageSource(
         kind=MessageSourceKind.RUNTIME,
@@ -261,7 +292,9 @@ class ContextConversationDispatcher:
         execution_config: ExecutionConfig,
         resources: Callable[[ContextId], ResourceApplicationService],
         reopening: ReclaimedWorkspaceSender,
+        clock: Callable[[], OccurredAt],
     ) -> None:
+        self._clock = clock
         self._reopening = reopening
         self._contexts = contexts
         # Contexts whose execution settles the CodeRuns a stop or start ended.
@@ -309,6 +342,7 @@ class ContextConversationDispatcher:
                 # Messages still move; only admission waits for the
                 # interrupted CodeRuns to settle.
                 return
+            await self._release_lost_held(context_id)
             if not await self._contexts.read(context_id, may_start_inference):
                 return
             try:
@@ -316,17 +350,17 @@ class ContextConversationDispatcher:
             except ContextAccessDenied:
                 return
             definitions = self._definitions(context_id)
-            due, forgotten, refused, lost = await self._contexts.read(
+            due, forgotten, refused, damaged = await self._contexts.read(
                 context_id,
                 lambda rows: (
                     next_inference(rows, definitions),
                     forgotten_work(rows, definitions),
                     refused_inputs(rows),
-                    lost_inputs(rows),
+                    (*lost_inputs(rows), *damaged_inferences(rows)),
                 ),
             )
             self._delegations.name_damage(
-                context_id, (*(damage for _entry, damage in refused), *lost)
+                context_id, (*(damage for _entry, damage in refused), *damaged)
             )
             if due is None:
                 if forgotten is not None:
@@ -339,6 +373,54 @@ class ContextConversationDispatcher:
                 )
             else:
                 await self._admit_message(context_id, due, due.message)
+
+    async def _release_lost_held(self, context_id: ContextId) -> None:
+        """Give back what each lost Inference took and did not answer."""
+
+        while True:
+            lost, position = await self._contexts.read(
+                context_id, lambda rows: (inference_to_release(rows), rows.position)
+            )
+            if lost is None:
+                return
+            # A row that reads again can be damaged again after it took more.
+            command_id = CommandId(
+                derive_intent_digest("inference.lost", str(lost), str(position))
+            )
+            summary = "The stored row of this Inference is damaged"
+            await self._commands.submit_held(
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=TERMINATE_INFERENCE,
+                    data=TerminateInference(
+                        context_id=context_id,
+                        inference_id=lost,
+                        phase=InferencePhase.FAILED,
+                        failure=RunFailure(
+                            category=ErrorCategory.UNKNOWN,
+                            developer=DeveloperDiagnostic(summary=summary),
+                            agent_sentence=f"{summary}.",
+                            exit_code=1,
+                        ),
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        source=_source("context-conversation"),
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+
+    async def _is_lost(self, context_id: ContextId, inference_id: OperationId) -> bool:
+        """Whether this identity belongs to an Inference whose row is damaged."""
+
+        return await self._contexts.read(
+            context_id,
+            lambda rows: (
+                rows.number(INFERENCE, str(inference_id)) is not None
+                and rows.sound_row(INFERENCE, str(inference_id)) is None
+            ),
+        )
 
     async def _admit_message(
         self, context_id: ContextId, due: NextInference, lead: InboxEntry
@@ -353,29 +435,20 @@ class ContextConversationDispatcher:
         configuration = await self._configurations.configuration_for_admission_held(
             now, input_message_id=lead.source_message_id
         )
-        # The Runs it was given to before native execution: an input a paused
-        # Run never read is answered under another identity.
-        previous_runs = tuple(str(delivery.run_id) for delivery in lead.run_deliveries)
-        identity = sha256(
-            json.dumps(
-                (
-                    "context-conversation",
-                    context_id,
-                    lead.channel_id,
-                    lead.message_id,
-                    previous_runs,
-                ),
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
+        # What it was given to and nobody reads any more: a Run before native
+        # execution, or a lost Inference. It is answered under another identity.
+        previous = tuple(str(delivery.run_id) for delivery in lead.run_deliveries)
+        while await self._is_lost(
+            context_id, inference_id := _conversation_id(context_id, lead, previous)
+        ):
+            previous = (*previous, str(inference_id))
         command_id = (
             CommandId(
                 derive_intent_digest(
-                    "conversation-admission", str(lead.message_id), *previous_runs
+                    "conversation-admission", str(lead.message_id), *previous
                 )
             )
-            if previous_runs
+            if previous
             else derive_downstream_command_id(
                 lead.message_id, ADMIT_CONVERSATION_INFERENCE
             )
@@ -388,7 +461,7 @@ class ContextConversationDispatcher:
                 data=AdmitConversationInference(
                     invocation=InferenceInvocation(
                         context_id=context_id,
-                        operation_id=OperationId(f"conversation-{identity}"),
+                        operation_id=inference_id,
                         communication_origin=RunCommunicationOrigin(
                             channel_id=lead.channel_id,
                             source_context_id=lead.source_context_id,
@@ -923,9 +996,14 @@ class ContextConversationDispatcher:
         if idle_maintenance:
             inference_id = idle_maintenance_inference_id(context_id, message_id)
         else:
-            inference_id = OperationId(
-                derive_intent_digest("context.wake", str(context_id), str(message_id))
-            )
+            parts = (str(context_id), str(message_id))
+            while await self._is_lost(
+                context_id,
+                inference_id := OperationId(
+                    derive_intent_digest("context.wake", *parts)
+                ),
+            ):
+                parts = (*parts, str(inference_id))
         invocation = InferenceInvocation(
             context_id=context_id,
             operation_id=inference_id,

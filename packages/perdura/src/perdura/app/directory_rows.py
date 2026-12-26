@@ -56,6 +56,7 @@ from perdura.kernel.context.rows import (
     INFERENCE,
     MESSAGE,
     WORK_ITEM,
+    last_inference,
     latest,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
@@ -90,7 +91,7 @@ class DirectoryFacts(NamedTuple):
 
 
 def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
-    last = latest(rows, INFERENCE)
+    last = last_inference(rows)
     shown = None if last is None or last.lifecycle is None else last
     return DirectoryFacts(
         now=context_now(rows),
@@ -300,7 +301,7 @@ def progress(
     shown = {
         str(admission.origin.operation_id): (number, admission)
         for phase in InferencePhase
-        for number, admission in rows.page(
+        for number, admission in rows.sound(
             INFERENCE,
             RowPage(lookup=("phase", phase.value), limit=1, newest_first=True),
         )

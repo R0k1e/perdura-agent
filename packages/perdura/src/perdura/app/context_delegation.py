@@ -116,6 +116,7 @@ from perdura.kernel.context.routing import (
 from perdura.kernel.context.rows import (
     CHANNEL,
     DELEGATION,
+    INFERENCE,
     INPUT,
     MESSAGE,
     WORK_ITEM,
@@ -713,6 +714,9 @@ class ContextDelegations:
                 "An input of {} is left out, and nothing answers it: its stored "
                 "row does not read; kind={} key={}"
                 if row.kind == INPUT.name
+                else "An Inference of {} is lost, and what it did not answer goes to "
+                "the next one: its stored row does not read; kind={} key={}"
+                if row.kind == INFERENCE.name
                 else "Delegated work of {} is left alone, and no input of it runs: a "
                 "stored row does not read; "
                 "kind={} key={}",

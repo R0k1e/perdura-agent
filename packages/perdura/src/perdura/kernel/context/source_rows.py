@@ -249,7 +249,9 @@ def _inference_reads(
 
     found = {read.source: read for read in code_run_reads(rows, (claim.claim_id,))}
     origin = submission.inference_origin
-    admitted = None if origin is None else rows.get(INFERENCE, str(origin.operation_id))
+    admitted = (
+        None if origin is None else rows.sound_row(INFERENCE, str(origin.operation_id))
+    )
     if origin is None or admitted is None:
         return tuple(found.values())
     missing: set[str] = set()

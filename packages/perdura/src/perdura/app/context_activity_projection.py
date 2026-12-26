@@ -174,7 +174,9 @@ class ActivityFactReads(Protocol):
 
     async def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
-    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]: ...
+    ) -> tuple[str, DashboardWorkActivityTrigger, bool, int] | None:
+        """None when the row of that Inference does not read."""
+        ...
 
     async def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
@@ -365,11 +367,12 @@ async def _returned(
     context_id: ContextId,
     run_id: InferenceAddress,
     facts: ActivityFactReads,
-) -> DashboardWorkActivityItem:
+) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
-    title, trigger, produced, result_count = await facts.returned_inference(
-        run_id, position
-    )
+    returned = await facts.returned_inference(run_id, position)
+    if returned is None:
+        return None
+    title, trigger, produced, result_count = returned
     return DashboardWorkActivityInferenceReturned(
         context_id=context_id,
         message_id=message.meta.id,
