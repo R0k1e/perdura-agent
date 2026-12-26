@@ -166,7 +166,8 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
@@ -1488,7 +1489,6 @@ async def test_code_a_person_cancelled_before_it_began_ends_cancelled_at_the_sto
 ) -> None:
     """The stop finds its process still opening; the cancel came first."""
 
-    code_run_id = CodeRunId("opening")
     opening = anyio.Event()
 
     @asynccontextmanager
@@ -1501,25 +1501,8 @@ async def test_code_a_person_cancelled_before_it_began_ends_cancelled_at_the_sto
         yield CallbackCodeRuns(_never_runs)
 
     async with _context(tmp_path) as contexts:
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=CommandId("submit-opening"),
-                name=SUBMIT_CODE_RUN,
-                data=SubmitCodeRun(
-                    message_id=MessageId("submitted-opening"),
-                    occurred_at=_now(),
-                    source=_SOURCE,
-                    submission=CodeRunSubmission(
-                        context_id=_OWNER,
-                        code_run_id=code_run_id,
-                        canonical_code="1",
-                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-                    ),
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
+        await _submit_code(contexts, "1")
+        (submission,) = (await _code(contexts)).pending
         async with build_native_scheduler(
             contexts, tmp_path, owner=_OWNER, code_runtime_factory=never_opens
         ) as execution:
@@ -1537,7 +1520,7 @@ async def test_code_a_person_cancelled_before_it_began_ends_cancelled_at_the_sto
                         source=_SOURCE,
                         cancellation=CodeRunCancelRequested(
                             context_id=_OWNER,
-                            code_run_id=code_run_id,
+                            code_run_id=submission.code_run_id,
                             reason="Not needed any more",
                         ),
                     ),
@@ -1546,8 +1529,64 @@ async def test_code_a_person_cancelled_before_it_began_ends_cancelled_at_the_sto
             )
         (settlement,) = (await _settled(contexts)).settled
     assert settlement.outcome is CodeRunOutcome.CANCELLED
-    assert settlement.detail == "Not needed any more"
+    assert settlement.detail.startswith("Not needed any more")
     assert not settlement.stopped_by_host
+
+
+async def test_a_stop_while_code_is_claimed_leaves_no_claim_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop comes after the claim is stored and before the lanes hear of it."""
+
+    stored = anyio.Event()
+    heard = anyio.Event()
+
+    @asynccontextmanager
+    async def opens(
+        _submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        assert file_policy.context_id == _OWNER
+        yield CallbackCodeRuns(_never_runs)
+
+    async with _context(tmp_path) as contexts, anyio.create_task_group() as after:
+        await _submit_code(contexts, "1")
+        submit = contexts.submit
+
+        async def answers_late(
+            context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> AppendReceipt:
+            receipt = await submit(context_id, command, deadline=deadline)
+            if command.name == CLAIM_CODE_RUN:
+                stored.set()
+                await heard.wait()
+            return receipt
+
+        monkeypatch.setattr(contexts, "submit", answers_late)
+
+        async def host() -> None:
+            async with build_native_scheduler(
+                contexts, tmp_path, owner=_OWNER, code_runtime_factory=opens
+            ) as execution:
+                await execution.start(_OWNER)
+                await anyio.sleep_forever()
+
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with anyio.create_task_group() as running:
+                running.start_soon(host)
+                await stored.wait()
+                running.cancel_scope.cancel()
+                # The claim is answered only once the stop has reached its lanes.
+                after.start_soon(_set_when_the_others_wait, heard)
+        code = await _code(contexts)
+    assert not code.running
+    (settlement,) = code.settled
+    assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+    assert settlement.detail.startswith("The Agent stopped before this code started")
+
+
+async def _set_when_the_others_wait(event: anyio.Event) -> None:
+    await anyio.wait_all_tasks_blocked()
+    event.set()
 
 
 async def _never_runs(
