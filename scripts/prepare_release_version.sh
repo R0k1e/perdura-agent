@@ -8,12 +8,7 @@ DESKTOP_RELEASE_SCRIPT="${REPO_ROOT}/apps/dashboard-desktop/scripts/desktop_rele
 CARGO_TOML_PATH="${REPO_ROOT}/apps/dashboard-desktop/src-tauri/Cargo.toml"
 TAURI_CONF_PATH="${REPO_ROOT}/apps/dashboard-desktop/src-tauri/tauri.conf.json"
 
-PYPROJECT_PATHS=(
-  "packages/perdura/pyproject.toml"
-  "packages/perdura-abi/pyproject.toml"
-  "packages/perdura-sdk/pyproject.toml"
-  "apps/perdura-cli/pyproject.toml"
-)
+PYPROJECT_PATH="packages/perdura/pyproject.toml"
 
 TARGET_PATHS=(
   "packages/perdura/pyproject.toml"
@@ -56,8 +51,8 @@ Options:
 
 What this script does:
   1. Resolves the release version from a tag like `v0.0.2` or `0.0.2`.
-  2. Writes that version into all four Python distribution pyprojects.
-  3. Syncs Tauri metadata from pyproject via `desktop_release.py sync-version`.
+  2. Writes that version into `packages/perdura/pyproject.toml`.
+  3. Carries it to every other manifest via `desktop_release.py sync-version`.
   4. Refreshes the root npm workspace lockfile.
   5. Requires the current branch to be `main`, commits only the release metadata files, and pushes `origin/main`.
   6. Waits for `.github/workflows/ci.yml` to pass on that commit, then pushes `vX.Y.Z`.
@@ -105,9 +100,7 @@ normalize_tag_to_version() {
 update_pyproject_version() {
   local resolved_version="$1"
   local write_mode="$2"
-  local relative_path
-  for relative_path in "${PYPROJECT_PATHS[@]}"; do
-    uv run python - "${REPO_ROOT}/${relative_path}" "${resolved_version}" "${write_mode}" <<'PY'
+  uv run python - "${REPO_ROOT}/${PYPROJECT_PATH}" "${resolved_version}" "${write_mode}" <<'PY'
 from __future__ import annotations
 
 from pathlib import Path
@@ -135,7 +128,6 @@ if replacements != 1:
 
 pyproject_path.write_text(updated_text, encoding="utf-8")
 PY
-  done
 }
 
 run_release_sync() {
@@ -159,10 +151,7 @@ sync_frontend_lockfile() {
 }
 
 verify_target_files_exist() {
-  local relative_path
-  for relative_path in "${PYPROJECT_PATHS[@]}"; do
-    [[ -f "${REPO_ROOT}/${relative_path}" ]] || die "pyproject.toml not found: ${REPO_ROOT}/${relative_path}"
-  done
+  [[ -f "${REPO_ROOT}/${PYPROJECT_PATH}" ]] || die "pyproject.toml not found: ${REPO_ROOT}/${PYPROJECT_PATH}"
   [[ -f "${CARGO_TOML_PATH}" ]] || die "Cargo.toml not found: ${CARGO_TOML_PATH}"
   [[ -f "${TAURI_CONF_PATH}" ]] || die "tauri.conf.json not found: ${TAURI_CONF_PATH}"
 }

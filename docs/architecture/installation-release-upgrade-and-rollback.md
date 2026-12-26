@@ -176,6 +176,13 @@ and the sealed desktop runtime therefore carry neither.
 - [`.github/ci/release/verify_installed_release.py`](../../.github/ci/release/verify_installed_release.py)
   verifies installed identity and public behavior, including canonical regular
   LICENSE bytes for every first-party wheel in the isolated tool environment.
+- `packages/perdura/pyproject.toml` states the release version.
+  `desktop_release.py sync-version` carries it to the other workspace packages,
+  to the exact versions the packages require of each other, and to the Cargo
+  and Tauri manifests; `verify-version` refuses and names each place that
+  differs. Both find the packages through the uv workspace. A checkout installs
+  the workspace members whatever version they require of each other, so only
+  this check or an installation from wheels shows a requirement left behind.
 - [`apps/dashboard-desktop/scripts/build-desktop-release.mjs`](../../apps/dashboard-desktop/scripts/build-desktop-release.mjs)
   is the one desktop release build. It refuses a dirty tree or disagreeing
   versions (through `desktop_release.py verify-version`), reuses the Python
@@ -368,8 +375,10 @@ Releases use the accepted public commit.
 
 1. In the public repository, prepare the release on `main`. Update
    [CHANGELOG.md](../../CHANGELOG.md), including the intended publication date
-   before the final candidate is validated. Confirm the four Python
-   distribution versions, Cargo version, Tauri version, and intended tag agree:
+   before the final candidate is validated. Set the version in
+   `packages/perdura/pyproject.toml`, carry it on with
+   `desktop_release.py sync-version`, and confirm that every manifest, the
+   packages' requirements of each other, and the intended tag agree:
 
    ```bash
    mise install

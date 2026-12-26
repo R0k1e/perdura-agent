@@ -16,7 +16,7 @@ license-files = ["LICENSE"]
 readme = { text = "# perdura\n\nCodeAct ReAct Agent Framework — execution engine, kernel, server. Part of Perdura Agent: https://github.com/R0k1e/perdura-agent\n", content-type = "text/markdown" }
 requires-python = ">=3.13"
 dependencies = [
-    "perdura-abi==0.1.0",
+    "perdura-abi==0.1.4",
     "fastapi>=0.138.0",
     "httpx[socks]>=0.28.1",
     "httpcore>=1.0.9",
