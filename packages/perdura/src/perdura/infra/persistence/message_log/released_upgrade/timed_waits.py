@@ -5,13 +5,17 @@ for some seconds. Each stored a deadline the Host fired, after a restart too.
 Neither call exists any more, so a deadline whose end the Agent has not seen
 becomes a timer with one firing, registered for the same time:
 
-- its function wakes the model with one sentence that says what was waited for;
+- its function wakes the model with what was waited for and since when, which
+  the history may no longer say;
 - where the release would have woken nobody, the function ends quietly: the
   WorkItem ended, or the Agent took a turn after it suspended itself;
 - a deadline already past when the store is upgraded has fired, and its function
   is run once, at the start;
 - so has one that fired in the release while no Step began after it, as in a
   paused workspace: its notice goes with the wait, and the Agent never read it.
+
+A Maintenance of the release is no turn the Agent took: v0.1.4 forgot the end of
+a suspend once one had run, and the Agent slept on.
 
 A deadline whose firing a later Step could read, or that was cancelled, is not
 carried, nor one of a closed Context, of a wait that is over, or of a suspend
@@ -39,6 +43,7 @@ from perdura.abi.plugin.events import (
     TimerAtSource,
     TimerEventValue,
 )
+from perdura.abi.temporal import render_iso_timestamp
 from perdura.kernel.context.events.firing_rows import event_source
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
@@ -76,8 +81,8 @@ from .stored_records import (
     rewrite_record,
 )
 
-# How much of a WorkItem's goal the sentence quotes.
-_GOAL_CHARS = 300
+# How much of a goal, or of what the Agent said, the sentence quotes.
+_QUOTED_CHARS = 300
 
 
 class _Shape(BaseModel):
@@ -95,8 +100,27 @@ class _SuspendTarget(_Shape):
     timeout_seconds: float
 
 
-class _Fired(_Shape):
+class _ScheduleFact(_Shape):
     schedule_id: str
+
+
+class _StartedStep(_Shape):
+    step_id: str
+    run_id: str
+    mode: str = "normal"
+
+
+class _StepStarted(_Shape):
+    step: _StartedStep
+
+
+class _Execution(_Shape):
+    canonical_code: str | None = None
+    intent_summary: str | None = None
+
+
+class _Step(_Shape):
+    execution: _Execution | None = None
 
 
 class _Purpose(_Shape):
@@ -128,7 +152,6 @@ class _Invocation(_Shape):
 class _Run(_Shape):
     invocation: _Invocation
     phase: str
-    step_ids: tuple[str, ...] = ()
 
 
 class _Metadata(_Shape):
@@ -159,10 +182,10 @@ def _waits_on(target: _WorkTarget, item: _Item) -> bool:
     return wait is not None and wait.registration_id == target.registration_id
 
 
-def _work_wake(deadline: _Deadline, item: _Item, run_id: str) -> _Wake:
-    goal = clip_cell(" ".join(item.goal.split()), _GOAL_CHARS)
+def _work_wake(deadline: _Deadline, item: _Item, run_id: str, since: str) -> _Wake:
+    goal = clip_cell(" ".join(item.goal.split()), _QUOTED_CHARS)
     reason = (
-        "The time you set for waiting on the WorkItem "
+        f"The time you set on {since} for waiting on the WorkItem "
         f"{json.dumps(goal, ensure_ascii=False)} ({item.work_item_id}) is over, "
         "and it is still open."
     )
@@ -179,21 +202,18 @@ def _work_wake(deadline: _Deadline, item: _Item, run_id: str) -> _Wake:
     )
 
 
-def _still_suspended(target: _SuspendTarget, latest: _Run) -> bool:
-    """The release fired it while the Run still waited where it suspended."""
-
-    return (
-        latest.invocation.run_id == target.run_id
-        and latest.phase == "waiting"
-        and latest.step_ids[-1:] == (target.step_id,)
-    )
-
-
-def _suspend_wake(deadline: _Deadline, target: _SuspendTarget) -> _Wake:
+def _suspend_wake(
+    deadline: _Deadline, target: _SuspendTarget, step: _Step, since: str
+) -> _Wake:
+    ran = step.execution
+    said = None if ran is None else ran.intent_summary or ran.canonical_code
     reason = (
-        f"You suspended yourself for {target.timeout_seconds:g} seconds, "
+        f"On {since} you suspended yourself for {target.timeout_seconds:g} seconds, "
         "and that time is over."
     )
+    if said:
+        quoted = clip_cell(" ".join(said.split()), _QUOTED_CHARS)
+        reason += f" You said then: {json.dumps(quoted, ensure_ascii=False)}"
     return _Wake(
         schedule_id=deadline.schedule_id,
         due_at=OccurredAt(deadline.due_at),
@@ -224,15 +244,13 @@ def _wakes(connection: sqlite3.Connection) -> list[_Wake]:
             released_records(connection, partition) if partition in held else iter(())
         )
 
+    turn = _last_turn(connection)
+    if turn is None:
+        return []
+    last_step, last_position = turn
     # A record names the position its state was saved at, which can be later than
     # its fact, so the log says whether a Step came after the firing.
-    unread = {
-        _Fired.model_validate_json(decode_payload_bytes(payload)).schedule_id
-        for (payload,) in connection.execute(
-            "SELECT data_json FROM message_log WHERE name = 'schedule.fired' AND seq > "
-            "(SELECT coalesce(max(seq), 0) FROM message_log WHERE name = 'step.started')"
-        )
-    }
+    unread = set(_schedule_facts(connection, "schedule.fired", after=last_position))
     deadlines = [
         _Deadline.model_validate_json(record.body)
         for record in records(RetiredPartition.SCHEDULE)
@@ -249,19 +267,60 @@ def _wakes(connection: sqlite3.Connection) -> list[_Wake]:
         record.key: _Item.model_validate_json(record.body)
         for record in records(RetiredPartition.WORK_ITEM)
     }
-    # Only a Run could set a deadline.
-    *_, newest = records(RetiredPartition.RUN)
-    latest = _Run.model_validate_json(newest.body)
+    phases = {
+        run.invocation.run_id: run.phase
+        for run in (
+            _Run.model_validate_json(record.body)
+            for record in records(RetiredPartition.RUN)
+        )
+    }
+    steps = {
+        record.key: _Step.model_validate_json(record.body)
+        for record in records(RetiredPartition.STEP)
+    }
+    registered = _schedule_facts(connection, "schedule.registered")
     wakes: list[_Wake] = []
     for deadline in deadlines:
         fired = deadline.schedule_id in unread
+        since = render_iso_timestamp(
+            registered[deadline.schedule_id], timezone_name=None
+        )
         if isinstance(target := deadline.target, _WorkTarget):
             item = items[target.work_item_id]
             if fired or _waits_on(target, item):
-                wakes.append(_work_wake(deadline, item, latest.invocation.run_id))
-        elif fired or _still_suspended(target, latest):
-            wakes.append(_suspend_wake(deadline, target))
+                wakes.append(_work_wake(deadline, item, last_step.run_id, since))
+        elif last_step.step_id == target.step_id and (
+            fired or phases[target.run_id] == "waiting"
+        ):
+            wakes.append(_suspend_wake(deadline, target, steps[target.step_id], since))
     return wakes
+
+
+def _last_turn(connection: sqlite3.Connection) -> tuple[_StartedStep, int] | None:
+    """The last Step that was no Maintenance, and its place in the log."""
+
+    for position, payload in connection.execute(
+        "SELECT seq, data_json FROM message_log WHERE name = 'step.started' "
+        "ORDER BY seq DESC"
+    ):
+        step = _StepStarted.model_validate_json(decode_payload_bytes(payload)).step
+        if step.mode != "maintenance":
+            return step, int(position)
+    return None
+
+
+def _schedule_facts(
+    connection: sqlite3.Connection, name: str, *, after: int = 0
+) -> dict[str, float]:
+    """When each deadline had this fact, of those after a place in the log."""
+
+    return {
+        _ScheduleFact.model_validate_json(decode_payload_bytes(payload)).schedule_id: at
+        for at, payload in connection.execute(
+            "SELECT occurred_at, data_json FROM message_log WHERE name = ? AND seq > ?",
+            (name, after),
+        )
+    }
 
 
 def carry_timed_waits(connection: sqlite3.Connection) -> None:

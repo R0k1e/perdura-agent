@@ -3,7 +3,8 @@
 The lived Instance holds both ways it could ask: a workspace whose Agent
 suspended itself for five days, and one whose Agent waits ten days on a
 WorkItem. A second store holds the same waits of two paused workspaces, whose
-times passed before the Agents could take a turn.
+times passed before the Agents could take a turn. In a third, v0.1.4 ran its own
+Maintenance while the Agents were suspended, after which it woke none of them.
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
 
-_SUSPEND_OVER = "You suspended yourself for 432000 seconds, and that time is over."
-_WAIT_OVER = "The time you set for waiting on the WorkItem"
+_SUSPEND_OVER = "you suspended yourself for 432000 seconds, and that time is over."
+_WAIT_OVER = "for waiting on the WorkItem"
 
 
 @pytest.fixture
@@ -219,7 +220,7 @@ async def _resume(host: LaneHost, context_id: str) -> None:
     [
         (
             "asleep_id",
-            ("You suspended yourself for 30 seconds, and that time is over.",),
+            ("you suspended yourself for 30 seconds, and that time is over.",),
         ),
         (
             "watch_id",
@@ -270,3 +271,63 @@ async def test_a_time_the_agent_has_read_wakes_nobody_again(
             ContextId(paused.ids["woken_id"]),
         )
     assert _waits(woken, "End of a timed suspend") == []
+
+
+@pytest.fixture
+async def maintained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PackedInstance:
+    return PackedInstance("released_suspended_then_maintained_1", tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("name", "ahead", "words"),
+    [
+        (
+            "asleep_id",
+            6 * 86400,
+            ("432000 seconds", "I look at the weather again in five days."),
+        ),
+        ("missed_id", 0, ("45 seconds", "I ask for the answer again in a minute.")),
+    ],
+    ids=["still-to-come", "passed-in-the-release"],
+)
+async def test_a_maintenance_of_the_release_does_not_end_a_suspend(
+    maintained: PackedInstance,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    ahead: int,
+    words: tuple[str, ...],
+) -> None:
+    """The time comes once, and says what was waited for and since when."""
+
+    context_id = ContextId(maintained.ids[name])
+    maintained.clock.move_to(OccurredAt(maintained.clock.now + ahead))
+    with DelegatedWorkInference(*["Seen."] * 30, tasks={}) as inference:
+        await configure_local_provider(maintained.root, inference.port, monkeypatch)
+        for _start in range(2):
+            async with maintained.opened() as host:
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda view: _fired("End of a timed suspend")(view)
+                    and _told(view, "suspended yourself") > 0,
+                    what="the suspend to end",
+                )
+            (reason,) = [
+                end.decision.reason
+                for end in state.code_run_ends
+                if end.decision is not None
+            ]
+            assert all(word in reason for word in words)
+            assert reason.startswith("On 2026-12-26T")
+
+
+async def test_a_turn_the_agent_took_itself_ends_its_suspend(
+    maintained: PackedInstance,
+) -> None:
+    maintained.clock.move_to(OccurredAt(maintained.clock.now + 6 * 86400))
+    async with maintained.opened() as host:
+        busy = await view_context(
+            host_server_state(host.app).services.runtime,
+            ContextId(maintained.ids["busy_id"]),
+        )
+    assert _waits(busy, "End of a timed suspend") == []
