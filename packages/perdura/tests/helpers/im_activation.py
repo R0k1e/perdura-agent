@@ -41,6 +41,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     configure_local_provider,
     execute_python_turn,
+    input_text,
     return_expression,
     written_report_return,
 )
@@ -221,6 +222,7 @@ def write_activation_report() -> str:
     return written_report_return(return_value=None).removesuffix("return\n")
 
 
+ACTIVATION_ASKED = "Activate the scanned profile."
 PARKED_MARKER = "parked-on-activation"
 SETTLED_MARKER = "settled-on-scan"
 
@@ -228,6 +230,7 @@ TYPED_SETUP_TURN = execute_python_turn(
     "Set up the Feishu profile with typed credentials and wait for it.",
     """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
 item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
+state = await setup
 await suspend()
 """,
 )
@@ -235,7 +238,6 @@ await suspend()
 TYPED_ACTIVATE_TURN = execute_python_turn(
     "Activate the Feishu profile and wait on the activation.",
     f"""from pathlib import Path
-state = await setup
 if state["status"] != "completed":
     raise RuntimeError(f"setup ended {{state}}")
 profile = next(p for p in await comms.list_configured() if p.name == "work")
@@ -251,6 +253,7 @@ for selection in ({{}}, {{"chat_id": "never-discovered"}}):
         raise AssertionError("Activation accepted a missing or undiscovered chat")
 activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
+await item.update(waiting_for=activation)
 await suspend()
 """,
 )
@@ -299,14 +302,14 @@ SPARE_SETUP_TURN = execute_python_turn(
     """trace = []
 spare = comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
 item = await work.create("Connect Feishu", refs=[], done_when="A Feishu conversation is attached.")
+trace.append(["spare", (await spare)["status"]])
 await suspend()
 """,
 )
 
 SCAN_TURN = execute_python_turn(
     "Start the QR setup of the work profile and wait for the scan.",
-    """trace.append(["spare", (await spare)["status"]])
-setup = comms.feishu.setup.begin(name="work", scope="context")
+    """setup = comms.feishu.setup.begin(name="work", scope="context")
 trace.append(["challenge", (await setup)["status"]])
 settled = setup.settle()
 from pathlib import Path
@@ -337,6 +340,7 @@ except Exception as error:
     trace.append(["activate", type(error).__name__, str(error)[:300]])
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
 if activation is not None:
+    await item.update(waiting_for=activation)
     await suspend()
 """,
 )
@@ -350,6 +354,7 @@ profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation_refusals = []
 activation = profile.activate_for_context(greeting="连接成功。")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
+await item.update(waiting_for=activation)
 await suspend()
 """,
 )
@@ -405,8 +410,10 @@ async def marked(
 
 
 class ActivationInference(QueuedInferenceServer):
-    def __init__(self, turns, activation_turn, report_turn):
+    def __init__(self, turns, activation_turn, report_turn, *, asked: str = ""):
         super().__init__(turns)
+        # What the input that the activation turn answers says.
+        self._activation_asked = asked
         self._responses = deque(turns)
         self.activation_turn = activation_turn
         self.report_turn = report_turn
@@ -433,6 +440,13 @@ class ActivationInference(QueuedInferenceServer):
 
     def _answer_outside_the_script(self, request):
         response = super()._answer_outside_the_script(request)
+        if (
+            response is None
+            and self._responses
+            and self._responses[0] is self.activation_turn
+            and self._activation_asked not in input_text(request.payload)
+        ):
+            return "Nobody asked for the activation yet."
         if response is None and self.report_requested.is_set() and not self._responses:
             # Messages the bound conversation sends after the report wake the
             # Agent again; it only notes them.
@@ -451,10 +465,10 @@ def parked(turn: ExecutePythonTurn) -> ExecutePythonTurn:
 
 
 @asynccontextmanager
-async def activation_host(store_root, monkeypatch, turns, report_turn):
+async def activation_host(store_root, monkeypatch, turns, report_turn, *, asked=""):
     native_turns = tuple(parked(turn) for turn in turns)
     with ActivationInference(
-        (*native_turns, report_turn), native_turns[-1], report_turn
+        (*native_turns, report_turn), native_turns[-1], report_turn, asked=asked
     ) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:

@@ -19,6 +19,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.im_activation import (
+    ACTIVATION_ASKED,
     BOT_FIRST_ACTIVATE_TURN,
     DELAYED_ACTIVATE_TURN,
     DELAYED_REPORT_TURN,
@@ -96,10 +97,13 @@ async def _run(
 
         monkeypatch.setattr(IMDiscoverySource, "consume", consume_after_gate)
     doubles = install_feishu_doubles(monkeypatch, scanned)
-    async with activation_host(store_root, monkeypatch, turns, report_turn) as (
-        host,
-        inference,
-    ):
+    async with activation_host(
+        store_root,
+        monkeypatch,
+        turns,
+        report_turn,
+        asked=ACTIVATION_ASKED if scans else "",
+    ) as (host, inference):
         client = host.sdk
         created = await client.contexts.create(
             ContextCreateRequest(
@@ -135,9 +139,7 @@ async def _run(
                 what="the scanned account to be configured",
             )
             # The person scanned; asking for the activation wakes the Agent.
-            await post_directed_message(
-                host, str(context_id), "Activate the scanned profile."
-            )
+            await post_directed_message(host, str(context_id), ACTIVATION_ASKED)
         ready = await anyio.to_thread.run_sync(
             inference.activation_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
         )
