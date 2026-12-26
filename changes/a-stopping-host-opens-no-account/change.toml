@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-stopping-host-opens-no-account"
+
+[change.source]
+kind = "agent_direction"
+summary = "While a Host stops, an account that is reconnecting can still open a connection, and one whose vendor does not answer can hold up the stop. The Host then logs 'stop fact commit failed', and the account is still recorded as ready."
+
+[change.approval]
+actor = "coordinating agent"
+recorded_at = 2026-12-26
+statement = "Directed that an account that is reconnecting while the Host stops opens no connection any more and does not hold up the stop, and that the lost stop fact is explained. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Once the stop of a Host has begun, no account opens a connection, a connect that is under way ends, and a connection that was opened and then given up is closed."
+acceptance = ["Accounts are opened in one place that ends with the Host's stop; no adapter checks for the stop.", "On a real Host whose vendor does not answer, every kind of account the Plugin registry knows leaves no connection open, and the Host ends without waiting for the vendor.", "An account that waits to reconnect when the stop begins makes no further attempt."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An account that ends with its Host is recorded as stopped, and an account is shown as ready only while this Host holds its connection."
+acceptance = ["An ordinary stop of a real Host commits the stop fact of a connected account.", "After a Host was killed, the next one does not show an account as ready before it has connected."]
+
+[change.contract.autonomy]
+allowed = ["Choose the names, the place and the tests", "Change the order in which a stopping Host closes its Instance"]
+requires_confirmation = ["Any change of what a person or the Agent is told while the Host runs", "Any change of the stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Prove both faults on real Hosts first, then repair them."
