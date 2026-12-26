@@ -320,6 +320,8 @@ class CodeRunHost:
             )
             run = None if scope is None else scope.code_run
             if isinstance(run, CodeRunTask) and isinstance(task, asyncio.Task):
+                # So that me.get, me.context and open() ask the Host from here too.
+                greenback.bestow_portal(task)
                 run.tasks.add(task)
                 task.add_done_callback(run.tasks.discard)
                 if submits_in(context):
