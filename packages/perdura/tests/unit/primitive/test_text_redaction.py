@@ -150,16 +150,16 @@ def test_sanitize_diagnostic_text_scales_linearly_on_hostile_inputs(unit: str) -
 
     def _measure(text: str) -> float:
         best = float("inf")
-        for _ in range(2):
-            started = time.perf_counter()
+        for _ in range(3):
+            started = time.process_time()
             sanitize_diagnostic_text(text)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small_seconds = _measure(small_text)
     large_seconds = _measure(large_text)
     ratio = large_seconds / max(small_seconds, 1e-9)
-    # 4x input scales ~4x for linear patterns vs ~16x for quadratic ones.
+    # 4x input scales ~4x in CPU time for linear patterns vs ~16x for quadratic ones.
     assert ratio < 10.0, (
         f"Non-linear scaling for {unit!r}: "
         f"N={small_seconds * 1000:.2f}ms, 4N={large_seconds * 1000:.2f}ms, "
