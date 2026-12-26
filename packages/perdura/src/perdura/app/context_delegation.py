@@ -173,8 +173,8 @@ _OWNER_FAILED_REASON = (
     "the WorkItem. Its failure: "
 )
 _OWNER_DELETED_REASON = (
-    "The Agent that owns this WorkItem was deleted before ending it; nothing "
-    "will end the WorkItem."
+    "The Agent that owns this WorkItem was deleted, and no end of the WorkItem "
+    "arrived; none will."
 )
 # A delegation whose other side cannot take part now: refused, gone or unable
 # to serve. One of them never ends the reconciliation of the rest.
