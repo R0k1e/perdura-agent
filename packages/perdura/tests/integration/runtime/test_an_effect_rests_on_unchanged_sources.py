@@ -419,7 +419,8 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
             assert "completed" in _value(delivered.code_run_ends[-1])
             (item,) = delivered.work_items
             assert item.phase is WorkPhase.COMPLETED
-            assert [read.source for read in item.sources] == [str(template)]
+            (end,) = delivered.ends_of(item.work_item_id)
+            assert [read.source for read in end.sources] == [str(template)]
 
 
 @pytest.mark.anyio

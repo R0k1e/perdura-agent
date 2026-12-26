@@ -24,8 +24,10 @@ from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
+from perdura.kernel.context.rows import CODE_RUN
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -270,8 +272,20 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
                     assert body["inference_id"] == str(authority.origin.operation_id)
                     assert "run_id" not in body
                 else:
-                    origin = body[
-                        "origin" if name == "inference.admitted" else "inference_origin"
-                    ]
+                    if name == "code_run.submitted":
+                        # The fact names the row that holds the submission.
+                        ((stored,),) = connection.execute(
+                            "SELECT body FROM object WHERE kind = ? AND key = ?",
+                            (CODE_RUN.name, body["code_run_id"]),
+                        ).fetchall()
+                        origin = json.loads(unpack_record_payload(stored))[
+                            "inference_origin"
+                        ]
+                    else:
+                        origin = body[
+                            "origin"
+                            if name == "inference.admitted"
+                            else "inference_origin"
+                        ]
                     assert origin["operation_id"] == str(authority.origin.operation_id)
                     assert "run_id" not in origin

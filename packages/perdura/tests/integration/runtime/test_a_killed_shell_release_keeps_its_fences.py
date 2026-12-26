@@ -16,11 +16,12 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.syscall.messages import (
     SYSCALL_EXECUTION_STARTED,
     SYSCALL_REQUESTED,
@@ -82,8 +83,14 @@ def _shell_at_cut(root: Path, connection: Connection, cut: str) -> None:
                         started.add(operation_id)
                     elif name == SYSCALL_SUCCEEDED:
                         terminals.add(operation_id)
-                    elif payload["request"]["name"] == "shell.spawn":
-                        invocations.append((payload["context_id"], operation_id))
+                    elif payload["name"] == "shell.spawn":
+                        # The fact names the row that holds the call.
+                        ((stored,),) = await database.execute_fetchall(
+                            "SELECT body FROM object WHERE kind = ? AND key = ?",
+                            (OPERATION.name, operation_id),
+                        )
+                        call = json.loads(unpack_record_payload(stored))
+                        invocations.append((call["context_id"], operation_id))
                 await commit(database)
                 for context_id, operation_id in invocations:
                     if (cut == "start" and operation_id not in started) or (
@@ -159,18 +166,13 @@ async def test_a_shell_effect_is_not_repeated_after_its_terminal_commit(
 
     async with scripted_inference(root, monkeypatch, (_TOLD_OF_THE_STOP,)):
         async with open_lane_host(root) as host:
-            runtime = host_server_state(host.app).services.runtime
-            # The settled invocation is history, which a full snapshot loads.
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while True:
-                    snapshot = await view_context(runtime, evidence.context_id)
-                    operation = snapshot.find_operation(evidence.operation_id)
-                    if (
-                        operation is not None
-                        and operation.phase is OperationPhase.SETTLED
-                    ):
-                        break
-                    await anyio.sleep(0.1)
+            # Only a recovery that is over can no longer repeat the command.
+            snapshot = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=evidence.context_id,
+                predicate=_told_of_the_stop,
+                what="the interrupted code to settle after its command ended",
+            )
             operation = snapshot.operation(evidence.operation_id)
             assert operation.outcome is OperationOutcome.SUCCEEDED
     assert marker.read_text(encoding="utf-8").splitlines() == ["executed"]
