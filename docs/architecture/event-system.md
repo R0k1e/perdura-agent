@@ -555,10 +555,12 @@ part is the backoff and the facts.
 A file watcher the OS refuses (`EMFILE`, `ENOSPC`, or a running watcher that
 failed), or whose Context's watches cannot be read, is that third case for its
 Context's file sources: a folder that cannot be read is no sign that its files
-are gone. When only one watch cannot be read, the fact names its folder and the
-others go on; a folder that is not there yet is no failure. The binding states
-it, keeps everything else, and asks for the watch again with the backoff; a
-watcher that starts ends the episode.
+are gone. A single watch that cannot be read is a source of its own, named by its
+subscription and with its own episodes and row; its reason names the folder, and
+the others go on and stay `ready`; a folder that is not there yet is no failure.
+The binding states it, keeps everything else, and asks for the watch again with
+the backoff. A watcher that starts, or a watch that can be read again, ends what
+the rows say is unavailable, also when an earlier Host stated it.
 
 An IM connection (Feishu, Weixin, Telegram) that fails as a whole after it was
 ready is the third case for every Context it routes to: each is told, the

@@ -69,11 +69,11 @@ from perdura.kernel.context.events.schedule_projections import (
     EventScheduleOccurrenceRecord,
     build_context_event_schedule,
 )
-from perdura.kernel.context.events.source_failure import SourceKind
 from perdura.kernel.context.events.subscription_reads import (
     damaged_subscriptions,
     readable_subscription,
     sound_subscriptions,
+    unavailable_file_events,
 )
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
@@ -81,7 +81,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
     EVENT_OCCURRENCE,
-    UNAVAILABLE_SOURCE,
     context_of,
 )
 from perdura.kernel.context.scheduling.models import SubscriptionId
@@ -168,9 +167,7 @@ def source_view(
 def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEvent]:
     """Every subscription of the Context with its times, last fired first."""
 
-    file_events_missing = (
-        rows.get(UNAVAILABLE_SOURCE, SourceKind.FILE_EVENTS.value) is not None
-    )
+    unheard_files = unavailable_file_events(rows)
     events: list[ContextEvent] = []
     for record in sound_subscriptions(rows, RowPage()):
         subscription, status = record.subscription, record.status
@@ -178,7 +175,9 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
         active = status is EventSubscriptionStatus.ACTIVE
         action = readable_action(rows, subscription.action)
         damaged = isinstance(action, StoredRowInvalid)
-        unheard = file_events_missing and source.kind is EventSourceKind.FILE
+        unheard = source.kind is EventSourceKind.FILE and not (
+            unheard_files.isdisjoint(("", str(identity)))
+        )
         events.append(
             ContextEvent(
                 event_id=identity,

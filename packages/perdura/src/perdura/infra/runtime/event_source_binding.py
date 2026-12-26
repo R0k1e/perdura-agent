@@ -9,7 +9,7 @@ import select
 import sys
 import tempfile
 import time
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
@@ -17,6 +17,7 @@ from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Protocol
+from uuid import uuid4
 
 import anyio
 from anyio.abc import TaskGroup, TaskStatus
@@ -58,7 +59,6 @@ from perdura.infra.runtime.file_watch_authority import (
     FileWatchListing,
     FileWatchObservation,
     FileWatchPage,
-    HeldFileWatches,
 )
 from perdura.infra.runtime.native_notification import (
     NativeNotificationHint,
@@ -1074,10 +1074,14 @@ class _Binding:
         # subscription whose root is not there.
         self._moment: _FilesystemMoment | None = None
         self._reconcile_owed = False
-        # The watches that could not be read at the last look, whether the
-        # Agent was told of one, and whether another attempt is on its way.
+        # The watches that could not be read at the last look, the retries of
+        # each, those the log says the Agent believes unavailable, and whether
+        # another attempt is on its way.
         self._unread: Mapping[SubscriptionId, OSError] = {}
-        self._unread_told = False
+        self._unread_retries: defaultdict[str, SourceRetries] = defaultdict(
+            SourceRetries
+        )
+        self._told_unavailable: frozenset[str] = frozenset()
         self._retry_owed = False
 
     async def _desired_roots(self) -> frozenset[NativeNotificationRoot] | None:
@@ -1100,7 +1104,9 @@ class _Binding:
         )
         for subscription_id in self._source_subscription_ids - active_ids:
             self._file_sources.release(self.context_id, subscription_id)
+            self._unread_retries.pop(str(subscription_id), None)
         self._source_subscription_ids = active_ids
+        self._told_unavailable = events.told_unavailable
         resolved: dict[SubscriptionId, NativeNotificationRoot] = {}
         async with self._file_sources.hold_many(
             events.now, tuple(candidates.values())
@@ -1531,12 +1537,8 @@ class _Binding:
             return
         async with self._comparison_lock:
             desired = await self._desired_roots()
-        if self._unread:
-            self._unread_told = True
-            await self._tell_unavailable(next(iter(self._unread.values())), None)
+        await self._tell_unread()
         if desired is None or desired == self._roots:
-            if self._unread_told and not self._unread:
-                await self._source_restored()
             return
         await self._halt_watch()
         if self._closing:
@@ -2009,8 +2011,11 @@ class _Binding:
         async with self._file_sources.hold_many(
             events.now, tuple(records.values())
         ) as held:
-            self._require_read(held)
+            self._note_unread(held.unread)
             for subscription_id in records:
+                if subscription_id in held.unread and subscription_id in kept:
+                    trees[subscription_id] = kept[subscription_id].copy()
+                    continue
                 source = held.get(subscription_id)
                 if source is None or source.notification_root not in roots:
                     continue
@@ -2074,7 +2079,12 @@ class _Binding:
         async with self._file_sources.hold_many(
             events.now, tuple(records.values())
         ) as held:
-            self._require_read(held)
+            self._note_unread(held.unread)
+            for subscription_id in held.unread.keys() & trees.keys():
+                before = kept.get(subscription_id, trees[subscription_id])
+                observed.update(before.readings)
+                watched.update((before.token, listed) for listed in before.listed)
+                kept_next[subscription_id] = trees[subscription_id] = before
             for subscription_id, source in held.items():
                 if source.notification_root not in roots:
                     continue
@@ -2179,20 +2189,22 @@ class _Binding:
     async def _hold(
         self, now: ContextNow, record: EventSubscriptionRecord
     ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
-        """Its source, `None` also for one the last look could not read."""
+        """Its source, `None` also for one that cannot be read, now `_unread`."""
 
         if record.subscription.subscription_id in self._unread:
             yield None
             return
-        async with self._file_sources.hold(now, record) as source:
-            yield source
+        async with self._file_sources.hold_many(now, (record,)) as held:
+            self._note_unread(held.unread)
+            yield held.get(record.subscription.subscription_id)
 
-    def _require_read(self, held: HeldFileWatches) -> None:
-        """Refuse a census that would miss a watch the last look could read."""
+    def _note_unread(self, unread: Mapping[SubscriptionId, OSError]) -> None:
+        """Look again soon at a watch that cannot be read since the last look."""
 
-        for subscription_id, error in held.unread.items():
-            if subscription_id not in self._unread:
-                raise error
+        if unread.keys() - self._unread.keys():
+            self._unread = {**self._unread, **unread}
+            if not self._retry_owed:
+                self._retry_after(0.0)
 
     async def _judge_first_census(
         self, readings: Mapping[SubscriptionId, Mapping[tuple[str, str], _Present]]
@@ -2306,7 +2318,8 @@ class _Binding:
         """
 
         self._degraded = True
-        await self._tell_unavailable(error, path)
+        if not self._retry_owed:
+            self._retry_after(await self._tell(self._watch_retries, "", error, path))
 
     @asynccontextmanager
     async def degrading(self) -> AsyncIterator[None]:
@@ -2317,14 +2330,35 @@ class _Binding:
         except OSError as error:
             await self._degrade(error, None)
 
-    async def _tell_unavailable(
-        self, error: OSError | WatchfilesRustInternalError, path: Path | None
-    ) -> None:
-        """Tell this Context once per episode, and try again after a while."""
+    async def _tell_unread(self) -> None:
+        """Tell which watches cannot be read, and which of those can be again."""
 
-        if self._retry_owed:
-            return
-        delay = self._watch_retries.failed()
+        for name in self._told_unavailable & {
+            str(watch) for watch in self._source_subscription_ids - self._unread.keys()
+        }:
+            await self._restored(self._unread_retries[name], name)
+        if self._unread and not self._retry_owed:
+            self._retry_after(
+                min(
+                    [
+                        await self._tell(
+                            self._unread_retries[str(watch)], str(watch), error, None
+                        )
+                        for watch, error in self._unread.items()
+                    ]
+                )
+            )
+
+    async def _tell(
+        self,
+        retries: SourceRetries,
+        name: str,
+        error: OSError | WatchfilesRustInternalError,
+        path: Path | None,
+    ) -> float:
+        """Tell this Context once per episode; how long to wait before a retry."""
+
+        delay = retries.failed()
         logger.warning(
             "[event_source_binding] file event sources unavailable for this "
             "Context; retrying in {}s | context_id={} errno={} path={} reason={!r}",
@@ -2334,17 +2368,19 @@ class _Binding:
             str(path),
             str(error),
         )
-        if self._closing:
-            return
-        episode = self._watch_retries.episode_to_tell()
+        episode = None if self._closing else retries.episode_to_tell()
         if episode is not None:
             await self._state_file_source(
+                name,
                 SourceHandling.UNAVAILABLE,
                 episode.episode_id,
                 reason=episode.reason(f"files could not be watched: {error}"),
             )
+        return delay
+
+    def _retry_after(self, delay: float) -> None:
         task_group = self._task_group
-        if task_group is not None:
+        if task_group is not None and not self._closing:
             self._retry_owed = True
             task_group.start_soon(self._retry_watch, delay)
 
@@ -2362,24 +2398,31 @@ class _Binding:
             await self.reconcile_watches()
 
     async def _source_restored(self) -> None:
-        """All is watched again: end an unavailability episode, if one is open."""
+        """A watcher started: end what the Agent was told of its absence.
 
-        if self._unread:
-            return
-        self._unread_told = False
-        episode = self._watch_retries.started()
-        if episode is not None:
-            await self._state_file_source(SourceHandling.RESTORED, episode)
-            self._watch_retries.told_restored()
+        A Host that died in the episode left it told, so the log says it.
+        """
+
+        events = await self.runtime.read(self.context_id, file_events)
+        if "" in events.told_unavailable:
+            await self._restored(self._watch_retries, "")
+        else:
+            self._watch_retries.started()
+
+    async def _restored(self, retries: SourceRetries, name: str) -> None:
+        await self._state_file_source(
+            name, SourceHandling.RESTORED, retries.started() or uuid4().hex
+        )
+        retries.told_restored()
 
     async def _state_file_source(
-        self, handling: SourceHandling, episode: str, *, reason: str = ""
+        self, name: str, handling: SourceHandling, episode: str, *, reason: str = ""
     ) -> None:
         try:
             await state_source_failure(
                 self.runtime,
                 context_id=self.context_id,
-                source=SourceIdentity(kind=SourceKind.FILE_EVENTS),
+                source=SourceIdentity(kind=SourceKind.FILE_EVENTS, name=name),
                 handling=handling,
                 occurrence=episode,
                 reason=reason,
@@ -2597,6 +2640,10 @@ class _Binding:
                                 observed = None
                             if observed is not None:
                                 current = _reading(observed)
+                if key[0] in self._unread:
+                    # It waits until its folder can be read again.
+                    waiting.since = self._clock()
+                    continue
                 if current is None:
                     del self._settling[key]
                     continue
@@ -2664,6 +2711,10 @@ class _Binding:
             return
         async with self._hold(events.now, current) as source:
             if source is None:
+                if record.subscription.subscription_id in self._unread:
+                    # The stored time stays before this change, so the next
+                    # start of this Context's observers owes it again.
+                    self._telling_failed = True
                 return
             if (
                 source_token is not None

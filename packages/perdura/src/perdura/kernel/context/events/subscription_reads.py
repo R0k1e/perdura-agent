@@ -7,7 +7,8 @@ it. A reader of several goes on with the others; its Agent is told of it once.
 from __future__ import annotations
 
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.events.source_failure import SourceKind
+from perdura.kernel.context.rows import SUBSCRIPTION, UNAVAILABLE_SOURCE
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -25,6 +26,16 @@ def sound_subscriptions(
         record
         for _number, record in rows.readable(SUBSCRIPTION, page)
         if isinstance(record, EventSubscriptionRecord)
+    )
+
+
+def unavailable_file_events(rows: RowReader) -> frozenset[str]:
+    """The file subscriptions told to be unavailable, "" when it is all of them."""
+
+    return frozenset(
+        row.name
+        for row in rows.all(UNAVAILABLE_SOURCE)
+        if row.kind is SourceKind.FILE_EVENTS
     )
 
 
@@ -73,4 +84,5 @@ __all__ = [
     "sound_subscription",
     "sound_subscriptions",
     "stopped_by_damage",
+    "unavailable_file_events",
 ]

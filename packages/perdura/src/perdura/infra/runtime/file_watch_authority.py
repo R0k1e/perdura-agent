@@ -1225,16 +1225,6 @@ class FileWatchAuthority:
             update={"granted": tuple(dict.fromkeys((*granted, *watched)))}
         )
 
-    @asynccontextmanager
-    async def hold(
-        self, state: ContextNow, record: EventSubscriptionRecord
-    ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
-        async with self.hold_many(state, (record,)) as selected:
-            subscription_id = record.subscription.subscription_id
-            if (error := selected.unread.get(subscription_id)) is not None:
-                raise error
-            yield selected.get(subscription_id)
-
     async def current_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """The current file policy of this Context and every ancestor, as one value.
 

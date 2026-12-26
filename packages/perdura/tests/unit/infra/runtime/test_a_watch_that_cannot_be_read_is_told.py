@@ -24,6 +24,7 @@ from perdura.abi.plugin.events import (
     RecordExternalEventFire,
     SubscriptionId,
 )
+from perdura.app.source_supervision import state_source_failure
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.native_notification import (
@@ -35,7 +36,10 @@ from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
     SourceHandling,
+    SourceIdentity,
+    SourceKind,
 )
+from perdura.kernel.context.events.subscription_reads import unavailable_file_events
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.now import ContextNow
 from perdura.primitive.identities import ContextId
@@ -215,7 +219,8 @@ async def test_a_replaced_folder_is_told_and_the_other_is_watched_on(
         await bindings.reconcile(_CONTEXT)
         await _until("the Agent to be told", lambda: _told(runtime))
         [told] = [c.data for c in runtime.submitted if c.name == RECORD_SOURCE_FAILURE]
-        assert str(replaced) in RecordSourceFailure.model_validate(told).reason
+        fact = RecordSourceFailure.model_validate(told)
+        assert (fact.source.name, str(replaced) in fact.reason) == ("replaced", True)
         await _watching()
         (kept / "deep" / "later.log").write_text("another\n")
         await _read_again()
@@ -227,6 +232,36 @@ async def test_a_replaced_folder_is_told_and_the_other_is_watched_on(
         aside.rename(replaced)
         await _until("the Agent to be told again", lambda: len(_told(runtime)) == 2)
         assert _told(runtime) == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+async def test_a_host_that_died_while_a_watch_was_unavailable_ends_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path.resolve()
+    folder = _logs(root, "logs")
+    runtime = await open_watched_context(root, _CONTEXT)
+    await runtime.watches(_watch("logs", folder))
+    for name in ("", "logs"):
+        await state_source_failure(
+            runtime,
+            context_id=_CONTEXT,
+            source=SourceIdentity(kind=SourceKind.FILE_EVENTS, name=name),
+            handling=SourceHandling.UNAVAILABLE,
+            occurrence="before",
+            reason="It is down.",
+        )
+    bindings = EventSourceBindingRuntime(
+        runtime=runtime,
+        file_sources=file_watch_authority(runtime, root),
+        settle_seconds=0.0,
+    )
+    async with anyio.create_task_group() as task_group:
+        await bindings.start(_CONTEXT, task_group)
+        await bindings.reconcile(_CONTEXT)
+        await _until("both to be ended", lambda: len(_told(runtime)) == 4)
+        await bindings.close()
+    assert await runtime.read(_CONTEXT, unavailable_file_events) == frozenset()
+    await runtime.close()
 
 
 async def test_a_watched_folder_that_is_not_there_is_no_failure(

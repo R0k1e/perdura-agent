@@ -24,6 +24,7 @@ from perdura.kernel.context.events.subscription_reads import (
     LIVE_SUBSCRIPTIONS,
     sound_subscription,
     sound_subscriptions,
+    unavailable_file_events,
 )
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows, StandingQuestion
@@ -51,6 +52,8 @@ class FileEvents:
     last_place: int
     # Changes whenever a CodeRun settles.
     last_settled: int
+    # The watches the Context was told are unavailable, "" for all of them.
+    told_unavailable: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,7 @@ def file_events(rows: ContextRows) -> FileEvents:
         places={record.subscription.subscription_id: place for place, record in placed},
         last_place=_last_place(rows, SUBSCRIPTION),
         last_settled=_last_place(rows, CODE_RUN_SETTLEMENT),
+        told_unavailable=unavailable_file_events(rows),
     )
 
 

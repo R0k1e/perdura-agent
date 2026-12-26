@@ -231,6 +231,11 @@ def cancel_subscription(tx: ContextTransaction, data: CancelEventSubscription) -
                 f"was already cancelled; subscription_id={data.subscription_id!r}"
             )
         tx.put(record.model_copy(update={"cancelled": True}))
+    tx.delete(
+        tx.get(
+            UNAVAILABLE_SOURCE, SourceKind.FILE_EVENTS.value, str(data.subscription_id)
+        )
+    )
     _state(
         tx,
         data.event_message_id,
@@ -307,10 +312,10 @@ def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) ->
 def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> None:
     """Tell the Context that a source refused an item, failed, or works again."""
 
-    name, fact = source_failure_fact(data)
+    message_name, fact = source_failure_fact(data)
     tx.fact(
         data.message_id,
-        name,
+        message_name,
         fact,
         at=data.occurred_at,
         source=RuntimeMessageSource(
@@ -319,12 +324,12 @@ def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> 
             content_authority=MessageAuthority.RUNTIME,
         ),
     )
-    kind = data.source.kind
+    kind, name = data.source.kind, data.source.name
     if kind is SourceKind.FILE_EVENTS:
         if data.handling is SourceHandling.UNAVAILABLE:
-            tx.put(UnavailableSource(kind=kind))
+            tx.put(UnavailableSource(kind=kind, name=name))
         elif data.handling is SourceHandling.RESTORED:
-            tx.delete(tx.get(UNAVAILABLE_SOURCE, kind.value))
+            tx.delete(tx.get(UNAVAILABLE_SOURCE, kind.value, name))
     if data.owner_context_id == tx.context.context_id:
         receive_own_fact(tx, fact)
 

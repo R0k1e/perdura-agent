@@ -39,6 +39,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceIdentity,
     SourceKind,
 )
+from perdura.kernel.context.events.subscription_reads import unavailable_file_events
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import MessageId, OccurredAt, WorkItemId
 from returns.pipeline import is_successful
@@ -291,18 +292,21 @@ async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
     store = await open_context_store(tmp_path / "domain.db")
     files = FileEventSource(paths=("*.txt",))
     await register(store, "files", files, **_place(files, tmp_path))
+    await register(store, "other-files", files, **_place(files, tmp_path))
     await register(store, "timer", TimerEverySource(seconds=10))
     events = EventUseCases(
         StoredContext(store, commands=EVENT_COMMANDS, time=12.0), public_base_url=""
     )
 
-    async def states(step: str, kind: SourceKind, handling: SourceHandling) -> None:
+    async def states(
+        step: str, kind: SourceKind, handling: SourceHandling, name: str = ""
+    ) -> None:
         await store.run(
             EVENT_COMMANDS,
             RECORD_SOURCE_FAILURE,
             RecordSourceFailure(
                 owner_context_id=CONTEXT,
-                source=SourceIdentity(kind=kind),
+                source=SourceIdentity(kind=kind, name=name),
                 handling=handling,
                 reason="" if handling is SourceHandling.RESTORED else "It is down.",
                 message_id=MessageId(step),
@@ -315,14 +319,31 @@ async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
         listed = (await events.list_events(_CALL, CONTEXT)).unwrap()
         return {str(item.event_id): item.source_runtime.value for item in listed}
 
-    heard = {"files": "ready", "timer": "ready"}
+    heard = {"files": "ready", "other-files": "ready", "timer": "ready"}
     await states("mail", SourceKind.EMAIL, SourceHandling.UNAVAILABLE)
     assert await runtime_of() == heard
     await states("lost", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
     await states("lost-again", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE)
-    assert await runtime_of() == heard | {"files": "unavailable"}
+    assert await runtime_of() == heard | {
+        "files": "unavailable",
+        "other-files": "unavailable",
+    }
     # A restarted Host can say again that the source works.
     for step in ("back", "back-again"):
         await states(step, SourceKind.FILE_EVENTS, SourceHandling.RESTORED)
         assert await runtime_of() == heard
+    # One watch that cannot be read says nothing of the others.
+    await states("one", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE, "files")
+    assert await runtime_of() == heard | {"files": "unavailable"}
+    await states("read", SourceKind.FILE_EVENTS, SourceHandling.RESTORED, "files")
+    assert await runtime_of() == heard
+    # What a cancelled watch was told of ends with it.
+    await states("two", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE, "files")
+    call = MutationCallContext.model_construct(
+        call=_CALL, idempotency_key=IdempotencyKey("cancel-files")
+    )
+    assert is_successful(
+        await events.cancel_event(call, CONTEXT, SubscriptionId("files"))
+    )
+    assert await store.read(unavailable_file_events) == frozenset()
     await store.log.close()

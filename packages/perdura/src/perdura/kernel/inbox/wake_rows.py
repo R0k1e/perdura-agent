@@ -16,12 +16,12 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FileEventSource,
     MessageEventSource,
-    RuntimeEventSourceSpec,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
+from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_MESSAGE_NAMES,
     SourceIdentity,
@@ -119,7 +119,7 @@ def _watches_the_source(
     source = message.data.source
     own = context_of(rows).context_id
     return any(
-        _depends_on(rows, record.subscription.source, source)
+        _depends_on(rows, record.subscription, source)
         for record in sound_subscriptions(rows)
         if record.subscription.origin is EventSubscriptionOrigin.AGENT
         and record.subscription.owner_context_id == own
@@ -127,10 +127,14 @@ def _watches_the_source(
 
 
 def _depends_on(
-    rows: RowReader, watched: RuntimeEventSourceSpec, source: SourceIdentity
+    rows: RowReader, subscription: HeldSubscription, source: SourceIdentity
 ) -> bool:
+    watched = subscription.source
     if isinstance(watched, FileEventSource):
-        return source.kind is SourceKind.FILE_EVENTS
+        return source.kind is SourceKind.FILE_EVENTS and source.name in {
+            "",
+            str(subscription.subscription_id),
+        }
     if not isinstance(watched, MessageEventSource) or source.kind is not SourceKind.IM:
         return False
     if watched.sender is not None:

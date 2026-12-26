@@ -74,7 +74,8 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
     authority = file_watch_authority(runtime, instance)
     try:
         # No process/old resource exists: this exercises real source recovery.
-        async with authority.hold(state, registered) as source:
+        async with authority.hold_many(state, (registered,)) as held:
+            source = held.get(registered.subscription.subscription_id)
             assert source is not None
             private_relative = str(secret.relative_to(tmp_path) / "secret.txt")
             with pytest.raises(PermissionError):
@@ -150,7 +151,8 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
             await prepare(configuration)
 
         async def observe_cancelled_watch() -> None:
-            async with authority.hold(state, registered) as source:
+            async with authority.hold_many(state, (registered,)) as held:
+                source = held.get(registered.subscription.subscription_id)
                 assert source is None
 
         monkeypatch.setattr(

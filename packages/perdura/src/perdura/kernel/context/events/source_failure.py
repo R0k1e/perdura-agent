@@ -68,8 +68,9 @@ class SourceHandling(StrEnum):
 class SourceIdentity(BaseModel):
     """The source a fact names: its kind and the name a person gave it.
 
-    `name` is the connection name for an IM or email connection and empty for
-    a Context's file events, which have one watcher per Context.
+    `name` is the connection name for an IM or email connection. For file
+    events it is the subscription whose folder cannot be read, or empty for all
+    of a Context's, which have one watcher.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -82,7 +83,7 @@ class SourceIdentity(BaseModel):
     def label(self) -> str:
         match self.kind:
             case SourceKind.FILE_EVENTS:
-                return "file events"
+                return f"file watch {self.name!r}" if self.name else "file events"
             case SourceKind.IM:
                 return f"{self.platform or 'IM'} connection {self.name!r}"
             case SourceKind.EMAIL:
@@ -126,6 +127,7 @@ class UnavailableSource(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: SourceKind
+    name: str = ""
 
 
 class SourceItemRefused(InputFact):

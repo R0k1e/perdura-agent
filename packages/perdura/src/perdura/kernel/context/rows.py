@@ -617,7 +617,7 @@ SUBSCRIPTION = EndingKind(
     unfinished=("live", "1"),
 )
 UNAVAILABLE_SOURCE = RecordKind(
-    "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value,)
+    "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value, row.name)
 )
 # The function of a subscription, once for each text it ever had.
 EVENT_ACTION = RecordKind(
