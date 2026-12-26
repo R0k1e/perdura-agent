@@ -261,15 +261,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     idempotency_key=IdempotencyKey("skill-recovery:confirm"),
                 )
                 assert isinstance(response, Success), response
-                # An answer to code that has ended wakes nobody; the person
-                # says it was answered, and that inference reads it.
-                answered = await client.channels.send_message(
-                    ContextId(started.context_id),
-                    ChannelId(started.channel_id),
-                    MessageRequest(message="The confirmation is answered."),
-                    idempotency_key=IdempotencyKey("skill-recovery:answered"),
-                )
-                assert isinstance(answered, Success), answered
+                # No code awaits the card any more, so its answer reaches the model.
                 code_runs = len(recovered.code_run_ends) + 1 if sandbox_death else 2
                 completed = await wait_for_context_state(
                     state,

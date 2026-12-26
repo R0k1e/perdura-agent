@@ -7,7 +7,11 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
-from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_context_observation import (
+    PARK_PROGRAM,
+    parked,
+    wait_for_context_state,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -120,7 +124,7 @@ async def test_repeating_a_skill_transition_keeps_the_context_owner(
 _ACTIVATE_AND_PARK = execute_python_turn(
     "Activate the Skill and wait for the operator.",
     'await skill.activate("ledger-notes")\n'
-    "await events.subscribe(source=events.source.timer.after(3600.0))\nawait suspend()",
+    "await events.subscribe(source=events.source.timer.after(3600.0))\n" + PARK_PROGRAM,
 )
 _ACTIVATE_AGAIN = execute_python_turn(
     "Activate the already active Skill after the Host reopened.",
@@ -181,6 +185,13 @@ async def test_a_persisted_active_skill_reactivated_after_reopen_succeeds(
                     idempotency_key=IdempotencyKey("skill-reopen:wake"),
                 )
                 assert isinstance(sent, Success), sent
+                await wait_for_context_state(
+                    host_server_state(app),
+                    context_id=started.context_id,
+                    predicate=lambda state: parked(state)
+                    and len(state.code_run_ends) == 2,
+                    what="the program the message asked for",
+                )
                 completed = await wait_for_context_completion(
                     client, ContextId(started.context_id)
                 )
@@ -193,12 +204,11 @@ async def test_a_persisted_active_skill_reactivated_after_reopen_succeeds(
                 assert (again["state"], again["changed"]) == ("active", False)
 
 
-_ACTIVATE_THEN_SUSPEND = execute_python_turn(
-    "Activate the Skill and suspend with nothing else to wait for.",
-    'await skill.activate("ledger-notes")\nawait suspend()',
+_ACTIVATE = execute_python_turn(
+    "Activate the Skill.", 'await skill.activate("ledger-notes")'
 )
 _READ_THE_SKILL_STATE = execute_python_turn(
-    "Read the Skill's state on the Step the activation woke.",
+    "Read the Skill's state in the next program.",
     "rows = await skill.list()\n"
     'report = {"states": [row["state"] for row in rows if row["name"] == "ledger-notes"]}\n'
     + written_report_return(),
@@ -206,18 +216,15 @@ _READ_THE_SKILL_STATE = execute_python_turn(
 
 
 @pytest.mark.anyio
-async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
+async def test_an_activated_skill_is_active_for_the_next_program(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A park with only the activation behind it is ended by the activation.
+    """The same inference goes on with the Skill its program activated."""
 
-    Nothing else registers a waker, so without the activation's own wake the Run
-    would stay parked and a non-interactive Context would stop pending.
-    """
     source = _skill_package(tmp_path)
     store_root = tmp_path / "instance"
     async with scripted_inference(
-        store_root, monkeypatch, (_ACTIVATE_THEN_SUSPEND, _READ_THE_SKILL_STATE)
+        store_root, monkeypatch, (_ACTIVATE, _READ_THE_SKILL_STATE)
     ) as inference:
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -230,7 +237,7 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
                     ContextCreateRequest(
                         instructions="Keep a ledger", spec=_spec(source)
                     ),
-                    idempotency_key=IdempotencyKey("skill-wake:start"),
+                    idempotency_key=IdempotencyKey("skill-next-program:start"),
                 )
                 assert isinstance(created, Success), created
                 context_id = created.unwrap().context_id
@@ -240,7 +247,7 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
                 assert isinstance(completed, Success), completed
                 assert completed.unwrap().status is RunOutcomeStatus.RETURNED
                 report = await read_written_json_object(
-                    store_root, ContextId(context_id), context="wake report"
+                    store_root, ContextId(context_id), context="next program report"
                 )
                 assert report["states"] == ["active"]
                 # Two code turns, then the reply that ends the reporting inference.

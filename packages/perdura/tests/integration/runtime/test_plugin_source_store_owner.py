@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import anyio
 import pytest
 from helpers.context_view import view_context
+from helpers.host_context_observation import PARK_PROGRAM
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.json_narrowing import as_dict
 from helpers.mcp_component_authority import bind_component_authority
@@ -185,7 +186,7 @@ async def test_a_second_host_can_first_connect_mcp_after_the_first_instance_is_r
         scripted_inference(
             first_instance,
             monkeypatch,
-            (execute_python_turn("Keep the source owner open.", "await suspend()"),),
+            (execute_python_turn("Keep the source owner open.", PARK_PROGRAM),),
         ),
         factory.open(
             config=None,
@@ -209,7 +210,7 @@ async def test_a_second_host_can_first_connect_mcp_after_the_first_instance_is_r
         scripted_inference(
             second_instance,
             monkeypatch,
-            (execute_python_turn("Keep the source owner open.", "await suspend()"),),
+            (execute_python_turn("Keep the source owner open.", PARK_PROGRAM),),
         ),
         factory.open(
             config=None,
