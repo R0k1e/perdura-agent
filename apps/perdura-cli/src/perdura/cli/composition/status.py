@@ -135,10 +135,7 @@ def status_command(
     port: int | None = PATHS_PORT_OPTION,
     json_output: bool = STATUS_JSON_OPTION,
 ) -> int:
-    """Print a short summary of this Instance and its Host.
-
-    Exits 1 when a workspace or another Agent cannot open.
-    """
+    """Print a short summary of this Instance and its Host."""
     snapshot = read_cli_status_snapshot(port=port)
     paths = snapshot.paths
     holder = snapshot.ownership.holder
@@ -154,7 +151,6 @@ def status_command(
         else unavailable_contexts(inspection, host_serves=health is HostHealth.RUNNING)
     )
     next_step = None if unavailable is None else _next_step(unavailable, holder)
-    exit_code = 0 if unavailable is None else 1
     stream = protocol_stdout()
     if not json_output:
         store_line = store.status.value + (
@@ -166,7 +162,7 @@ def status_command(
             snapshot, version, health, sandbox, store_line, restart
         ):
             print(line, file=stream)
-        return exit_code
+        return 0
     payload = {
         "version": version,
         "instance_dir": str(paths.instance_dir),
@@ -198,7 +194,7 @@ def status_command(
             "next_step": next_step,
         }
     print(json.dumps(payload, indent=2), file=stream)
-    return exit_code
+    return 0
 
 
 def _next_step(

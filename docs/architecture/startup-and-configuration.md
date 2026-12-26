@@ -474,8 +474,9 @@ revisions are refused before any upgrade. Damage is not a format: a Context
 store that SQLite cannot read, or whose root or metadata does not decode, is
 logged, left as it is and kept out of the upgrade set, and only its Context is
 unavailable. `perdura status` says how many workspaces and other Agents cannot
-open and what to do next, and exits 1. It counts from the stores alone: a
-damaged or missing one, and, while a Host serves, one still in an earlier format.
+open and what to do next, and `--json` carries both in `unavailable_contexts`.
+It exits 0, as for a refused store. It counts from the stores alone: a damaged
+or missing one, and, while a Host serves, one still in an earlier format.
 
 The opened Host holds an Instance-root lease on the validated directory. Once
 the root path names another directory or none, every later read of Instance

@@ -1,4 +1,4 @@
-"""`perdura status` says how many Agents cannot open, and is not healthy then."""
+"""`perdura status` says how many Agents cannot open and what to do next."""
 
 from __future__ import annotations
 
@@ -78,28 +78,27 @@ def _serving(instance: Path) -> Iterator[str]:
         server.server_close()
 
 
-def _read(instance: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
-    """The exit code and the store line; the JSON must agree on both."""
+def _read(instance: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    """The store line; the JSON must agree. The command answered, so it exits 0."""
 
     capsys.readouterr()
-    code = cli_entrypoint.main(["--instance", str(instance), "status"])
+    assert cli_entrypoint.main(["--instance", str(instance), "status"]) == 0
     (line,) = (
         line.removeprefix("Instance store: ")
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("Instance store: ")
     )
-    assert cli_entrypoint.main(["--instance", str(instance), "status", "--json"]) == (
-        code
-    )
+    assert cli_entrypoint.main(["--instance", str(instance), "status", "--json"]) == 0
     stated = json.loads(capsys.readouterr().out)
     # A sound Instance answers with the released fields and no other.
-    assert ("unavailable_contexts" in stated) == (code == 1)
-    return code, line
+    unavailable = stated.get("unavailable_contexts")
+    assert (unavailable is None) == (line == "ok")
+    if unavailable is not None:
+        assert line.endswith(f"; {unavailable['next_step']}")
+    return line
 
 
-async def _status(
-    instance: Path, capsys: pytest.CaptureFixture[str]
-) -> tuple[int, str]:
+async def _status(instance: Path, capsys: pytest.CaptureFixture[str]) -> str:
     # The command runs an event loop of its own.
     return await to_thread.run_sync(_read, instance, capsys)
 
@@ -108,12 +107,12 @@ async def test_a_sound_instance_is_ok_before_and_after_its_upgrade(
     instance: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Without a Host a store of an earlier release waits for the next start.
-    assert await _status(instance, capsys) == (0, "ok")
+    assert await _status(instance, capsys) == "ok"
     async with open_lane_host(instance):
         pass
-    assert await _status(instance, capsys) == (0, "ok")
+    assert await _status(instance, capsys) == "ok"
     with _serving(instance):
-        assert await _status(instance, capsys) == (0, "ok")
+        assert await _status(instance, capsys) == "ok"
 
 
 async def test_stores_a_host_could_not_upgrade_are_counted_while_it_serves(
@@ -135,9 +134,8 @@ async def test_stores_a_host_could_not_upgrade_are_counted_while_it_serves(
         pass
 
     with _serving(instance) as origin:
-        code, line = await _status(instance, capsys)
+        line = await _status(instance, capsys)
 
-    assert code == 1
     assert line.startswith("Personal and 1 of 1 workspaces cannot open; ")
     assert f"`perdura context list --connect {origin}`" in line
     assert "restart Perdura" in line
@@ -159,12 +157,10 @@ async def test_a_damaged_workspace_is_counted_with_and_without_a_host(
     else:
         store.write_bytes(b"" if damage == "empty" else b"not a store" * 99)
 
-    code, line = await _status(instance, capsys)
-    assert code == 1
+    line = await _status(instance, capsys)
     assert line.startswith("1 of 1 workspaces cannot open; start Perdura")
     with _serving(instance) as origin:
         assert await _status(instance, capsys) == (
-            1,
             "1 of 1 workspaces cannot open; "
-            f"`perdura context list --connect {origin}` names each with the cause",
+            f"`perdura context list --connect {origin}` names each with the cause"
         )
