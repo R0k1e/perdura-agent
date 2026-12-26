@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hooks-by-tool-name",
+  "version": "0.1.0",
+  "description": "Refuses and records the calls of other Tools through hooks.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register"
+    }
+  }
+}

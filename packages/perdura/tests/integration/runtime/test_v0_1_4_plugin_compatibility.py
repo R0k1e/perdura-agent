@@ -202,6 +202,74 @@ async def test_v0_1_4_tool_config_skill_filesystem_and_extended_abi_in_real_host
     assert told["outcome"] == "succeeded", told
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Runs echo in the sandbox, and calls that a v0.1.4 hook refuses.",
+)
+def _calls_a_v014_package_gates():
+    return execute_python_turn(
+        "Make the calls the v0.1.4 hooks select.",
+        """async def refusal(call):
+    try:
+        await call
+    except Exception as error:
+        return str(error)
+    return None
+allowed = await shell.spawn(["echo", "hello"])
+assert allowed["stdout"].strip() == "hello", allowed
+session = await shell.new_session()
+for name, call in {
+    "shell.session.spawn": shell.spawn(["echo", "only-the-gate"]),
+    "user_channel.send": me.dashboard.send("only-the-gate"),
+    "agents.create": agents.create("only-the-gate"),
+}.items():
+    assert f"held-by-the-gate {name}" in str(await refusal(call)), name
+held = await refusal(session.spawn(["echo", "only-the-gate"]))
+assert "held-by-the-gate shell.session.spawn" in str(held), held
+await me.dashboard.send("hello person")
+told = [
+    (item["phase"], item["tool"], item.get("args"))
+    for item in await watch_report()
+]
+spawn = ["command", "env", "input", "session_id", "timeout", "workdir"]
+send = ["alert", "channel_id", "files", "reply_to_message_id", "text"]
+assert told[0] == ("tool.pre_use", "shell.session.spawn", spawn), told
+assert ("tool.post_use", "shell.invocation.get", None) in told, told
+assert ("tool.pre_use", "user_channel.send", send) in told, told
+assert not {"shell.spawn", "channel.send"} & {item[1] for item in told}, told""",
+    )
+
+
+async def test_a_v0_1_4_hook_acts_on_the_calls_that_do_the_work_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_home(tmp_path, monkeypatch)
+    store_root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            store_root, monkeypatch, ("Ready.", _calls_a_v014_package_gates(), "Done.")
+        ) as inference,
+        open_lane_host(store_root) as host,
+    ):
+        created = (
+            await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Work under the hooks of a v0.1.4 package.",
+                    spec=ContextCreateSpec(
+                        model_id=SCRIPTED_MODEL_ID,
+                        mcp_servers=[],
+                        plugins=[_V014_FIXTURES / "hooks_by_tool_name"],
+                    ),
+                ),
+                idempotency_key=IdempotencyKey("v014-hooks-by-tool-name"),
+            )
+        ).unwrap()
+        await first_turn_ends(host, str(created.context_id))
+        await converse(host, str(created.context_id), "Make the calls.")
+    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
+    assert told["outcome"] == "succeeded", told
+
+
 async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,6 +317,10 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
                     )
                     assert response.is_success, f"{folder}: {response.text}"
                     admitted_names[folder] = str(pkg.manifest.name)
+                    if folder == "example_hook":
+                        # v0.1.4 had no Tool of this name either and said nothing.
+                        (warning,) = response.json()["warnings"]
+                        assert "shell.run" in warning
 
                 # 2. Activate instance-scoped plugins and inspect exposed Host surfaces.
                 # Note: example_memory is admitted above and exercised in its own
@@ -281,6 +353,13 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
                 )
                 assert api_detail.status_code == 200, api_detail.text
                 assert api_detail.json()["name"] == "example-api"
+
+                hook_detail = await client.get(
+                    "/ui-api/v1/plugins/example-hook/0.1.0/detail"
+                )
+                assert hook_detail.status_code == 200, hook_detail.text
+                (warning,) = hook_detail.json()["warnings"]
+                assert "shell.run" in warning
 
                 ext_detail = await client.get(
                     "/ui-api/v1/plugins/v014-extended-abi/0.1.0/detail"

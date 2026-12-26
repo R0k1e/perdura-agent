@@ -25,7 +25,7 @@ from perdura.app.plugin.command_keys import _derived_key
 from perdura.app.plugin.library import (
     _admission_refusal_message,
     _admit_canonical_package,
-    admission_refusal,
+    admission_warnings,
 )
 from perdura.app.plugin.package import (
     CanonicalPluginPackage,
@@ -473,15 +473,15 @@ async def dashboard_inspect_external_plugin(
         package = await to_thread.run_sync(
             _candidate_package, self._package_archive, candidate
         )
-        refusal = await admission_refusal(
+        checked = await admission_warnings(
             self,
             runtime,
             package,
             operation=_IMPORT_OPERATION,
             run_package_code=False,
         )
-        if refusal is not None:
-            return Failure(refusal)
+        if isinstance(checked, Failure):
+            return Failure(checked.failure())
         return Success(
             await to_thread.run_sync(
                 _external_contents, self._package_archive, candidate.root, package
@@ -615,4 +615,5 @@ async def agent_install_remote_prepared(
         "content_digest": receipt.content_digest,
         "artifact_location": receipt.artifact_location.value,
         "status": receipt.status.value,
+        **({"warnings": list(receipt.warnings)} if receipt.warnings else {}),
     }

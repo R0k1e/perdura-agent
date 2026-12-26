@@ -46,6 +46,7 @@ from perdura.abi.plugin.ui import (
     APP_PAGE_MAX_TOTAL_BYTES,
     APP_PAGE_TEXT_SUFFIXES,
 )
+from perdura.abi.tool.handle import handle_tool_result_name_for_spec
 from perdura.app.application_boundary import (
     BoundaryError,
     BoundaryProblem,
@@ -690,6 +691,7 @@ class CanonicalPluginArchiveAdapter:
         package: PortablePluginPackage,
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
+        hooked_names: frozenset[str],
         workspace_authored: bool = False,
         run_package_code: bool = True,
     ) -> tuple[Violation, ...]:
@@ -701,6 +703,7 @@ class CanonicalPluginArchiveAdapter:
         return validate_plugin_source(
             package,
             available_plugins=available_plugins,
+            hooked_names=hooked_names,
             scratch=self._scratch,
             validate_declarations=validator,
             workspace_authored=workspace_authored,
@@ -1046,6 +1049,7 @@ def validate_plugin_source(
     package: PortablePluginPackage,
     *,
     available_plugins: frozenset[tuple[PluginName, PluginVersion]],
+    hooked_names: frozenset[str],
     scratch: ProcessScratch,
     validate_declarations: PluginDeclarationValidator,
     workspace_authored: bool = False,
@@ -1101,6 +1105,7 @@ def validate_plugin_source(
             *canonical.admission_warnings,
             *result.violations,
             *_guides_that_never_run(result.declarations),
+            *_hooks_that_select_no_call(result.declarations, hooked_names),
             *dependency_violations,
         )
 
@@ -1129,6 +1134,43 @@ def _guides_that_never_run(
                     location=guide.contributor.as_string(),
                 ),
             )
+
+
+def _hooks_that_select_no_call(
+    document: PluginDeclarationDocument | None, hooked_names: frozenset[str]
+) -> Iterator[Violation]:
+    """Name each hook that selects a name no Tool has; the package still loads."""
+
+    if document is None:
+        return
+    own = {
+        *(
+            tool.contract.qualified_name
+            for surface in document.tools
+            for tool in surface.tools
+        ),
+        *(
+            handle_tool_result_name_for_spec(handle.contract, method.name)
+            for surface in document.tools
+            for handle in surface.handles
+            for method in handle.contract.methods
+        ),
+    }
+    for surface in document.hooks:
+        for hook in surface.hooks:
+            for name in sorted(hook.tool_names - hooked_names - own):
+                yield Violation(
+                    severity=RuleSeverity.WARNING,
+                    rule_id=RuleId.SURFACE_HOOK_SELECTS_NO_CALL,
+                    remediation=Remediation(
+                        problem=(
+                            f"hook {hook.name!r} never runs for {name!r}: no Tool "
+                            "has this name"
+                        ),
+                        fix="Select the name of a Tool, or no name for every Tool",
+                        location=hook.factory.as_string(),
+                    ),
+                )
 
 
 def _iter_source_members(root: Path) -> Iterator[tuple[str, Path]]:

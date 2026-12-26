@@ -19,6 +19,7 @@ from perdura.abi.tool.gist import digest_outcome, first_items
 from perdura.abi.tool.handle import BaseHandle, HandleTool, project_local_handle_state
 from perdura.abi.tool.projection_shape import handle_state_shape_name
 from perdura.abi.tool.registration import builtin_handle
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     HandleBoolProjection,
     HandleDisclosureTier,
@@ -120,6 +121,7 @@ class EmailMessageHandle(BaseHandle):
     has_attachments: bool = False
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="EmailMessageHandle",
+        released_as={"read": (ReleasedCall(name="comms.email.message.get"),)},
         tier=HandleDisclosureTier.CHAIN,
         description="Read and act on one persisted email message.",
         visible_prefix=f"{EMAIL_TOOL_MODULE}.message",

@@ -228,6 +228,7 @@ class ContextEffects:
             request,
             context_id=self.context_id,
             code_run_id=lambda: self._running_code(origin),
+            released_call=self.registry.released_call,
         )
         row = self._row(
             request.operation_id, request=self._first(request, recorded, origin)

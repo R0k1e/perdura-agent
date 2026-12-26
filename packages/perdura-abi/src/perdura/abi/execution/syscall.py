@@ -599,6 +599,8 @@ class SandboxSyscallRequest(BaseModel):
         ExternalProtocolData(protocol="sandbox.syscall.request.arguments"),
     ]
     based_on: tuple[str, ...] = Field(default=(), max_length=BASED_ON_LIMIT)
+    # The names of a release under which hooks know this call too.
+    released_names: tuple[str, ...] = ()
 
     @field_validator("tool_name", "invocation_key")
     @classmethod

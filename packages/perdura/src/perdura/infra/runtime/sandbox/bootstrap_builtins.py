@@ -50,6 +50,7 @@ from perdura.abi.tool.based_on import based_on_scope, source_references
 from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.released_call import released_names_scope
 from perdura.abi.tool.results import (
     strip_implementation_traceback,
 )
@@ -512,6 +513,7 @@ async def invoke_visible_tool_async(
     call_args: tuple[object, ...],
     call_kwargs: dict[str, object],
     doc_name: str | None = None,
+    released_names: tuple[str, ...] = (),
 ) -> object:
     invocation_ctx = _require_tool_invocation_context(ctx)
     raised: _RaisedOutcome | None = None
@@ -522,6 +524,7 @@ async def invoke_visible_tool_async(
             tool_name, _declared_effect(contract_payload)
         ) as invocation,
         call_label_scope(_masked_call_label(tool_name, fn, call_args, call_kwargs)),
+        released_names_scope(released_names),
     ):
         try:
             call_args = tuple([await resolve_submitted(arg) for arg in call_args])
@@ -1004,6 +1007,7 @@ class Module(_types.ModuleType):
                     fn=tool_invoker,
                     call_args=args,
                     call_kwargs=kwargs,
+                    released_names=spec.released_names(),
                 ),
                 return_kind=contract_payload["return_kind"],
                 handle_type=contract_payload["handle_type"],

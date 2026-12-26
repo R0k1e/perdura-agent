@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
 import anyio
@@ -27,6 +27,7 @@ from perdura.abi.plugin.hooks import (
     ToolPostUseHookInput,
     ToolPreUseHookInput,
 )
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.primitive.identities import ContextId, OperationId
 
 
@@ -34,21 +35,30 @@ class ToolPostUseHookContractViolation(SyscallHandlerStepAbort):
     """A tool.post_use hook refused a call whose outcome is already committed."""
 
 
+@dataclass(frozen=True)
+class NamedHook:
+    """One selected hook, and the name of the call it was selected by."""
+
+    selected: SelectedHook
+    tool_name: str
+
+
 @dataclass
 class ToolCallHooks:
     """The hooks one tool call selected, and the facts they receive."""
 
-    pre_use: tuple[SelectedHook, ...]
-    post_use: tuple[SelectedHook, ...]
+    pre_use: tuple[NamedHook, ...]
+    post_use: tuple[NamedHook, ...]
     context_id: ContextId
     operation_id: OperationId
     code_run_id: str
-    tool_name: str
-    args: JsonObject
+    arguments: Mapping[str, JsonObject]
+    """What the call carries, by the name a hook knows it under."""
     timeout_seconds: float = HOOK_TIMEOUT_SECONDS
     _refused: bool = field(default=False, init=False)
 
-    async def _run(self, entry: SelectedHook, hook_input: HookInput) -> HookResult:
+    async def _run(self, named: NamedHook, hook_input: HookInput) -> HookResult:
+        entry = named.selected
         try:
             with anyio.move_on_after(self.timeout_seconds) as scope:
                 result = await entry.hook.run(hook_input)
@@ -63,9 +73,9 @@ class ToolCallHooks:
     async def before(self) -> HookRefusal | None:
         """Run the pre-use hooks; the first refusal ends the call unstarted."""
 
-        for entry in self.pre_use:
+        for named in self.pre_use:
             result = await self._run(
-                entry,
+                named,
                 ToolPreUseHookInput(
                     phase=HookPhase.TOOL_PRE_USE,
                     context_id=self.context_id,
@@ -73,8 +83,8 @@ class ToolCallHooks:
                     step_id=None,
                     step_seq=None,
                     code_run_id=self.code_run_id,
-                    tool_name=self.tool_name,
-                    args=self.args,
+                    tool_name=named.tool_name,
+                    args=self.arguments[named.tool_name],
                 ),
             )
             if result.refusal is not None:
@@ -88,9 +98,9 @@ class ToolCallHooks:
         if self._refused:
             return
         succeeded = isinstance(outcome, RecordedSyscallSuccess)
-        for entry in self.post_use:
+        for named in self.post_use:
             result = await self._run(
-                entry,
+                named,
                 ToolPostUseHookInput(
                     phase=HookPhase.TOOL_POST_USE,
                     context_id=self.context_id,
@@ -98,7 +108,7 @@ class ToolCallHooks:
                     step_id=None,
                     step_seq=None,
                     code_run_id=self.code_run_id,
-                    tool_name=self.tool_name,
+                    tool_name=named.tool_name,
                     ok=succeeded,
                     result=(
                         outcome.result.model_dump(mode="json")
@@ -108,11 +118,12 @@ class ToolCallHooks:
                 ),
             )
             if (refusal := result.refusal) is not None:
+                entry = named.selected
                 raise ToolPostUseHookContractViolation(
                     "A tool.post_use hook refused a call whose outcome is already "
                     "committed; a post-use verdict cannot change it; "
                     f"plugin={entry.plugin!r} hook={entry.hook.name!r} "
-                    f"tool_name={self.tool_name!r} "
+                    f"tool_name={named.tool_name!r} "
                     f"operation_id={self.operation_id!r} "
                     f"recorded_ok={succeeded!r} "
                     f"refusal_code={str(refusal.code)!r} "
@@ -134,7 +145,7 @@ class ToolCallHooks:
             plugin=entry.plugin,
             hook=entry.hook.name,
             phase=hook_input.phase.value,
-            tool_name=self.tool_name,
+            tool_name=hook_input.tool_name,
             context_id=str(self.context_id),
             run_id=None,
             step_id=None,
@@ -153,39 +164,63 @@ class ToolCallHooks:
         )
 
 
+def _selected(
+    registry: HookRegistry, phase: HookPhase, names: tuple[str, ...]
+) -> tuple[NamedHook, ...]:
+    """Each hook of one phase once, with the first of these names it selects."""
+
+    found: dict[tuple[str, str], NamedHook] = {}
+    for name in names:
+        for entry in registry.hooks_for(phase, name):
+            found.setdefault((entry.plugin, entry.hook.name), NamedHook(entry, name))
+    return tuple(found[key] for key in sorted(found))
+
+
 async def select_hooks(
     registry: HookRegistry,
     request: SandboxSyscallRequest,
     *,
     context_id: ContextId,
     code_run_id: Callable[[], Awaitable[str]],
+    released_call: Callable[[str, str], ReleasedCall | None],
 ) -> ToolCallHooks | None:
     """The hooks of one call; None for a call no tool made or no hook watches.
 
-    The tool-outcome boundary reports a use that already happened: a pre-use
+    A hook that selects by a released name is run under that name, one that
+    selects every Tool under the closest released name the call has. The
+    tool-outcome boundary reports a use that already happened: a pre-use
     verdict would arrive after the effect, and a post-use hook would run twice.
     """
 
-    tool_name = request.tool_name
-    if tool_name is None or request.name == TOOL_OUTCOME_SYSCALL:
+    present = request.tool_name
+    names = tuple(
+        dict.fromkeys(
+            (*request.released_names, *(() if present is None else (present,)))
+        )
+    )
+    if not names or request.name == TOOL_OUTCOME_SYSCALL:
         return None
-    pre_use = registry.hooks_for(HookPhase.TOOL_PRE_USE, tool_name)
-    post_use = registry.hooks_for(HookPhase.TOOL_POST_USE, tool_name)
+    pre_use = _selected(registry, HookPhase.TOOL_PRE_USE, names)
+    post_use = _selected(registry, HookPhase.TOOL_POST_USE, names)
     if not pre_use and not post_use:
         return None
     if not isinstance(request.arguments, dict):
         raise ValueError(
             "A hooked tool call must carry JSON object arguments; "
-            f"tool_name={tool_name!r} operation_id={request.operation_id!r}"
+            f"tool_name={names[-1]!r} operation_id={request.operation_id!r}"
         )
+    given = request.arguments
+    arguments: dict[str, JsonObject] = {}
+    for name in names:
+        released = None if present is None else released_call(present, name)
+        arguments[name] = given if released is None else released.arguments(given)
     return ToolCallHooks(
         pre_use=pre_use,
         post_use=post_use,
         context_id=context_id,
         operation_id=request.operation_id,
         code_run_id=await code_run_id(),
-        tool_name=tool_name,
-        args=request.arguments,
+        arguments=arguments,
     )
 
 

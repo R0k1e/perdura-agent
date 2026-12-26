@@ -18,6 +18,7 @@ from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import AVAILABLE, CallableAvailability
 from perdura.abi.tool.bounds import DeclaredBound
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     CallableExecutionSpec,
     ToolCallKind,
@@ -50,6 +51,7 @@ def tool_contract(
     result_authority: MessageAuthority,
     secret_parameters: tuple[str, ...] = (),
     secret_inputs: tuple[SecretInput, ...] = (),
+    released_as: tuple[ReleasedCall, ...] = (),
 ) -> ToolSpec:
     """Build the class-local source contract for one concrete tool."""
 
@@ -72,6 +74,7 @@ def tool_contract(
         result_authority=result_authority,
         secret_parameters=secret_parameters,
         secret_inputs=secret_inputs,
+        released_as=released_as,
     )
 
 

@@ -31,6 +31,7 @@ from perdura.abi.tool.communication_message import (
 from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
@@ -191,6 +192,14 @@ class AgentHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
+        released_as={
+            "delegate": (
+                ReleasedCall(name="agents.send", renamed={"message": "task"}),
+            ),
+            "history": (
+                ReleasedCall(name="agents.history", without={"step_seq": None}),
+            ),
+        },
         description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available, and availability with its cause and reason when the Agent cannot serve. Code reads the authorized Context snapshot.",
         resource_type="context",
         identity_fields=("context_id",),

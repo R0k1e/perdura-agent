@@ -735,6 +735,8 @@ class DashboardPluginDetailView(BaseModel):
     data_plane: DashboardPluginDataPlaneView
     memory: DashboardPluginMemoryView | None = None
     mcp_servers: tuple[DashboardPluginMcpServerView, ...] = ()
+    warnings: tuple[str, ...] = ()
+    """What admission says of this package on the present Host, one sentence each."""
 
 
 class DashboardIMConnectionView(BaseModel):

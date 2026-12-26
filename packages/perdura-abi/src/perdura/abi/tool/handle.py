@@ -260,6 +260,7 @@ class HandleToolMeta(ABCMeta):
                 # The name man() documents this method under, which a refusal
                 # points the Agent to.
                 doc_name=f"{type(obj).__name__}.{cls.__name__}",
+                released_names=_released_names(obj, cls.__name__),
             )
 
         def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
@@ -273,6 +274,12 @@ class HandleToolMeta(ABCMeta):
         _bound.__qualname__ = f"{type(obj).__name__}.{cls.__name__}"
         _bound.__doc__ = method_contract.description
         return _bound
+
+
+def _released_names(handle: BaseHandle, method_name: str) -> tuple[str, ...]:
+    released = _handle_spec(type(handle)).released_as.get(method_name, ())
+    identity = handle.identity_data()
+    return tuple(call.name for call in released if call.applies(identity))
 
 
 def _registered_or_declared_call(

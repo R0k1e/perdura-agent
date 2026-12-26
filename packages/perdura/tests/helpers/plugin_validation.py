@@ -19,12 +19,15 @@ def validate_plugin(
     source: Path,
     *,
     available_plugins: frozenset[tuple[PluginName, PluginVersion]] = frozenset(),
+    hooked_names: frozenset[str] = frozenset(),
 ) -> tuple[Violation, ...]:
     """Every finding of installing the package at ``source``."""
     return CanonicalPluginArchiveAdapter(
         process_scratch_for_tests(), validate_declarations=run_sandbox_checks
     ).validate_source(
-        build_canonical_plugin_package(source), available_plugins=available_plugins
+        build_canonical_plugin_package(source),
+        available_plugins=available_plugins,
+        hooked_names=hooked_names,
     )
 
 

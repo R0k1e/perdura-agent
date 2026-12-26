@@ -26,6 +26,7 @@ from perdura.abi.tool.documentation_snapshot import AbsentModule, ToolDocsSnapsh
 from perdura.abi.tool.handle import handle_tool_result_name_for_spec
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import ContractRegistry
+from perdura.abi.tool.released_call import ReleasedCall, released_result_read
 from perdura.abi.tool.specification import (
     HandleMethodSpec,
     HandleSpec,
@@ -105,6 +106,15 @@ class _Callable:
         if isinstance(contract, HandleMethodSpec):
             return contract.kernel_ops
         return () if contract.execution is None else contract.execution.kernel_ops
+
+    @property
+    def released_as(self) -> tuple[ReleasedCall, ...]:
+        if isinstance(self.contract, ToolSpec):
+            return self.contract.released_as
+        receiver = self.receiver
+        return (
+            () if receiver is None else receiver.released_as.get(self.contract.name, ())
+        )
 
     def availability(self) -> RegisteredCallableAvailability:
         condition = self.contract.availability
@@ -481,6 +491,38 @@ class ToolSurfaceRegistry:
             MessageAuthority.RUNTIME
             if found is None
             else found.contract.result_authority
+        )
+
+    def released_call(self, callable_name: str, released: str) -> ReleasedCall | None:
+        """How one visible callable states a released name of its calls."""
+
+        found = self._callable(callable_name)
+        return next(
+            (
+                item
+                for item in (() if found is None else found.released_as)
+                if item.name == released
+            ),
+            None,
+        )
+
+    def names_known_to_hooks(self) -> frozenset[str]:
+        """Every name a hook can select a call by: present, and of a release."""
+
+        return frozenset(
+            (
+                *(item.name for item in self._callables()),
+                *(
+                    released.name
+                    for item in self._callables()
+                    for released in item.released_as
+                ),
+                *(
+                    released_result_read(spec.visible_prefix)
+                    for spec in self.list_handle_specs()
+                    if spec.result_read_later
+                ),
+            )
         )
 
     def resolve_callable_documentation(

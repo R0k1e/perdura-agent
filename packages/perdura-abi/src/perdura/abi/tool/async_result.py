@@ -19,6 +19,10 @@ from perdura.abi.tool.handle import (
     operation_target_arguments,
 )
 from perdura.abi.tool.handle_status import ResultState
+from perdura.abi.tool.released_call import (
+    released_names_scope,
+    released_result_read,
+)
 from perdura.abi.tool.results import KernelError
 from pydantic import TypeAdapter
 
@@ -102,10 +106,13 @@ async def read_async_result(handle: BaseHandle, *, operation_id: str) -> object:
         arguments = operation_target_arguments(handle, operation_id=operation_id)
     except ValueError as error:
         raise HandleResultUnavailable(str(error)) from error
-    result = await ctx.sys_call(
-        "operation.result.read",
-        {**arguments, "settle_seconds": None},
-    )
+    with released_names_scope(
+        (released_result_read(type(handle).contract.visible_prefix),)
+    ):
+        result = await ctx.sys_call(
+            "operation.result.read",
+            {**arguments, "settle_seconds": None},
+        )
     outcome = _OPERATION_RESULT.validate_python(result)
     if outcome is None:
         raise HandleResultUnavailable(

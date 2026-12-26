@@ -625,6 +625,7 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         ),
         arguments=msg.get("arguments", {}),
         based_on=tuple(msg.get("based_on") or ()),
+        released_names=tuple(msg.get("released_names") or ()),
     )
     resolved_writes = _validated_resolved_file_writes(msg, task_id=task_id)
     source_reads = (

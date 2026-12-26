@@ -60,6 +60,7 @@ from perdura.abi.tool.object_reference import (
     waited_identity,
 )
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
     CallableExecutionSpec,
@@ -127,6 +128,12 @@ class SubscriptionResumedView(BaseModel):
 class EventSubscriptionHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         availability=AVAILABLE,
+        released_as={
+            "unsubscribe": (
+                ReleasedCall(name="events.subscription.unsubscribe"),
+                ReleasedCall(name="events.unsubscribe"),
+            )
+        },
         handle_type="EventSubscriptionHandle",
         tier=HandleDisclosureTier.CHAIN,
         description="Control one durable event subscription.",

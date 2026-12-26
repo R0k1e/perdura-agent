@@ -8,6 +8,7 @@ mailbox projection semantics or data-plane rendering.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -28,6 +29,7 @@ from perdura.abi.tool.handle_status import (
     ResultState,
     SessionState,
 )
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.shape_documentation import ShapeDoc, ShapeFieldDoc
 from perdura.primitive.secret_input import SecretInput
 from pydantic import (
@@ -343,6 +345,8 @@ class ToolSpec(BaseModel):
     external_ref_path: tuple[str, ...] = ()
     executor: str = ""
     effect: ToolEffect = ToolEffect.MUTATE
+    released_as: tuple[ReleasedCall, ...] = ()
+    """The calls of a release whose work this Tool does, the closest one first."""
     result_authority: MessageAuthority
     """The standing of what a call returns: ``RUNTIME`` for the runtime's own
     record, ``EXTERNAL`` for content read from outside it. Its tool-result and
@@ -410,6 +414,9 @@ class ToolSpec(BaseModel):
             gist=self.gist,
         )
         return self
+
+    def released_names(self) -> tuple[str, ...]:
+        return tuple(released.name for released in self.released_as)
 
     @property
     def qualified_name(self) -> str:
@@ -1391,6 +1398,8 @@ class HandleSpec(BaseModel):
     and never written by hand. ``ContractRegistry`` accepts an
     ``ASYNC_HANDLE`` producer only for a target that states it.
     """
+    released_as: Mapping[str, tuple[ReleasedCall, ...]] = Field(default_factory=dict)
+    """By method, the calls of a release whose work it does, the closest first."""
     contract_shared_with: str | None = None
     """The other Handle type whose methods this Handle shares by name.
 

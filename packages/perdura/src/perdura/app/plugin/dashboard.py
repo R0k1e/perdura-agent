@@ -323,6 +323,7 @@ def plugin_detail(
     version: str,
     *,
     runtime: PluginCatalogRuntime | None = None,
+    warnings: tuple[str, ...] = (),
 ) -> DashboardPluginDetailView:
     registration = self._registry.plugin_package(name, version)
     package = exact_package(self, name, version, runtime=runtime)
@@ -415,6 +416,7 @@ def plugin_detail(
             )
             for server in mcp_servers
         ),
+        warnings=warnings,
     )
 
 

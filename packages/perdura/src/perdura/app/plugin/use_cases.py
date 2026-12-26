@@ -162,7 +162,16 @@ class PluginUseCases:
         del context
 
         async def operation() -> DashboardPluginDetailView:
-            return self.plugin_detail(name, version, runtime=runtime)
+            return self.plugin_detail(
+                name,
+                version,
+                runtime=runtime,
+                warnings=await library.present_warnings(
+                    self,
+                    runtime,
+                    dashboard.exact_package(self, name, version, runtime=runtime),
+                ),
+            )
 
         return await boundary_result(operation)
 

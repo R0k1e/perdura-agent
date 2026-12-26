@@ -19,6 +19,7 @@ from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import BaseHandle, HandleTool, handle_states
 from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
     HandleLifecycleKind,
@@ -100,6 +101,7 @@ class WorkItemHandle(BaseHandle):
 
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="WorkItemHandle",
+        released_as={"reopen": (ReleasedCall(name="work.item.start"),)},
         tier=HandleDisclosureTier.RESIDENT,
         description="Durable control surface for one WorkItem.",
         visible_prefix="work.item",

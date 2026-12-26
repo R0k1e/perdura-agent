@@ -14,6 +14,7 @@ from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import PERSONAL_ONLY, WORKERS_ONLY
 from perdura.abi.tool.definition import Tool, tool_contract
 from perdura.abi.tool.registration import builtin_tool
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
     CallableExecutionSpec,
@@ -26,6 +27,22 @@ from perdura.abi.tool.specification import (
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
+
+
+def _released_creation(name: str) -> ReleasedCall:
+    """The creation of v0.1.4, which also gave the new Agent its work."""
+
+    return ReleasedCall(
+        name=name,
+        renamed={"goal": "instructions"},
+        without={
+            "files": [],
+            "arguments_excerpt": None,
+            "arguments_ref": None,
+            "return_contract_excerpt": None,
+            "return_contract_ref": None,
+        },
+    )
 
 
 class _AgentCreation(Tool):
@@ -76,6 +93,7 @@ class AgentCreateTool(_AgentCreation):
         gist=ToolGist.VALUE,
         handle_type="AgentHandle",
         result_authority=MessageAuthority.RUNTIME,
+        released_as=(_released_creation("agents.create"),),
     )
 
     async def __call__(self, instructions: str) -> AgentHandle:
@@ -99,6 +117,7 @@ class WorkspaceOpenTool(_AgentCreation):
         gist=ToolGist.VALUE,
         handle_type="AgentHandle",
         result_authority=MessageAuthority.RUNTIME,
+        released_as=(_released_creation("workspace.open"),),
     )
 
     async def __call__(

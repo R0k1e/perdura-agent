@@ -64,6 +64,7 @@ from perdura.app.plugin.package import (
     PluginArchiveWrite,
     PortablePluginPackage,
 )
+from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.app.plugin_host.validation.model import RuleSeverity
 from perdura.app.plugin_scaffold import (
     PluginScaffoldCapability,
@@ -124,10 +125,6 @@ from returns.result import Failure, Result, Success
 
 if TYPE_CHECKING:
     from perdura.app.plugin.use_cases import PluginUseCases
-
-
-def _admission_warning_messages(package: PortablePluginPackage) -> tuple[str, ...]:
-    return tuple(warning.remediation.problem for warning in package.admission_warnings)
 
 
 def _admission_refusal_message(error: BoundaryError) -> str:
@@ -590,10 +587,11 @@ async def agent_install_captured(
         "content_digest": receipt.content_digest,
         "artifact_location": receipt.artifact_location.value,
         "status": receipt.status.value,
+        **({"warnings": list(receipt.warnings)} if receipt.warnings else {}),
     }
 
 
-async def admission_refusal(
+async def admission_warnings(
     self: PluginUseCases,
     runtime: PluginCatalogRuntime,
     package: PortablePluginPackage,
@@ -601,8 +599,8 @@ async def admission_refusal(
     operation: str,
     workspace_authored: bool = False,
     run_package_code: bool = True,
-) -> BoundaryError | None:
-    """Why the Catalog would refuse this package, for its import and its preview.
+) -> Result[tuple[str, ...], BoundaryError]:
+    """What admission warns of, or why the Catalog refuses this package.
 
     A preview passes `run_package_code=False`: only admission runs the code of
     a package, so a failing `register()` is still first seen there.
@@ -614,16 +612,18 @@ async def admission_refusal(
     # admitted, so what the package contains cannot change the answer.
     builtin = self._registry.plugin_package(str(name), str(version))
     if builtin is not None:
-        return ConflictBoundaryError(
-            problem=BoundaryProblem(
-                message=(
-                    f"{operation} cannot shadow a Built-in Catalog package; "
-                    f"name={name!r} version={version!r}"
-                ),
-                detail={"name": str(name), "version": str(version)},
+        return Failure(
+            ConflictBoundaryError(
+                problem=BoundaryProblem(
+                    message=(
+                        f"{operation} cannot shadow a Built-in Catalog package; "
+                        f"name={name!r} version={version!r}"
+                    ),
+                    detail={"name": str(name), "version": str(version)},
+                )
             )
         )
-    invalid_source = await _invalid_plugin_source_refusal(
+    warnings = await _source_warnings(
         self,
         package,
         self.catalog_packages(runtime),
@@ -631,27 +631,29 @@ async def admission_refusal(
         workspace_authored=workspace_authored,
         run_package_code=run_package_code,
     )
-    if invalid_source is not None:
-        return invalid_source
+    if isinstance(warnings, Failure):
+        return warnings
     existing = runtime.state.plugins.package(name, version)
     if existing is not None and existing.content_digest != package.content_digest:
-        return ConflictBoundaryError(
-            problem=BoundaryProblem(
-                message=(
-                    f"{operation} immutable version conflict; "
-                    f"name={name!r} version={version!r} "
-                    f"existing_digest={existing.content_digest!r} "
-                    f"received_digest={package.content_digest!r}"
-                ),
-                detail={
-                    "name": str(name),
-                    "version": str(version),
-                    "existing_digest": str(existing.content_digest),
-                    "received_digest": str(package.content_digest),
-                },
+        return Failure(
+            ConflictBoundaryError(
+                problem=BoundaryProblem(
+                    message=(
+                        f"{operation} immutable version conflict; "
+                        f"name={name!r} version={version!r} "
+                        f"existing_digest={existing.content_digest!r} "
+                        f"received_digest={package.content_digest!r}"
+                    ),
+                    detail={
+                        "name": str(name),
+                        "version": str(version),
+                        "existing_digest": str(existing.content_digest),
+                        "received_digest": str(package.content_digest),
+                    },
+                )
             )
         )
-    return None
+    return warnings
 
 
 async def _admit_canonical_package(
@@ -673,15 +675,16 @@ async def _admit_canonical_package(
     """
     name = package.manifest.name
     version = package.manifest.version
-    refusal = await admission_refusal(
+    checked = await admission_warnings(
         self,
         runtime,
         package,
         operation=operation,
         workspace_authored=workspace_authored,
     )
-    if refusal is not None:
-        return Failure(refusal)
+    if isinstance(checked, Failure):
+        return Failure(checked.failure())
+    warnings = checked.unwrap()
     existing = runtime.state.plugins.package(name, version)
     if existing is not None:
         return Success(
@@ -691,7 +694,7 @@ async def _admit_canonical_package(
                 content_digest=package.content_digest,
                 artifact_location=PluginArtifactLocation.CATALOG,
                 status=PluginAdmissionStatus.ALREADY_INSTALLED,
-                warnings=_admission_warning_messages(package),
+                warnings=warnings,
             )
         )
     package_record = await runtime.instance_resource_service().prepare(
@@ -724,7 +727,7 @@ async def _admit_canonical_package(
             content_digest=package.content_digest,
             artifact_location=PluginArtifactLocation.CATALOG,
             status=PluginAdmissionStatus.INSTALLED,
-            warnings=_admission_warning_messages(package),
+            warnings=warnings,
         )
     )
 
@@ -1055,7 +1058,33 @@ async def _binding_references(
     return tuple(references), tuple(inference_references)
 
 
-async def _invalid_plugin_source_refusal(
+async def present_warnings(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    package: PluginPackageRegistration | ResolvedCatalogPackage,
+) -> tuple[str, ...]:
+    """What this Host would say of a catalogued package if it were installed now.
+
+    A package admitted by an earlier version is judged here by the present one.
+    A package of the Host itself carries no warnings.
+    """
+
+    if not isinstance(package, ResolvedCatalogPackage):
+        return ()
+    judged = await _source_warnings(
+        self,
+        package,
+        self.catalog_packages(runtime),
+        operation="plugins.detail",
+        workspace_authored=False,
+        run_package_code=True,
+    )
+    if isinstance(judged, Failure):
+        return (_admission_refusal_message(judged.failure()),)
+    return judged.unwrap()
+
+
+async def _source_warnings(
     self: PluginUseCases,
     portable: PortablePluginPackage,
     catalog: tuple[ResolvedCatalogPackage, ...],
@@ -1063,7 +1092,7 @@ async def _invalid_plugin_source_refusal(
     operation: str,
     workspace_authored: bool,
     run_package_code: bool,
-) -> BoundaryError | None:
+) -> Result[tuple[str, ...], BoundaryError]:
     """Full admission gate for one brand-new, not-yet-catalogued package.
 
     Runs once, against the immutable package content, before it is ever
@@ -1082,6 +1111,7 @@ async def _invalid_plugin_source_refusal(
             self._package_archive.validate_source,
             portable,
             available_plugins=available,
+            hooked_names=self._registry.names_known_to_hooks(),
             workspace_authored=workspace_authored,
             run_package_code=run_package_code,
         )
@@ -1092,21 +1122,27 @@ async def _invalid_plugin_source_refusal(
         if violation.severity is RuleSeverity.ERROR
     )
     if not blocking:
-        return None
+        return Success(
+            tuple(
+                dict.fromkeys(violation.remediation.problem for violation in violations)
+            )
+        )
     problems = tuple(violation.remediation.problem for violation in blocking)
-    return ValidationBoundaryError(
-        problem=BoundaryProblem(
-            message=(
-                f"{operation} plugin validation failed; "
-                f"name={portable.manifest.name!r} "
-                f"version={portable.manifest.version!r} "
-                f"problems={problems!r}"
-            ),
-            detail={
-                "name": str(portable.manifest.name),
-                "version": str(portable.manifest.version),
-                "problems": list(problems),
-                "rules": [violation.rule_id.value for violation in blocking],
-            },
+    return Failure(
+        ValidationBoundaryError(
+            problem=BoundaryProblem(
+                message=(
+                    f"{operation} plugin validation failed; "
+                    f"name={portable.manifest.name!r} "
+                    f"version={portable.manifest.version!r} "
+                    f"problems={problems!r}"
+                ),
+                detail={
+                    "name": str(portable.manifest.name),
+                    "version": str(portable.manifest.version),
+                    "problems": list(problems),
+                    "rules": [violation.rule_id.value for violation in blocking],
+                },
+            )
         )
     )

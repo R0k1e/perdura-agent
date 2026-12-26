@@ -48,6 +48,11 @@ from perdura.abi.tool.handle import (
 )
 from perdura.abi.tool.handle_status import ResultState
 from perdura.abi.tool.registration import builtin_handle
+from perdura.abi.tool.released_call import (
+    ReleasedCall,
+    released_names_scope,
+    released_result_read,
+)
 from perdura.abi.tool.reply_anchor import reply_anchor_message_id
 from perdura.abi.tool.shape_documentation import ShapeDoc, shape_doc_from_model
 from perdura.abi.tool.specification import (
@@ -922,6 +927,45 @@ def channel_endpoint_protocol(
     )
 
 
+def _released_channel_calls() -> dict[str, tuple[ReleasedCall, ...]]:
+    """The calls of the four Handle types v0.1.4 had in place of this one.
+
+    Which of them a Handle stands for follows from its two capability flags.
+    """
+
+    def call(prefix: str, method: str, **when: bool) -> ReleasedCall:
+        return ReleasedCall(name=f"{prefix}.{method}", when=when)
+
+    calls: dict[str, tuple[ReleasedCall, ...]] = {
+        method: (
+            call(
+                "user_channel_reply",
+                method,
+                person_present=True,
+                reply_to_message_id=True,
+            ),
+            call(
+                "user_channel", method, person_present=True, reply_to_message_id=False
+            ),
+            call(
+                "channel_reply", method, person_present=False, reply_to_message_id=True
+            ),
+        )
+        for method in ("messages", "thread")
+    }
+    calls["send"] = (call("user_channel", "send", person_present=True),)
+    calls["reply"] = (
+        call("user_channel_reply", "reply", person_present=True),
+        call("channel_reply", "reply", person_present=False),
+    )
+    for method in (request.name for request in InteractionEndpointProtocol().methods()):
+        calls[method] = (
+            call("user_channel_reply", method, reply_to_message_id=True),
+            call("user_channel", method, reply_to_message_id=False),
+        )
+    return calls
+
+
 _SIGNED_USER_REQUEST_METHODS = ("request_confirmation", *sorted(PERSON_PRESENT_METHODS))
 
 
@@ -962,6 +1006,7 @@ class ChannelHandle(BaseHandle):
             channel_endpoint_protocol("channel"),
             InteractionEndpointProtocol(receiver="channel"),
         ),
+        released_as=_released_channel_calls(),
     )
 
     channel_id: str = Field(frozen=True)
@@ -1188,14 +1233,17 @@ class _InteractionRequestHandle(ResultCapability, BaseHandle):
 
     async def _await_answer(self) -> dict[str, object]:
         handle = _require_interaction_request_handle(self)
-        result = await get_sandbox_ctx().sys_call(
-            "communication.interaction_get",
-            {
-                "request_message_id": handle.message_id,
-                "interaction_intent": handle.interaction_intent.value,
-                "settle_seconds": None,
-            },
-        )
+        with released_names_scope(
+            (released_result_read(type(handle).contract.visible_prefix),)
+        ):
+            result = await get_sandbox_ctx().sys_call(
+                "communication.interaction_get",
+                {
+                    "request_message_id": handle.message_id,
+                    "interaction_intent": handle.interaction_intent.value,
+                    "settle_seconds": None,
+                },
+            )
         if isinstance(result, dict):
             state = result.get("state")
             if state == "policy_refused":

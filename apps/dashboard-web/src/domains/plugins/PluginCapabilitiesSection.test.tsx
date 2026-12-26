@@ -108,6 +108,7 @@ const ALL_SURFACES: readonly PluginSurface[] = [
 const FULL_DETAIL: DashboardPluginDetailViewOutput = {
   components: [],
   mcp_servers: [],
+  warnings: [],
   name: "acme",
   version: "1.0.0",
   filesystem: [
@@ -171,7 +172,13 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       ],
     },
   ],
-  hooks: [{ phase: "tool.pre_use", hook_name: "guard", tool_names: ["web.fetch"] }],
+  hooks: [
+    {
+      phase: "tool.pre_use",
+      hook_name: "guard",
+      tool_names: ["web.fetch"],
+    },
+  ],
   tools: [
     {
       availability: { own_context: false, roles: ["personal", "workspace", "child"] },
@@ -189,6 +196,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       external_ref_path: [],
       handle_type: "",
       owner: "",
+      released_as: [],
       result_authority: "runtime",
       result_emission: "emit",
       source: "builtin",
@@ -209,6 +217,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       external_ref_path: [],
       handle_type: "WebDownloadHandle",
       owner: "",
+      released_as: [],
       result_authority: "runtime",
       result_emission: "emit",
       source: "builtin",
@@ -225,6 +234,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       custom_methods: [],
       attributes: [],
       omitted_methods: [],
+      released_as: {},
       // `methods` is the whole callable list the back end derived. It is not a
       // restatement of `protocols`: `cancel` has no declared method object at
       // all, and `state` belongs to no protocol.
@@ -330,6 +340,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
       custom_methods: [],
       attributes: [],
       omitted_methods: [],
+      released_as: {},
       methods: [
         {
           availability: { own_context: false, roles: ["personal", "workspace", "child"] },
@@ -503,6 +514,7 @@ const FULL_DETAIL: DashboardPluginDetailViewOutput = {
 const EMPTY_DETAIL: DashboardPluginDetailViewOutput = {
   components: [],
   mcp_servers: [],
+  warnings: [],
   name: "bare",
   version: "1.0.0",
   filesystem: [],

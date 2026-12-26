@@ -1657,6 +1657,7 @@ def _make_top_level_async_bound(
                 fn=tool_call,
                 call_args=(bus, *args) if pass_ctx_arg else args,
                 call_kwargs=kwargs,
+                released_names=spec.released_names(),
             ),
             return_kind=contract_payload["return_kind"],
             handle_type=contract_payload["handle_type"],

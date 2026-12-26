@@ -11886,6 +11886,14 @@
           "version": {
             "title": "Version",
             "type": "string"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -18346,6 +18354,16 @@
             "title": "Protocols",
             "type": "array"
           },
+          "released_as": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ReleasedCall"
+              },
+              "type": "array"
+            },
+            "title": "Released As",
+            "type": "object"
+          },
           "resource_type": {
             "title": "Resource Type",
             "type": "string"
@@ -24049,6 +24067,43 @@
         "title": "ReferenceState",
         "type": "string"
       },
+      "ReleasedCall": {
+        "additionalProperties": false,
+        "description": "One released name of a call, and what its arguments were called there.",
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "renamed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Renamed",
+            "type": "object"
+          },
+          "when": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "When",
+            "type": "object"
+          },
+          "without": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
+            },
+            "title": "Without",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ReleasedCall",
+        "type": "object"
+      },
       "RemoteAccessReason": {
         "additionalProperties": false,
         "description": "Why remote access sits in its current phase.\n\n``kind`` is the enumerable conclusion every surface renders in its own\nlanguage. ``detail`` is machine-produced evidence, so it is carried and\ndisplayed exactly as the external tool emitted it.",
@@ -26044,6 +26099,14 @@
             "default": "",
             "title": "Owner",
             "type": "string"
+          },
+          "released_as": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReleasedCall"
+            },
+            "title": "Released As",
+            "type": "array"
           },
           "result_authority": {
             "$ref": "#/components/schemas/MessageAuthority"

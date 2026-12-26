@@ -78,6 +78,7 @@ from perdura.abi.tool.documentation_snapshot import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.released_call import current_released_names
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.abi.tool.submitted_handle import current_submission
 from perdura.infra.runtime.sandbox.sandbox_channel import (
@@ -232,6 +233,8 @@ def build_syscall_request(
         basis["based_on"] = list(based_on)
         if reads is not None:
             basis["source_reads"] = reads.model_dump(mode="json")
+    if released_names := current_released_names():
+        basis["released_names"] = list(released_names)
     return {
         "type": "syscall_request",
         "operation_id": operation_id,

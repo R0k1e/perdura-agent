@@ -220,6 +220,7 @@ from perdura.abi.tool.handle_ready import (
 from perdura.abi.tool.handle_status import ResultState, SessionState
 from perdura.abi.tool.observe import agent_observe
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
+from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.resource_closed import ResourceClosed
 from perdura.abi.tool.results import (
     KernelError,
@@ -1280,6 +1281,9 @@ class ShellSpawnTool(Tool):
         effect=ToolEffect.MUTATE,
         result_authority=MessageAuthority.RUNTIME,
         secret_inputs=SHELL_SPAWN_SECRET_INPUTS,
+        released_as=(
+            ReleasedCall(name="shell.session.spawn", without={"session_id": ""}),
+        ),
     )
 
     def setup(self, ctx: ISandboxCtx) -> None:
@@ -1299,6 +1303,7 @@ class ShellSpawnTool(Tool):
             await self._ctx.sys_call(
                 "shell.spawn",
                 {
+                    "workdir": self._ctx.workdir,
                     "command": list(call.command),
                     "timeout": call.timeout,
                     "env": dict(call.env),
