@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context
@@ -81,6 +82,16 @@ def _by_title(report: Output) -> Output:
     rows = report["workspaces"]
     assert isinstance(rows, list)
     return {**report, "workspaces": sorted(rows, key=lambda row: str(row["title"]))}
+
+
+def _without_slot_change(report: Output) -> None:
+    """Count the slot before the newest with it: a slot may end during the test."""
+
+    before, newest = cast("list[dict[str, int | float]]", report["history"])[-2:]
+    for figure, count in before.items():
+        if isinstance(count, int):
+            newest[figure] += count
+            before[figure] = 0
 
 
 async def _work_outputs(host: LaneHost, context_id: str) -> dict[str, Output]:
@@ -170,6 +181,15 @@ async def test_every_output_answers_as_recorded(
         reads |= await cli_usage_outputs(root, workspace, capsys)
         assert len(inference.received_payloads) == len(script)
 
+    for name in (
+        "diagnostics",
+        "inference_diagnostics",
+        "instance diagnostics",
+        "cli_context",
+    ):
+        report = reads[name]
+        assert isinstance(report, dict)
+        _without_slot_change(report)
     for name in ("instance", "window", "cli_instance", "cli_window"):
         report = reads[name]
         assert isinstance(report, dict)
