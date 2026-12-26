@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-scripted-call-states-its-code-once"
+
+[change.source]
+kind = "human_direction"
+summary = "Two chat tests fail with a missing name: a scripted turn that runs in the background held its code twice, and what a test completed later reached only one of the two."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed that a failure under load is traced to its cause and repaired instead of retried. The coordinating Agent named these failures; the repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "ac471afec3e2722c2e1ac1cf175f936d1e610868" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The code a scripted turn holds is the code its call states, whatever options the call has."
+acceptance = ["A turn whose code is completed after it was built is sent with the completed code and its options.", "The chat tests that ask for an approval in the background pass."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A test run under a delay runs the same calls as a run without it."
+acceptance = ["The delay refuses a call whose arguments state other code than its turn."]
+
+[change.contract.autonomy]
+allowed = ["Change the shared helpers of scripted turns and the delay"]
+requires_confirmation = ["Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Hold the options of a scripted call beside its code and build the arguments when the call is sent."
