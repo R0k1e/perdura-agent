@@ -9,6 +9,11 @@ from zipfile import ZipFile
 
 import pytest
 from diagnostic_bundle_fixtures import seed_message_log
+from perdura.app.application_boundary import (
+    UnavailableBoundaryError,
+    boundary_error_from_exception,
+)
+from perdura.app.runtime_availability import DiagnosisUnavailableError
 from perdura.infra.diagnostics.bundle import (
     DiagnosisScope,
     DiagnosticBundle,
@@ -18,8 +23,10 @@ from perdura.infra.diagnostics.bundle import (
     DiagnosticSection,
     build_diagnostic_bundle,
     write_diagnostic_bundle,
+    write_inference_diagnostic_bundle,
 )
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.primitive.identities import ContextId, InferenceAddress
 
 
 def _read_json(path: Path, member: str) -> dict[str, object]:
@@ -306,3 +313,22 @@ def test_include_descendants_requires_a_context_and_refuses_a_run(
             run_id="run-1",
             include_descendants=True,
         )
+
+
+def test_the_dashboard_says_why_no_diagnosis_was_made(tmp_path: Path) -> None:
+    instance_dir = tmp_path / "instance"
+    seed_message_log(instance_dir, context_id="job-1", run_id="task-1")
+    secrets = instance_dir / "secrets" / "secrets.json"
+    secrets.parent.mkdir(parents=True)
+    secrets.symlink_to(secrets)
+    output = tmp_path / "diagnosis.zip"
+
+    with pytest.raises(DiagnosisUnavailableError) as refused:
+        write_inference_diagnostic_bundle(
+            instance_dir, ContextId("job-1"), InferenceAddress("task-1"), output
+        )
+
+    told = boundary_error_from_exception(refused.value)
+    assert isinstance(told, UnavailableBoundaryError)
+    assert "could not be read" in told.problem.message
+    assert not output.exists()
