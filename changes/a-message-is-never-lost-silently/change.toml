@@ -1,0 +1,45 @@
+[change]
+schema_version = 2
+id = "a-message-is-never-lost-silently"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure: the core is finished with no feature lost, and a failure is never silent. This member carries finished repairs onto the line that lists the sound Contexts beside a damaged one: what a person writes or presses in a chat is taken or answered, an inference always sees the message it answers, and one damaged stored row stops only its own work and is told."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The coordinating Agent ordered this carry under the direction recorded in the change old-context-state-is-gone. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c01b21ea8e12b3c7446deccc3d5a9265c5a7d264" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An answer a person gives in a chat has its effect or is told to have none."
+acceptance = ["A press or a reply that arrives while its message is still being sent is taken.", "A press on an answered card is answered in the chat once."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An inference always sees the message it answers."
+acceptance = ["Long notes, results and state leave room for the message; what is left out is said and can be read.", "A refused argument names the limit it passed."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A creation the last Host recorded is finished by the next one."
+acceptance = ["A Host start finishes every recorded creation and names one it cannot finish."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A damaged input or inference stops only its own work and is told."
+acceptance = ["Other messages are answered and every page of the Context opens.", "The Agent reads what was lost and, for a message, in which conversation; the attention page names each damaged row once.", "What a lost inference took and did not answer is answered by the next one, without wider permissions.", "What a lost inference answered is not answered again."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts with the line so that both sides stay", "Regenerate the public schemas and the SDK", "Adapt tests to the rows the line stores"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Carry the commits in their order, let the Agent read where a lost message was written, and prove them beside the line."
