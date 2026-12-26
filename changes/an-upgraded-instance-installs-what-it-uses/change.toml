@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "an-upgraded-instance-installs-what-it-uses"
+
+[change.source]
+kind = "human_direction"
+summary = "Since lark-oapi and Playwright became on-demand Plugin dependencies, an Instance upgraded from v0.1.4 that already uses Feishu or the browser starts without them until a person opens the Plugin page and installs them by hand. When a Host starts and a package the Instance factually uses is missing, it starts the existing Plugin dependency installation once by itself, keeps the Host usable while it runs, waits for running code before restarting, and does not ask again after cancellation or failure."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized automatic once-only installation of missing on-demand Plugin dependencies that an Instance factually uses at Host start through HostPluginDependencyInstallation.start, without a second installer, without downloading for new or unused Instances, without cutting running code on restart, without losing Feishu messages arriving meanwhile, and proven on a real Host without the two extras using local packages and a local fake Feishu server."
+
+[change.contract]
+version = 1
+approved_base = "6268bd13bf5756ef111e286f07e12f21162b8db2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance determines by committed facts alone which optional Plugin packages it uses: a configured and enabled Feishu account for feishu, and recorded browser permissions, browser operations, or saved browser configuration for tool-browser; a new or unused Instance downloads nothing."
+acceptance = ["An upgraded v0.1.4 store with a configured and enabled Feishu account detects feishu.", "An upgraded v0.1.4 store whose Agent used the browser detects tool-browser.", "A brand-new Instance or one with only disabled or unconfigured Feishu accounts downloads nothing."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "At normal Host start (excluding check-and-stop), a missing package the Instance uses is installed once through HostPluginDependencyInstallation.start on the same Personal Context Operation, cancel, failure, and restart path, without retrying on later starts after cancel, failure, or kill, and without cutting running code when restarting."
+acceptance = ["Host start initiates HostPluginDependencyInstallation.start once for each needed missing Plugin while keeping the Host usable.", "Cancelled, failed (offline), and killed installations are not started again on the next start, and the Plugin page and Host log state what is missing and how to install it.", "A dependency-install restart waits for active CodeRuns and Inferences to settle instead of interrupting them."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Messages arriving at Feishu while the SDK is missing or installing are not lost by Perdura and are received and committed once the Host restarts and Feishu connects."
+acceptance = ["Missing-SDK restore records the failure without spinning a futile reconnect loop in the same process.", "A real Host without the two extras installs local wheels offline, restarts, connects to a local fake Feishu server, and receives and commits a message that arrived while disconnected."]
+
+[change.contract.autonomy]
+allowed = ["Choose Host start over install.sh and updater with a written comparison", "Add factual Instance usage detection, once-only startup trigger in HostPluginDependencyInstallation, idle wait before dependency restart, clear logs/Dashboard copy, and real-Host tests with local wheels and fake Feishu server"]
+requires_confirmation = ["Changing kernel/communication, infra/inbox/scheduler.py policy, HostApprovalGrants, app/interaction_use_cases.py, or app/task_permissions.py", "Adding a second installer or modifying install.sh alongside Host start"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Implement Instance Plugin dependency usage detection, once-only startup installation through HostPluginDependencyInstallation.start, idle wait before dependency restart, and non-retrying ImportError handling in IMAdapterRuntime.restore."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002", "REQ-003"]
+action = "Update Dashboard copy, tests, and plugin-system architecture documentation for startup auto-install and non-interrupting dependency restart."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Add real-Host tests without the two extras using local wheels (UV_NO_INDEX, UV_FIND_LINKS) and a local fake Feishu server, then run targeted tests, just prepare, and just static."
