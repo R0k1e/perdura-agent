@@ -27,6 +27,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
+    SyscallCeiling,
     SyscallEnforcement,
     syscall_ceiling,
 )
@@ -265,14 +266,16 @@ class VFSDispatcher:
         prepared: PreparedEffectPort,
         entry: EffectEntry | None,
     ) -> SyscallResult | HandleWork:
-        """Admit the effect and run its provider, both inside the call's limit.
+        """Admit the effect and run its provider inside the call's limit.
 
         The one permission check of the call and the commit of its start share
         one admission hold, which ends before the provider. The limit is the
-        Agent's `operation_timeout`, else the default its class declares. Work
-        that states its own limit waits for its admission no longer than that,
-        and has it whole once it started. A call cut after its start was
-        committed may have acted; one cut before has not.
+        Agent's `operation_timeout`, which covers the admission too, else the
+        default its class declares, which bounds the provider alone: a loaded
+        Host that admits a call late has not made that call slow. Work that
+        states its own limit waits for its admission no longer than that, and
+        has it whole once it started. A call cut after its start was committed
+        may have acted; one cut before has not.
         """
 
         operation = str(request.name)
@@ -351,21 +354,35 @@ class VFSDispatcher:
             raise KernelOperationTimeoutError(
                 operation,
                 tool=request.tool_name,
-                budget=allowed,
+                # Read again: before the start, the code's own time may be what ended.
+                budget=allowed
+                if started
+                else SyscallBudget.of(
+                    ctx.deadline,
+                    declaration.ceiling,
+                    stated=limit,
+                    setting=ctx.settings.operation_timeout,
+                ),
                 entered=started,
                 elapsed_seconds=anyio.current_time() - entered_at,
                 runtime_seconds=ceiling.excluded_seconds,
             )
 
         admission = partial(admit, claim)
-        if limit is not None:
-            stated = SyscallBudget.of(ctx.deadline, declaration.ceiling, stated=limit)
-            granted = await within(stated, admission)
-            step = partial(_invoke, prepared, ctx, granted, depart)
-        else:
+        if limit is None and ctx.settings.operation_timeout is not None:
 
             async def step() -> SyscallResult | HandleWork:
                 return await _invoke(prepared, ctx, await admission(), depart)
+        else:
+            # A default is for the provider: only what the code has left bounds
+            # how late the Host may admit the call.
+            admitting = SyscallBudget.of(
+                ctx.deadline,
+                SyscallCeiling.LOCAL if limit is None else declaration.ceiling,
+                stated=limit,
+            )
+            granted = await within(admitting, admission)
+            step = partial(_invoke, prepared, ctx, granted, depart)
 
         if declaration.enforcement is SyscallEnforcement.PROVIDER:
             return await step()

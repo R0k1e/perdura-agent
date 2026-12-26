@@ -601,6 +601,70 @@ async def test_a_declared_class_is_what_bounds_the_call() -> None:
     assert result.value == {"completed": True}
 
 
+async def _dispatched_late(monkeypatch, context: _Context) -> tuple[object, list[str]]:
+    """One INLINE call whose admission alone outlives the class ceiling."""
+
+    ran: list[str] = []
+    check = _Context.require_permissions
+
+    async def late(self: _Context, *args, **kwargs) -> None:
+        await anyio.sleep((SyscallCeiling.INLINE.seconds or 0) * 1.5)
+        await check(self, *args, **kwargs)
+
+    async def provider(arguments: dict[str, object], context: _Context) -> object:
+        del arguments, context
+        ran.append("provider")
+        # Its own work still has most of the ceiling.
+        await anyio.sleep((SyscallCeiling.INLINE.seconds or 0) / 4)
+        return {"completed": True}
+
+    monkeypatch.setattr(_Context, "require_permissions", late)
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        _prepared_operation("tool.undeclared", provider), owner=_OWNER
+    )
+    request = SyscallRequest(
+        name=SyscallName("tool.undeclared"),
+        result_authority=MessageAuthority.RUNTIME,
+        arguments={},
+    )
+    try:
+        return (await dispatcher.dispatch(request, context)).value, ran
+    except KernelOperationTimeoutError as refusal:
+        return refusal, ran
+
+
+async def test_a_call_admitted_late_still_has_its_whole_default_limit(
+    monkeypatch,
+) -> None:
+    """The Host's own delay is not the work of a tool that declares no class."""
+
+    value, ran = await _dispatched_late(monkeypatch, _Context())
+    assert value == {"completed": True}
+    assert ran == ["provider"]
+
+
+async def test_a_limit_the_agent_stated_covers_the_admission(monkeypatch) -> None:
+    refusal, ran = await _dispatched_late(
+        monkeypatch, _Context(settings=ExecutionSettings(operation_timeout=1.0))
+    )
+    assert isinstance(refusal, KernelOperationTimeoutError)
+    assert refusal.outcome is OperationOutcome.TIMED_OUT
+    assert "did not start within its limit of 1 s" in refusal.agent_sentence
+    assert ran == []
+
+
+async def test_code_that_runs_out_during_an_admission_reads_that(monkeypatch) -> None:
+    left = RESERVE_SECONDS + (SyscallCeiling.INLINE.seconds or 0) * 1.2
+    refusal, ran = await _dispatched_late(
+        monkeypatch, _Context(deadline=LocalDeadline(anyio.current_time() + left))
+    )
+    assert isinstance(refusal, KernelOperationTimeoutError)
+    assert refusal.outcome is OperationOutcome.TIMED_OUT
+    assert "too little time left" in refusal.agent_sentence
+    assert ran == []
+
+
 async def test_a_local_call_outlives_the_inline_ceiling_and_returns() -> None:
     """Host scheduling of runtime-owned work is not stopped at one second."""
 

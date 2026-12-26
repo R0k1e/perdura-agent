@@ -10,6 +10,7 @@ the one test double beside the scripted model.
 """
 
 import json
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -166,7 +167,11 @@ def _held_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Event]:
 
 
 def _hold_its_admission(
-    monkeypatch: pytest.MonkeyPatch, operation: str, *, after_its_start: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    *,
+    after_its_start: bool = False,
+    seconds: float = math.inf,
 ) -> None:
     """Hold the last check of one operation, which comes before its provider."""
 
@@ -186,7 +191,7 @@ def _hold_its_admission(
         if operation in reason:
             if after_its_start:
                 await claim()
-            await anyio.sleep_forever()
+            await anyio.sleep(seconds)
         return await original(
             self,
             requirements,
@@ -255,6 +260,15 @@ async def test_a_call_stopped_before_it_ran_raises_timeout_error(
     assert call.outcome is OperationOutcome.TIMED_OUT
     assert call.error is not None
     assert call.error.details["allowed_seconds"] == 2.0
+
+
+async def test_a_call_the_host_admits_late_runs_within_the_tools_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_its_admission(monkeypatch, _STORE, seconds=_SETTLE_DEFAULT * 1.2)
+    state, told = await _run_held(tmp_path, monkeypatch, _program(_STORE_HELD))
+    assert told == {"value": _HELD}
+    assert _call(state, _STORE).outcome is OperationOutcome.SUCCEEDED
 
 
 async def test_a_request_held_at_its_admission_ends_at_its_own_timeout(

@@ -68,7 +68,7 @@ acceptance = ["A download goes on when its code failed, was cancelled or lost it
 [[change.contract.requirements]]
 id = "REQ-011"
 outcome = "Code waits for its work as long as the work takes, and reading the sources a call rests on is not counted as the time of the call."
-acceptance = ["Code that waits for a long command is not ended by the limit of a single call.", "A call with slow sources keeps its whole time for its own work."]
+acceptance = ["Code that waits for a long command is not ended by the limit of a single call.", "A call with slow sources keeps its whole time for its own work.", "A call that a loaded Host admits late keeps the whole default limit of its tool."]
 
 [[change.contract.requirements]]
 id = "REQ-012"
