@@ -342,6 +342,37 @@ async def test_an_agent_is_reminded_once_of_work_it_goes_on_with(
                 await _rests_after(person, agent, given + number)
 
 
+async def test_work_an_agent_was_reminded_of_stays_in_sight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the one reminder the person and every next request still see it."""
+
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(_ASK, "await work.create('Watch the ' + 'jobs')")
+        script.when("What time is it?", "await me.dashboard.send('It is noon')")
+        script.when("And now?", "await me.dashboard.send('It is one')")
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, _ASK)
+            # What the person asked for, and the one reminder.
+            await _rests_after(person, agent, 2)
+            await person.write(agent, "What time is it?")
+            await person.told(agent, "It is noon")
+            await _rests_after(person, agent, 3)
+            before = len(script.received_payloads)
+            await person.write(agent, "And now?")
+            await person.told(agent, "It is one")
+            await _rests_after(person, agent, 4)
+            progress = await person.view(f"/ui-api/v1/contexts/{agent}/progress")
+            [item] = progress["work_items"]
+            assert (item["goal"], item["phase"]) == ("Watch the jobs", "active")
+            listed = f"{item['work_item_id']} [active] Watch the jobs"
+            for payload in script.received_payloads[before:]:
+                assert listed in str(payload)
+
+
 async def _inputs_given(person: Person, agent: str) -> int:
     """How many inputs the Agent's inferences began with, whatever they say."""
 
