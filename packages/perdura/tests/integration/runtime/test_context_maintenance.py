@@ -16,7 +16,7 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.idle_maintenance import worth_folding
@@ -48,6 +48,7 @@ from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.api.http.deps import HostServerState
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -2145,6 +2146,20 @@ async def _start_runtime_work_item(
         )
 
 
+_LEFT_OPEN = "The item is still under review."
+
+
+async def _left_open(server: HostServerState, context: str) -> None:
+    """The Agent answered the one reminder of its open item."""
+
+    await wait_for_context_state(
+        server,
+        context_id=context,
+        predicate=lambda snapshot: noted(snapshot, _LEFT_OPEN) and parked(snapshot),
+        what="the answer to the reminder",
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
 async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_restart(
@@ -2157,6 +2172,7 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
         monkeypatch,
         (
             "Workspace ready.",
+            _LEFT_OPEN,
             execute_python_turn(
                 "Register this invoice calculation.",
                 "async def invoice_total(event):\n"
@@ -2167,16 +2183,8 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 "subscription",
             ),
             "The job is registered.",
-            "The item is still under review.",
         ),
     ) as inference:
-        # Each Inference that ends while the item is open and unwaited is
-        # reminded once, so the item can be reminded more than once. The
-        # continuation itself asks the model nothing.
-        if not revise_goal:
-            inference.answer_when(
-                "work.idle_reminded", "The item is still under review."
-            )
         async with open_lane_host(tmp_path) as host:
             context = await _opened_workspace(
                 host, instructions="Review invoices", key="invoice-event-workspace"
@@ -2186,15 +2194,12 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             await _start_runtime_work_item(runtime, owner, WorkItemId("invoice"))
+            await _left_open(server, context)
             await post_directed_message(host, context, "Register this background job")
             opening = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: noted(snapshot, "The job is registered.")
-                and (
-                    not revise_goal
-                    or noted(snapshot, "The item is still under review.")
-                ),
+                predicate=lambda snapshot: noted(snapshot, "The job is registered."),
                 what="the registration",
             )
             (registration,) = opening.code_run_ends
@@ -2322,6 +2327,7 @@ async def test_native_work_item_event_continues_after_restart(
         monkeypatch,
         (
             "Workspace ready.",
+            _LEFT_OPEN,
             execute_python_turn(
                 "Register the continuation.",
                 "async def continue_review(event):\n"
@@ -2333,13 +2339,8 @@ async def test_native_work_item_event_continues_after_restart(
                 ")",
             ),
             "The continuation is registered.",
-            "The item is still under review.",
         ),
-    ) as inference:
-        # Each Inference that ends while the item is open and unwaited is
-        # reminded once, so the item can be reminded more than once. The
-        # continuation itself asks the model nothing.
-        inference.answer_when("work.idle_reminded", "The item is still under review.")
+    ):
         work = WorkItemId("review")
         terminal_id = MessageId("end-review")
         async with open_lane_host(tmp_path) as host:
@@ -2371,6 +2372,7 @@ async def test_native_work_item_event_continues_after_restart(
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
+            await _left_open(server, context)
             await post_directed_message(host, context, "Continue after review")
             opening = await wait_for_context_state(
                 server,

@@ -373,6 +373,42 @@ async def test_work_an_agent_was_reminded_of_stays_in_sight(
                 assert listed in str(payload)
 
 
+async def test_a_message_that_comes_during_a_reminder_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn of a reminder takes nothing that comes while it runs."""
+
+    waits = (
+        "import asyncio\n"
+        "from pathlib import Path\n"
+        "await me.dashboard.send(f'Folder {me.workspace}')\n"
+        "while not (Path(me.workspace) / 'gate').exists():\n"
+        "    await asyncio.sleep(0.1)\n"
+    )
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(_ASK, "await work.create('Watch the jobs')")
+        script.when("work.idle_reminded", waits)
+        script.when("What time is it?", "await me.dashboard.send('It is noon')")
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, _ASK)
+            own = Path((await person.told(agent, "Folder ")).removeprefix("Folder "))
+            asked = await person.write(agent, "What time is it?")
+            (own / "gate").touch()
+            await person.told(agent, "It is noon")
+            await _rests_after(person, agent, 3)
+            view = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(agent)
+            )
+            answer = view.inferences[-1]
+            assert (answer.request_message_id, answer.additional_input_ids) == (
+                asked,
+                (),
+            )
+
+
 async def _inputs_given(person: Person, agent: str) -> int:
     """How many inputs the Agent's inferences began with, whatever they say."""
 

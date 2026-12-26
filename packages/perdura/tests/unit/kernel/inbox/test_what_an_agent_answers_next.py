@@ -179,6 +179,22 @@ async def test_the_oldest_message_leads_and_reads_the_others(tmp_path: Path) -> 
     await store.log.close()
 
 
+async def test_a_message_leads_the_reminder_that_waits_beside_it(
+    tmp_path: Path,
+) -> None:
+    """The turn is the person's; the reminder never takes their message."""
+
+    last = _ended("first")
+    reminder = _reminded(after=last.origin.operation_id).model_copy(
+        update={"ended": False}
+    )
+    store = await _agent(tmp_path, last, work_item("task"), reminder)
+    assert await _led_by(store) == ("reminded", ())
+    await _says(store, "one")
+    assert await _led_by(store) == ("one", ("reminded",))
+    await store.log.close()
+
+
 @pytest.mark.parametrize(
     "held",
     [
@@ -421,14 +437,14 @@ async def test_an_item_is_named_again_only_after_news_of_it(tmp_path: Path) -> N
     await store.log.close()
 
 
-def _reminded() -> InboxEntry:
+def _reminded(after: str = "before") -> InboxEntry:
     return inbox_entry(
         MessageId("reminded"),
         source_context_id=CONTEXT,
         name=WORK_IDLE_REMINDED,
         payload={
             "context_id": str(CONTEXT),
-            "after_inference_id": "before",
+            "after_inference_id": after,
             "open_work_item_ids": ["task"],
         },
     ).model_copy(update={"ended": True})

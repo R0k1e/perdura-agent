@@ -6,8 +6,6 @@ Each test runs real code on a real Host and asks a person for a command.
 from __future__ import annotations
 
 import json
-import os
-import signal
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,6 +16,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
+from helpers.sandbox_killing_inference import kill_the_sandbox, write_runtime_overlay
 from perdura.abi.plugin.events import EventSubscriptionStatus
 from perdura.primitive.identities import ContextId
 
@@ -273,11 +272,10 @@ def _runs_one_and_asks_for_one(folder: Path, asks: str) -> str:
         else f"Path({str(folder / 'note.txt')!r}).write_text('x')"
     )
     return (
-        "import os\nfrom pathlib import Path\n"
+        "from pathlib import Path\n"
         "async def fired(event):\n"
         "    session = await shell.new_session()\n"
         f"    await session.spawn(['sh', '-c', {waits!r}]).handle()\n"
-        "    (me.workspace / 'pid').write_text(str(os.getpid()))\n"
         f"    {asked}\n"
         "await events.subscribe(events.source.timer.after(1), fired)\n"
         "await me.dashboard.send(f'Folder {me.workspace}')"
@@ -291,6 +289,7 @@ async def test_a_crash_of_the_code_leaves_no_card_that_nobody_can_use(
     """The process dies: a command runs on, and a second call waits for a person."""
 
     with AgentScript() as script:
+        write_runtime_overlay(tmp_path, {})
         await configure_local_provider(tmp_path, script.port, monkeypatch)
         script.when(_ASK, _runs_one_and_asks_for_one(folder, asks))
         async with open_lane_host(tmp_path) as host:
@@ -302,7 +301,7 @@ async def test_a_crash_of_the_code_leaves_no_card_that_nobody_can_use(
             await person.rests(agent)
             requests = len(script.received_payloads)
 
-            os.kill(int((own / "pid").read_text()), signal.SIGKILL)
+            kill_the_sandbox()
             crashed = await _ended(person, agent, 2)
             assert crashed["status"] == "interrupted"
             # The crash is the failure of this firing, and is told once.

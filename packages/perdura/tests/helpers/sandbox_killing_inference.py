@@ -119,8 +119,8 @@ def _sandbox_processes() -> tuple[psutil.Process, ...]:
     return tuple(found)
 
 
-def _kill_the_sandbox_externally() -> int:
-    """Kill the live sandbox from the provider thread, outside runtime control."""
+def kill_the_sandbox() -> int:
+    """Kill the one live sandbox, by its number outside of it."""
 
     processes = _sandbox_processes()
     if len(processes) != 1:
@@ -157,7 +157,7 @@ class SandboxKillingInferenceServer(QueuedInferenceServer):
         if not self.kills_on.matches(self.request_count):
             return content
         try:
-            self.killed_pids.append(_kill_the_sandbox_externally())
+            self.killed_pids.append(kill_the_sandbox())
             self.kills += 1
         except (AssertionError, psutil.Error) as error:
             self.kill_failure = f"{type(error).__name__}: {error}"

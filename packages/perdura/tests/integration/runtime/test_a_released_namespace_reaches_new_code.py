@@ -54,6 +54,7 @@ _LISTS_NAMES = execute_python_turn(
     "sorted(name for name in globals() if not name.startswith('_'))))\n"
     + return_expression(),
 )
+_ASKED = "What does your namespace hold?"
 # Every released store whose Agents kept a namespace, and one whose Agent never
 # wrote one.
 _SCENARIOS = (
@@ -162,7 +163,10 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     assert contexts
     turns = (_LISTS_NAMES,) * (2 * len(contexts))
     async with scripted_inference(root, monkeypatch, turns) as inference:
-        # An Agent that rests beside open work is reminded of it a little later.
+        # An Agent that rests beside open work is reminded of it a little later,
+        # alone or beside the question, which wants its answer either way.
+        for _ in contexts:
+            inference.answer_when(_ASKED, _LISTS_NAMES)
         inference.answer_when("work.idle_reminded", "The item stays open.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
@@ -201,9 +205,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     )
                     assert resumed.status_code == 200, resumed.text
                 else:
-                    await post_directed_message(
-                        host, context_id, "What does your namespace hold?"
-                    )
+                    await post_directed_message(host, context_id, _ASKED)
                 listed = await wait_for_context_state(
                     server,
                     context_id=context_id,
