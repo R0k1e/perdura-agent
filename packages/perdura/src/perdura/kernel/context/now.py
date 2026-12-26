@@ -8,11 +8,15 @@ from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
+    CONTEXT_DECLARATION_KINDS,
     RECLAIM_ARCHIVE,
     WORKSPACE_GRANTS,
-    context_record,
+    context_record_from_rows,
 )
+from perdura.kernel.messaging.rows import decode_stored
 from perdura.primitive.identities import LogPosition
+
+_CONTEXT_NOW_KINDS = (*CONTEXT_DECLARATION_KINDS, WORKSPACE_GRANTS, RECLAIM_ARCHIVE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,12 +36,31 @@ class ContextNow:
 
 
 def context_now(rows: ContextRows) -> ContextNow:
-    grants = rows.get(WORKSPACE_GRANTS, "singleton")
+    metadata = rows.context
+    by_kind = rows.stored_by_kind(*_CONTEXT_NOW_KINDS)
+    grants_stored = next(
+        (row for row in by_kind[WORKSPACE_GRANTS.name] if row.key == "singleton"),
+        None,
+    )
+    grants = (
+        None
+        if grants_stored is None
+        else decode_stored(WORKSPACE_GRANTS, grants_stored)
+    )
+    reclaim_stored = next(
+        (row for row in by_kind[RECLAIM_ARCHIVE.name] if row.key == "singleton"),
+        None,
+    )
+    reclaim_archived = (
+        False
+        if reclaim_stored is None
+        else decode_stored(RECLAIM_ARCHIVE, reclaim_stored) is not None
+    )
     return ContextNow(
         position=rows.position,
-        record=context_record(rows),
+        record=context_record_from_rows(metadata, by_kind),
         workspace_grants=() if grants is None else grants.entries,
-        reclaim_archived=rows.get(RECLAIM_ARCHIVE, "singleton") is not None,
+        reclaim_archived=reclaim_archived,
     )
 
 

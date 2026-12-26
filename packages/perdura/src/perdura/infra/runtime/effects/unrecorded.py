@@ -59,6 +59,12 @@ class _WithCall:
         ordered = (self._row, *rows) if page.newest_first else (*rows, self._row)
         return ordered[: page.limit]
 
+    def select_kinds(self, kinds: tuple[str, ...]) -> Iterable[StoredRow]:
+        rows = tuple(self._stored.select_kinds(kinds))
+        if self._row.kind not in kinds:
+            return rows
+        return (*rows, self._row)
+
     def kinds(self) -> Iterable[str]:
         return {*self._stored.kinds(), self._row.kind}
 

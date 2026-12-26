@@ -177,6 +177,9 @@ class _StoredRows:
         ordered = tuple(reversed(rows)) if page.newest_first else rows
         return ordered[: page.limit]
 
+    def select_kinds(self, kinds: tuple[str, ...]) -> tuple[StoredRow, ...]:
+        return tuple(row for kind in kinds for row in self.held.get(kind, ()))
+
     def kinds(self) -> tuple[str, ...]:
         return tuple(self.held)
 

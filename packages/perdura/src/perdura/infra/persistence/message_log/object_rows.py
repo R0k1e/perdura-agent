@@ -12,7 +12,7 @@ from types import MappingProxyType
 from typing import Final, NamedTuple
 
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowPage, StoredRow
+from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND, RowPage, StoredRow
 from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.primitive.identities import LogPosition
 
@@ -67,6 +67,9 @@ SELECT o.number, o.key, o.body, o.checksum
 FROM json_each(?) AS wanted CROSS JOIN object AS o
 ON o.kind = ? AND o.key = wanted.value
 """
+_KINDS_SQL: Final[str] = (
+    "SELECT number, kind, key, body, checksum FROM object WHERE kind IN ({places})"
+)
 # CROSS JOIN fixes the order: the lookup's index bounds what is read.
 _LOOKUP_PAGE_SQL: Final[str] = """
 SELECT o.number, o.key, o.body, o.checksum
@@ -154,7 +157,7 @@ def _checksum(kind: str, key: str, body: str) -> int:
     return zlib.crc32(body.encode("utf-8"), zlib.crc32(f"{kind}\0{key}\0".encode()))
 
 
-def _read_row(
+def read_stored_row(
     number: int, kind: str, key: str, raw: object, checksum: int, database: Path
 ) -> StoredRow:
     try:
@@ -184,11 +187,14 @@ class SQLiteRows:
         changed: LogPosition,
         *,
         owner_database: Path | None = None,
+        context_row: StoredRow | None = None,
     ) -> None:
         self._connection = connection
         # The store's file, where the caller knows it: a scratch copy names the
         # store it was made of, whose files stay beside that one.
         self._owner_database = owner_database
+        # The Context row already read when opening a read-only snapshot.
+        self._context_row = context_row
         # What a row written here says of when it last changed.
         self._changed = int(changed)
 
@@ -209,21 +215,30 @@ class SQLiteRows:
         )
 
     def get(self, kind: str, key: str) -> StoredRow | None:
+        if kind == CONTEXT_ROW_KIND and self._context_row is not None:
+            return self._context_row if key == self._context_row.key else None
         row = self._connection.execute(
             "SELECT number, body, checksum FROM object WHERE kind = ? AND key = ?",
             (kind, key),
         ).fetchone()
         if row is None:
             return None
-        return _read_row(row[0], kind, key, row[1], row[2], self._database)
+        return read_stored_row(row[0], kind, key, row[1], row[2], self._database)
 
     def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
         for number, key, body, checksum in self._connection.execute(
             _NAMED_SQL, (json.dumps(keys), kind)
         ).fetchall():
-            yield _read_row(number, kind, key, body, checksum, self._database)
+            yield read_stored_row(number, kind, key, body, checksum, self._database)
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
+        if (
+            kind == CONTEXT_ROW_KIND
+            and self._context_row is not None
+            and page == RowPage()
+        ):
+            yield self._context_row
+            return
         order = "DESC" if page.newest_first else "ASC"
         bounds = (
             0 if page.after is None else page.after,
@@ -237,7 +252,21 @@ class SQLiteRows:
         for number, key, body, checksum in self._connection.execute(
             sql.format(order=order), values
         ).fetchall():
-            yield _read_row(number, kind, key, body, checksum, self._database)
+            yield read_stored_row(number, kind, key, body, checksum, self._database)
+
+    def select_kinds(self, kinds: tuple[str, ...]) -> Iterable[StoredRow]:
+        if not kinds:
+            return
+        if self._context_row is not None and CONTEXT_ROW_KIND in kinds:
+            yield self._context_row
+            kinds = tuple(kind for kind in kinds if kind != CONTEXT_ROW_KIND)
+            if not kinds:
+                return
+        places = ", ".join("?" for _ in kinds)
+        for number, kind, key, body, checksum in self._connection.execute(
+            _KINDS_SQL.format(places=places), kinds
+        ).fetchall():
+            yield read_stored_row(number, kind, key, body, checksum, self._database)
 
     def kinds(self) -> Iterator[str]:
         for (kind,) in self._connection.execute("SELECT DISTINCT kind FROM object"):
@@ -367,7 +396,9 @@ class SQLiteRows:
                     continue
                 known = read.get((kind, key))
                 if known is None and writes[kind, key] is not None:
-                    known = _read_row(number, kind, key, body, checksum, self._database)
+                    known = read_stored_row(
+                        number, kind, key, body, checksum, self._database
+                    )
                 held[kind, key] = _Held(
                     number,
                     None if known is None else known.body,
@@ -435,6 +466,13 @@ class CommandRows(SQLiteRows):
         self._read.update(((kind, row.key), row) for row in rows)
         return rows
 
+    def select_kinds(self, kinds: tuple[str, ...]) -> tuple[StoredRow, ...]:
+        if any(waiting in kinds for waiting, _key in self._waiting):
+            self.write()
+        rows = tuple(super().select_kinds(kinds))
+        self._read.update(((row.kind, row.key), row) for row in rows)
+        return rows
+
     def kinds(self) -> Iterator[str]:
         self.write()
         return super().kinds()
@@ -486,5 +524,6 @@ __all__ = [
     "OBJECT_TABLES",
     "CommandRows",
     "SQLiteRows",
+    "read_stored_row",
     "stored_row",
 ]

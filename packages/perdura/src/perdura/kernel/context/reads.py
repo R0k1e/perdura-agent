@@ -26,6 +26,7 @@ class ContextRows(RowReader):
     def __init__(self, store: RowStore, position: LogPosition) -> None:
         super().__init__(store)
         self.position = position
+        self._context: ContextMetadata | None = None
 
     def seen_through(self, view: Callable[[RowStore], RowStore]) -> ContextRows:
         """The same position, as `view` shows its rows."""
@@ -34,7 +35,9 @@ class ContextRows(RowReader):
 
     @property
     def context(self) -> ContextMetadata:
-        return context_of(self)
+        if self._context is None:
+            self._context = context_of(self)
+        return self._context
 
 
 class ContextReads(Protocol):

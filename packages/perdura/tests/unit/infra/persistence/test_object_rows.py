@@ -46,6 +46,7 @@ from perdura.kernel.messaging.rows import (
     RowReader,
     RowStore,
     Transaction,
+    decode_stored,
 )
 from perdura.kernel.operation.result_storage import ResultValueRef, result_value_ref
 from perdura.primitive.identities import (
@@ -125,6 +126,15 @@ def test_rows_are_found_by_key_by_lookup_and_in_the_order_they_were_put() -> Non
     assert [number for number, _task in newest] == [9, 8]
     older = RowPage(lookup=("owner", "1"), before=8, limit=5, newest_first=True)
     assert [number for number, _task in rows.page(_TASK, older)] == [5, 2]
+
+    rows.put(_Owner(context_id="mine"))
+    grouped = rows.stored_by_kind(_TASK, _CONTEXT)
+    assert [decode_stored(_TASK, row).name for row in grouped[_TASK.name]] == [
+        f"a\0{n}" for n in range(9)
+    ]
+    assert [
+        decode_stored(_CONTEXT, row).context_id for row in grouped[_CONTEXT.name]
+    ] == ["mine"]
 
 
 def test_a_page_shows_damage_in_the_place_of_the_damaged_rows() -> None:

@@ -9,6 +9,7 @@ that lookup is one whose rows stay few, or one read only by key.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
 
 from perdura.abi.context_reference import ReferenceRecord
@@ -117,7 +118,9 @@ from perdura.kernel.messaging.rows import (
     RowPage,
     RowReader,
     RowStore,
+    StoredRow,
     Transaction,
+    decode_stored,
     row_key,
 )
 from perdura.kernel.operation.records import (
@@ -696,6 +699,27 @@ CONTEXT_KINDS = KindTable(
 )
 
 
+CONTEXT_DECLARATION_KINDS = (
+    SETTINGS,
+    PLUGIN_BINDING,
+    PLUGIN_CONFIGURATION,
+    PLUGIN_DISABLED,
+    SECRET_BINDING,
+    SECRET_DISABLED,
+    PERMISSION_RULE,
+    RESOURCE_GRANT,
+)
+
+
+def _singleton[RowT: BaseModel](
+    kind: RowKind[RowT], rows: Sequence[StoredRow]
+) -> RowT | None:
+    for stored in rows:
+        if stored.key == "singleton":
+            return decode_stored(kind, stored)
+    return None
+
+
 def context_of(rows: RowReader) -> ContextMetadata:
     """The Context itself, which every Command but its creation needs."""
 
@@ -706,22 +730,57 @@ def context_of(rows: RowReader) -> ContextMetadata:
     return context
 
 
+def context_record_from_rows(
+    metadata: ContextMetadata, by_kind: Mapping[str, Sequence[StoredRow]]
+) -> ContextRecord:
+    """Build a ContextRecord from already-read metadata and declaration rows."""
+
+    declarations = ContextDeclarations(
+        settings=_singleton(SETTINGS, by_kind[SETTINGS.name]) or ExecutionSettings(),
+        plugin_bindings=tuple(
+            decode_stored(PLUGIN_BINDING, row) for row in by_kind[PLUGIN_BINDING.name]
+        ),
+        plugin_configurations=tuple(
+            decode_stored(PLUGIN_CONFIGURATION, row)
+            for row in by_kind[PLUGIN_CONFIGURATION.name]
+        ),
+        disabled_plugins=tuple(
+            decode_stored(PLUGIN_DISABLED, row).name
+            for row in by_kind[PLUGIN_DISABLED.name]
+        ),
+        secret_bindings=tuple(
+            decode_stored(SECRET_BINDING, row) for row in by_kind[SECRET_BINDING.name]
+        ),
+        disabled_secrets=tuple(
+            decode_stored(SECRET_DISABLED, row).name
+            for row in by_kind[SECRET_DISABLED.name]
+        ),
+        permissions=PermissionConfiguration(
+            rules=tuple(
+                decode_stored(PERMISSION_RULE, row)
+                for row in by_kind[PERMISSION_RULE.name]
+            )
+        ),
+        resource_grants=tuple(
+            decode_stored(RESOURCE_GRANT, row) for row in by_kind[RESOURCE_GRANT.name]
+        ),
+    )
+    fields = {name: getattr(metadata, name) for name in ContextMetadata.model_fields}
+    fields["declarations"] = declarations
+    return ContextRecord.model_construct(
+        metadata.model_fields_set | {"declarations"}, **fields
+    )
+
+
 def context_record(rows: RowReader) -> ContextRecord:
     """The Context with everything it declares, as a lineage names it."""
 
-    return ContextRecord(
-        **context_of(rows).model_dump(mode="python"),
-        declarations=ContextDeclarations(
-            settings=rows.get(SETTINGS, "singleton") or ExecutionSettings(),
-            plugin_bindings=rows.all(PLUGIN_BINDING),
-            plugin_configurations=rows.all(PLUGIN_CONFIGURATION),
-            disabled_plugins=tuple(row.name for row in rows.all(PLUGIN_DISABLED)),
-            secret_bindings=rows.all(SECRET_BINDING),
-            disabled_secrets=tuple(row.name for row in rows.all(SECRET_DISABLED)),
-            permissions=PermissionConfiguration(rules=rows.all(PERMISSION_RULE)),
-            resource_grants=rows.all(RESOURCE_GRANT),
-        ),
-    )
+    by_kind = rows.stored_by_kind(CONTEXT, *CONTEXT_DECLARATION_KINDS)
+    held = by_kind[CONTEXT.name]
+    if not held:
+        raise LookupError("The Context does not exist")
+    (context_stored,) = held
+    return context_record_from_rows(decode_stored(CONTEXT, context_stored), by_kind)
 
 
 def active_inference(rows: RowReader) -> InferenceAdmission | None:
@@ -950,6 +1009,7 @@ __all__ = [
     "CONFIGURATION",
     "CONFIGURATION_PART",
     "CONTEXT",
+    "CONTEXT_DECLARATION_KINDS",
     "CONTEXT_KINDS",
     "DELEGATION",
     "ENDPOINT",
@@ -996,5 +1056,6 @@ __all__ = [
     "addressed_inference",
     "context_of",
     "context_record",
+    "context_record_from_rows",
     "latest",
 ]

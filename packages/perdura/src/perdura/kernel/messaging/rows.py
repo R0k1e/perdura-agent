@@ -184,6 +184,8 @@ class RowStore(Protocol):
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]: ...
 
+    def select_kinds(self, kinds: tuple[str, ...]) -> Iterable[StoredRow]: ...
+
     def kinds(self) -> Iterable[str]: ...
 
     def values(self, kind: str, lookup: str) -> Iterable[str]: ...
@@ -205,7 +207,7 @@ class RowStore(Protocol):
     def delete(self, kind: str, key: str) -> None: ...
 
 
-def _decoded[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) -> RowT:
+def decode_stored[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) -> RowT:
     """The object of one stored row. Damage is no reason to refuse a Command."""
 
     try:
@@ -227,7 +229,7 @@ class RowReader:
 
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         stored = self._store.get(kind.name, row_key(*key))
-        return None if stored is None else _decoded(kind, stored)
+        return None if stored is None else decode_stored(kind, stored)
 
     def named[RowT: BaseModel](
         self, kind: StoredKind[RowT], names: Iterable[str]
@@ -238,7 +240,7 @@ class RowReader:
         if not keys:
             return {}
         found = self._store.named(kind.name, tuple(keys))
-        return {keys[stored.key]: _decoded(kind, stored) for stored in found}
+        return {keys[stored.key]: decode_stored(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put, also when it is damaged."""
@@ -332,7 +334,7 @@ class RowReader:
         """One bounded page of rows, each with the number to continue from."""
 
         return tuple(
-            (stored.number, _decoded(kind, stored))
+            (stored.number, decode_stored(kind, stored))
             for stored in self._store.select(kind.name, page)
         )
 
@@ -409,6 +411,18 @@ class RowReader:
         except StoredRowInvalid:
             return None
 
+    def stored_by_kind(
+        self, *kinds: StoredKind[BaseModel]
+    ) -> dict[str, list[StoredRow]]:
+        """Every stored row of these kinds, grouped by kind in put order."""
+
+        by_kind: dict[str, list[StoredRow]] = {kind.name: [] for kind in kinds}
+        for stored in self._store.select_kinds(tuple(by_kind)):
+            by_kind[stored.kind].append(stored)
+        for grouped in by_kind.values():
+            grouped.sort(key=lambda row: row.number)
+        return by_kind
+
 
 class Transaction(RowReader):
     """What one Command reads and writes. A subclass names its store's kinds.
@@ -480,6 +494,7 @@ __all__ = [
     "StoredKind",
     "StoredRow",
     "Transaction",
+    "decode_stored",
     "key_parts",
     "row_key",
 ]

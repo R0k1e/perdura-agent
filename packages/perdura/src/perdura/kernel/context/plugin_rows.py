@@ -474,6 +474,10 @@ class _DraftRows:
             raise ValueError("Declarations are read whole")
         return tuple(row for row in self._rows.values() if row.kind == kind)
 
+    def select_kinds(self, kinds: tuple[str, ...]) -> Iterable[StoredRow]:
+        wanted = frozenset(kinds)
+        return tuple(row for row in self._rows.values() if row.kind in wanted)
+
     def kinds(self) -> Iterable[str]:
         return {row.kind for row in self._rows.values()}
 
