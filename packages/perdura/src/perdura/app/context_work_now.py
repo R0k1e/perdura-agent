@@ -71,7 +71,7 @@ def _live_inference(rows: RowReader) -> LiveInference | None:
 
 
 def _code_execution(rows: RowReader) -> DashboardCodeExecutionView | None:
-    pending = rows.count(CODE_RUN_RECORD, "live", "1")
+    pending = rows.count(CODE_RUN_RECORD, *CODE_RUN_RECORD.unfinished)
     if not pending:
         return None
     running = rows.all(CODE_RUN_CLAIM)

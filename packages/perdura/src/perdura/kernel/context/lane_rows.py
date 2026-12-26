@@ -66,7 +66,7 @@ def lane_work(rows: ContextRows) -> LaneWork:
 def open_calls(rows: RowReader) -> tuple[NativeOperationRecord, ...]:
     """Every call that has not ended, in the order they were made."""
 
-    return rows.where(OPERATION, "open", "1")
+    return rows.where(OPERATION, *OPERATION.unfinished)
 
 
 def controlled_inference(rows: RowReader) -> InferenceAdmission | None:

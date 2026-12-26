@@ -12,7 +12,7 @@ from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 
-LIVE_SUBSCRIPTIONS = RowPage(lookup=("live", "1"))
+LIVE_SUBSCRIPTIONS = RowPage(lookup=SUBSCRIPTION.unfinished)
 PAUSED_SUBSCRIPTIONS = RowPage(lookup=("paused", "1"))
 
 

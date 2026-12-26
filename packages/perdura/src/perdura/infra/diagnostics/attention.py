@@ -631,7 +631,9 @@ def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
     ]
     waits += [
         (record, None, "What a delegated task sends back will not be used")
-        for _number, record in rows.readable(DELEGATION, RowPage(lookup=("live", "1")))
+        for _number, record in rows.readable(
+            DELEGATION, RowPage(lookup=DELEGATION.unfinished)
+        )
         if isinstance(record, StoredRowInvalid) and record.key not in held
     ]
     return [

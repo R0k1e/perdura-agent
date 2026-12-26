@@ -45,7 +45,7 @@ def open_sends(rows: RowReader) -> tuple[Send, ...]:
 
     return tuple(
         send
-        for operation in rows.where(OPERATION, "open", "1")
+        for operation in rows.where(OPERATION, *OPERATION.unfinished)
         if (send := send_of(operation)) is not None
     )
 

@@ -295,7 +295,7 @@ class RestingContexts:
                     isinstance(delegation, StoredRowInvalid)
                     or delegation.receiver_context_id == context_id
                     for _number, delegation in rows.readable(
-                        DELEGATION, RowPage(lookup=("live", "1"))
+                        DELEGATION, RowPage(lookup=DELEGATION.unfinished)
                     )
                 ),
             )

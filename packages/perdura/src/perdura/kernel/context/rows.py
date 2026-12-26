@@ -116,7 +116,10 @@ from perdura.kernel.messaging.json_codec import canonical_json, canonical_model_
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import (
     CONTEXT_ROW_KIND,
+    DeclaredKind,
+    EndingKind,
     KindTable,
+    RecordKind,
     RowKind,
     RowPage,
     RowReader,
@@ -264,59 +267,59 @@ def _operation_read(row: NativeOperationRecord) -> str | None:
 # The call that saves a page's bytes: its file rests on that page.
 WEB_DOWNLOAD = "web.download"
 
-CONTEXT = RowKind(
+CONTEXT = RecordKind(
     CONTEXT_ROW_KIND, (ContextMetadata,), lambda row: (str(row.context_id),)
 )
-RECLAIM_ARCHIVE = RowKind("reclaim_archive", (ContextReclaimArchive,), _only)
-GOAL_REVISION = RowKind("goal_revision", (CodeGoalRevision,), _only)
+RECLAIM_ARCHIVE = RecordKind("reclaim_archive", (ContextReclaimArchive,), _only)
+GOAL_REVISION = RecordKind("goal_revision", (CodeGoalRevision,), _only)
 
-SETTINGS = RowKind("settings", (ExecutionSettings,), _only)
-PLUGIN_BINDING = RowKind(
+SETTINGS = RecordKind("settings", (ExecutionSettings,), _only)
+PLUGIN_BINDING = RecordKind(
     "plugin_binding", (PluginBinding,), lambda row: (str(row.name),)
 )
-PLUGIN_CONFIGURATION = RowKind(
+PLUGIN_CONFIGURATION = RecordKind(
     "plugin_configuration",
     (ContextPluginConfiguration,),
     lambda row: (str(row.name),),
 )
-PLUGIN_DISABLED = RowKind(
+PLUGIN_DISABLED = RecordKind(
     "plugin_disablement", (ContextPluginDisabled,), lambda row: (str(row.name),)
 )
-SECRET_BINDING = RowKind(
+SECRET_BINDING = RecordKind(
     "secret_binding", (InstanceSecretBinding,), lambda row: (str(row.name),)
 )
-SECRET_DISABLED = RowKind(
+SECRET_DISABLED = RecordKind(
     "secret_disablement", (ContextSecretDisabled,), lambda row: (str(row.name),)
 )
-PERMISSION_RULE = RowKind(
+PERMISSION_RULE = RecordKind(
     "permission_rule", (ObjectPermissionRule,), lambda row: (row.id,)
 )
-RESOURCE_GRANT = RowKind("resource_grant", (ContextResourceGrant,), _content)
-WORKSPACE_GRANTS = RowKind("workspace_grants", (ContextWorkspaceGrants,), _only)
+RESOURCE_GRANT = RecordKind("resource_grant", (ContextResourceGrant,), _content)
+WORKSPACE_GRANTS = RecordKind("workspace_grants", (ContextWorkspaceGrants,), _only)
 
-SECTIONS = RowKind("sections", (ContextSectionsHead,), _only)
-SECTION_ENTRY = RowKind(
+SECTIONS = RecordKind("sections", (ContextSectionsHead,), _only)
+SECTION_ENTRY = RecordKind(
     "section_entry",
     (StoredContextEntry,),
     lambda row: (row.entry.id,),
     lookups={"segment": lambda row: row.segment.value},
 )
 
-NAMESPACE = RowKind("namespace", (NamespaceLineageEntry,), _only)
-NAMESPACE_VIEW = RowKind(
+NAMESPACE = RecordKind("namespace", (NamespaceLineageEntry,), _only)
+NAMESPACE_VIEW = RecordKind(
     "namespace_view",
     (NamespaceView,),
     _only,
     lookups={"claim": lambda row: str(row.claim_id)},
 )
 
-ENDPOINT = RowKind(
+ENDPOINT = RecordKind(
     "endpoint", (EndpointProjection,), lambda row: (str(row.endpoint.endpoint_id),)
 )
-CHANNEL = RowKind(
+CHANNEL = RecordKind(
     "channel", (ChannelProjection,), lambda row: (str(row.definition.channel_id),)
 )
-MEMBERSHIP = RowKind(
+MEMBERSHIP = RecordKind(
     "membership",
     (ChannelMembership,),
     lambda row: (str(row.channel_id), str(row.endpoint_id)),
@@ -325,12 +328,12 @@ MEMBERSHIP = RowKind(
         "endpoint": lambda row: str(row.endpoint_id),
     },
 )
-READ_CURSOR = RowKind(
+READ_CURSOR = RecordKind(
     "read_cursor",
     (ChannelReadCursor,),
     lambda row: (str(row.channel_id), str(row.reader_endpoint_id)),
 )
-MESSAGE = RowKind(
+MESSAGE = RecordKind(
     "message",
     (PostedCommunicationMessage,),
     lambda row: (str(row.message_id),),
@@ -365,7 +368,7 @@ MESSAGE = RowKind(
     },
 )
 
-INPUT = RowKind(
+INPUT = RecordKind(
     "input",
     (InboxEntry,),
     lambda row: (str(row.message_id),),
@@ -381,7 +384,7 @@ INPUT = RowKind(
     },
 )
 
-CONFIGURATION = RowKind[ResolvedContext | StoredRunConfiguration](
+CONFIGURATION = RecordKind[ResolvedContext | StoredRunConfiguration](
     "configuration",
     (ResolvedContext, StoredRunConfiguration),
     lambda row: (
@@ -391,11 +394,11 @@ CONFIGURATION = RowKind[ResolvedContext | StoredRunConfiguration](
     ),
     annotation=ResolvedContext | StoredRunConfiguration,
 )
-CONFIGURATION_PART = RowKind(
+CONFIGURATION_PART = RecordKind(
     "configuration_part", (RunConfigurationPart,), lambda row: (row.sha256,)
 )
 
-INFERENCE = RowKind(
+INFERENCE = EndingKind(
     "inference",
     (InferenceAdmission,),
     lambda row: (str(row.origin.operation_id),),
@@ -436,9 +439,10 @@ INFERENCE = RowKind(
             None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)
         ),
     },
+    unfinished=("live", "1"),
 )
-NOTE = RowKind("note", (InferenceNote,), lambda row: (str(row.inference_id),))
-TURN = RowKind(
+NOTE = RecordKind("note", (InferenceNote,), lambda row: (str(row.inference_id),))
+TURN = RecordKind(
     "turn",
     (InferenceTurnRecord,),
     lambda row: (str(row.message_id),),
@@ -453,16 +457,16 @@ TURN = RowKind(
 # What a CodeRun was asked to run, kept after it ended. Its claim is here while
 # the code runs. Whether it has settled is what its record says: ask `open_code`.
 # Its code is read by `submitted_code.code_of`.
-CODE_RUN = RowKind(
+CODE_RUN = RecordKind(
     "code_run", (CodeRunSubmission,), lambda row: (str(row.code_run_id),)
 )
-CODE_RUN_CLAIM = RowKind(
+CODE_RUN_CLAIM = RecordKind(
     "code_run_claim",
     (CodeRunClaim,),
     lambda row: (str(row.claim_id),),
     lookups={"code_run": lambda row: str(row.code_run_id)},
 )
-CODE_RUN_SETTLEMENT = RowKind(
+CODE_RUN_SETTLEMENT = RecordKind(
     "code_run_settlement",
     (CodeRunSettlement,),
     lambda row: (str(row.claim.code_run_id),),
@@ -473,7 +477,7 @@ CODE_RUN_SETTLEMENT = RowKind(
         "chain": lambda row: _text(row.progress_chain),
     },
 )
-CODE_RUN_RECORD = RowKind(
+CODE_RUN_RECORD = EndingKind(
     "code_run_record",
     (CodeRunRecord,),
     lambda row: (str(row.code_run_id),),
@@ -490,15 +494,16 @@ CODE_RUN_RECORD = RowKind(
         "settled": lambda row: _text(row.settled_message_id),
         "figures": lambda row: _figures(CodeRunFigures, row),
     },
+    unfinished=("live", "1"),
 )
-CODE_RUN_ARCHIVE = RowKind(
+CODE_RUN_ARCHIVE = RecordKind(
     "code_run_archive",
     (ArchivedCodeRun,),
     lambda row: (str(row.code_run_id),),
     lookups={"figures": _archived_code_run_figures},
 )
 
-OPERATION = RowKind(
+OPERATION = EndingKind(
     "operation",
     (NativeOperationRecord,),
     lambda row: (str(row.operation_id),),
@@ -524,9 +529,10 @@ OPERATION = RowKind(
         "read_result_of": _operation_read,
         **SEND_LOOKUPS,
     },
+    unfinished=("open", "1"),
 )
 
-WORK_ITEM = RowKind(
+WORK_ITEM = EndingKind(
     "work_item",
     (WorkItemRecord,),
     lambda row: (str(row.work_item_id),),
@@ -546,15 +552,16 @@ WORK_ITEM = RowKind(
             None if row.delegation is None else str(row.delegation.request_message_id)
         ),
     },
+    unfinished=("live", "1"),
 )
 # One row for each time an item ended, found by the fact that ended it.
-WORK_TERMINAL = RowKind(
+WORK_TERMINAL = RecordKind(
     "work_terminal",
     (WorkTerminal,),
     lambda row: (str(row.terminal_message_id),),
     lookups={"work_item": lambda row: str(row.work_item_id)},
 )
-DELEGATION = RowKind(
+DELEGATION = EndingKind(
     "delegation",
     (Delegation,),
     lambda row: (str(row.delegation_id),),
@@ -566,8 +573,9 @@ DELEGATION = RowKind(
         "work_item": lambda row: str(row.work_item_id),
         "request": lambda row: str(row.request_message_id),
     },
+    unfinished=("live", "1"),
 )
-RESULT_VERSION = RowKind(
+RESULT_VERSION = RecordKind(
     "result_version",
     (StoredResultVersion,),
     lambda row: (str(row.version.work_item_id), str(row.version.ref.version_id)),
@@ -581,14 +589,14 @@ RESULT_VERSION = RowKind(
         "figures": lambda row: _figures(ResultFigures, row.version),
     },
 )
-RESULT_PUBLICATION = RowKind(
+RESULT_PUBLICATION = RecordKind(
     "result_publication",
     (StoredResultPublication,),
     lambda row: (str(row.publication.work_item_id), str(row.seq)),
     lookups={"work_item": lambda row: _text(row.publication.work_item_id)},
 )
 
-SUBSCRIPTION = RowKind(
+SUBSCRIPTION = EndingKind(
     "subscription",
     (EventSubscriptionRecord,),
     lambda row: (str(row.subscription.subscription_id),),
@@ -600,18 +608,19 @@ SUBSCRIPTION = RowKind(
             None if row.waits_until is None else str(row.schedule_id)
         ),
     },
+    unfinished=("live", "1"),
 )
-UNAVAILABLE_SOURCE = RowKind(
+UNAVAILABLE_SOURCE = RecordKind(
     "unavailable_source", (UnavailableSource,), lambda row: (row.kind.value,)
 )
 # The function of a subscription, once for each text it ever had.
-EVENT_ACTION = RowKind(
+EVENT_ACTION = RecordKind(
     "event_action",
     (EventFunctionAction,),
     lambda row: (event_action_id(row),),
 )
 # One row for each firing and each refused arrival, in the order they came.
-EVENT_OCCURRENCE = RowKind(
+EVENT_OCCURRENCE = EndingKind(
     "event_occurrence",
     (EventOccurrence,),
     lambda row: (str(row.message_id),),
@@ -624,37 +633,40 @@ EVENT_OCCURRENCE = RowKind(
             str(row.subscription_id) if row.command_selected else None
         ),
     },
+    unfinished=("waits", "1"),
 )
-RESOURCE = RowKind(
+RESOURCE = RecordKind(
     "resource",
     (ResourceRecord,),
     lambda row: (str(row.resource_id),),
 )
-RESOURCE_EXPORT = RowKind(
+RESOURCE_EXPORT = RecordKind(
     "resource_export", (ResourceExportHead,), lambda row: (str(row.export_id),)
 )
-REFERENCE = RowKind(
+REFERENCE = RecordKind(
     "reference", (ReferenceRecord,), lambda row: (str(row.reference_id),)
 )
-SOURCE_READERS = RowKind("source_readers", (SourceReaders,), lambda row: (row.source,))
-SOURCE_VERSION_READER = RowKind(
+SOURCE_READERS = RecordKind(
+    "source_readers", (SourceReaders,), lambda row: (row.source,)
+)
+SOURCE_VERSION_READER = RecordKind(
     "source_version_reader",
     (SourceVersionReader,),
     lambda row: (row.source, row.version.kind.value, row.version.value),
 )
-GROUNDED_WRITE_VERSION = RowKind(
+GROUNDED_WRITE_VERSION = RecordKind(
     "grounded_write_version",
     (GroundedWriteVersion,),
     lambda row: (sha256(canonical_json([row.path, row.sha256]).encode()).hexdigest(),),
 )
-VALUE = RowKind[ResultBodyValue | StoredValue](
+VALUE = RecordKind[ResultBodyValue | StoredValue](
     "value",
     (ResultBodyValue, StoredValue),
     value_identity,
     annotation=ContextValue,
 )
 
-CONTEXT_KINDS = KindTable(
+CONTEXT_KINDS = KindTable[DeclaredKind[BaseModel]](
     CONTEXT,
     RECLAIM_ARCHIVE,
     GOAL_REVISION,
@@ -797,7 +809,7 @@ def active_inference(rows: RowReader) -> InferenceAdmission | None:
     One whose row is damaged cannot go on: `lost_inferences` has it.
     """
 
-    return next(iter(rows.sound_where(INFERENCE, "live", "1")), None)
+    return next(iter(rows.sound_where(INFERENCE, *INFERENCE.unfinished)), None)
 
 
 def addressed_inference(

@@ -439,7 +439,7 @@ def _offer_to_code(tx: ContextTransaction, entry: InboxEntry) -> None:
 
     if not open_to_code(tx, entry):
         return
-    for wait in tx.where(OPERATION, "open", "1"):
+    for wait in tx.where(OPERATION, *OPERATION.unfinished):
         if (
             _ends_wait(tx, entry, wait)
             and awaits_now(tx, wait)

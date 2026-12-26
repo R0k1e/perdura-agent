@@ -269,7 +269,9 @@ class RunWorkOperations:
 
 def _listed(rows: ContextRows, *, phase: str, include_terminal: bool) -> JsonObject:
     items = (
-        rows.all(WORK_ITEM) if include_terminal else rows.where(WORK_ITEM, "live", "1")
+        rows.all(WORK_ITEM)
+        if include_terminal
+        else rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
     )
     return {
         "items": [

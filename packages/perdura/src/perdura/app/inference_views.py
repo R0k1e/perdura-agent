@@ -117,7 +117,9 @@ def inference_detail(
     }
     active = {
         code_run_id
-        for _number, (code_run_id,) in rows.keys(CODE_RUN_RECORD, "live", "1")
+        for _number, (code_run_id,) in rows.keys(
+            CODE_RUN_RECORD, *CODE_RUN_RECORD.unfinished
+        )
     }
     return DashboardInferenceDetailView(
         context_id=context_id,

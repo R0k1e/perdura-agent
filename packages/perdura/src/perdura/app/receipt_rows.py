@@ -294,7 +294,7 @@ def cards_by_item(
 
     declared = {
         item.waiting_for.target_id: item.work_item_id
-        for item in rows.where(WORK_ITEM, "live", "1")
+        for item in rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
         if item.waiting_for is not None
         and item.waiting_for.kind is WorkWaitKind.MESSAGE
     }

@@ -76,6 +76,13 @@ class StoredKind[RowT: BaseModel](Protocol):
     def decode(self, key: str, body: str) -> RowT: ...
 
 
+class DeclaredKind[RowT: BaseModel](StoredKind[RowT], Protocol):
+    """A kind that says whether its rows come to an end."""
+
+    @property
+    def unfinished(self) -> tuple[str, str] | None: ...
+
+
 @dataclass(frozen=True)
 class RowKind[RowT: BaseModel]:
     """One kind of object: its row models, its identity and its lookups.
@@ -139,10 +146,35 @@ class RowKind[RowT: BaseModel]:
         return row
 
 
-class KindTable:
+@dataclass(frozen=True)
+class RecordKind[RowT: BaseModel](RowKind[RowT]):
+    """A kind whose rows state what is or was, so none of them waits."""
+
+    unfinished: None = field(default=None, init=False)
+
+
+@dataclass(frozen=True)
+class EndingKind[RowT: BaseModel](RowKind[RowT]):
+    """A kind whose rows come to an end.
+
+    `unfinished` finds the rows that have not ended, and is how every reader
+    asks for them.
+    """
+
+    unfinished: tuple[str, str] = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.unfinished[0] not in self.lookups:
+            raise ValueError(
+                "A kind with an end needs a lookup of what has not ended; "
+                f"kind={self.name!r} lookup={self.unfinished[0]!r}"
+            )
+
+
+class KindTable[KindT: StoredKind[BaseModel] = StoredKind[BaseModel]]:
     """The kinds of one store. A row model belongs to exactly one kind."""
 
-    def __init__(self, *kinds: StoredKind[BaseModel]) -> None:
+    def __init__(self, *kinds: KindT) -> None:
         self.by_name = {kind.name: kind for kind in kinds}
         self._of_model = {model: kind for kind in kinds for model in kind.models}
         if len(self.by_name) != len(kinds) or len(self._of_model) != sum(
@@ -150,16 +182,16 @@ class KindTable:
         ):
             raise ValueError("A kind name or a row model is declared twice")
 
-    def __iter__(self) -> Iterator[StoredKind[BaseModel]]:
+    def __iter__(self) -> Iterator[KindT]:
         return iter(self.by_name.values())
 
-    def named(self, name: str) -> StoredKind[BaseModel]:
+    def named(self, name: str) -> KindT:
         kind = self.by_name.get(name)
         if kind is None:
             raise ValueError(f"A stored row has an unknown kind; kind={name!r}")
         return kind
 
-    def of(self, row: BaseModel) -> StoredKind[BaseModel]:
+    def of(self, row: BaseModel) -> KindT:
         return self._of_model[type(row)]
 
 
@@ -530,7 +562,10 @@ class Transaction(RowReader):
 __all__ = [
     "CONTEXT_ROW_KIND",
     "EVERY_COMMIT",
+    "DeclaredKind",
+    "EndingKind",
     "KindTable",
+    "RecordKind",
     "RowKind",
     "RowPage",
     "RowReader",

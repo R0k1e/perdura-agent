@@ -34,7 +34,7 @@ def waits_only_for_reply(rows: RowReader) -> bool:
         )
     ):
         return False
-    open_items = rows.where(WORK_ITEM, "live", "1")
+    open_items = rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
     return (
         bool(open_items)
         and all(_awaits_a_person(rows, item) for item in open_items)

@@ -116,7 +116,7 @@ from returns.result import Failure
 _JUDGED_PAGE = 8
 # Occurrences read at a time to find those whose code may start.
 _WAITING_PAGE = 64
-_WAITING = RowPage(lookup=("waits", "1"))
+_WAITING = RowPage(lookup=EVENT_OCCURRENCE.unfinished)
 
 
 def event_source(
@@ -414,7 +414,7 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     after = None
     while page := rows.readable(
         EVENT_OCCURRENCE,
-        RowPage(lookup=("waits", "1"), after=after, limit=_WAITING_PAGE),
+        RowPage(lookup=EVENT_OCCURRENCE.unfinished, after=after, limit=_WAITING_PAGE),
     ):
         after = page[-1][0]
         for number, firing in page:

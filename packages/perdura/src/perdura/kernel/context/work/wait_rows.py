@@ -63,7 +63,7 @@ def end_waits(tx: ContextTransaction, kind: WorkWaitKind, target_id: str) -> Non
     """Clear the wait of every open WorkItem that waited for this end."""
 
     ended = WorkWait(kind=kind, target_id=target_id)
-    for item in tx.where(WORK_ITEM, "live", "1"):
+    for item in tx.where(WORK_ITEM, *WORK_ITEM.unfinished):
         if item.waiting_for == ended:
             tx.put(item.model_copy(update={"waiting_for": None}))
 

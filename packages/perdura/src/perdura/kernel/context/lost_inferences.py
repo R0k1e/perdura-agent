@@ -48,7 +48,7 @@ def lost_inferences(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
     One a person paused is lost once they resume the Context.
     """
 
-    pages = [RowPage(lookup=("live", "1"))]
+    pages = [RowPage(lookup=INFERENCE.unfinished)]
     if not context_of(rows).paused:
         pages.append(RowPage(lookup=("phase", InferencePhase.PAUSED.value)))
     return tuple(

@@ -178,7 +178,7 @@ def forgotten_work(
         return None
     forgotten = tuple(
         item.work_item_id
-        for item in rows.where(WORK_ITEM, "live", "1")
+        for item in rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
         if item.waiting_for is None
     )
     if not forgotten:

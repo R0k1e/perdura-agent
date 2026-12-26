@@ -419,7 +419,7 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 
     own = context_of(reading.rows).context_id
     entries = []
-    for item in reading.rows.where(WORK_ITEM, "live", "1"):
+    for item in reading.rows.where(WORK_ITEM, *WORK_ITEM.unfinished):
         if item.context_id != own:
             continue
         text = [f"{item.work_item_id} [{item.phase.value}] ", item.goal]
@@ -684,7 +684,7 @@ def workspace_directory_entries(reading: StateReading) -> tuple[ContextEntry, ..
     open_delegations: dict[ContextId, list[WorkItemId]] = {}
     entries = []
     for _number, record in reading.rows.readable(
-        DELEGATION, RowPage(lookup=("live", "1"))
+        DELEGATION, RowPage(lookup=DELEGATION.unfinished)
     ):
         if isinstance(record, StoredRowInvalid):
             entries.append(

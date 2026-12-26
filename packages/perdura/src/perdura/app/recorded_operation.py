@@ -88,7 +88,7 @@ class RecordedOperationRecovery:
         ]:
             return tuple(
                 (operation, end, lost_setup_session(rows, operation))
-                for operation in rows.where(OPERATION, "open", "1")
+                for operation in rows.where(OPERATION, *OPERATION.unfinished)
                 if (end := self._end(rows, operation, now)) is not None
             )
 

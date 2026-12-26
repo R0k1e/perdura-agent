@@ -1,6 +1,7 @@
 """A Context needs an owner while something in it runs, waits or is due."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
@@ -24,6 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
+from perdura.abi.plugin.events import FireOrdinal, SubscriptionId, TimerEventValue
 from perdura.abi.plugin.resource import ResourceDigest
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.message_commands import (
@@ -50,9 +52,8 @@ from perdura.kernel.context.delegation_records import (
     Delegation,
     DelegationOutcome,
 )
+from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.idle_rows import (
-    RECORD_KINDS,
-    UNFINISHED_ROWS,
     awaits_nothing,
     work_at_hand,
 )
@@ -61,9 +62,15 @@ from perdura.kernel.context.maintenance_rows import (
     maintenance_to_start,
 )
 from perdura.kernel.context.rows import (
-    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     CONTEXT_KINDS,
+    DELEGATION,
+    EVENT_OCCURRENCE,
+    INFERENCE,
     MESSAGE,
+    OPERATION,
+    SUBSCRIPTION,
+    WORK_ITEM,
     context_of,
 )
 from perdura.kernel.context.section_rows import read_sections
@@ -72,6 +79,7 @@ from perdura.kernel.context.work.commands import COMPLETE_WORK
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.context.work.records import WorkPhase, WorkReturn
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.messaging.rows import RowKind
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
@@ -81,6 +89,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
+    ScheduleId,
     WorkItemId,
 )
 from pydantic import BaseModel
@@ -162,60 +171,76 @@ async def _work(store: ContextStore, *, wakes: bool = False) -> str | None:
     return await store.read(lambda rows: work_at_hand(rows, lambda _entry: wakes))
 
 
+_FIRING = EventOccurrence(
+    message_id=MessageId("fired"),
+    subscription_id=SubscriptionId("rule"),
+    occurred_at=OccurredAt(1.0),
+    source=TimerEventValue(
+        schedule_id=ScheduleId("rule"),
+        fired_at=OccurredAt(1.0),
+        fire_ordinal=FireOrdinal(1),
+    ),
+)
+
+# A row of each kind that has an end, before that end and after it.
+_ENDS: tuple[tuple[RowKind[Any], BaseModel, BaseModel], ...] = (
+    (INFERENCE, queued_inference("one"), _ended("one")),
+    (
+        CODE_RUN_RECORD,
+        running_code("one")[2],
+        running_code("one")[2].model_copy(update={"settled_at": OccurredAt(5.0)}),
+    ),
+    (
+        OPERATION,
+        code_call("one", "web.fetch", {}),
+        _settled_call("one"),
+    ),
+    (
+        SUBSCRIPTION,
+        subscribes("rule", "item"),
+        subscribes("rule", "item").model_copy(update={"cancelled": True}),
+    ),
+    (
+        WORK_ITEM,
+        work_item("item"),
+        work_item("item", phase=WorkPhase.COMPLETED),
+    ),
+    (
+        DELEGATION,
+        _delegation(),
+        _delegation(
+            DelegationOutcome(
+                terminal_message_id=MessageId("done"), phase=WorkPhase.COMPLETED
+            )
+        ),
+    ),
+    (
+        EVENT_OCCURRENCE,
+        _FIRING.model_copy(update={"waits": True}),
+        _FIRING,
+    ),
+)
+
+
+def test_every_kind_with_an_end_is_tried() -> None:
+    assert {kind.name for kind, _before, _after in _ENDS} == {
+        kind.name for kind in CONTEXT_KINDS if kind.unfinished is not None
+    }
+
+
 @pytest.mark.parametrize(
     ("kind", "unfinished", "finished"),
-    [
-        ("inference", queued_inference("one"), _ended("one")),
-        (
-            "code_run_record",
-            running_code("one")[2],
-            running_code("one")[2].model_copy(update={"settled_at": OccurredAt(5.0)}),
-        ),
-        (
-            "operation",
-            code_call("one", "web.fetch", {}),
-            _settled_call("one"),
-        ),
-        (
-            "subscription",
-            subscribes("rule", "item"),
-            subscribes("rule", "item").model_copy(update={"cancelled": True}),
-        ),
-        (
-            "work_item",
-            work_item("item"),
-            work_item("item", phase=WorkPhase.COMPLETED),
-        ),
-        (
-            "delegation",
-            _delegation(),
-            _delegation(
-                DelegationOutcome(
-                    terminal_message_id=MessageId("done"), phase=WorkPhase.COMPLETED
-                )
-            ),
-        ),
-    ],
+    _ENDS,
+    ids=lambda case: case.name if isinstance(case, RowKind) else "",
 )
 async def test_what_has_not_ended_needs_an_owner(
-    tmp_path: Path, kind: str, unfinished: BaseModel, finished: BaseModel | None
+    tmp_path: Path, kind: RowKind[Any], unfinished: BaseModel, finished: BaseModel
 ) -> None:
     store = await _open(tmp_path, unfinished)
-    assert await _work(store) == kind
-    await store.step(
-        lambda tx: tx.delete(unfinished) if finished is None else tx.put(finished)
-    )
+    assert await _work(store) == kind.name
+    await store.step(lambda tx: tx.put(finished))
     assert await _work(store) is None
     await store.log.close()
-
-
-def test_every_kind_of_row_is_a_record_or_can_be_work() -> None:
-    """A kind named nowhere would keep each Context that holds one awake."""
-
-    # Any row of these is work: it is deleted once an owner has finished it.
-    always_work = {CODE_RUN_CLAIM.name}
-    named = [*RECORD_KINDS, *UNFINISHED_ROWS, *always_work]
-    assert sorted(named) == sorted(kind.name for kind in CONTEXT_KINDS)
 
 
 async def test_a_submission_of_settled_code_needs_no_owner(tmp_path: Path) -> None:

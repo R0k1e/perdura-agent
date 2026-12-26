@@ -1,10 +1,9 @@
 """Whether a Context has anything to do, asked of its rows.
 
 An owner is what runs a Context: its code, its Inferences, its timers and its
-sends. A Context in which nothing runs, waits or is due needs none. Every row
-that asks for an owner is one an owner has not finished with, so the question
-reads what is open and never what the Context did before. It knows the kinds
-that only record something. A row of any other kind counts as work.
+sends. A Context in which nothing runs, waits or is due needs none. Every kind
+of row says where it is declared whether its rows come to an end, so the question
+reads what has not ended and never what the Context did before.
 """
 
 from __future__ import annotations
@@ -30,55 +29,17 @@ from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.lost_inferences import has_begun
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
-    CHANNEL,
-    CODE_RUN,
-    CODE_RUN_ARCHIVE,
-    CODE_RUN_RECORD,
-    CODE_RUN_SETTLEMENT,
-    CONFIGURATION,
-    CONFIGURATION_PART,
-    CONTEXT,
     CONTEXT_KINDS,
     DELEGATION,
     ENDPOINT,
-    EVENT_ACTION,
     EVENT_OCCURRENCE,
-    GOAL_REVISION,
-    GROUNDED_WRITE_VERSION,
     INFERENCE,
     INPUT,
     MEMBERSHIP,
     MESSAGE,
-    NAMESPACE,
-    NAMESPACE_VIEW,
-    NOTE,
     OPERATION,
-    PERMISSION_RULE,
-    PLUGIN_BINDING,
-    PLUGIN_CONFIGURATION,
-    PLUGIN_DISABLED,
     READ_CURSOR,
-    RECLAIM_ARCHIVE,
-    REFERENCE,
-    RESOURCE,
-    RESOURCE_EXPORT,
-    RESOURCE_GRANT,
-    RESULT_PUBLICATION,
-    RESULT_VERSION,
-    SECRET_BINDING,
-    SECRET_DISABLED,
-    SECTION_ENTRY,
-    SECTIONS,
-    SETTINGS,
-    SOURCE_READERS,
-    SOURCE_VERSION_READER,
     SUBSCRIPTION,
-    TURN,
-    UNAVAILABLE_SOURCE,
-    VALUE,
-    WORK_ITEM,
-    WORK_TERMINAL,
-    WORKSPACE_GRANTS,
     context_of,
 )
 from perdura.kernel.delivery.send_rows import unread_failed_sends
@@ -88,67 +49,6 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
 from pydantic import BaseModel
-
-# Kinds with an end, and which rows of them have not reached it. A paused
-# subscription fires nothing until a commit resumes it.
-UNFINISHED_ROWS: dict[str, tuple[str, str]] = {
-    INFERENCE.name: ("live", "1"),
-    CODE_RUN_RECORD.name: ("live", "1"),
-    OPERATION.name: ("open", "1"),
-    SUBSCRIPTION.name: ("live", "1"),
-    WORK_ITEM.name: ("live", "1"),
-    DELEGATION.name: ("live", "1"),
-    EVENT_OCCURRENCE.name: ("waits", "1"),
-}
-
-# Kinds that state what is, or what was: none of their rows waits for anything.
-# The record of a CodeRun says whether it has settled, not its submission. An input is judged by whether it wakes the Agent.
-RECORD_KINDS = frozenset(
-    kind.name
-    for kind in (
-        CONTEXT,
-        RECLAIM_ARCHIVE,
-        GOAL_REVISION,
-        SETTINGS,
-        EVENT_ACTION,
-        PLUGIN_BINDING,
-        PLUGIN_CONFIGURATION,
-        PLUGIN_DISABLED,
-        SECRET_BINDING,
-        SECRET_DISABLED,
-        PERMISSION_RULE,
-        RESOURCE_GRANT,
-        WORKSPACE_GRANTS,
-        SECTIONS,
-        SECTION_ENTRY,
-        NAMESPACE,
-        NAMESPACE_VIEW,
-        ENDPOINT,
-        CHANNEL,
-        MEMBERSHIP,
-        READ_CURSOR,
-        MESSAGE,
-        INPUT,
-        CONFIGURATION,
-        CONFIGURATION_PART,
-        NOTE,
-        TURN,
-        UNAVAILABLE_SOURCE,
-        CODE_RUN,
-        CODE_RUN_SETTLEMENT,
-        CODE_RUN_ARCHIVE,
-        RESULT_VERSION,
-        RESULT_PUBLICATION,
-        WORK_TERMINAL,
-        RESOURCE,
-        RESOURCE_EXPORT,
-        REFERENCE,
-        SOURCE_READERS,
-        SOURCE_VERSION_READER,
-        GROUNDED_WRITE_VERSION,
-        VALUE,
-    )
-)
 
 _DELIVERED = frozenset({MessageContentKind.TEXT, MessageContentKind.MEDIA})
 
@@ -174,7 +74,7 @@ def work_at_hand(
     if context.lifecycle is not ContextLifecycle.OPEN:
         return "closing"
     for kind in CONTEXT_KINDS:
-        if kind.name not in RECORD_KINDS and _unfinished(rows, kind):
+        if kind.unfinished is not None and _waits(rows, kind, kind.unfinished):
             return kind.name
     if context.paused:
         # Nothing begins before a person resumes it.
@@ -188,15 +88,15 @@ def work_at_hand(
     return None
 
 
-def _unfinished(rows: RowReader, kind: StoredKind[BaseModel]) -> bool:
+def _waits(
+    rows: RowReader, kind: StoredKind[BaseModel], unfinished: tuple[str, str]
+) -> bool:
     """Whether a kind has a row without its end.
 
     A damaged row counts too, but for a firing that will never run.
     """
 
-    if (lookup := UNFINISHED_ROWS.get(kind.name)) is None:
-        return bool(rows.page(kind, RowPage(limit=1)))
-    return rows.count(kind, *lookup) > 0 and (
+    return rows.count(kind, *unfinished) > 0 and (
         kind.name != EVENT_OCCURRENCE.name or a_firing_waits(rows)
     )
 
@@ -214,10 +114,7 @@ def awaits_nothing(
     return not (
         has_open_code(rows)
         or next(waiting_firings(rows), None) is not None
-        or any(
-            rows.count(kind, *UNFINISHED_ROWS[kind.name])
-            for kind in (OPERATION, DELEGATION)
-        )
+        or any(rows.count(kind, *kind.unfinished) for kind in (OPERATION, DELEGATION))
         or any(
             waits_for is None or waits_for(record.subscription)
             for record in sound_subscriptions(rows)
@@ -325,8 +222,6 @@ def control_waits(rows: RowReader) -> bool:
 
 
 __all__ = [
-    "RECORD_KINDS",
-    "UNFINISHED_ROWS",
     "awaits_nothing",
     "control_waits",
     "has_not_begun",

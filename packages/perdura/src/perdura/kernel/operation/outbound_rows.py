@@ -113,7 +113,7 @@ def send_under_way(rows: RowReader, endpoint_id: EndpointId) -> bool:
         row.delivery is not None
         and row.delivery.endpoint_id == endpoint_id
         and row.phase is OperationPhase.EXECUTING
-        for row in rows.where(OPERATION, "open", "1")
+        for row in rows.where(OPERATION, *OPERATION.unfinished)
     )
 
 

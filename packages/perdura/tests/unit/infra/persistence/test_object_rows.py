@@ -40,6 +40,7 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.messaging.row_commands import execute_command, row_command
 from perdura.kernel.messaging.rows import (
+    EndingKind,
     KindTable,
     RowKind,
     RowPage,
@@ -263,6 +264,13 @@ def test_a_kind_refuses_a_row_of_another_model() -> None:
     for asked in (_TASK.key, _TASK.lookup_values):
         with pytest.raises(TypeError, match=r"_Owner.*task"):
             asked(_Owner(context_id="mine"))
+
+
+def test_a_kind_with_an_end_names_how_its_unfinished_rows_are_found() -> None:
+    with pytest.raises(ValueError, match=r"'task'.*'open'"):
+        EndingKind(
+            "task", (_Owner,), lambda row: (row.context_id,), unfinished=("open", "1")
+        )
 
 
 def test_a_large_call_result_is_one_file_and_its_row_reads_whole(

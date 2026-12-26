@@ -119,7 +119,7 @@ def calls_left_by_code(rows: RowReader) -> tuple[NativeOperationRecord, ...]:
 
     return tuple(
         operation
-        for operation in rows.where(OPERATION, "open", "1")
+        for operation in rows.where(OPERATION, *OPERATION.unfinished)
         if operation.phase is OperationPhase.REQUEST_COMMITTED
         and outlived_its_code(rows, operation)
     )
@@ -246,7 +246,7 @@ def _app_calls(
         and not any(
             isinstance(running.origin, AppPortOperationOrigin)
             and running.origin.name == origin.name
-            for running in tx.where(OPERATION, "open", "1")
+            for running in tx.where(OPERATION, *OPERATION.unfinished)
         )
     )
 

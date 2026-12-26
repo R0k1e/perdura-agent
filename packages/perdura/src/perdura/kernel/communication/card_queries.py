@@ -199,7 +199,7 @@ def calls_waiting_on(
         else rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
     )
     noted = (
-        rows.where(OPERATION, "open", "1")
+        rows.where(OPERATION, *OPERATION.unfinished)
         if record is None or record.claim_id is None
         else rows.where(OPERATION, "claim", str(record.claim_id))
     )

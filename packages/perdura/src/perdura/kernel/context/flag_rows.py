@@ -363,7 +363,7 @@ def _unnamed_sources(rows: RowReader) -> _Sources:
         ),
         *(
             partial(_call, rows, operation)
-            for operation in rows.where(OPERATION, "open", "1")
+            for operation in rows.where(OPERATION, *OPERATION.unfinished)
         ),
     )
     return (

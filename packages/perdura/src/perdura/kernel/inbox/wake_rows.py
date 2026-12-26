@@ -129,11 +129,11 @@ def work_has_ended(rows: RowReader) -> bool:
         return False
     return not (
         has_open_code(rows)
-        or rows.count(WORK_ITEM, "live", "1")
-        or rows.count(DELEGATION, "live", "1")
+        or rows.count(WORK_ITEM, *WORK_ITEM.unfinished)
+        or rows.count(DELEGATION, *DELEGATION.unfinished)
         or any(
             isinstance(call.origin, CodeRunOperationOrigin)
-            for call in rows.where(OPERATION, "open", "1")
+            for call in rows.where(OPERATION, *OPERATION.unfinished)
         )
     )
 

@@ -167,7 +167,7 @@ def _greeted_activations(rows: ContextRows) -> tuple[_Greeted, ...]:
     """Each open activation whose greeting is sent or refused by now."""
 
     found: list[_Greeted] = []
-    for operation in rows.where(OPERATION, "open", "1"):
+    for operation in rows.where(OPERATION, *OPERATION.unfinished):
         if operation.request.name != IMOperation.ACTIVATION.value:
             continue
         identity = handle_public_identity(operation)

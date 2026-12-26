@@ -1186,7 +1186,7 @@ class ContextCodeEffects:
             )
         first = next(
             operation
-            for operation in rows.where(OPERATION, "open", "1")
+            for operation in rows.where(OPERATION, *OPERATION.unfinished)
             if operation.request == waiting.request
             and isinstance(operation.origin, CodeRunOperationOrigin)
         )
@@ -1608,7 +1608,7 @@ class ContextCodeEffects:
 
 
 def _has_open_call(rows: RowReader) -> bool:
-    return bool(rows.page(OPERATION, RowPage(lookup=("open", "1"), limit=1)))
+    return bool(rows.page(OPERATION, RowPage(lookup=OPERATION.unfinished, limit=1)))
 
 
 class _ResidentCodeRuns:

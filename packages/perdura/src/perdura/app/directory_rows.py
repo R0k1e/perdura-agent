@@ -103,7 +103,7 @@ def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
         if shown is None
         else inference_summaries(rows, (shown,), redact=redact)[0],
         needs_attention=failed_inference(rows) is not None,
-        open_items=rows.count(WORK_ITEM, "live", "1"),
+        open_items=rows.count(WORK_ITEM, *WORK_ITEM.unfinished),
         delivered=delivered_results(rows),
         next_timer_fire_at=next_agent_timer_fire_at(rows),
         latest_activity_at=_latest_activity_at(rows),
@@ -206,7 +206,7 @@ def _latest_activity_at(rows: RowReader) -> OccurredAt | None:
                 None if record is None else record.settled_at,
                 *(
                     live.submitted_at
-                    for live in rows.where(CODE_RUN_RECORD, "live", "1")
+                    for live in rows.where(CODE_RUN_RECORD, *CODE_RUN_RECORD.unfinished)
                 ),
             )
             if at is not None
@@ -264,7 +264,7 @@ def home_facts(rows: ContextRows) -> HomeFacts:
         under_way=next(
             (
                 item
-                for item in rows.where(WORK_ITEM, "live", "1")
+                for item in rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
                 if receipt_outcome(
                     rows, item, _latest_served(rows, period, item.work_item_id), 0
                 )

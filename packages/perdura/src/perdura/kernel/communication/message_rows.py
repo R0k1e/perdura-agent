@@ -182,7 +182,7 @@ def record_arrival(tx: ContextTransaction, posted: PostedCommunicationMessage) -
     if posted.reply_to is not None and posted.sender_endpoint_id != context_endpoint_id(
         tx.context.context_id
     ):
-        for item in tx.where(WORK_ITEM, "live", "1"):
+        for item in tx.where(WORK_ITEM, *WORK_ITEM.unfinished):
             wait = item.waiting_for
             if (
                 wait is not None
