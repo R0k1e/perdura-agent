@@ -62,6 +62,7 @@ from perdura.abi.plugin.gateway_profile_generation import (
 from perdura.abi.plugin.im_presence import (
     BotIdentityAdapter,
     IMConnectionPresence,
+    IMInboundActivity,
     IMInboundActivityRecorder,
     InboundActivityAdapter,
 )
@@ -112,6 +113,8 @@ class IMAdapterConfigPort(Protocol):
 
     def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
 
+    def prohibition(self, profile: GatewayProfile) -> str | None: ...
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool: ...
 
     def credential_fingerprint(self, profile: GatewayProfile) -> str: ...
@@ -120,8 +123,8 @@ class IMAdapterConfigPort(Protocol):
     def secret_resolver(self) -> SecretResolverPort: ...
 
 
-class IMAccountNotConfigured(ValueError):
-    """An account is recorded, but no accepted configuration connects it."""
+class IMAccountCannotConnect(ValueError):
+    """An account is recorded, but only a person's change can connect it."""
 
 
 class IMIngressPort(Protocol):
@@ -165,10 +168,10 @@ class GatewayProfileCredentialPort(Protocol):
 
 
 @runtime_checkable
-class GatewayProfileConfigurationPort(Protocol):
-    """Optional builder capability: why a profile has nothing to connect with."""
+class GatewayProfileRefusalPort(Protocol):
+    """Optional builder capability: why only a person can let a profile connect."""
 
-    def missing_configuration(self, profile: GatewayProfile) -> str | None: ...
+    def refusal(self, profile: GatewayProfile) -> str | None: ...
 
 
 @runtime_checkable
@@ -296,8 +299,12 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
             connection_name=profile.connection_name,
         )
 
-    def missing_configuration(self, profile: GatewayProfile) -> str | None:
-        return self.config.missing_configuration(profile)
+    def refusal(self, profile: GatewayProfile) -> str | None:
+        """It has no configuration, or a stored rule forbids it."""
+
+        return self.config.missing_configuration(profile) or self.config.prohibition(
+            profile
+        )
 
     def saved_settings(self, profile: GatewayProfile) -> object:
         if self.config.missing_configuration(profile) is not None:
@@ -387,6 +394,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._owns_task_group = task_group is None
         self._live: dict[GatewayProfileId, _LiveAdapter] = {}
         self._statuses: dict[GatewayProfileId, GatewayProfileRuntimeStatus] = {}
+        # Why an account may not connect until a person changes something.
+        self._refused: dict[GatewayProfileId, tuple[GatewayProfile, str]] = {}
 
     def replace_builder_for_future_connections(self, builder: IMAdapterBuilder) -> None:
         """Use fresh configuration when this runtime connects another profile.
@@ -401,6 +410,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         live = self._live.get(profile_id)
         ready = status is GatewayProfileRuntimeStatus.READY
         failed = status is GatewayProfileRuntimeStatus.FAILED
+        _, refused = self._refused.get(profile_id, (None, ""))
         return {
             "status": im_profile_status(
                 failed=failed,
@@ -410,10 +420,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             "generation_id": "" if live is None else str(live.generation_id),
             "failure_stage": "",
             "last_error_type": "",
-            "last_error": "",
+            "last_error": refused,
             "guide": (
                 (
-                    "It reconnects in the background; correct the reported cause, "
+                    "It connects again by itself once that is changed."
+                    if refused
+                    else "It reconnects in the background; correct the reported cause, "
                     "or disconnect it to stop reconnecting."
                     if profile_id in self._reconnects
                     else "Correct the reported cause and explicitly reconnect this profile."
@@ -455,6 +467,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         async with self._profile_lock(profile.platform, profile.connection_name):
             self._disconnected.pop(profile.profile_id, None)
             await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
+            if (refused := self._refused.get(profile.profile_id)) is not None:
+                raise IMAccountCannotConnect(refused[1])
 
     async def restore(self, profile: GatewayProfile) -> None:
         """Start a saved account that the Host or its Context opens with.
@@ -509,16 +523,17 @@ class IMAdapterRuntime(IMTransportControlPort):
     async def _connect_serialized(
         self, profile: GatewayProfile, *, attempts: int
     ) -> None:
-        missing = (
-            self._builder.missing_configuration(profile)
-            if isinstance(self._builder, GatewayProfileConfigurationPort)
+        refusal = (
+            self._builder.refusal(profile)
+            if isinstance(self._builder, GatewayProfileRefusalPort)
             else None
         )
-        if missing is not None:
-            # Only a person can configure the account again, so this is stated
-            # on the account and holds back neither the Host nor other accounts.
-            await self._state_not_configured(profile, missing)
+        if refusal is not None:
+            # Only a person can change this, so it is stated on the account
+            # and holds back neither the Host nor other accounts.
+            await self._state_refused(profile, refusal)
             return
+        self._refused.pop(profile.profile_id, None)
         credentials = (
             self._builder.credential_fingerprint(profile)
             if isinstance(self._builder, GatewayProfileCredentialPort)
@@ -651,25 +666,27 @@ class IMAdapterRuntime(IMTransportControlPort):
                 )
             raise
 
-    async def _state_not_configured(
-        self, profile: GatewayProfile, missing: str
-    ) -> None:
+    async def _state_refused(self, profile: GatewayProfile, refusal: str) -> None:
+        # Every visit of an open Context asks again; the same answer is known.
+        if self._refused.get(profile.profile_id) == (profile, refusal):
+            return
         running = self._live.get(profile.profile_id)
         if running is not None:
             await self._close_live(running)
         self._statuses[profile.profile_id] = GatewayProfileRuntimeStatus.FAILED
+        self._refused[profile.profile_id] = (profile, refusal)
         logger.warning(
-            "[gateway-runtime] profile not configured; skip connect "
+            "[gateway-runtime] profile may not connect "
             "platform={!r} profile={!r} cause={!r}",
             profile.platform,
             profile.connection_name,
-            missing,
+            refusal,
         )
         await self._report_failure_safely(
             profile=profile,
             generation_id=RuntimeGenerationId(uuid4().hex),
             stage=GatewayProfileFailureStage.CONNECT,
-            error=IMAccountNotConfigured(missing),
+            error=IMAccountCannotConnect(refusal),
         )
 
     async def disconnect(self, *, platform: str, name: str) -> JsonObject:
@@ -720,9 +737,21 @@ class IMAdapterRuntime(IMTransportControlPort):
     def presence(
         self, awaiting_first_message: Callable[[GatewayProfile], bool]
     ) -> tuple[IMConnectionPresence, ...]:
-        """Each live connection as a person needs to see it."""
+        """Each live connection, and each refused one with the reason."""
 
-        return tuple(
+        refused = tuple(
+            IMConnectionPresence(
+                platform=profile.platform,
+                name=profile.connection_name,
+                owner=profile.owner,
+                identity=None,
+                awaiting_first_message=False,
+                activity=IMInboundActivity(),
+                refusal=refusal,
+            )
+            for profile, refusal in self._refused.values()
+        )
+        return refused + tuple(
             IMConnectionPresence(
                 platform=live.profile.platform,
                 name=live.profile.connection_name,

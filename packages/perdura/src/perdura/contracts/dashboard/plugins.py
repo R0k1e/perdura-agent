@@ -755,7 +755,10 @@ class DashboardIMConnectionView(BaseModel):
 
 
 class DashboardIMPresenceView(BaseModel):
-    """One live IM connection: the bot a person writes to, and what it heard."""
+    """One IM connection: the bot a person writes to, and what it heard.
+
+    `refusal` says why it may not connect; the bot is then unknown.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -771,6 +774,7 @@ class DashboardIMPresenceView(BaseModel):
     last_received_at: float | None
     last_drop_reason: str
     last_dropped_at: float | None
+    refusal: str
 
 
 class DashboardIMPresenceListResponse(RootModel[tuple[DashboardIMPresenceView, ...]]):
@@ -794,6 +798,7 @@ def dashboard_im_presence_view(
         last_received_at=presence.activity.last_received_at,
         last_drop_reason=presence.activity.last_drop_reason,
         last_dropped_at=presence.activity.last_dropped_at,
+        refusal=presence.refusal,
     )
 
 

@@ -278,6 +278,9 @@ def compose_im_services(
             )(context_id=ContextId(owner.owner_id), run_id=None),
             owner=owner,
             inheritance_units=selected.plugin_config_inheritance_units,
+            lineage=partial(
+                context.configurations.resident_lineage, ContextId(owner.owner_id)
+            ),
         )
 
     async def scoped_im_registry(owner: IMProfileOwner) -> PluginRegistry:

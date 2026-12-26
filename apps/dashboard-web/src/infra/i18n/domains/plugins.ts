@@ -361,6 +361,7 @@ export const plugins = {
     noIMProfiles: "No IM profiles are configured.",
     imPresenceTitle: "Connection",
     imPresenceAppId: "App ID",
+    imPresenceRefused: "Not connected. No messages arrive until this is changed:",
     imPresenceAwaiting: "Waiting for a first message. Write to this bot — a bot of another app does not reach this connection.",
     imPresenceOpen: "Open in Feishu",
     imPresenceQrAlt: "QR code that opens a chat with {name}",

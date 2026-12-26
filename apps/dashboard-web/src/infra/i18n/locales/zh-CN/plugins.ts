@@ -325,6 +325,7 @@ export const zhCNPlugins = {
     "noIMProfiles": "未配置 IM 配置文件。",
     "imPresenceTitle": "连接",
     "imPresenceAppId": "应用 ID",
+    "imPresenceRefused": "未连接。解决以下原因之前收不到消息：",
     "imPresenceAwaiting": "正在等待第一条消息。请给这个机器人发消息——其他应用的机器人收不到这个连接的消息。",
     "imPresenceOpen": "在飞书中打开",
     "imPresenceQrAlt": "打开与{name}会话的二维码",

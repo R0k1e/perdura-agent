@@ -20,7 +20,7 @@ from helpers.context_completion import (
     wait_for_store_completion,
 )
 from helpers.context_view import view_context
-from helpers.conversation_runs import converse, post_directed_message
+from helpers.conversation_runs import post_directed_message
 from helpers.execution_path import native_execution
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -46,22 +46,11 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import (
-    patch_context_permission_rules,
-    read_written_json_object,
-)
-from perdura.abi.plugin.ownership import IMProfileOwner
+from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.plugin.permission import (
     MessagingCounterpartKind,
     MessagingCounterpartPermissionObject,
-    ObjectPermissionRuleDraft,
-    PermissionLevel,
-    PermissionRuleLifetime,
-    PermissionRulesDraft,
 )
-from perdura.abi.plugin.secret_binding_permission import secret_binding_object
-from perdura.abi.plugin.security import SecretBindingMetadata
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -268,67 +257,3 @@ async def test_an_accepted_im_send_reaches_its_sender(
     assert accepted["subject"] is None
     assert accepted["refused_recipients"] == []
     assert report["greeting"] != report["sent"]
-
-
-async def test_a_forbidden_account_secret_keeps_its_adapter_from_opening(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The Agent still starts, and the account connects once the rule is gone."""
-
-    store_root = tmp_path / "instance"
-    doubles = install_feishu_doubles(monkeypatch, threading.Event())
-    task = "connect the chat"
-    setup, _ = _native_turns()
-    with NativeCommunicationInference() as inference:
-        inference.answer_when(task, setup)
-        await configure_local_provider(store_root, inference.port, monkeypatch)
-        async with open_lane_host(store_root) as host:
-            created = (
-                await host.sdk.contexts.create(
-                    ContextCreateRequest(
-                        instructions=task,
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("im-forbidden-secret"),
-                )
-            ).unwrap()
-            context_id = ContextId(str(created.context_id))
-            host_state = host_server_state(host.app)
-            await wait_for_communication_code(host_state, str(context_id), 1)
-            state = await view_context(host_state.services.runtime, context_id)
-            rules = PermissionRulesDraft(
-                rules=tuple(
-                    ObjectPermissionRuleDraft(
-                        object=secret_binding_object(
-                            LOCAL_INSTANCE_ID,
-                            SecretBindingMetadata(
-                                name=item.name,
-                                owner=IMProfileOwner.context(context_id),
-                                binding_identity=item.binding_identity,
-                            ),
-                        ),
-                        level=PermissionLevel.NONE,
-                        lifetime=PermissionRuleLifetime.CONTINUING,
-                    )
-                    for item in state.record.declarations.secret_bindings
-                )
-            )
-            assert rules.rules
-            await patch_context_permission_rules(
-                host.http, str(context_id), rules, idempotency_key="forbid"
-            )
-        doubles.clear()
-        async with open_lane_host(store_root) as host:
-            await converse(host, str(context_id), "Are you there?")
-            assert not doubles
-            await patch_context_permission_rules(
-                host.http,
-                str(context_id),
-                PermissionRulesDraft(),
-                idempotency_key="lift",
-            )
-        async with open_lane_host(store_root) as host:
-            await converse(host, str(context_id), "Are you there again?")
-            assert [double.app_id for double in doubles] == ["cli_typed"]

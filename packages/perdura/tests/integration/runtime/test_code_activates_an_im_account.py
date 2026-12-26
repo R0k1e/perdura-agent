@@ -21,6 +21,8 @@ from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.tool_sandbox_lane_support import patch_context_permission_rules
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.gateway import (
     IMAccountPermissionIdentity,
@@ -28,6 +30,16 @@ from perdura.abi.plugin.gateway import (
     IMDirectConversation,
     IMEvent,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.abi.plugin.permission import (
+    MessagingAccountPermissionObject,
+    ObjectPermissionRuleDraft,
+    PermissionLevel,
+    PermissionRuleLifetime,
+    PermissionRulesDraft,
+)
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
@@ -35,12 +47,13 @@ from perdura.kernel.communication.messages import (
 )
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.outbound_rows import (
     Activation,
     activation_awaiting_person,
     latest_activation,
 )
-from perdura.primitive.identities import ChannelId
+from perdura.primitive.identities import ChannelId, ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -342,3 +355,165 @@ async def test_a_greeting_the_service_never_confirmed_is_no_failure(
             assert [double.greeted for double in doubles if double.greeted] == [
                 [SCANNER_OPEN_ID]
             ]
+
+
+async def _shown_account(host: LaneHost, *, refused: bool) -> dict[str, object]:
+    """The account as the Dashboard shows it, once it is or is not refused."""
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while True:
+            shown = await host.http.get("/ui-api/v1/plugins/im/presence")
+            assert shown.status_code == 200, shown.text
+            rows = [row for row in shown.json() if row["name"] == "work"]
+            if len(rows) == 1 and bool(rows[0]["refusal"]) is refused:
+                return rows[0]
+            await anyio.sleep(0.05)
+
+
+def _texts(state: ContextView) -> list[str]:
+    return [
+        message.content.text
+        for message in state.messages
+        if isinstance(message.content, TextMessageContent)
+    ]
+
+
+@pytest.mark.parametrize("named", ["secret", "account"])
+async def test_an_open_account_hears_nothing_while_a_rule_forbids_it(
+    named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scanned = threading.Event()
+    doubles = install_feishu_doubles(monkeypatch, scanned)
+
+    def incoming(text: str) -> IMEvent:
+        return IMEvent(
+            chat_id="oc_direct",
+            sender_id=SCANNER_OPEN_ID,
+            sender_name="Person",
+            text=text,
+            message_id=text,
+            chat_type=IMChatType.DIRECT,
+            raw={},
+        )
+
+    with _ActivationInference(()) as inference:
+        inference.answer_when(
+            "Set up an account", code_tool_turn("Begin setup.", _BEGIN)
+        )
+        inference.answer_when(
+            "Activate this account",
+            code_tool_turn("Bind its conversation.", _ACTIVATE, background=True),
+        )
+        for asked in ("Look at the account", "Look after the restart"):
+            inference.answer_when(
+                asked,
+                code_tool_turn(
+                    "Read its state.",
+                    "[p.last_error for p in await comms.list_configured() "
+                    'if p.name == "work"][0]',
+                ),
+            )
+        await configure_local_provider(tmp_path, inference.port, monkeypatch)
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Set up an account")
+            await _snapshot(
+                host,
+                context,
+                lambda state: len(state.code_run_ends) == 1,
+                "the setup challenge to be read",
+            )
+            scanned.set()
+            await _authorize_account(host, context)
+            await post_directed_message(host, context, "Activate this account")
+            state = await _snapshot(
+                host,
+                context,
+                lambda current: len(current.code_run_ends) >= 2,
+                "the account to be activated",
+            )
+            opened = next(item for item in doubles if item.app_id == "cli_scanned")
+            opened.inbound.put_nowait(incoming("Before the rule."))
+            await _snapshot(
+                host,
+                context,
+                lambda current: "Before the rule." in _texts(current),
+                "the message before the rule",
+            )
+
+            (granted,) = (
+                ObjectPermissionRuleDraft(
+                    object=rule.object, level=rule.level, lifetime=rule.lifetime
+                )
+                for rule in state.record.declarations.permissions.rules
+                if isinstance(rule.object, MessagingAccountPermissionObject)
+            )
+            (secret,) = state.record.declarations.secret_bindings
+            forbidden = ObjectPermissionRuleDraft(
+                object=(
+                    granted.object
+                    if named == "account"
+                    else secret_binding_object(
+                        LOCAL_INSTANCE_ID,
+                        SecretBindingMetadata(
+                            name=secret.name,
+                            owner=IMProfileOwner.context(ContextId(context)),
+                            binding_identity=secret.binding_identity,
+                        ),
+                    )
+                ),
+                level=PermissionLevel.NONE,
+                lifetime=PermissionRuleLifetime.CONTINUING,
+            )
+            await patch_context_permission_rules(
+                host.http,
+                context,
+                PermissionRulesDraft(
+                    rules=(forbidden,) if named == "account" else (granted, forbidden)
+                ),
+                idempotency_key="forbid",
+            )
+            shown = await _shown_account(host, refused=True)
+            assert "A stored permission rule forbids" in str(shown["refusal"])
+            assert opened.disconnected.is_set()
+            opened.inbound.put_nowait(incoming("Under the rule."))
+            await post_directed_message(host, context, "Look at the account")
+            looked = await _snapshot(
+                host,
+                context,
+                lambda current: len(current.code_run_ends) >= 3,
+                "the Agent to read the account",
+            )
+            assert looked.code_run_ends[-1].value_excerpt == shown["refusal"]
+
+            assert opened.inbound.qsize() == 1
+            assert "Under the rule." not in _texts(looked)
+
+        connected = len(doubles)
+        async with open_lane_host(tmp_path) as host:
+            # A Host that starts under the rule opens nothing either.
+            await post_directed_message(host, context, "Look after the restart")
+            looked = await _snapshot(
+                host,
+                context,
+                lambda current: len(current.code_run_ends) >= 4,
+                "the Agent to read the account after the restart",
+            )
+            shown = await _shown_account(host, refused=True)
+            assert looked.code_run_ends[-1].value_excerpt == shown["refusal"]
+            assert len(doubles) == connected
+            await patch_context_permission_rules(
+                host.http,
+                context,
+                PermissionRulesDraft(rules=(granted,)),
+                idempotency_key="lift",
+            )
+            await _shown_account(host, refused=False)
+            (again,) = doubles[connected:]
+            again.inbound.put_nowait(incoming("After the rule."))
+            await _snapshot(
+                host,
+                context,
+                lambda current: "After the rule." in _texts(current),
+                "the message after the rule",
+            )

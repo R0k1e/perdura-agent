@@ -8614,7 +8614,7 @@
       },
       "DashboardIMPresenceView": {
         "additionalProperties": false,
-        "description": "One live IM connection: the bot a person writes to, and what it heard.",
+        "description": "One IM connection: the bot a person writes to, and what it heard.\n\n`refusal` says why it may not connect; the bot is then unknown.",
         "properties": {
           "app_id": {
             "title": "App Id",
@@ -8676,6 +8676,10 @@
           "platform": {
             "title": "Platform",
             "type": "string"
+          },
+          "refusal": {
+            "title": "Refusal",
+            "type": "string"
           }
         },
         "required": [
@@ -8690,7 +8694,8 @@
           "awaiting_first_message",
           "last_received_at",
           "last_drop_reason",
-          "last_dropped_at"
+          "last_dropped_at",
+          "refusal"
         ],
         "title": "DashboardIMPresenceView",
         "type": "object"

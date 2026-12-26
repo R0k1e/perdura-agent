@@ -30,7 +30,6 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.im_presence import IMBotIdentity
 from perdura.app.plugin_host.implementation import PluginImplementations
-from perdura.plugins.gateway.common.provider_helpers import secret_arg
 from perdura.primitive.identities import ContextId
 from returns.result import Success
 
@@ -66,6 +65,7 @@ class FeishuDouble:
         self.greeting_texts: list[str] = []
         self.greeting_receipts: list[IMDirectConversation] = []
         self.ingress_consumed = asyncio.Event()
+        self.disconnected = asyncio.Event()
         self.send_entered = asyncio.Event()
         self.send_release = asyncio.Event()
         self.send_release.set()
@@ -80,7 +80,7 @@ class FeishuDouble:
         return None
 
     async def disconnect(self) -> None:
-        return None
+        self.disconnected.set()
 
     async def events(self) -> AsyncIterator[IMEvent]:
         while True:
@@ -133,11 +133,7 @@ class LiveFeishuDouble:
         return self._build(args)
 
     def build_restored_adapter(self, config, context, *, egress) -> FeishuDouble:
-        del egress
-        # The adapter of the product asks for its secret before it connects.
-        context.secret_resolver.resolve_persisted_secret_arg(
-            secret_arg(config, "app_secret", caller="gateway.restore")
-        )
+        del context, egress
         return self._build(config)
 
     async def verify_connectivity(self, fields):

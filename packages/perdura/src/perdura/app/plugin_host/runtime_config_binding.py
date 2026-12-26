@@ -25,7 +25,10 @@ from perdura.abi.plugin.im_profile import (
     resolve_im_profile_owner,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind, PluginBinding
-from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.permission import (
+    MessagingAccountPermissionObject,
+    PermissionDeniedError,
+)
 from perdura.abi.plugin.runtime_settings import (
     RuntimeConfigSecretBindingMetadataPort,
     ToolRuntimeConfigServicePort,
@@ -143,6 +146,12 @@ class InstanceIMAdapterConfig:
             "configured; configure it again"
         )
 
+    def prohibition(self, profile: GatewayProfile) -> str | None:
+        """None: an Instance account serves every Context, so no rule stops it."""
+
+        del profile
+        return None
+
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
         return self._selected_profile(profile, caller="is_profile_enabled").enabled
 
@@ -204,6 +213,7 @@ class ContextIMAdapterConfig:
     resolver: SecretResolverPort
     owner: IMProfileOwner
     inheritance_units: Callable[[str], tuple[PluginConfigInheritanceUnit, ...]]
+    lineage: Callable[[], ContextLineage]
 
     @property
     def secret_resolver(self) -> SecretResolverPort:
@@ -238,6 +248,40 @@ class ContextIMAdapterConfig:
         """None: a Context account is connected from its resolved configuration."""
 
         del profile
+        return None
+
+    def prohibition(self, profile: GatewayProfile) -> str | None:
+        """What a rule stored by now says against connecting this account."""
+
+        selected = self._selected_profile(profile)
+        bindings = context_secret_bindings(self.configuration)
+        identity = selected.account_identity
+        account = (
+            ()
+            if identity is None
+            else (
+                MessagingAccountPermissionObject(
+                    instance_id=LOCAL_INSTANCE_ID,
+                    owner=profile.owner,
+                    platform=profile.platform,
+                    profile_name=profile.connection_name,
+                    account_identity=identity.principal,
+                    service_identity=identity.service,
+                ),
+            )
+        )
+        try:
+            require_not_forbidden(
+                self.lineage(),
+                *account,
+                *(
+                    secret_binding_object(LOCAL_INSTANCE_ID, bindings[item.name])
+                    for item in selected.secret_refs.values()
+                    if item.name in bindings
+                ),
+            )
+        except PermissionDeniedError as error:
+            return error.refusal
         return None
 
     def is_profile_enabled(self, profile: GatewayProfile) -> bool:
@@ -319,6 +363,22 @@ class PluginRuntimeConfigBinding(ToolRuntimeConfigServicePort):
         if not isinstance(self.source, RuntimeConfigSecretBindingMetadataPort):
             raise TypeError("Runtime configuration has no secret binding provenance")
         return self.source.read_secret_bindings()
+
+
+def context_secret_bindings(
+    configuration: ResolvedContext,
+) -> dict[str, SecretBindingMetadata]:
+    """Every secret binding this Context sees, with the Context that declares it."""
+
+    return {
+        str(item.name): SecretBindingMetadata(
+            name=item.name,
+            owner=IMProfileOwner.context(item.origin.context_id),
+            binding_identity=item.binding.binding_identity,
+        )
+        for item in configuration.secrets
+        if item.binding is not None
+    }
 
 
 def opaque_secret_names(value: object) -> frozenset[str]:
@@ -564,15 +624,7 @@ def project_context_runtime_config(
     # Argument-level SecretRefs can name any visible Context binding, not
     # only dependencies declared in this Plugin's configuration. This is
     # lineage metadata; the value reader keeps its narrower selection.
-    secret_bindings = {
-        str(item.name): SecretBindingMetadata(
-            name=item.name,
-            owner=IMProfileOwner.context(item.origin.context_id),
-            binding_identity=item.binding.binding_identity,
-        )
-        for item in configuration.secrets
-        if item.binding is not None
-    }
+    secret_bindings = context_secret_bindings(configuration)
 
     def secret_values() -> dict[str, str]:
         names = required_names & secret_bindings.keys()
