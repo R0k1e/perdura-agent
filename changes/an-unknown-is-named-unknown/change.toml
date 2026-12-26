@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "an-unknown-is-named-unknown"
+
+[change.source]
+kind = "human_direction"
+summary = "Older handlers state something they could not find out as if they knew it: a message nothing sent is told as possibly delivered, a sign-in that cannot be read is told as absent, a condition nobody could check is told as not met, a port is said to belong to another user, a variable is said to take no memory, and shared memory or a refused file watch is left out unsaid."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-26
+statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolidation of the core. The repository owner has not confirmed this record separately."
+
+[change.contract]
+approved_base = "28782d18aabbb44935564e22fe5be5045646e5e1" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A message refused before anything was sent is told as not delivered."
+acceptance = ["A message whose chat connection is gone, or whose account no longer matches, is told as not delivered and names the cause."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A sign-in that could not be read is not told as absent."
+acceptance = ["A Keychain or sign-in file that cannot be read is named as the cause wherever a missing sign-in would be told, and the sign-in status is unknown.", "An absent sign-in is told as before.", "The Keychain is still read when the sign-in file cannot be."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "An Agent is told what it does not hear of."
+acceptance = ["A file watch that the permissions no longer allow is told as unavailable, and as restored when they allow it again.", "An Agent is told that shared memory may be missing while a Context that may share it cannot be read."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A figure or status that could not be determined does not state a known value."
+acceptance = ["A browser wait whose condition could not be checked at its start says so with null.", "A port held by a process that cannot be identified is not said to belong to another user.", "A variable whose own size method fails is not shown as taking no memory."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and the wording of messages", "Correct a test that expects the unknown to be told as known"]
+requires_confirmation = ["Any new store", "Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Refuse a delivery with the fact that nothing was sent, and let a failed read of a sign-in reach its callers."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Hand on the refused watch and the unread Context beside what was found."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-004"]
+action = "State the start of a wait, the occupant of a port and the size of a variable as far as they are known."
