@@ -8,7 +8,7 @@ import pytest
 from helpers.context_store import CONTEXT, open_context_store
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.stored_context import StoredContext
+from helpers.stored_context import StoredContext, all_files_heard
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     EventSubscriptionOrigin,
@@ -72,7 +72,9 @@ async def _list(
     **fields: object,
 ) -> list[ContextEvent]:
     context = await _events(tmp_path, *sources, **fields)
-    events = EventUseCases(context, public_base_url=public_base_url)
+    events = EventUseCases(
+        context, public_base_url=public_base_url, unheard_files=all_files_heard
+    )
     listed = (await events.list_events(_CALL, CONTEXT)).unwrap()
     await context.store.log.close()
     return listed
@@ -82,7 +84,7 @@ async def _list_schedule(
     tmp_path: Path, *sources: RuntimeEventSourceSpec, since: float, until: float
 ) -> list[EventScheduleOccurrenceView]:
     context = await _events(tmp_path, *sources)
-    events = EventUseCases(context, public_base_url="")
+    events = EventUseCases(context, public_base_url="", unheard_files=all_files_heard)
     planned = await events.list_event_schedule(_CALL, CONTEXT, since=since, until=until)
     await context.store.log.close()
     return planned.unwrap()
@@ -282,7 +284,7 @@ async def test_an_event_is_cancelled_once_and_reports_its_status(
     tmp_path: Path,
 ) -> None:
     context = await _events(tmp_path, WebhookEventSource(endpoint_id="hook"))
-    service = EventUseCases(context, public_base_url="")
+    service = EventUseCases(context, public_base_url="", unheard_files=all_files_heard)
     call = MutationCallContext(call=_CALL, idempotency_key=IdempotencyKey("cancel"))
     watched = SubscriptionId("subscription-0")
 
@@ -308,9 +310,9 @@ async def test_a_refused_read_is_not_an_empty_list(tmp_path: Path) -> None:
             raise ContextAccessDenied("Read is not authorized")
 
     store = (await _events(tmp_path)).store
-    result = await EventUseCases(Denied(store), public_base_url="").list_events(
-        _CALL, CONTEXT
-    )
+    result = await EventUseCases(
+        Denied(store), public_base_url="", unheard_files=all_files_heard
+    ).list_events(_CALL, CONTEXT)
     assert isinstance(result.failure(), ForbiddenBoundaryError)
     await store.log.close()
 

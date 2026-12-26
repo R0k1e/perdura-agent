@@ -362,7 +362,7 @@ whole after it was ready: its inbound stream ends with an error or ingress
 fails. The profile is marked failed through its Instance failure fact, and each
 Context it routes to -- every Context with a channel membership on one of its
 endpoints, and the owning Context of a Context-scoped profile -- receives
-`event.source_unavailable` once per episode
+`event.source_unavailable` once, if the outage lasts a minute
 (`CommunicationIngressService.source`). The
 runtime then reconnects in the background with `SOURCE_RETRY_BACKOFF`,
 building each attempt from the profile's retained configuration; while it does,
@@ -424,9 +424,9 @@ leases and closes consumers and all command, watch and SMTP sockets before
 completion notification. Startup checks the recorded execution's canonical phase before
 opening a socket. Terminal or orphan leases are removed. Eligible leases restore
 against their frozen execution configuration. A lease that cannot be restored,
-because its owner is unavailable or the connection fails, commits
-`event.source_unavailable` to its Context and is retried in the background with
-the same backoff until it is restored, released, or the Host stops. Restored Handles cannot adopt another execution's lease.
+because its owner is unavailable or the connection fails, is retried in the
+background with the same backoff until it is restored, released, or the Host
+stops, and its Context is told as of any other outage (`SourceNotices`). Restored Handles cannot adopt another execution's lease.
 
 Detail and watch FETCH use BODY.PEEK and leave server flags unchanged. Details
 and Handles report returned FLAGS; explicit mark_read alone sets Seen. Listing
@@ -476,11 +476,11 @@ until canonical ingress accepts it or explicitly refuses it. An unbound unit
 parks until a committed attach wakes that exact connection. Infrastructure
 delivery failures retry the same unit at most three times. Exhaustion, a
 watcher failure that reaches the public stream, or a stream that ends while the
-connection is held makes the connection unavailable as a whole: the owning
-Context receives `event.source_unavailable`, the connection is not reported
-held and refuses operations, and the port acquires a replacement adapter from
-the retained transport with `SOURCE_RETRY_BACKOFF` until one connects, which
-commits `event.source_restored`. A release or Host stop ends the retry. UIDVALIDITY qualifies both
+connection is held makes the connection unavailable as a whole: it is not
+reported held and refuses operations, and the port acquires a replacement adapter
+from the retained transport with `SOURCE_RETRY_BACKOFF` until one connects. The
+owning Context hears of an outage that lasts, and then of its end, as
+[source supervision](event-system.md#source-supervision) states. A release or Host stop ends the retry. UIDVALIDITY qualifies both
 the accepted UID watermark and canonical identity, so a new mailbox generation
 starts its own watermark. IDLE drains through its tagged completion; servers
 without IDLE use the bounded watch interval and NOOP. Raw literals are refused

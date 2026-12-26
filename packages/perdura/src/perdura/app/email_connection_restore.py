@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from uuid import uuid4
+from dataclasses import dataclass, replace
 
 import anyio
 from loguru import logger
@@ -24,12 +23,8 @@ from perdura.app.context_runtime_queries import ContextQuestions
 from perdura.app.plugin_host.runtime_config_binding import (
     InstanceRuntimeConfigState,
 )
-from perdura.app.source_supervision import (
-    SourceNoticeRuntime,
-    email_source,
-    tell_unavailable,
-)
-from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
+from perdura.app.source_retries import SourceNotices
+from perdura.app.source_supervision import SourceNoticeRuntime, email_source
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 
@@ -65,9 +60,8 @@ async def restore_email_connections(
 ) -> tuple[UnrestoredEmailConnection, ...]:
     """Reconcile retained Context ownership before opening any transport.
 
-    A connection that cannot be restored is unavailable as a whole: its
-    Context is told why, and it is returned for `retry_email_restores`, which
-    retries it in the background.
+    A connection that cannot be restored is returned for `retry_email_restores`,
+    which retries it in the background.
     """
 
     unrestored: list[UnrestoredEmailConnection] = []
@@ -92,9 +86,9 @@ async def restore_email_connections(
                 type(error).__qualname__,
                 reason,
             )
-            failed = UnrestoredEmailConnection(connection, uuid4().hex, reason)
-            await _tell_unavailable(source_failures, failed)
-            unrestored.append(failed)
+            notices = SourceNotices(email_source(source_failures, connection))
+            retry_in = await notices.failed(reason)
+            unrestored.append(UnrestoredEmailConnection(connection, notices, retry_in))
     return tuple(unrestored)
 
 
@@ -109,19 +103,15 @@ async def retry_email_restores(
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
     ],
-    source_failures: SourceNoticeRuntime,
 ) -> None:
     """Retry each unrestored connection until it is restored or gone, or the Host stops.
 
-    Its Context is told what it could not be told before, on the same retries.
-    The connection that works again tells it the end.
+    The connection that works again tells its Context the end of an outage.
     """
 
     pending = list(unrestored)
-    failures = 0
     while pending:
-        failures += 1
-        if await wait_for_provider_stop(SOURCE_RETRY_BACKOFF.delay(failures)):
+        if await wait_for_provider_stop(max(failed.retry_in for failed in pending)):
             return
         retained = runtime.state.gateways.email_connections
         still: list[UnrestoredEmailConnection] = []
@@ -146,37 +136,18 @@ async def retry_email_restores(
                     failed.connection.connection_id,
                     type(error).__qualname__,
                 )
-                await _tell_unavailable(source_failures, failed)
-                still.append(failed)
+                retry_in = await failed.notices.failed(
+                    sanitize_diagnostic_text(str(error))
+                )
+                still.append(replace(failed, retry_in=retry_in))
         pending = still
 
 
 @dataclass(frozen=True)
 class UnrestoredEmailConnection:
     connection: EmailConnection
-    episode: str
-    reason: str
-
-
-async def _tell_unavailable(
-    source_failures: SourceNoticeRuntime, failed: UnrestoredEmailConnection
-) -> None:
-    """Tell its Context, unless it knows; a later retry tells one that cannot hear."""
-
-    connection = failed.connection
-    try:
-        await tell_unavailable(
-            source_failures,
-            connection.execution.context_id,
-            email_source(connection),
-            occurrence=f"{connection.connection_id}:{failed.episode}",
-            reason=failed.reason,
-        )
-    except Exception:
-        logger.exception(
-            "[email-restore] source fact not committed; connection_id={}",
-            connection.connection_id,
-        )
+    notices: SourceNotices
+    retry_in: float
 
 
 async def _restore_email_connection(

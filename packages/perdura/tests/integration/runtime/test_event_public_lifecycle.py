@@ -19,7 +19,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.source_delays import record_source_delays
+from helpers.source_delays import record_source_delays, tell_every_outage
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
 from perdura.contracts.dashboard.activity import (
@@ -971,6 +971,7 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", quota_limited_notifications
     )
+    tell_every_outage(monkeypatch)
     root = tmp_path / "public-event-refused-watcher"
     async with scripted_inference(
         root,
@@ -1046,7 +1047,7 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
 async def test_a_watch_that_fails_again_and_again_waits_longer_each_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A watch that starts and fails at once tells its Agent by the delay."""
+    """A watch that starts and fails at once does not start its delay afresh."""
 
     delays = record_source_delays(monkeypatch, seconds=0.2)
     started = 0

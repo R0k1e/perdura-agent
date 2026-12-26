@@ -55,17 +55,16 @@ from perdura.abi.plugin.security import SecretMask, SecretMaskedError, secret_ma
 from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.provider_request import SendAttempt
+from perdura.app.source_retries import SourceNotices
 from perdura.app.source_supervision import (
     SourceNoticeRuntime,
-    SupervisedSource,
     email_source,
 )
 from perdura.infra.runtime.gateway.account_connection import (
     open_account,
     received_until_stop,
 )
-from perdura.infra.runtime.source_retries import SourceNotices
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.primitive.identities import OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
 
@@ -270,8 +269,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         It owns no routing knowledge — every event goes to the one inbound
         authority, which finds the binding that owns the folder it arrived in.
         A stream that fails, or ends while the connection is still held, makes
-        the connection unavailable as a whole: its Context is told once, the
-        connection is not reported held, and a replacement adapter is acquired
+        the connection unavailable as a whole: the connection is not reported held, and a replacement adapter is acquired
         with `SourceNotices` until one connects, which tells the Context
         it is restored. A release or `aclose` cancels this task and ends it. Once
         the Host's stop has begun it receives and reconnects no more; a connection
@@ -282,7 +280,11 @@ class StandardEmailOperationPort(EmailOperationPort):
         if inbound is None or connection_id not in self._adapters:
             return
         connection = self._adapters[connection_id].connection
-        notices = SourceNotices(self._source(connection))
+        notices = SourceNotices(
+            None
+            if self._source_failures is None
+            else email_source(self._source_failures, connection)
+        )
         while True:
             live = self._adapters.get(connection_id)
             if live is None:
@@ -396,21 +398,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             failed.connection, created.adapter, transport.selection, created.mask
         )
         return True
-
-    def _source(self, connection: EmailConnection) -> SupervisedSource | None:
-        if self._source_failures is None:
-            return None
-        context_ids = (connection.execution.context_id,)
-
-        async def routed() -> tuple[ContextId, ...]:
-            return context_ids
-
-        return SupervisedSource(
-            self._source_failures,
-            email_source(connection),
-            routed=routed,
-            possible=lambda: context_ids,
-        )
 
     async def binding_changed(self, connection: EmailConnection) -> None:
         live = self._adapters.get(connection.connection_id)

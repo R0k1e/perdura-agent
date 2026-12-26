@@ -879,14 +879,13 @@ async def test_a_dead_connection_is_stated_to_every_context_it_routes_to(
                 source.runtime,
                 context_id,
                 source.identity,
-                occurrence="episode-1",
                 reason="provider websocket closed",
             )
     # Another connection that comes back ends nothing, and this one ends it once.
     for context_id in routed:
-        assert not await service.source(other).tell_restored(context_id)
-        assert await source.tell_restored(context_id)
-        assert not await source.tell_restored(context_id)
+        await service.source(other).tell_restored(context_id)
+        await source.tell_restored(context_id)
+        await source.tell_restored(context_id)
 
     stated = [
         (context_id, RecordSourceFailure.model_validate(command.data))
@@ -913,13 +912,18 @@ async def test_a_damaged_notice_hides_no_other_outage_and_no_end(
     source = service.source(_profile())
     other = service.source(_profile().model_copy(update={"connection_name": "another"}))
 
-    async def tell(of: SupervisedSource, occurrence: str) -> None:
-        await tell_unavailable(
-            runtime, _CONTEXT, of.identity, occurrence=occurrence, reason="closed"
-        )
+    async def tell(of: SupervisedSource) -> None:
+        await tell_unavailable(runtime, _CONTEXT, of.identity, reason="closed")
 
-    await tell(other, "episode-1")
-    await tell(source, "episode-2")
+    def stated() -> list[tuple[str, SourceHandling]]:
+        facts = [
+            RecordSourceFailure.model_validate(command.data)
+            for _context, command in runtime.submitted
+        ]
+        return [(fact.source.name, fact.handling) for fact in facts]
+
+    await tell(other)
+    await tell(source)
     with closing(sqlite3.connect(tmp_path / f"{_CONTEXT}.db")) as store, store:
         store.execute(
             "UPDATE message_log SET data_json = X'7B' WHERE seq = "
@@ -927,12 +931,18 @@ async def test_a_damaged_notice_hides_no_other_outage_and_no_end(
         )
 
     # The damaged notice may be of this outage or not: it is told, and then ended.
-    await tell(source, "episode-3")
-    await tell(source, "episode-4")
-    assert await source.tell_restored(_CONTEXT)
-    assert await other.tell_restored(_CONTEXT)
-    assert not await source.tell_restored(_CONTEXT)
-    assert len(runtime.submitted) == 5
+    await tell(source)
+    await tell(source)
+    await source.tell_restored(_CONTEXT)
+    await other.tell_restored(_CONTEXT)
+    await source.tell_restored(_CONTEXT)
+    assert stated() == [
+        ("another", SourceHandling.UNAVAILABLE),
+        ("main", SourceHandling.UNAVAILABLE),
+        ("main", SourceHandling.UNAVAILABLE),
+        ("main", SourceHandling.RESTORED),
+        ("another", SourceHandling.RESTORED),
+    ]
     await runtime.aclose()
 
 

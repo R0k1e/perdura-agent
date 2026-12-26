@@ -21,6 +21,7 @@ from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
+    ContextId,
     LogPosition,
     MessageId,
     OccurredAt,
@@ -28,6 +29,12 @@ from perdura.primitive.identities import (
 
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_store import ContextStore
+
+
+def all_files_heard(_context_id: ContextId) -> frozenset[str]:
+    """No file watch of the Context fails now."""
+
+    return frozenset()
 
 
 class StoredContext:

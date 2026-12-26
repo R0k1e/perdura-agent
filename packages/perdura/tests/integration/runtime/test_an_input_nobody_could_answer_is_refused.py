@@ -344,9 +344,7 @@ async def test_a_notice_to_a_context_that_cannot_answer_waits_and_ends_nothing(
             runtime = host_server_state(host.app).services.runtime
             mailbox = SourceIdentity(kind=SourceKind.EMAIL, name="main")
             async with damaged_rows(root, personal, CONFIGURATION.name):
-                await tell_unavailable(
-                    runtime, personal, mailbox, occurrence="one", reason="It is down."
-                )
+                await tell_unavailable(runtime, personal, mailbox, reason="It is down.")
                 await _until_stated(refusals)
                 # Its owner still answers and takes what the Host has to say.
                 await state_source_failure(

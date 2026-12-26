@@ -91,6 +91,7 @@ from perdura.app.prepared_communication_targets import (
     approval_review_notice,
 )
 from perdura.app.provider_request import SendAttempt
+from perdura.app.source_retries import SourceNotices
 from perdura.app.source_supervision import SupervisedSource
 from perdura.infra.plugin.validation_rules import check_python_dependencies
 from perdura.infra.runtime.gateway.account_connection import (
@@ -102,7 +103,6 @@ from perdura.infra.runtime.gateway.im_connection_retry import (
     transient_connection_failure,
 )
 from perdura.infra.runtime.gateway.im_operation_port import IMTransportControlPort
-from perdura.infra.runtime.source_retries import SourceNotices
 from perdura.kernel.instance.im_discovery_models import IMDiscoveryRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
@@ -1254,9 +1254,9 @@ class IMAdapterRuntime(IMTransportControlPort):
     async def _reconnect(self, pending: _Reconnect, reason: str) -> None:
         """Reconnect a failed connection with the shared backoff, telling its Contexts.
 
-        The routed Contexts are told once that the connection is unavailable,
-        and once that it is restored when a reconnect becomes ready; one that
-        comes and goes is told as `SourceRetries` states. An explicit connect or
+        The routed Contexts are told once that the connection is unavailable, if
+        that lasts, and once that it is restored when a reconnect becomes ready
+        (`SourceNotices`). An explicit connect or
         disconnect, a disabled profile, `aclose` or the Host's stop ends it. One
         whose Plugin lacks packages is only told of: the next Host connects it.
         """

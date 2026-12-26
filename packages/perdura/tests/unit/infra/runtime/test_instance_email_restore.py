@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
+from helpers.source_delays import DrivenClock
 from helpers.source_notices import NotedContexts
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.email import (
@@ -119,7 +120,7 @@ async def test_unavailable_owner_retains_lease_without_reconnecting() -> None:
     assert email.connect.await_count == 0
     assert connections.remove.await_count == 0
     assert [failed.connection for failed in unrestored] == [connection]
-    assert facts.heard(connection.execution.context_id) == [SourceHandling.UNAVAILABLE]
+    assert facts.commands == []
 
 
 @pytest.mark.anyio
@@ -177,15 +178,31 @@ async def test_failed_scope_never_connects_and_failed_adoption_releases_connecti
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("deaf_attempts", [0, 1])
+@pytest.mark.parametrize(
+    ("restored_after", "hears_after", "told"),
+    [(5.0, 0.0, 0), (300.0, 0.0, 1), (300.0, 100.0, 1), (300.0, 400.0, 0)],
+)
 async def test_unrestored_connection_is_retried_until_restored(
-    monkeypatch: pytest.MonkeyPatch, deaf_attempts: int
+    monkeypatch: pytest.MonkeyPatch,
+    restored_after: float,
+    hears_after: float,
+    told: int,
 ) -> None:
-    """A restore that failed at start is retried in the background and told once."""
+    """A restore that failed at start is retried, and told once if it lasts."""
+
+    clock = DrivenClock(monkeypatch)
+    began = clock.now
+    waits: list[float] = []
+
+    async def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        clock.now += seconds
+        if clock.now - began >= hears_after:
+            facts.unreadable.clear()
+        return False
 
     monkeypatch.setattr(
-        "perdura.app.email_connection_restore.SOURCE_RETRY_BACKOFF",
-        SimpleNamespace(delay=lambda _failures: 0.0),
+        "perdura.app.email_connection_restore.wait_for_provider_stop", wait
     )
     connection = _connection()
     runtime = SimpleNamespace(
@@ -197,14 +214,13 @@ async def test_unrestored_connection_is_retried_until_restored(
     open_context = SimpleNamespace(
         record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
     )
-    contexts = SimpleNamespace(
-        now=AsyncMock(
-            side_effect=[
-                *[RuntimeError("owner unavailable")] * 3,
-                open_context,
-            ]
-        )
-    )
+
+    async def now(_context_id: ContextId) -> SimpleNamespace:
+        if clock.now - began < restored_after:
+            raise RuntimeError("owner unavailable")
+        return open_context
+
+    contexts = SimpleNamespace(now=now)
     email = MagicMock(spec=EmailOperationPort)
     email.connect = AsyncMock(
         return_value=EmailConnectResult(connection=connection, acquired=True, output={})
@@ -223,14 +239,13 @@ async def test_unrestored_connection_is_retried_until_restored(
         "connections": SimpleNamespace(remove=AsyncMock()),
         "prepare_lease": AsyncMock(return_value=MagicMock()),
     }
-    facts = NotedContexts()
-    facts.unreadable = {_EXECUTION.context_id} if deaf_attempts else set()
+    facts = NotedContexts(unreadable={_EXECUTION.context_id} if hears_after else set())
 
     unrestored = await restore_email_connections(**arguments, source_failures=facts)
-    assert len(facts.commands) == 1 - deaf_attempts
-    facts.unreadable.clear()
-    await retry_email_restores(unrestored, **arguments, source_failures=facts)
+    assert facts.commands == []
+    await retry_email_restores(unrestored, **arguments)
 
     assert email.connect.await_count == 1
+    assert waits[:3] == [1.0, 2.0, 4.0]
     # The connection that works again tells the end itself.
-    assert facts.handlings() == [SourceHandling.UNAVAILABLE]
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE] * told

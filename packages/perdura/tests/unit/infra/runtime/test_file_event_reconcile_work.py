@@ -17,6 +17,7 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import tell_every_outage
 from helpers.watched_context import WatchedContext, open_watched_context
 from helpers.work_counters import count_path_calls
 from perdura.abi.plugin.events import (
@@ -1115,6 +1116,7 @@ async def test_a_failed_notifier_costs_the_context_its_watcher_and_nothing_else(
             attempted.set()
             raise OSError("Native notification installation failed")
 
+    tell_every_outage(monkeypatch)
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications",
         FailedNotifications,

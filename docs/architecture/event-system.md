@@ -528,18 +528,16 @@ exactly one of three ways:
    retries the same work with backoff and reaches no Agent.
 3. A source unavailable as a whole -- a watch quota spent, a watcher that
    failed, an inbound consumer that died, a connection that could not be
-   restored at Host start -- tells each Context subscribed to it once per
-   episode, through `event.source_unavailable`, that it is unavailable and why,
-   and is retried in the background with `SOURCE_RETRY_BACKOFF`
-   (`primitive/backoff.py`, doubling from one second to 60 seconds, the one
-   bound the Host and provider adapters wait by) until it starts, when the
-   Context receives `event.source_restored`. A source that was up for a
-   minute is tried again after one second. Its notices are limited apart from
-   that: until it has stayed up for the stable time of `ObserverRestartPolicy`,
-   each further one waits longer after the last, and an outage that lasts is
-   stated once that wait is over. The next notice that is told names how many
-   outages were kept back and since when, so the Agent can check what it may
-   have missed; a restart counts afresh (`infra/runtime/source_retries.py`).
+   restored at Host start -- is retried in the background with
+   `SOURCE_RETRY_BACKOFF` (`primitive/backoff.py`, doubling from one second to
+   60 seconds, the one bound the Host and provider adapters wait by) until it
+   starts. A source that was up for a minute is tried again after one second.
+   The first failure after the source has been away for a minute tells each
+   Context subscribed to it, through `event.source_unavailable`, that it is
+   unavailable and why, and `event.source_restored` follows when it starts. An
+   outage that ends sooner is told to nobody, neither its start nor its end; a
+   person sees it at once in the log and in the state the Dashboard shows
+   (`app/source_retries.py`). A restart counts the minute afresh.
    A Context that cannot be told is told on a later retry, without keeping the
    others from being told, and each one told of an outage is told of its end,
    also when a person ended it by connecting again (`SourceNotices`). For email
@@ -555,8 +553,9 @@ Workspace or child Agent whose work has ended reads them with its next input
 instead, except that its own active subscription to the source keeps it waiting
 for that source ([messaging and delivery](messaging-and-delivery.md)). The fact
 that file events are unavailable also leaves a row in its Context, which the fact
-that ends it removes. While that row is there, the Dashboard and Public Event
-reads show an active file subscription's `source_runtime` as `unavailable`. Each source decides which
+that ends it removes. While that row is there, or the Host cannot observe the
+files now, the Dashboard and Public Event reads show an active file
+subscription's `source_runtime` as `unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared
 part is the backoff and the facts.
 
@@ -572,8 +571,8 @@ the backoff. A watcher that starts, or a watch that can be read again, ends what
 the rows say is unavailable, also when an earlier Host stated it.
 
 An IM connection (Feishu, Weixin, Telegram) that fails as a whole after it was
-ready is the third case for every Context it routes to: each is told, the
-profile stays failed on the Dashboard while it is reconnected in the background
+ready is the third case for every Context it routes to: each is told if it
+lasts, the profile stays failed on the Dashboard while it is reconnected in the background
 from its retained configuration, and a reconnect that becomes ready tells the
 same Contexts it is restored
 ([communication topology](communication-topology.md#im-connection-supervision)).

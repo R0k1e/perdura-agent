@@ -1408,7 +1408,6 @@ async def _open_live_host(
                     contexts=context.actors,
                     connections=EmailConnectionUseCases(runtime),
                     prepare_lease=prepare_email_lease,
-                    source_failures=context.runtime,
                 )
                 unrestored_email = await restore_email_connections(
                     runtime=runtime,

@@ -103,9 +103,9 @@ def _item_docs() -> tuple[ItemDoc, ...]:
         ItemDoc(
             name="event.source_unavailable",
             text=(
-                "A source stopped delivering as a whole, such as a file watch "
-                "the system refused. Nothing arrives from it meanwhile, and it "
-                "is retried in the background. Its gist has source, reason and "
+                "A source has delivered nothing at all for a minute or longer, "
+                "such as a file watch the system refused. Nothing arrives from "
+                "it meanwhile, and it is retried in the background. Its gist has source, reason and "
                 "next; event.source_restored follows when it delivers again."
             ),
         ),

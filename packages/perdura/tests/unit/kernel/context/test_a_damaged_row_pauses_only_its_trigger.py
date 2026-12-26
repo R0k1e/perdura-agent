@@ -16,7 +16,7 @@ from helpers.damaged_rows import damaged_store_rows
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.lived_context import CONTEXT_COMMANDS
 from helpers.python_values import encoded_python_value
-from helpers.stored_context import StoredContext
+from helpers.stored_context import StoredContext, all_files_heard
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -369,6 +369,7 @@ async def test_every_list_shows_the_others_and_marks_the_damaged_one(
     events = EventUseCases(
         StoredContext(store, commands=EVENT_COMMANDS, time=40.0),
         public_base_url="http://localhost",
+        unheard_files=all_files_heard,
     )
     with harmed, _damage(tmp_path, EVENT_OCCURRENCE.name, str(_FIRED)):
         listed = {
@@ -414,7 +415,9 @@ async def test_a_damaged_subscription_stops_only_itself(
     store: ContextStore, tmp_path: Path
 ) -> None:
     context = StoredContext(store, commands=EVENT_COMMANDS, time=40.0)
-    events = EventUseCases(context, public_base_url="http://localhost")
+    events = EventUseCases(
+        context, public_base_url="http://localhost", unheard_files=all_files_heard
+    )
     call = cast("Any", None)
 
     def request(key: str) -> MutationCallContext:

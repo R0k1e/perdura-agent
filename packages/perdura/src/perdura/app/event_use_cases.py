@@ -164,10 +164,13 @@ def source_view(
     return event_source_view(source)
 
 
-def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEvent]:
+def _context_events(
+    rows: ContextRows, public_base_url: str, unheard_now: frozenset[str]
+) -> list[ContextEvent]:
     """Every subscription of the Context with its times, last fired first."""
 
-    unheard_files = unavailable_file_events(rows)
+    # A Context at rest watches nothing now, and what it was told stands.
+    unheard_files = unheard_now | unavailable_file_events(rows)
     events: list[ContextEvent] = []
     for record in sound_subscriptions(rows, RowPage()):
         subscription, status = record.subscription, record.status
@@ -350,8 +353,15 @@ def _not_resumable(
 
 
 class EventUseCases:
-    def __init__(self, runtime: ContextEventRuntime, *, public_base_url: str) -> None:
+    def __init__(
+        self,
+        runtime: ContextEventRuntime,
+        *,
+        public_base_url: str,
+        unheard_files: Callable[[ContextId], frozenset[str]],
+    ) -> None:
         self._runtime = runtime
+        self._unheard_files = unheard_files
         self._public_base_url = public_base_url
 
     async def list_events(
@@ -363,7 +373,9 @@ class EventUseCases:
             return await self._runtime.read(
                 call,
                 context_id,
-                lambda rows: _context_events(rows, self._public_base_url),
+                lambda rows: _context_events(
+                    rows, self._public_base_url, self._unheard_files(context_id)
+                ),
             )
 
         return await boundary_result(read)

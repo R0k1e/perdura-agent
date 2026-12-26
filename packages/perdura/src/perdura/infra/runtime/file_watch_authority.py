@@ -774,6 +774,15 @@ class FileWatchAuthority:
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(
         default_factory=dict, init=False
     )
+    # The watches of each Context that cannot be observed now, "" for all of them.
+    _unheard: dict[ContextId, set[str]] = field(default_factory=dict, init=False)
+
+    def unheard(self, context_id: ContextId) -> frozenset[str]:
+        return frozenset(self._unheard.get(context_id, ()))
+
+    def set_heard(self, context_id: ContextId, name: str, *, heard: bool) -> None:
+        names = self._unheard.setdefault(context_id, set())
+        (names.discard if heard else names.add)(name)
 
     async def _storage_profile(
         self,
@@ -1240,6 +1249,7 @@ class FileWatchAuthority:
             resource.release()
 
     def close_context(self, context_id: ContextId) -> None:
+        self._unheard.pop(context_id, None)
         for key in tuple(self._resources):
             if key[0] == context_id:
                 self.release(*key)

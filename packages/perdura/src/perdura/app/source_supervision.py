@@ -9,10 +9,11 @@ A source failure is handled exactly one of three ways:
 2. A transient failure (network, rate limit): the same work is retried with
    `SOURCE_RETRY_BACKOFF`; nothing reaches the Agent.
 3. The source unavailable as a whole (a watch quota spent, a consumer dead, a
-   restore that failed): the Contexts subscribed to it receive
-   `event.source_unavailable`, and the source is retried in the background with
-   `SOURCE_RETRY_BACKOFF` until it starts, when they receive
-   `event.source_restored`.
+   restore that failed): the source is retried in the background with
+   `SOURCE_RETRY_BACKOFF` until it starts. Once it has been away for a minute,
+   the Contexts subscribed to it receive `event.source_unavailable`, and
+   `event.source_restored` when it starts (`perdura.app.source_retries`). A
+   shorter outage reaches no Agent.
 
 This module holds the one submission of a source fact, and the one reading of
 what a Context was told: its notices are Messages of its own log, so a Host that
@@ -26,6 +27,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
+from uuid import uuid4
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message_name import MessageName
@@ -145,7 +147,6 @@ async def tell_unavailable(
     context_id: ContextId,
     source: SourceIdentity,
     *,
-    occurrence: str,
     reason: str,
 ) -> None:
     """Tell a Context of an outage, unless it knows the source to be away.
@@ -160,7 +161,7 @@ async def tell_unavailable(
             context_id=context_id,
             source=source,
             handling=SourceHandling.UNAVAILABLE,
-            occurrence=occurrence,
+            occurrence=uuid4().hex,
             reason=reason,
         )
 
@@ -176,12 +177,12 @@ class SupervisedSource:
     # Those that may have been told of one, also by an earlier Host.
     possible: Callable[[], tuple[ContextId, ...]]
 
-    async def tell_restored(self, context_id: ContextId) -> bool:
-        """Tell a Context the end of the outage it knows of; whether there was one."""
+    async def tell_restored(self, context_id: ContextId) -> None:
+        """Tell a Context the end of the outage it knows of, if it knows one."""
 
         told = await _outage_told(self.runtime, context_id, self.identity)
         if told is None:
-            return False
+            return
         await state_source_failure(
             self.runtime,
             context_id=context_id,
@@ -189,11 +190,24 @@ class SupervisedSource:
             handling=SourceHandling.RESTORED,
             occurrence=str(told),
         )
-        return True
 
 
-def email_source(connection: EmailConnection) -> SourceIdentity:
-    return SourceIdentity(kind=SourceKind.EMAIL, name=connection.name)
+def email_source(
+    runtime: SourceNoticeRuntime, connection: EmailConnection
+) -> SupervisedSource:
+    """An email connection as the one Context it serves hears of it."""
+
+    context_ids = (connection.execution.context_id,)
+
+    async def routed() -> tuple[ContextId, ...]:
+        return context_ids
+
+    return SupervisedSource(
+        runtime,
+        SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
+        routed=routed,
+        possible=lambda: context_ids,
+    )
 
 
 async def state_source_failure(

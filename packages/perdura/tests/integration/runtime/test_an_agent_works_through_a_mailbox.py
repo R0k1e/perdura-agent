@@ -17,6 +17,7 @@ from helpers.person_at_the_host import AgentScript, Person, member
 from helpers.queued_inference import configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
+from helpers.source_delays import tell_every_outage
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.rows import INPUT
@@ -292,6 +293,7 @@ async def test_the_end_of_an_outage_is_told_by_a_later_host(
 
         away, back = "event.source_unavailable", "event.source_restored"
         inbox.refuse_login = True
+        tell_every_outage(monkeypatch)
         for _host in range(2):
             async with open_lane_host(store):
                 await told(away)

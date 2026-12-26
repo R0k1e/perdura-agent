@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.source_delays import record_source_delays
+from helpers.source_delays import record_source_delays, tell_every_outage
 from helpers.source_notices import NotedContexts, StoppedWhileRead
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
@@ -453,7 +453,10 @@ async def test_an_account_without_its_packages_is_away_until_a_later_host_connec
     [OSError("provider down"), IMAccountLacksDependencies("no module")],
     ids=["down", "no-packages"],
 )
-async def test_no_outage_is_told_once_the_stop_has_begun(error: Exception) -> None:
+async def test_no_outage_is_told_once_the_stop_has_begun(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    tell_every_outage(monkeypatch)
     facts = StoppedWhileRead(routed=(_FIRST,))
     with bind_provider_stop(facts.stop):
         async with IMAdapterRuntime(

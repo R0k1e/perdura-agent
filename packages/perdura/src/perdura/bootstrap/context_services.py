@@ -494,7 +494,9 @@ def compose_context_services(
             context_access, instance.settings
         ),
         events=EventUseCases(
-            context_access, public_base_url=host.bootstrap.public_base_url
+            context_access,
+            public_base_url=host.bootstrap.public_base_url,
+            unheard_files=execution_authorities.file_sources.unheard,
         ),
         settings=ContextSettingsUseCases(
             context_access,

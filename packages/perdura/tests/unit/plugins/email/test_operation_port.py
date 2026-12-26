@@ -13,7 +13,7 @@ from helpers.config_service import build_test_config_service
 from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.source_delays import record_source_delays
+from helpers.source_delays import record_source_delays, tell_every_outage
 from helpers.source_notices import NotedContexts, StoppedWhileRead
 from loguru import logger
 from perdura.abi.context import ContextRevision
@@ -1037,7 +1037,10 @@ async def test_the_next_host_tells_the_end_of_an_outage(
 
 
 @pytest.mark.anyio
-async def test_no_outage_is_told_once_the_stop_has_begun() -> None:
+async def test_no_outage_is_told_once_the_stop_has_begun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tell_every_outage(monkeypatch)
     context = EmailOperationContext(
         execution=_EMAIL_EXECUTION_OWNER,
         config=_Config(),

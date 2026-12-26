@@ -40,6 +40,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
+from perdura.app.source_retries import SourceRetries
 from perdura.app.source_supervision import (
     state_source_failure,
 )
@@ -65,7 +66,6 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationRoot,
     NativeNotifications,
 )
-from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.source_failure import (
@@ -73,6 +73,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceIdentity,
     SourceKind,
 )
+from perdura.kernel.context.events.subscription_reads import unavailable_file_events
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.lifecycle_commands import CONTEXT_REOPENED
@@ -1105,6 +1106,9 @@ class _Binding:
         for subscription_id in self._source_subscription_ids - active_ids:
             self._file_sources.release(self.context_id, subscription_id)
             self._unread_retries.pop(str(subscription_id), None)
+            self._file_sources.set_heard(
+                self.context_id, str(subscription_id), heard=True
+            )
         self._source_subscription_ids = active_ids
         self._told_unavailable = events.told_unavailable
         resolved: dict[SubscriptionId, NativeNotificationRoot] = {}
@@ -2311,10 +2315,9 @@ class _Binding:
         `EMFILE` once the per-user inotify instance quota is spent, `ENOSPC`
         once its watch quota is, or the notifier reporting that its running
         watcher failed -- this one Context's file event sources are
-        unavailable as a whole and it keeps everything else. The Context is
-        told once per episode (`event.source_unavailable`), and the watch is
-        retried with `SourceRetries` until one starts, which tells the Context
-        it is restored.
+        unavailable as a whole and it keeps everything else. The watch is
+        retried with `SourceRetries` until one starts. A Context that was told
+        of the outage, because it lasted, is told that it is restored.
         """
 
         self._degraded = True
@@ -2333,9 +2336,9 @@ class _Binding:
     async def _tell_unread(self) -> None:
         """Tell which watches cannot be read, and which of those can be again."""
 
-        for name in self._told_unavailable & {
+        for name in {
             str(watch) for watch in self._source_subscription_ids - self._unread.keys()
-        }:
+        } & (self._told_unavailable | self._file_sources.unheard(self.context_id)):
             await self._restored(self._unread_retries[name], name)
         if self._unread and not self._retry_owed:
             self._retry_after(
@@ -2356,9 +2359,10 @@ class _Binding:
         error: OSError | WatchfilesRustInternalError,
         path: Path | None,
     ) -> float:
-        """Tell this Context once per episode; how long to wait before a retry."""
+        """Tell this Context of an outage that lasts; the wait before a retry."""
 
         delay = retries.failed()
+        self._file_sources.set_heard(self.context_id, name, heard=False)
         logger.warning(
             "[event_source_binding] file event sources unavailable for this "
             "Context; retrying in {}s | context_id={} errno={} path={} reason={!r}",
@@ -2368,13 +2372,11 @@ class _Binding:
             str(path),
             str(error),
         )
-        episode = None if self._closing else retries.episode_to_tell()
-        if episode is not None:
+        if retries.lasting and not self._closing:
             await self._state_file_source(
                 name,
                 SourceHandling.UNAVAILABLE,
-                episode.episode_id,
-                reason=episode.reason(f"files could not be watched: {error}"),
+                reason=f"files could not be watched: {error}",
             )
         return delay
 
@@ -2398,33 +2400,30 @@ class _Binding:
             await self.reconcile_watches()
 
     async def _source_restored(self) -> None:
-        """A watcher started: end what the Agent was told of its absence.
+        """A watcher started: end what the Agent was told of its absence."""
 
-        A Host that died in the episode left it told, so the log says it.
-        """
-
-        events = await self.runtime.read(self.context_id, file_events)
-        if "" in events.told_unavailable:
-            await self._restored(self._watch_retries, "")
-        else:
-            self._watch_retries.started()
+        await self._restored(self._watch_retries, "")
 
     async def _restored(self, retries: SourceRetries, name: str) -> None:
-        await self._state_file_source(
-            name, SourceHandling.RESTORED, retries.started() or uuid4().hex
-        )
-        retries.told_restored()
+        retries.started()
+        self._file_sources.set_heard(self.context_id, name, heard=True)
+        await self._state_file_source(name, SourceHandling.RESTORED)
 
     async def _state_file_source(
-        self, name: str, handling: SourceHandling, episode: str, *, reason: str = ""
+        self, name: str, handling: SourceHandling, *, reason: str = ""
     ) -> None:
+        """Tell the Context, unless its rows say that it knows, also from an earlier Host."""
+
         try:
+            told = await self.runtime.read(self.context_id, unavailable_file_events)
+            if (name in told) is (handling is SourceHandling.UNAVAILABLE):
+                return
             await state_source_failure(
                 self.runtime,
                 context_id=self.context_id,
                 source=SourceIdentity(kind=SourceKind.FILE_EVENTS, name=name),
                 handling=handling,
-                occurrence=episode,
+                occurrence=uuid4().hex,
                 reason=reason,
             )
         except Exception as error:

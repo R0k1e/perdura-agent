@@ -13,6 +13,7 @@ from helpers.file_watch_authority import (
     prepared_host_watch_source,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.source_delays import DrivenClock, record_source_delays
 from helpers.watched_context import WatchedContext, open_watched_context
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -24,6 +25,7 @@ from perdura.abi.plugin.events import (
     RecordExternalEventFire,
     SubscriptionId,
 )
+from perdura.app.source_retries import LASTING_SECONDS
 from perdura.app.source_supervision import state_source_failure
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
@@ -31,7 +33,6 @@ from perdura.infra.runtime.native_notification import (
     NativeNotificationHint,
     NativeNotifications,
 )
-from perdura.infra.runtime.source_retries import SourceRetries
 from perdura.kernel.context.events.source_failure import (
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
@@ -119,7 +120,10 @@ async def _until(what: str, holds) -> None:
 
 @asynccontextmanager
 async def _watched(
-    root: Path, monkeypatch: pytest.MonkeyPatch, *folders: Path
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *folders: Path,
+    clock: DrivenClock | None = None,
 ) -> AsyncIterator[
     tuple[WatchedContext, EventSourceBindingRuntime, FileWatchAuthority]
 ]:
@@ -127,7 +131,8 @@ async def _watched(
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", _Asked
     )
-    monkeypatch.setattr(SourceRetries, "failed", lambda _self: 0.05)
+    if clock is None:
+        record_source_delays(monkeypatch, seconds=0.05)
     runtime = await open_watched_context(root, _CONTEXT)
     for folder in folders:
         await runtime.watches(_watch(folder.name, folder))
@@ -313,4 +318,56 @@ async def test_a_watch_the_permissions_refuse_is_told_until_they_allow_it(
         assert _fired(runtime) == [("deep/later.log", FileChangeKind.CREATED)]
 
         await _until("the Agent to be told again", lambda: len(_told(runtime)) == 2)
+        assert _told(runtime) == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+async def test_a_person_sees_a_short_outage_and_the_agent_is_told_of_a_lasting_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path.resolve()
+    folder = _logs(root, "logs")
+    clock = DrivenClock(monkeypatch, retry_after=0.02)
+    async with _watched(root, monkeypatch, folder, clock=clock) as (
+        runtime,
+        _bindings,
+        authority,
+    ):
+        policy = authority.configurations.runtime_file_policy
+        failing = False
+        failures: list[float] = []
+
+        async def fails(state: ContextNow) -> CurrentFilePolicy:
+            if failing:
+                failures.append(clock.now)
+                raise OSError("the policy cannot be read")
+            return await policy(state)
+
+        async def fail_again() -> None:
+            failures.clear()
+            await _until("the reads to fail", lambda: len(failures) > 2)
+
+        async def be_back() -> None:
+            await _until("the watch", lambda: not authority.unheard(_CONTEXT))
+            await _watching()
+
+        monkeypatch.setattr(authority.configurations, "runtime_file_policy", fails)
+        failing = True
+        _Asked.asks.set()
+        await fail_again()
+        assert authority.unheard(_CONTEXT) == {""}
+        failing = False
+        await be_back()
+        assert _told(runtime) == []
+
+        failing = True
+        _Asked.asks.set()
+        await fail_again()
+        assert _told(runtime) == []
+        clock.now += LASTING_SECONDS
+        await _until("the outage to be told", lambda: _told(runtime))
+        await fail_again()
+        assert _told(runtime) == [SourceHandling.UNAVAILABLE]
+        failing = False
+        await be_back()
+        await _until("the end to be told", lambda: len(_told(runtime)) > 1)
         assert _told(runtime) == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]

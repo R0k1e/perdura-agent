@@ -8,7 +8,7 @@ from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.rows_read import record_rows_read
-from helpers.stored_context import StoredContext
+from helpers.stored_context import StoredContext, all_files_heard
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     EventFunctionAction,
@@ -74,7 +74,9 @@ async def test_a_due_timer_fires_once_and_shows_what_it_did(tmp_path: Path) -> N
     runtime.time = 111.0
     assert await clock.reconcile(CONTEXT) == 120.0
 
-    events = EventUseCases(runtime, public_base_url="http://localhost")
+    events = EventUseCases(
+        runtime, public_base_url="http://localhost", unheard_files=all_files_heard
+    )
     (listed,) = (await events.list_events(_CALL, CONTEXT)).unwrap()
     assert (listed.fire_count, listed.registered_at, listed.next_fire_at) == (
         1,
@@ -107,6 +109,7 @@ async def test_only_a_paused_timer_resumes_from_its_next_time(
     events = EventUseCases(
         StoredContext(store, commands=EVENT_COMMANDS, time=125.0),
         public_base_url="http://localhost",
+        unheard_files=all_files_heard,
     )
     call = MutationCallContext.model_construct(
         call=_CALL, idempotency_key=IdempotencyKey("resume-1")
@@ -148,7 +151,9 @@ async def test_the_same_request_to_resume_answers_the_same_twice(
         )
     )
     events = EventUseCases(
-        StoredContext(store, commands=EVENT_COMMANDS, time=125.0), public_base_url=""
+        StoredContext(store, commands=EVENT_COMMANDS, time=125.0),
+        public_base_url="",
+        unheard_files=all_files_heard,
     )
     call = MutationCallContext.model_construct(
         call=_CALL, idempotency_key=IdempotencyKey("resume-1")
@@ -171,7 +176,7 @@ async def test_a_firing_wakes_its_owner_or_runs_its_code(tmp_path: Path) -> None
     context.time = 16.0
     assert await clock.reconcile(CONTEXT) is None
 
-    events = EventUseCases(context, public_base_url="")
+    events = EventUseCases(context, public_base_url="", unheard_files=all_files_heard)
     listed = (await events.list_events(_CALL, CONTEXT)).unwrap()
     assert {(item.status, item.fire_count) for item in listed} == {
         (EventSubscriptionStatus.EXHAUSTED, 1)
@@ -200,7 +205,7 @@ async def test_a_long_past_costs_the_list_nothing(
     store = await _watching(tmp_path)
     runtime = RowsOnly(store, commands=EVENT_COMMANDS, time=100.0)
     clock = DurableScheduleExecutor(runtime=runtime, clock=lambda: runtime.time)
-    events = EventUseCases(runtime, public_base_url="")
+    events = EventUseCases(runtime, public_base_url="", unheard_files=all_files_heard)
     seen = record_rows_read(monkeypatch)
     database = tmp_path / "domain.db"
 
@@ -256,7 +261,9 @@ async def test_the_activity_is_read_in_pages(
                 ),
                 command_id=f"{name}-{number}",
             )
-    events = EventUseCases(runtime, public_base_url="http://localhost")
+    events = EventUseCases(
+        runtime, public_base_url="http://localhost", unheard_files=all_files_heard
+    )
 
     for chosen, total in ((None, 180), (_WATCH, 88)):
         whole = (
@@ -294,8 +301,11 @@ async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
     await register(store, "files", files, **_place(files, tmp_path))
     await register(store, "other-files", files, **_place(files, tmp_path))
     await register(store, "timer", TimerEverySource(seconds=10))
+    fails_now: set[str] = set()
     events = EventUseCases(
-        StoredContext(store, commands=EVENT_COMMANDS, time=12.0), public_base_url=""
+        StoredContext(store, commands=EVENT_COMMANDS, time=12.0),
+        public_base_url="",
+        unheard_files=lambda _context_id: frozenset(fails_now),
     )
 
     async def states(
@@ -332,6 +342,11 @@ async def test_a_file_trigger_is_listed_as_unheard_while_its_events_are_missing(
     for step in ("back", "back-again"):
         await states(step, SourceKind.FILE_EVENTS, SourceHandling.RESTORED)
         assert await runtime_of() == heard
+    # A watch that fails now is shown before anybody is told of it.
+    fails_now.add("files")
+    assert await runtime_of() == heard | {"files": "unavailable"}
+    fails_now.clear()
+    assert await runtime_of() == heard
     # One watch that cannot be read says nothing of the others.
     await states("one", SourceKind.FILE_EVENTS, SourceHandling.UNAVAILABLE, "files")
     assert await runtime_of() == heard | {"files": "unavailable"}
