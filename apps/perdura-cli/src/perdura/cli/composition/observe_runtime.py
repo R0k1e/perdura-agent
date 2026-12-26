@@ -26,6 +26,11 @@ async def read_runtime_report(
         if context_id not in context_ids:
             raise ValueError(f"No open or closed Context {context_id} is recorded.")
         context_ids = (context_id,)
-    return await to_thread.run_sync(
+    answered = await to_thread.run_sync(
         lambda: _REPORTS[report](store_root, context_ids, since=since, limit=limit)
     )
+    if context_id is not None:
+        unavailable = answered.get("unavailable_context_ids")
+        if isinstance(unavailable, list) and str(context_id) in unavailable:
+            raise ValueError(f"Context {context_id} could not be read.")
+    return answered

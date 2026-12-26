@@ -7,6 +7,7 @@ began holds no row of it and is left unread.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -31,7 +32,10 @@ from perdura.kernel.context.wake_ledger import (
     wake_ledger,
     wake_message_ids,
 )
+from perdura.kernel.messaging.message_log import MessageLogError
 from perdura.primitive.identities import ContextId
+
+_UNREADABLE_STORE_ERRORS = (OSError, sqlite3.Error, MessageLogError, ValueError)
 
 
 def _stores(
@@ -61,9 +65,10 @@ def wake_report(
     """The totals of the window and its newest `limit` rows, oldest first."""
 
     ledgers: list[WakeLedger] = []
-    for _, store in _stores(instance_root, context_ids, since):
-        ledgers.append(
-            store.read_beside_messages(
+    unavailable: list[str] = []
+    for context_id, store in _stores(instance_root, context_ids, since):
+        try:
+            ledger = store.read_beside_messages(
                 wake_message_ids,
                 lambda rows, logged: wake_ledger(
                     rows,
@@ -75,7 +80,10 @@ def wake_report(
                     since=since,
                 ),
             )
-        )
+        except _UNREADABLE_STORE_ERRORS:
+            unavailable.append(str(context_id))
+            continue
+        ledgers.append(ledger)
     rows = sorted(
         (row for ledger in ledgers for row in ledger.rows),
         key=lambda row: float(row.admitted_at),
@@ -85,6 +93,7 @@ def wake_report(
             "summary": summarize_wakes(ledgers).model_dump(mode="json"),
             "rows": [row.model_dump(mode="json") for row in rows[-limit:]],
             "omitted_rows": max(0, len(rows) - limit),
+            "unavailable_context_ids": unavailable,
         },
         location="wake report",
     )
@@ -100,25 +109,30 @@ def maintenance_report(
     """The newest `limit` Maintenances of the window, oldest first."""
 
     rows: list[tuple[float, dict[str, object]]] = []
+    unavailable: list[str] = []
     for context_id, store in _stores(instance_root, context_ids, since):
-        runs = store.read_beside_messages(
-            maintenance_settlements,
-            lambda held, logged: maintenance_runs(
-                held,
-                {
-                    message_id: effect
-                    for message_id, record in logged.items()
-                    if record.message_name == INFERENCE_ENDED
-                    and (
-                        effect := InferenceEnded.model_validate(
-                            record.data
-                        ).maintenance_effect
-                    )
-                    is not None
-                },
-                since=since,
-            ),
-        )
+        try:
+            runs = store.read_beside_messages(
+                maintenance_settlements,
+                lambda held, logged: maintenance_runs(
+                    held,
+                    {
+                        message_id: effect
+                        for message_id, record in logged.items()
+                        if record.message_name == INFERENCE_ENDED
+                        and (
+                            effect := InferenceEnded.model_validate(
+                                record.data
+                            ).maintenance_effect
+                        )
+                        is not None
+                    },
+                    since=since,
+                ),
+            )
+        except _UNREADABLE_STORE_ERRORS:
+            unavailable.append(str(context_id))
+            continue
         rows.extend(
             (
                 float(run.admitted_at),
@@ -131,6 +145,7 @@ def maintenance_report(
         {
             "rows": [row for _, row in rows[-limit:]],
             "omitted_rows": max(0, len(rows) - limit),
+            "unavailable_context_ids": unavailable,
         },
         location="Maintenance report",
     )

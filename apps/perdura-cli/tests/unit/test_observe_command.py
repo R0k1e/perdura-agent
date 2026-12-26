@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ from perdura.cli.composition.observe_commands import (
 )
 from perdura.cli.context import CliDependencies, CliProviderDependencies
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
@@ -664,3 +666,90 @@ def test_observe_cli_projects_context_usage_and_trace_without_execution_selector
             obj=dependencies,
         )
         assert rejected.exit_code == 2
+
+
+async def _commit_ready_contexts(root: Path, context_ids: tuple[str, ...]) -> None:
+    async with open_instance_administration(root) as runtime:
+        for index, raw_id in enumerate(context_ids):
+            cid = ContextId(raw_id)
+            parent = None if index == 0 else ContextId(context_ids[0])
+            layer = AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE
+            await runtime.submit_instance(
+                Command(
+                    command_id=CommandId(f"provision-{raw_id}"),
+                    name=PROVISION_CONTEXT,
+                    data=ProvisionContext(
+                        intent=ContextProvisioningIntent(
+                            context_id=cid,
+                            parent_context_id=parent,
+                            layer=layer,
+                            operation_id=OperationId(f"provision-{raw_id}"),
+                            title=raw_id,
+                            instructions="",
+                            initial_responsible=responsible_descriptor(cid),
+                            initial_declarations=ContextDeclarations(),
+                            parent_endpoint=responsible_descriptor(parent)
+                            if parent is not None
+                            else None,
+                        ),
+                        message_id=MessageId(f"provision-{raw_id}"),
+                        occurred_at=OccurredAt(index * 2),
+                    ),
+                )
+            )
+            await runtime.submit_instance(
+                Command(
+                    command_id=CommandId(f"ack-{raw_id}"),
+                    name=ACKNOWLEDGE_CONTEXT,
+                    data=AcknowledgeContext(
+                        context_id=cid,
+                        provisioning_message_id=MessageId(f"provision-{raw_id}"),
+                        opened_message_id=MessageId(f"opened-{raw_id}"),
+                        message_id=MessageId(f"ready-{raw_id}"),
+                        occurred_at=OccurredAt(index * 2 + 1),
+                    ),
+                )
+            )
+
+
+def test_observe_wakes_and_maintenance_name_a_damaged_context_and_show_the_rest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "instance"
+    seed_message_log(root, context_id="healthy-context", run_id="run-healthy")
+    seed_message_log(root, context_id="damaged-context", run_id="run-damaged")
+    anyio.run(_commit_ready_contexts, root, ("healthy-context", "damaged-context"))
+    damaged_db = context_store_path(root, ContextId("damaged-context"))
+    with closing(sqlite3.connect(damaged_db)) as database:
+        database.execute(
+            "UPDATE object SET body = ? WHERE kind = 'context'",
+            (b"corrupted-not-valid",),
+        )
+        database.commit()
+
+    for report in ("wakes", "maintenance"):
+        capsys.readouterr()
+        assert cli_entrypoint.main(["--instance", str(root), "observe", report]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["unavailable_context_ids"] == ["damaged-context"]
+        assert "rows" in payload
+
+        capsys.readouterr()
+        assert (
+            cli_entrypoint.main(
+                [
+                    "--instance",
+                    str(root),
+                    "observe",
+                    report,
+                    "--context-id",
+                    "damaged-context",
+                ]
+            )
+            == 2
+        )
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        error = json.loads(captured.err.splitlines()[-1])
+        assert error["error"] == "report_unavailable"
+        assert "damaged-context" in error["message"]
