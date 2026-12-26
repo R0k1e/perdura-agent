@@ -131,8 +131,10 @@ class _EchoingOrigin:
                 payload = _PDF_BODY + b"\nechoed=" + echoed
                 self.send_response(200)
                 self.send_header("Content-Type", "application/pdf")
+                # The requests run beside each other, so each file has its own name.
+                name = Path(str(seen["raw_path"])).name
                 self.send_header(
-                    "Content-Disposition", 'attachment; filename="report.pdf"'
+                    "Content-Disposition", f'attachment; filename="{name}.pdf"'
                 )
                 self.send_header("X-Echo", str(seen["authorization"]))
                 self.send_header("Content-Length", str(len(payload)))
@@ -442,6 +444,10 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
     saved_path = Path(str(response["content_path"]))
     assert saved_path.is_absolute()
     assert saved_path.parts[-2:] == ("downloads", "report.pdf")
+    assert {path.name for path in saved_path.parent.iterdir()} == {
+        "report.pdf",
+        "final.pdf",
+    }
     assert report["saved_head"] == "%PDF-1.7"
     assert str(report["saved_tail"]).endswith(f"echoed=Bearer {CREDENTIAL_MASK}")
     assert report["saved_size"] == (
