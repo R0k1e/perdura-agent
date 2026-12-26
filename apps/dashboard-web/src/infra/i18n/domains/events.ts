@@ -18,6 +18,8 @@ export const events = {
     outcomeFailed: "Failed",
     outcomeRejected: "Skipped",
     outcomeUnsettled: "Outcome unsettled",
+    outcomeUnreadable: "Unreadable",
+    unreadable: "This record is damaged: {record}",
     agentWoken: "Woke the Agent with the event",
     codeSettled: "Function completed",
     codeFailed: "Function failed: {error}",
@@ -73,6 +75,7 @@ export const events = {
   },
   action: {
     wakeHeadline: "Wakes the Agent with the event",
+    unreadable: "The stored function is damaged: {record}",
     functionLabel: "Function",
     notifyLabel: "Notify the Agent",
   },
@@ -102,6 +105,7 @@ export const events = {
   pauseReason: {
     consecutive_failures: "Paused after several failed runs in a row",
     outcome_unknown: "Paused because it is unknown how its last run ended",
+    record_unreadable: "Paused because a stored record it needs is damaged",
     withError: "{reason}: {error}",
   },
   recentRuns: {

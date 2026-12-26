@@ -19,6 +19,7 @@ from perdura.kernel.context.rows import (
     SUBSCRIPTION,
 )
 from perdura.kernel.context.scheduling.models import SubscriptionId
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -54,6 +55,22 @@ def pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
     return failed.partition(FIRING_EVENT_FOLLOWS)[0] or None
 
 
+def readable_occurrence(
+    rows: RowReader, message_id: MessageId
+) -> EventOccurrence | StoredRowInvalid:
+    """What a fact names, or its damage; a row that is gone reads like a damaged one."""
+
+    try:
+        found = rows.get(EVENT_OCCURRENCE, str(message_id))
+    except StoredRowInvalid as damage:
+        return damage
+    return found or StoredRowInvalid(
+        kind=EVENT_OCCURRENCE.name,
+        key=str(message_id),
+        reason="The store holds no such row",
+    )
+
+
 def occurrences(
     rows: RowReader,
     *,
@@ -61,9 +78,10 @@ def occurrences(
     before: MessageId | None = None,
     within: Callable[[OccurredAt], bool] = lambda _at: True,
     limit: int | None = None,
-) -> tuple[EventOccurrence, ...]:
+) -> tuple[EventOccurrence | StoredRowInvalid, ...]:
     """What occurred, newest first: for one subscription or for all of them.
 
+    A damaged row is in its place, within a range if the row before it is.
     `before` names the last occurrence of an earlier answer, to go on from.
     """
 
@@ -80,9 +98,10 @@ def occurrences(
         place = rows.number(EVENT_OCCURRENCE, str(before))
         if place is None:
             raise KeyError(f"Event activity does not exist; activity_id={before!r}")
-    found: list[EventOccurrence] = []
+    found: list[EventOccurrence | StoredRowInvalid] = []
+    inside = True
     while limit is None or len(found) < limit:
-        page = rows.page(
+        page = rows.readable(
             EVENT_OCCURRENCE,
             RowPage(
                 lookup=None
@@ -96,8 +115,17 @@ def occurrences(
         if not page:
             break
         place = page[-1][0]
-        found += [row for _number, row in page if within(row.occurred_at)]
+        for _number, row in page:
+            if isinstance(row, EventOccurrence):
+                inside = within(row.occurred_at)
+            if inside:
+                found.append(row)
     return tuple(found)
 
 
-__all__ = ["next_agent_timer_fire_at", "occurrences", "pause_error"]
+__all__ = [
+    "next_agent_timer_fire_at",
+    "occurrences",
+    "pause_error",
+    "readable_occurrence",
+]

@@ -46,6 +46,16 @@ def damaged_rows(
     """
 
     store = context_store_path(root, ContextId(context_id))
+    with damaged_store_rows(store, kind, keys=keys):
+        yield
+
+
+@contextmanager
+def damaged_store_rows(
+    store: Path, kind: str, *, keys: Collection[str] | None = None
+) -> Iterator[None]:
+    """`damaged_rows` for a store that no Host holds."""
+
     with (
         closing(
             sqlite3.connect(store, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS)

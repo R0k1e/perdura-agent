@@ -22,10 +22,10 @@ from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_work_now import work_now
 from perdura.app.directory_rows import directory_facts
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.kernel.context.events.firing_rows import startable_firings
 from perdura.kernel.context.idle_rows import awaits_nothing, work_at_hand
 from perdura.kernel.context.lane_rows import (
     controlled_inference,
-    firings_to_start,
     interrupted_maintenance,
     lane_work,
     open_calls,
@@ -86,7 +86,7 @@ def _starts(rows: ContextRows) -> None:
     open_calls(rows)
     controlled_inference(rows)
     interrupted_maintenance(rows)
-    firings_to_start(rows, limit=8)
+    startable_firings(rows, limit=8)
     namespace_lineage(rows, 2)
 
 

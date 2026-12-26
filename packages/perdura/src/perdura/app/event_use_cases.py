@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Protocol
@@ -28,6 +29,7 @@ from perdura.app.application_boundary import (
     boundary_result_passthrough,
 )
 from perdura.app.context_row_reads import OperatorRowReads
+from perdura.contracts.messaging.channels import UnreadableRecord
 from perdura.contracts.public.events.commands import (
     EventCancellation,
     EventResumption,
@@ -41,6 +43,7 @@ from perdura.contracts.public.events.views import (
     EventScheduleOccurrenceView,
     EventSourceRejectedView,
     EventSourceSpecView,
+    EventUnreadableView,
     EventWakeExecutionView,
     WebhookEventSourceView,
 )
@@ -49,14 +52,17 @@ from perdura.kernel.context.events.commands import (
     cancel_subscription_command,
     resume_subscription_command,
 )
-from perdura.kernel.context.events.firing_rows import subscription_row
+from perdura.kernel.context.events.firing_rows import (
+    subscription_of_damaged,
+    subscription_row,
+)
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionResumed,
 )
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.projections import occurrences, pause_error
-from perdura.kernel.context.events.registration import held_action
+from perdura.kernel.context.events.registration import readable_action
 from perdura.kernel.context.events.released_commands import (
     command_end,
     released_command,
@@ -84,6 +90,7 @@ from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
     PositionedMessage,
+    StoredRowInvalid,
 )
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
@@ -165,6 +172,8 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
         subscription, status = record.subscription, record.status
         identity, source = subscription.subscription_id, subscription.source
         active = status is EventSubscriptionStatus.ACTIVE
+        action = readable_action(rows, subscription.action)
+        damaged = isinstance(action, StoredRowInvalid)
         unheard = file_events_missing and source.kind is EventSourceKind.FILE
         events.append(
             ContextEvent(
@@ -172,7 +181,10 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
                 owner_context_id=subscription.owner_context_id,
                 origin=subscription.origin,
                 source=source_view(source, public_base_url),
-                action=held_action(rows, subscription.action),
+                action=None if damaged else action,
+                unreadable=UnreadableRecord(kind=action.kind, key=action.key)
+                if damaged
+                else None,
                 notify=subscription.notify,
                 status=status,
                 source_runtime=EventSourceRuntimeStatus.READY
@@ -246,7 +258,17 @@ def _command_execution(
     return execution, outcome
 
 
-def _event_activity(rows: RowReader, occurrence: EventOccurrence) -> EventActivityView:
+def _event_activity(
+    rows: RowReader, occurrence: EventOccurrence | StoredRowInvalid
+) -> EventActivityView:
+    if isinstance(occurrence, StoredRowInvalid):
+        number = occurrence.number
+        fired = None if number is None else subscription_of_damaged(rows, number)
+        return EventUnreadableView(
+            activity_id=MessageId(occurrence.key),
+            event_id=None if fired is None else fired.subscription.subscription_id,
+            unreadable=UnreadableRecord(kind=occurrence.kind, key=occurrence.key),
+        )
     if (refused := occurrence.refused) is not None:
         return EventSourceRejectedView(
             activity_id=occurrence.message_id,
@@ -285,6 +307,17 @@ def _event_activity(rows: RowReader, occurrence: EventOccurrence) -> EventActivi
         execution=execution,
         outcome=outcome,
     )
+
+
+def _newest_first(listed: list[EventActivityView]) -> list[EventActivityView]:
+    """In the order of their times; a damaged one has none and stays by its neighbour."""
+
+    at, timed = math.inf, []
+    for item in listed:
+        if not isinstance(item, EventUnreadableView):
+            at = item.occurred_at
+        timed.append((at, item))
+    return [item for _at, item in sorted(timed, key=lambda one: one[0], reverse=True)]
 
 
 def _event_schedule_occurrence(
@@ -350,7 +383,7 @@ class EventUseCases:
                 # The last entry of a page is where the next one goes on.
                 return listed
             # One clock can go back, so the order of recording is not that of time.
-            return sorted(listed, key=lambda item: item.occurred_at, reverse=True)
+            return _newest_first(listed)
 
         return await boundary_result(read)
 

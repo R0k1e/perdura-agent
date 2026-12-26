@@ -11,6 +11,7 @@ from perdura.abi.execution.sandbox_submission import (
     SandboxSubmissionKind,
     SubmissionToken,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunExit,
     CodeRunFileLimit,
@@ -161,7 +162,19 @@ class ResidentCodeRunExecutor:
         ordinal = self._ordinal
         self._ordinal += 1
         token = str(claim.claim_id)
-        code = await self._code(claim.code_run_id)
+        try:
+            code = await self._code(claim.code_run_id)
+        except ContextRuntimeUnavailableError as error:
+            if (damaged := error.record) is None:
+                raise
+            return ended_without_result(
+                claim,
+                CodeRunOutcome.FAILED,
+                "This code did not run, because it is stored damaged: "
+                f"{damaged.kind} {damaged.key}",
+                exception_type=None,
+                stopped_at=None,
+            )
         try:
             result = await self._process.run_code(
                 submission=SandboxSubmission(

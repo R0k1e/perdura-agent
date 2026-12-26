@@ -333,7 +333,7 @@ class LivedContext(StoredContext):
         name: str,
         inference: InferenceAdmission | None = None,
         *,
-        code: str = "pass",
+        code: str | None = "pass",
         turn: int = 0,
         **submitted: object,
     ) -> CodeRunClaim:

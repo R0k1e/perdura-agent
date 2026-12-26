@@ -19,7 +19,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     EventSubscriptionStatus,
 )
-from perdura.kernel.context.events.occurrences import file_lookup
+from perdura.kernel.context.events.occurrences import EventOccurrence, file_lookup
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
@@ -94,11 +94,14 @@ def last_told(
     told: dict[str, int] = {}
     for path in paths:
         lookup = ("file", file_lookup(subscription_id, path))
-        page = rows.page(
+        page = rows.readable(
             EVENT_OCCURRENCE, RowPage(lookup=lookup, limit=1, newest_first=True)
         )
         for _number, occurrence in page:
-            if isinstance(occurrence.source, FileEventValue):
+            # Of a damaged one nothing is known: the file is told of once more.
+            if isinstance(occurrence, EventOccurrence) and isinstance(
+                occurrence.source, FileEventValue
+            ):
                 told[path] = int(float(occurrence.source.occurred_at) * 1_000_000_000)
     return told
 

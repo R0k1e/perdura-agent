@@ -34,6 +34,7 @@ export enum OutcomeClass {
   FAILED = "failed",
   REJECTED = "rejected",
   UNSETTLED = "unsettled",
+  UNREADABLE = "unreadable",
 }
 
 const OUTCOME_LABEL_KEY: Readonly<Record<OutcomeClass, TranslationKey>> = Object.freeze({
@@ -41,6 +42,7 @@ const OUTCOME_LABEL_KEY: Readonly<Record<OutcomeClass, TranslationKey>> = Object
   [OutcomeClass.FAILED]: "events.fireTimeline.outcomeFailed",
   [OutcomeClass.REJECTED]: "events.fireTimeline.outcomeRejected",
   [OutcomeClass.UNSETTLED]: "events.fireTimeline.outcomeUnsettled",
+  [OutcomeClass.UNREADABLE]: "events.fireTimeline.outcomeUnreadable",
 });
 
 
@@ -62,12 +64,15 @@ const OUTCOME_CLASS: Readonly<Record<OperationOutcome, OutcomeClass>> = Object.f
 /**
  * The one classification of an activity item. `kind` cannot discriminate the
  * generated union — it carries a default, so it is optional on every member and
- * `undefined` matches all of them. `rejection` is required on exactly one
- * member and therefore can.
+ * `undefined` matches all of them. `rejection` and `unreadable` are each
+ * required on exactly one member and therefore can.
  */
 export function outcomeClassOf(activity: EventActivity): OutcomeClass {
   if ("rejection" in activity) {
     return OutcomeClass.REJECTED;
+  }
+  if ("unreadable" in activity) {
+    return OutcomeClass.UNREADABLE;
   }
   // A null outcome means the action has not ended. Counting it as either an
   // ending would state a result the projection never recorded.
@@ -504,6 +509,7 @@ export function triggerExecutionSummary(
 const PAUSE_REASON_KEY: Readonly<Record<NonNullable<ContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
   consecutive_failures: "events.pauseReason.consecutive_failures",
   outcome_unknown: "events.pauseReason.outcome_unknown",
+  record_unreadable: "events.pauseReason.record_unreadable",
 });
 
 export function pauseReasonNote(rule: {
@@ -528,13 +534,16 @@ const ACTION_BODY_LIMIT = 120;
  * its name and notify setting as facts. A long or multiline body can collapse
  * visually; the string is not copied.
  */
-export function actionBody(rule: Pick<ContextEventOutput, "action" | "notify">): {
+export function actionBody(rule: Pick<ContextEventOutput, "action" | "notify" | "unreadable">): {
   text: string;
   code: boolean;
   collapses: boolean;
   facts: readonly SummaryField[];
 } {
   const action = rule.action;
+  if (rule.unreadable != null) {
+    return { text: t("events.action.unreadable", { record: rule.unreadable.key }), code: false, collapses: false, facts: [] };
+  }
   if (action == null) {
     return { text: t("events.action.wakeHeadline"), code: false, collapses: false, facts: [] };
   }

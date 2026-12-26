@@ -19,6 +19,8 @@ export const zhCNEvents = {
     "outcomeFailed": "失败",
     "outcomeRejected": "已跳过",
     "outcomeUnsettled": "结果未确认",
+    "outcomeUnreadable": "无法读取",
+    "unreadable": "这条记录已损坏：{record}",
     "agentWoken": "已用事件唤醒 Agent",
     "codeSettled": "函数已完成",
     "codeFailed": "函数失败：{error}",
@@ -66,6 +68,7 @@ export const zhCNEvents = {
   },
   "action": {
     "wakeHeadline": "用事件唤醒 Agent",
+    "unreadable": "存储的函数已损坏：{record}",
     "functionLabel": "函数",
     "notifyLabel": "通知 Agent",
   },
@@ -91,6 +94,7 @@ export const zhCNEvents = {
   "pauseReason": {
     "consecutive_failures": "连续多次运行失败，已暂停",
     "outcome_unknown": "上次运行结果未知，已暂停",
+    "record_unreadable": "所需的存储记录已损坏，已暂停",
     "withError": "{reason}：{error}"
   },
   "recentRuns": {

@@ -18,13 +18,13 @@ from perdura.abi.context_observation import (
 )
 from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.resource_attachment import ResourceAttachment
-from perdura.kernel.context.events.registration import held_action
+from perdura.kernel.context.events.registration import readable_action
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
 from perdura.kernel.context.work.records import WorkResultHead
 from perdura.kernel.context.work.result_rows import current_results
 from perdura.kernel.context.work.results import result_from_completion
-from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.kernel.messaging.message_log import PositionedMessage, StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -145,11 +145,14 @@ def active_agent_subscriptions(
         subscription = record.subscription
         if subscription.origin is not EventSubscriptionOrigin.AGENT:
             continue
+        action = readable_action(rows, subscription.action)
+        damaged = isinstance(action, StoredRowInvalid)
         observed.append(
             ContextSubscriptionObservation(
                 subscription_id=subscription.subscription_id,
                 source=subscription.source,
-                action=held_action(rows, subscription.action),
+                action=None if damaged else action,
+                unreadable=str(action) if damaged else None,
                 notify=subscription.notify,
                 origin=subscription.origin,
                 fire_count=record.fire_count,

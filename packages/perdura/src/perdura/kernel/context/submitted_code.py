@@ -12,8 +12,12 @@ from typing import NamedTuple
 from perdura.kernel.context.code_run_definitions import CodeRunSubmitted
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.context.events.models import EventActionId
-from perdura.kernel.context.events.registration import canonical_action_program
+from perdura.kernel.context.events.registration import (
+    canonical_action_program,
+    missing_action,
+)
 from perdura.kernel.context.rows import CODE_RUN, EVENT_ACTION
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from pydantic import JsonValue
 
@@ -65,11 +69,9 @@ def _program(submission: CodeRunSubmission, called: Mapping[EventActionId, str])
 
     if submission.canonical_code is not None:
         return submission.canonical_code
-    if (program := called.get(submission.event_action or EventActionId(""))) is None:
-        raise LookupError(
-            "This Context holds no such function; "
-            f"event_action={submission.event_action!r}"
-        )
+    action_id = submission.event_action or EventActionId("")
+    if (program := called.get(action_id)) is None:
+        raise missing_action(action_id)
     return program
 
 
@@ -77,12 +79,21 @@ def code_of(rows: RowReader, code_run_id: CodeRunId) -> str:
     return titled_code(rows, code_run_id).code
 
 
+def readable_code_of(rows: RowReader, code_run_id: CodeRunId) -> str | StoredRowInvalid:
+    """The program, or the damage of the row that holds it."""
+
+    try:
+        return code_of(rows, code_run_id)
+    except StoredRowInvalid as damage:
+        return damage
+
+
 def submitted_fact(
-    code_run_id: CodeRunId, answer: JsonValue, code: str
+    code_run_id: CodeRunId, answer: JsonValue, code: str | None
 ) -> CodeRunSubmitted:
     """What the log keeps of a submission: the CodeRun, and the model's answer."""
 
-    says_it = _said_code(answer) == code
+    says_it = code is not None and _said_code(answer) == code
     return CodeRunSubmitted(
         code_run_id=code_run_id,
         provider_completion=_saying(answer, None) if says_it else answer,
@@ -125,6 +136,7 @@ def _saying(answer: JsonValue, code: str | None) -> JsonValue:
 __all__ = [
     "TitledCode",
     "code_of",
+    "readable_code_of",
     "submitted_fact",
     "titled_code",
     "titled_codes",

@@ -200,6 +200,9 @@ class SubmitCodeRun(RecordCodeRunTransition):
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
     requested_at: OccurredAt | None = None
+    # The first call in the code of a firing. Whoever submits it has read the
+    # function: a damaged one must not fail inside this Command.
+    head_call: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ClaimCodeRun(RecordCodeRunTransition):

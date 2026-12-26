@@ -27,6 +27,7 @@ from perdura.abi.plugin.events import (
     WorkItemEventSource,
     WorkItemEventValue,
 )
+from perdura.contracts.messaging.channels import UnreadableRecord
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
@@ -110,6 +111,8 @@ class ContextEvent(BaseModel, frozen=True):
     pause_reason: SubscriptionHoldReason | None = None
     # How the run that paused it failed.
     pause_error: str | None = None
+    # The stored row of its function, when that does not read; `action` is null.
+    unreadable: UnreadableRecord | None = None
 
 
 class EventScheduleOccurrenceView(BaseModel, frozen=True):
@@ -160,8 +163,19 @@ class EventFiredView(BaseModel, frozen=True):
     outcome: OperationOutcome | None = None
 
 
+class EventUnreadableView(BaseModel, frozen=True):
+    """A stored occurrence that does not read, in its place among the others."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal[EventActivityKind.UNREADABLE] = EventActivityKind.UNREADABLE
+    activity_id: MessageId
+    event_id: SubscriptionId | None = None
+    unreadable: UnreadableRecord
+
+
 EventActivityView = Annotated[
-    EventSourceRejectedView | EventFiredView,
+    EventSourceRejectedView | EventFiredView | EventUnreadableView,
     Field(discriminator="kind"),
 ]
 
@@ -192,6 +206,7 @@ __all__ = (
     "EventSourceRejectedView",
     "EventSourceRuntimeStatus",
     "EventSourceSpecView",
+    "EventUnreadableView",
     "EventWakeExecutionView",
     "WebhookEventSourceView",
 )

@@ -85,6 +85,7 @@ from perdura.kernel.context.events.firing_rows import (
     firing_chain,
     hold_subscription,
     last_judged_firing,
+    pause_unreadable,
     ran_beside_a_pause,
     take_pending_firing,
 )
@@ -176,12 +177,16 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
     admission = None if origin is None else require_open_inference(tx, origin)
     if submission.maintenance:
         _require_maintenance(tx, submission, admission)
-    fired_message_id = take_pending_firing(tx, submission)
+    fired_message_id = None
+    if submission.unreadable is None:
+        fired_message_id = take_pending_firing(tx, submission)
+    else:
+        pause_unreadable(tx, submission, submission.unreadable)
     submission = submission.model_copy(
         update={"name_collisions": _name_collisions(tx, submission)}
     )
     tx.put(submission.model_copy(update={"submitted_at": data.occurred_at}))
-    code = code_of(tx, submission.code_run_id)
+    code = submission.canonical_code
     tx.fact(
         data.message_id,
         CODE_RUN_SUBMITTED,
@@ -206,7 +211,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             subscription_id=submission.subscription_id,
             fired_message_id=fired_message_id,
             work_item_ids=() if origin is None else answered_work(tx, origin),
-            head_call=code_head_call(code),
+            head_call=data.head_call if code is None else code_head_call(code),
         ),
     )
     if admission is None:
@@ -283,7 +288,11 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
                 }
             )
         )
-    if submission.subscription_id is not None and fact.progress_limited:
+    if (
+        submission.subscription_id is not None
+        and submission.unreadable is None
+        and fact.progress_limited
+    ):
         hold_subscription(
             tx,
             submission.subscription_id,
@@ -418,7 +427,7 @@ def _settlement(
     )
     fact = with_refusals(_ended_by_change(tx, fact), operations)
     chain, progress = _progress(tx, submission, fact, operations)
-    limited = (
+    limited = submission.unreadable is not None or (
         submission.subscription_id is not None and _effect_unknown(fact, operations)
         if progress is None
         else progress.streak >= data.progress_limit
@@ -509,6 +518,9 @@ def _progress(
     """What this code counts progress on, and whether it made any."""
 
     origin = submission.inference_origin
+    if submission.unreadable is not None and submission.subscription_id is not None:
+        # No firing ran. It says why the subscription paused, as the last one does.
+        return firing_chain(submission.subscription_id), None
     if submission.subscription_id is not None:
         return firing_chain(submission.subscription_id), _firing_progress(
             tx, submission.subscription_id, fact, operations

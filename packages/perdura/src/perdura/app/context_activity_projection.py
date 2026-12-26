@@ -9,6 +9,7 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleView
 from perdura.abi.plugin.events import (
     EventExecutionKind,
+    EventSourceKind,
     FileEventSource,
     SubscriptionId,
     TimerEventSource,
@@ -92,7 +93,6 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired, EventSourceConditionFailed
-from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -183,7 +183,9 @@ class ActivityFactReads(Protocol):
         self, run_id: InferenceAddress
     ) -> MessageId | None: ...
 
-    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence: ...
+    async def event_source_kind(
+        self, message_id: MessageId, event_id: SubscriptionId
+    ) -> EventSourceKind: ...
 
     async def event_source(
         self, event_id: SubscriptionId
@@ -639,7 +641,6 @@ async def _project_event_fired(
     payload = message.data
     if not isinstance(payload, EventFired):
         raise ValueError("Event firing requires its typed immutable payload")
-    occurrence = await facts.event_occurrence(message.meta.id)
     return DashboardWorkActivityEventFired(
         context_id=context_id,
         message_id=message.meta.id,
@@ -647,11 +648,13 @@ async def _project_event_fired(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=occurrence.source.kind,
+        source_kind=await facts.event_source_kind(
+            message.meta.id, payload.subscription_id
+        ),
         source=await facts.event_source(payload.subscription_id),
-        action_kind=EventExecutionKind.WAKE
-        if occurrence.action is None and occurrence.command_selected is None
-        else EventExecutionKind.CODE,
+        action_kind=EventExecutionKind.CODE
+        if payload.runs_code
+        else EventExecutionKind.WAKE,
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,
@@ -671,7 +674,6 @@ async def _project_event_rejected(
     payload = message.data
     if not isinstance(payload, EventSourceConditionFailed):
         raise ValueError("Event rejection requires its typed immutable payload")
-    occurrence = await facts.event_occurrence(message.meta.id)
     return DashboardWorkActivityEventSourceRejected(
         context_id=context_id,
         message_id=message.meta.id,
@@ -679,7 +681,9 @@ async def _project_event_rejected(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=occurrence.source.kind,
+        source_kind=await facts.event_source_kind(
+            message.meta.id, payload.subscription_id
+        ),
         source=await facts.event_source(payload.subscription_id),
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,

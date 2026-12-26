@@ -23,6 +23,7 @@ from perdura.abi.plugin.events import (
     MessageEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
+    SubscriptionHoldReason,
     TimerCronSource,
     TimerEventSource,
     UpdateEventSubscription,
@@ -39,6 +40,7 @@ from perdura.kernel.context.events.firing_rows import (
     drop_unowned_firings,
     due_timer,
     event_source,
+    hand_over_firings,
     subscription_row,
 )
 from perdura.kernel.context.events.messages import (
@@ -186,6 +188,13 @@ def update_subscription(tx: ContextTransaction, data: UpdateEventSubscription) -
     )
     held = _held(tx, subscription)
     changed = record.model_copy(update={"subscription": held, "due_at": due})
+    if (
+        record.hold is SubscriptionHoldReason.RECORD_UNREADABLE
+        and held.action is not None
+    ):
+        # Another function repairs it: what waited for the damaged one runs.
+        changed = changed.model_copy(update={"hold": None})
+        hand_over_firings(tx, subscription_id, held.action)
     tx.put(changed)
     _state(
         tx,

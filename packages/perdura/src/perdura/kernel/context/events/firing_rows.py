@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from fnmatch import fnmatch
 from itertools import islice
+from typing import NamedTuple
 
 from perdura.abi.execution.done_when import evaluate_condition
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -50,6 +51,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSettlement,
     CodeRunSubmission,
+    UnreadableRow,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
@@ -61,6 +63,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import (
+    EventActionId,
     EventFired,
     EventSourceConditionFailed,
     EventSubscriptionRecord,
@@ -77,6 +80,7 @@ from perdura.kernel.context.routing import (
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_SETTLEMENT,
+    EVENT_ACTION,
     EVENT_OCCURRENCE,
     INPUT,
     SUBSCRIPTION,
@@ -88,6 +92,7 @@ from perdura.kernel.inbox.claims import (
     receive_own_fact,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -104,6 +109,7 @@ from returns.result import Failure
 _JUDGED_PAGE = 8
 # Occurrences read at a time to find those whose code may start.
 _WAITING_PAGE = 64
+_WAITING = RowPage(lookup=("waits", "1"))
 
 
 def event_source(
@@ -366,29 +372,57 @@ def fire_for_work(tx: ContextTransaction, value: WorkItemEventValue) -> None:
         )
 
 
-def waiting_firings(rows: RowReader) -> Iterator[EventOccurrence]:
+class WaitingFiring(NamedTuple):
+    """A firing whose code still has to start, or the damage of its row."""
+
+    firing: EventOccurrence | StoredRowInvalid
+    record: EventSubscriptionRecord
+
+
+def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     """The firings whose code still has to start, in the order they fired.
 
     A paused subscription keeps its firings until it is resumed, and they are
-    passed over.
+    passed over. So is one that no longer runs for its subscription: it was
+    damaged when that ended or got another function.
     """
 
-    held: dict[SubscriptionId, bool] = {}
+    owner = context_of(rows).context_id
+    records: dict[SubscriptionId, EventSubscriptionRecord] = {}
     after = None
-    while page := rows.page(
+    while page := rows.readable(
         EVENT_OCCURRENCE,
         RowPage(lookup=("waits", "1"), after=after, limit=_WAITING_PAGE),
     ):
         after = page[-1][0]
-        for _number, firing in page:
-            identity = firing.subscription_id
-            if identity not in held:
-                held[identity] = subscription_row(rows, identity).hold is not None
-            if not held[identity]:
-                yield firing
+        for number, firing in page:
+            if isinstance(firing, StoredRowInvalid):
+                record = subscription_of_damaged(rows, number)
+                runs = record is not None and not record.cancelled
+            else:
+                identity = firing.subscription_id
+                if identity not in records:
+                    records[identity] = subscription_row(rows, identity)
+                record = records[identity]
+                runs = firing.runs_for(record, owner=owner)
+            if record is not None and runs and record.hold is None:
+                yield WaitingFiring(firing, record)
 
 
-def startable_firings(rows: RowReader, *, limit: int) -> tuple[EventOccurrence, ...]:
+def subscription_of_damaged(
+    rows: RowReader, number: int
+) -> EventSubscriptionRecord | None:
+    """The subscription of a damaged firing, which only its lookup still names."""
+
+    for record in rows.all(SUBSCRIPTION):
+        lookup = ("subscription", str(record.subscription.subscription_id))
+        page = RowPage(lookup=lookup, after=number - 1, limit=1)
+        if any(found == number for found, _ in rows.readable(EVENT_OCCURRENCE, page)):
+            return record
+    return None
+
+
+def startable_firings(rows: RowReader, *, limit: int) -> tuple[WaitingFiring, ...]:
     """The oldest firings whose code may start now."""
 
     if context_of(rows).paused:
@@ -403,12 +437,14 @@ def take_pending_firing(
 
     if submission.subscription_id is None:
         return None
-    found = tx.where(EVENT_OCCURRENCE, "code_run", str(submission.code_run_id))
-    for firing in found:
+    named = RowPage(lookup=("code_run", str(submission.code_run_id)))
+    for _number, firing in tx.readable(EVENT_OCCURRENCE, named):
         if (
-            firing.waits
+            isinstance(firing, EventOccurrence)
+            and firing.waits
             and firing.subscription_id == submission.subscription_id
             and firing.claimed_message_id == submission.claimed_message_id
+            and firing.action == submission.event_action
             and not tx.context.paused
             and subscription_row(tx, firing.subscription_id).hold is None
         ):
@@ -419,15 +455,53 @@ def take_pending_firing(
     )
 
 
+def pause_unreadable(
+    tx: ContextTransaction, submission: CodeRunSubmission, row: UnreadableRow
+) -> None:
+    """Pause a subscription that needs a damaged row; its firings keep waiting.
+
+    Refused when the subscription changed since the row was read.
+    """
+
+    record = (
+        None
+        if submission.subscription_id is None
+        else tx.get(SUBSCRIPTION, str(submission.subscription_id))
+    )
+    if (
+        record is None
+        or record.cancelled
+        or record.hold is not None
+        or tx.context.paused
+        or (row.kind == EVENT_ACTION.name and record.subscription.action != row.key)
+    ):
+        raise EventFiringDispatchRefused("The subscription no longer needs this row")
+    tx.put(record.model_copy(update={"hold": SubscriptionHoldReason.RECORD_UNREADABLE}))
+
+
+def hand_over_firings(
+    tx: ContextTransaction, subscription_id: SubscriptionId, action: EventActionId
+) -> None:
+    """Let the waiting firings of a subscription run its new function."""
+
+    for _number, firing in tx.readable(EVENT_OCCURRENCE, _WAITING):
+        if (
+            isinstance(firing, EventOccurrence)
+            and firing.subscription_id == subscription_id
+        ):
+            tx.put(firing.model_copy(update={"action": action}))
+
+
 def drop_unowned_firings(tx: ContextTransaction) -> None:
     """Let no firing wait whose subscription ended or has another function now.
 
-    A held subscription keeps its firings for when it is resumed.
+    A held subscription keeps its firings for when it is resumed. A damaged one
+    stays as it is, and one of a cancelled subscription is passed over.
     """
 
     owner = tx.context.context_id
-    for firing in tx.where(EVENT_OCCURRENCE, "waits", "1"):
-        if not firing.runs_for(
+    for _number, firing in tx.readable(EVENT_OCCURRENCE, _WAITING):
+        if isinstance(firing, EventOccurrence) and not firing.runs_for(
             tx.get(SUBSCRIPTION, str(firing.subscription_id)), owner=owner
         ):
             tx.put(firing.model_copy(update={"waits": False}))
@@ -475,8 +549,8 @@ def ran_beside_a_pause(
     """Whether the code of a firing began before its subscription last paused.
 
     It belongs to the series that the pause ended, also after a resume. No code
-    of a paused subscription begins, and only a settlement pauses, so the order
-    in which the two rows were put says it. A firing that waited through the
+    of a paused subscription begins, and a settlement says each pause, so the
+    order in which the two rows were put says it. A firing that waited through the
     pause begins after it and counts.
     """
 
@@ -558,14 +632,18 @@ FIRING_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 
 __all__ = [
     "FIRING_COMMANDS",
+    "WaitingFiring",
     "drop_unowned_firings",
     "due_timer",
     "event_source",
     "fire_for_work",
+    "hand_over_firings",
     "hold_subscription",
     "last_judged_firing",
+    "pause_unreadable",
     "ran_beside_a_pause",
     "startable_firings",
+    "subscription_of_damaged",
     "subscription_row",
     "take_pending_firing",
     "waiting_firings",

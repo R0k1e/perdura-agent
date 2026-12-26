@@ -76,7 +76,7 @@ DISCRIMINATOR_ENUM_AUTHORITIES = (
     ),
     ("ConfigValueKind", ("text", "opaque_secret_ref")),
     ("DriverKind", ("llm",)),
-    ("EventActivityKind", ("fired", "source_rejected")),
+    ("EventActivityKind", ("fired", "source_rejected", "unreadable")),
     ("EventExecutionKind", ("code", "wake")),
     ("EventSourceKind", ("file", "message", "timer", "webhook", "work_item")),
     ("TimerScheduleKind", ("at", "cron", "every")),

@@ -138,7 +138,7 @@ reading, compared or census, then also fires every active subscription the
 binding found for each entry changed since that time, whether the last Host ran
 or none did. The entry's change time (`st_ctime_ns`) decides that, because a file
 moved in keeps its modification time; a change of an entry's permissions or
-attributes alone in that interval fires it too. A path the log shows as fired
+attributes alone in that interval fires it too. A path an occurrence shows as fired
 for the subscription is told again only as `modified`, for content written since
 that fire, so a stored time that is too old repeats nothing. Without the file, as
 after an update from a version that stored none, the interval begins when the
@@ -377,6 +377,18 @@ pauses wakes the Agent whatever `notify` says and names the subscription and
 the count; the Dashboard shows the reason and the error beside the
 subscription. Resuming starts a new count.
 
+A subscription also pauses, with the reason `record_unreadable`, when its
+function or a firing that waits is stored damaged, or the function is gone. The
+Host reads both before it submits the code of a firing. For the damaged one it
+submits code that states the record and fails, and that Command pauses the
+subscription, so the Agent, the Dashboard and the log learn of it as of any other
+pause. The firings that wait are kept. After a repair of the row a resume runs
+them, each once; another function through `event.update_subscription` ends the
+pause and runs those that still read. A resume before the repair pauses once
+more. The Command compares the function it was given with the one the occurrence
+names now, and refuses when the subscription changed, paused or ended since the
+read.
+
 One occurrence can wait while an
 action CodeRun runs. The Context's CodeRun records keep each action
 settlement.
@@ -404,7 +416,9 @@ Public `ContextEvent` and `EventActivity` values are disposable Public HTTP read
 views consumed by the remote SDK. They are not execution events or persistence
 records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
-`last_fired_at`, fire count, `notify`, and any pause reason. The name is
+`last_fired_at`, fire count, `notify`, any pause reason, and `unreadable`, the
+damaged record of its function. An activity whose occurrence is damaged has the
+kind `unreadable` and keeps its place among the others. The name is
 presentation metadata on the
 subscription. Every value is read from the subscription's row, so the list costs the same however often a subscription fired. An unnamed subscription leaves it unset; the Dashboard then
 labels the row by the source kind and does not derive a name from the action.

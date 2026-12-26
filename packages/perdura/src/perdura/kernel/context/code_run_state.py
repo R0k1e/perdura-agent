@@ -289,6 +289,15 @@ class CodeRunOrigin(StrEnum):
     MAINTENANCE = "maintenance"
 
 
+class UnreadableRow(BaseModel):
+    """The kind and the key of a stored row that does not read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: str
+    key: str
+
+
 class CodeRunSubmission(BaseModel):
     """What a CodeRun was asked to run. Its row is written once and stays."""
 
@@ -325,6 +334,11 @@ class CodeRunSubmission(BaseModel):
     # one was admitted. Advisory: both run, sharing one namespace.
     name_collisions: tuple[CodeRunNameCollision, ...] = ()
     subscription_id: SubscriptionId | None = None
+    # The row its subscription needs and cannot read. This code only says so,
+    # and its submission paused the subscription.
+    unreadable: UnreadableRow | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The received message a message-source subscription claimed and runs
     # this CodeRun for; absent for every other CodeRun.
     claimed_message_id: MessageId | None = Field(

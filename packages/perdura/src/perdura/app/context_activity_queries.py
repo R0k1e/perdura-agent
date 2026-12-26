@@ -77,12 +77,14 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
 )
+from perdura.kernel.context.events.firing_rows import subscription_row
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.projections import readable_occurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -90,7 +92,6 @@ from perdura.kernel.context.messages import (
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    EVENT_OCCURRENCE,
     INFERENCE,
     MESSAGE,
     OPERATION,
@@ -863,16 +864,18 @@ class _ScopedFacts:
             )
         )
 
-    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence:
-        occurrence = await self._ask(
-            lambda rows: rows.get(EVENT_OCCURRENCE, str(message_id))
-        )
-        if occurrence is None:
-            raise LookupError(
-                "An event fact names an occurrence this Context does not hold; "
-                f"message_id={message_id!r}"
-            )
-        return occurrence
+    async def event_source_kind(
+        self, message_id: MessageId, event_id: SubscriptionId
+    ) -> EventSourceKind:
+        """The kind of what occurred, or of its trigger when that row is damaged."""
+
+        def kind(rows: RowReader) -> EventSourceKind:
+            occurrence = readable_occurrence(rows, message_id)
+            if isinstance(occurrence, EventOccurrence):
+                return occurrence.source.kind
+            return subscription_row(rows, event_id).subscription.source.kind
+
+        return await self._ask(kind)
 
     async def event_source(
         self, event_id: SubscriptionId
@@ -966,7 +969,9 @@ class _ScopedFacts:
             if isinstance(payload, MessagePosted):
                 return DashboardWorkActivityTrigger.MESSAGE
             if isinstance(payload, EventFired):
-                return _EVENT_TRIGGERS[(await self.event_occurrence(asked)).source.kind]
+                return _EVENT_TRIGGERS[
+                    await self.event_source_kind(asked, payload.subscription_id)
+                ]
             following = await self._ask(
                 lambda rows, payload=payload: _asker_of_wake(rows, payload)
             )

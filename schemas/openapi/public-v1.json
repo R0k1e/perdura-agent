@@ -2491,6 +2491,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/EventSubscriptionStatus"
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -2833,7 +2843,8 @@
           "discriminator": {
             "mapping": {
               "fired": "#/components/schemas/EventFiredView",
-              "source_rejected": "#/components/schemas/EventSourceRejectedView"
+              "source_rejected": "#/components/schemas/EventSourceRejectedView",
+              "unreadable": "#/components/schemas/EventUnreadableView"
             },
             "propertyName": "kind"
           },
@@ -2843,6 +2854,9 @@
             },
             {
               "$ref": "#/components/schemas/EventFiredView"
+            },
+            {
+              "$ref": "#/components/schemas/EventUnreadableView"
             }
           ]
         },
@@ -3163,6 +3177,44 @@
         ],
         "title": "EventSubscriptionStatus",
         "type": "string"
+      },
+      "EventUnreadableView": {
+        "additionalProperties": false,
+        "description": "A stored occurrence that does not read, in its place among the others.",
+        "properties": {
+          "activity_id": {
+            "minLength": 1,
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "kind": {
+            "const": "unreadable",
+            "default": "unreadable",
+            "title": "Kind",
+            "type": "string"
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadableRecord"
+          }
+        },
+        "required": [
+          "activity_id",
+          "unreadable"
+        ],
+        "title": "EventUnreadableView",
+        "type": "object"
       },
       "EventWakeExecutionView": {
         "additionalProperties": false,
@@ -5972,7 +6024,8 @@
         "description": "Why a subscription stopped firing until it is resumed.",
         "enum": [
           "consecutive_failures",
-          "outcome_unknown"
+          "outcome_unknown",
+          "record_unreadable"
         ],
         "title": "SubscriptionHoldReason",
         "type": "string"

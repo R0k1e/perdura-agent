@@ -20,12 +20,10 @@ from perdura.abi.plugin.channel import (
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
+    EventSourceKind,
     FileEventSource,
-    FireOrdinal,
-    ScheduleId,
     SubscriptionId,
     TimerEventSource,
-    TimerEventValue,
 )
 from perdura.abi.plugin.interaction_protocol import (
     ChoiceOption,
@@ -86,7 +84,6 @@ from perdura.kernel.context.events.messages import (
     EVENT_SOURCE_CONDITION_FAILED,
 )
 from perdura.kernel.context.events.models import EventFired, EventSourceConditionFailed
-from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -174,17 +171,10 @@ class ExactFacts:
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
 
-    async def event_occurrence(self, message_id: MessageId) -> EventOccurrence:
-        return EventOccurrence(
-            message_id=message_id,
-            subscription_id=SubscriptionId("rule"),
-            occurred_at=OccurredAt(1),
-            source=TimerEventValue(
-                schedule_id=ScheduleId("timer"),
-                fired_at=OccurredAt(1),
-                fire_ordinal=FireOrdinal(1),
-            ),
-        )
+    async def event_source_kind(
+        self, message_id: MessageId, event_id: SubscriptionId
+    ) -> EventSourceKind:
+        return EventSourceKind.TIMER
 
     async def posted_message(
         self, message_id: MessageId

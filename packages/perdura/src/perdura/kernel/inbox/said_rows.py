@@ -20,10 +20,10 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.projections import readable_occurrence
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
-    EVENT_OCCURRENCE,
     MESSAGE,
     OPERATION,
     context_of,
@@ -32,6 +32,7 @@ from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.captured_file_operations import files_settled_by
 from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallEnded
 from perdura.primitive.identities import MessageId
@@ -94,11 +95,14 @@ def _firing(rows: RowReader, entry: InboxEntry) -> SaidInput:
     """A firing that wakes the model, with what occurred."""
 
     fired = EventFired.model_validate(entry.body)
-    occurrence = rows.get(EVENT_OCCURRENCE, str(entry.message_id))
-    if occurrence is None:
-        raise LookupError(
-            "An input names an occurrence this Context does not hold; "
-            f"message_id={entry.message_id!r}"
+    occurrence = readable_occurrence(rows, entry.message_id)
+    if isinstance(occurrence, StoredRowInvalid):
+        return SaidInput(
+            entry.name,
+            {
+                "subscription_id": str(fired.subscription_id),
+                "unreadable": str(occurrence),
+            },
         )
     return SaidInput(
         entry.name,

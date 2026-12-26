@@ -31,7 +31,8 @@
   color: var(--status-ok);
 }
 
-.ev-outcome.is-failed {
+.ev-outcome.is-failed,
+.ev-outcome.is-unreadable {
   border-color: color-mix(in srgb, var(--status-error) 30%, transparent);
   color: var(--status-error);
 }

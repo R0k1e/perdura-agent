@@ -72,6 +72,7 @@ from perdura.kernel.context.metadata_commands import (
     ContextMetadataChanged,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CODE_RUN_RECORD,
     INFERENCE,
     INPUT,
@@ -1024,6 +1025,8 @@ def _subscription_pause(
     )
     if not settlement.progress_limited or firing is None:
         return {}
+    submission = rows.get(CODE_RUN, str(settlement.claim.code_run_id))
+    damaged = None if submission is None else submission.unreadable
     return {
         "subscription_paused": {
             "subscription_id": str(firing.subscription.subscription_id),
@@ -1031,7 +1034,12 @@ def _subscription_pause(
             "failures_in_a_row": None
             if settlement.progress is None
             else settlement.progress.streak,
-            "outcome_unknown": settlement.progress is None,
+            "outcome_unknown": settlement.progress is None and damaged is None,
+            **(
+                {}
+                if damaged is None
+                else {"unreadable": damaged.model_dump(mode="json")}
+            ),
         }
     }
 

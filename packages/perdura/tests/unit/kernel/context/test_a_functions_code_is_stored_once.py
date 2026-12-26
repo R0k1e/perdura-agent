@@ -23,7 +23,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     event_code_command_id,
 )
-from perdura.kernel.context.lane_rows import firings_to_start
+from perdura.kernel.context.events.firing_rows import startable_firings
 from perdura.kernel.context.rows import CONTEXT_KINDS
 from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -59,7 +59,7 @@ async def _runs(store: ContextStore, watch: SubscriptionId, name: str) -> CodeRu
         command_id=name,
     )
     ((firing, _record),) = await store.read(
-        lambda rows: firings_to_start(rows, limit=9)
+        lambda rows: startable_firings(rows, limit=9)
     )
     await store.run(
         CODE_RUN_COMMANDS,

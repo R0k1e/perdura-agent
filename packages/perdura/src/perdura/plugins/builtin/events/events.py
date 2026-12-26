@@ -104,6 +104,7 @@ class EventSubscriptionView(BaseModel):
     fire_count: int
     origin: EventSubscriptionOrigin
     name: SubscriptionName = None
+    unreadable: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SubscriptionResumedView(BaseModel):

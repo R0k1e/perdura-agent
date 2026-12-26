@@ -81,6 +81,15 @@ def without_retired_action(holder: JsonObject) -> JsonObject:
     return {**holder, "action": None}
 
 
+def _fired(payload: JsonObject) -> JsonObject:
+    """A firing of a released `spawn` action ran its command and woke nobody."""
+
+    action = payload.get("action")
+    if not isinstance(action, dict) or action.get("kind") != "spawn":
+        return payload
+    return {**payload, "runs_code": True}
+
+
 def without_retired_boundary(error: JsonObject) -> JsonObject:
     """`error` with no mention of a WorkItem wait in its boundary refusal."""
 
@@ -284,7 +293,13 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 introduces=(("channel_id",),),
                 migrate=_named_channel,
             ),
-            _chain("event.fired", ("source",), ("action",)),
+            _chain(
+                "event.fired",
+                ("source",),
+                ("action",),
+                introduces=(("runs_code",),),
+                migrate=_fired,
+            ),
             _chain(
                 "event.source_condition_failed",
                 ("source",),

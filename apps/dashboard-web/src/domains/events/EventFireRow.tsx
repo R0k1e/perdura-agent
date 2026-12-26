@@ -12,7 +12,8 @@ type EventOccurrence = EventFiredViewOutput["occurrence"];
 
 
 function describeOccurrence(item: EventActivity): string | null {
-  if (item.kind === "source_rejected") return item.rejection;
+  if ("rejection" in item) return item.rejection;
+  if ("unreadable" in item) return t("events.fireTimeline.unreadable", { record: item.unreadable.key });
   const execution = item.execution;
   if (execution.kind === "wake") return t("events.fireTimeline.agentWoken");
   if (execution.error != null) return t("events.fireTimeline.codeFailed", { error: execution.error });
@@ -125,12 +126,12 @@ function occurrenceSummary(occurrence: EventOccurrence): string | null {
 export function EventFireRow({ item }: { item: EventActivity }) {
   const outcome = outcomeClassOf(item);
   const description = describeOccurrence(item);
-  const summary = "rejection" in item ? null : occurrenceSummary(item.occurrence);
+  const summary = "rejection" in item || "unreadable" in item ? null : occurrenceSummary(item.occurrence);
   const payload = boundedOccurrenceText(item);
   return (
     <Grid columns="single" gap="tight" className="ev-fire">
       <Cluster className="ev-fire-head">
-        <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatAbsoluteInstant(item.occurred_at)}</Text>
+        {"unreadable" in item ? null : <Text as="strong" role="metadata" weight="semibold" className="ev-fire-at">{formatAbsoluteInstant(item.occurred_at)}</Text>}
         <Inline as="span" align="center" className={`perdura-text-tag perdura-text-regular ${`ev-outcome is-${outcome}`}`}>{outcomeLabel(item)}</Inline>
         {description === null ? null : <Text role="supporting" className="ev-fire-text">{description}</Text>}
 

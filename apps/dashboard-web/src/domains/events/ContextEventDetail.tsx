@@ -85,7 +85,7 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
               return recorded.map((item) => <EventFireRow key={item.activity_id} item={item} />);
             }}</ContextQueryView>}
           </section>
-          {activityId === null && rule.action != null ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
+          {activityId === null && (rule.action != null || rule.unreadable != null) ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
           <DisclosurePanel summary={t("events.detail.sourceRecord")}><dl>{record.map((field) => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl></DisclosurePanel>
         </Grid>
         {cancel.isError ? <FailureNote failure={cancel.error} /> : null}

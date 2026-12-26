@@ -53,7 +53,6 @@ from perdura.kernel.context.events.occurrences import (
     EventFiringDispatchRefused,
     EventOccurrence,
 )
-from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -117,7 +116,8 @@ async def _submit(context: LivedContext, firing: EventOccurrence) -> CodeRunClai
 
     return await context.runs(
         str(firing.code_run_id),
-        code=action_program(_ACTION),
+        code=None,
+        event_action=firing.action,
         subscription_id=firing.subscription_id,
         inputs=CodeRuntimePreparation(
             args=PythonValueGraph(
@@ -143,7 +143,10 @@ async def _settle(
 
 
 async def _dispatchable(context: LivedContext) -> tuple[EventOccurrence, ...]:
-    return await context.store.read(lambda rows: startable_firings(rows, limit=9))
+    waiting = await context.store.read(lambda rows: startable_firings(rows, limit=9))
+    return tuple(
+        one.firing for one in waiting if isinstance(one.firing, EventOccurrence)
+    )
 
 
 async def _subscribed(context: LivedContext, label: str) -> EventSubscriptionRecord:

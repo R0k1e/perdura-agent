@@ -232,6 +232,8 @@ class SubscriptionHoldReason(StrEnum):
 
     CONSECUTIVE_FAILURES = "consecutive_failures"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    # Its function or a firing that waits is stored damaged.
+    RECORD_UNREADABLE = "record_unreadable"
 
 
 SpawnHoldReason = SubscriptionHoldReason
@@ -247,6 +249,7 @@ class EventSourceRuntimeStatus(StrEnum):
 class EventActivityKind(StrEnum):
     SOURCE_REJECTED = "source_rejected"
     FIRED = "fired"
+    UNREADABLE = "unreadable"
 
 
 class FileChangeKind(StrEnum):

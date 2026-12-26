@@ -269,7 +269,11 @@ def _arrived(name: str, value: WebhookEventValue) -> RecordExternalEventFire:
 
 
 def _startable(rows: RowReader) -> tuple[EventOccurrence, ...]:
-    return startable_firings(rows, limit=9)
+    return tuple(
+        waiting.firing
+        for waiting in startable_firings(rows, limit=9)
+        if isinstance(waiting.firing, EventOccurrence)
+    )
 
 
 async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> None:
@@ -294,7 +298,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
     submission = CodeRunSubmission(
         code_run_id=first.code_run_id,
         context_id=CONTEXT,
-        canonical_code="pass",
+        event_action=first.action,
         inputs=CodeRuntimePreparation(args=encoded_python_value({})),
         subscription_id=_WATCH,
     )

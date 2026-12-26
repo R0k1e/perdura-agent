@@ -39,13 +39,14 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     inference_public_id,
 )
+from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.projections import readable_occurrence
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
-    EVENT_OCCURRENCE,
     INFERENCE,
     INPUT,
     MESSAGE,
@@ -291,10 +292,11 @@ def _classify(
     elif name == "event.timer_missed":
         event = EventCategory.TIMER
     elif name == "event.fired":
-        occurred = rows.get(EVENT_OCCURRENCE, str(message_id))
+        occurred = readable_occurrence(rows, message_id)
         event = (
             EventCategory.TIMER
-            if occurred is not None and occurred.source.kind is EventSourceKind.TIMER
+            if isinstance(occurred, EventOccurrence)
+            and occurred.source.kind is EventSourceKind.TIMER
             else EventCategory.SUBSCRIPTION
         )
     elif name in SOURCE_FAILURE_MESSAGE_NAMES:

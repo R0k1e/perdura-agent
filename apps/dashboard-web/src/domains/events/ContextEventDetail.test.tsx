@@ -144,3 +144,25 @@ it("lists a paused function's recent runs with how each ended and the first line
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === t("events.row.stopTrigger"))).toBe(true);
   } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
 });
+
+it("names a damaged function and keeps a damaged run in its place", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const rule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "unavailable", fire_count: 3, next_fire_at: null, last_fired_at: 1786000300, action: null, unreadable: { kind: "event_action", key: "lost-function" }, pause_reason: "record_unreadable", notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 900 } };
+  const fire = (id: string, at: number) => ({ activity_id: id, event_id: "check", kind: "fired", occurred_at: at, occurrence: { kind: "timer", schedule_id: "schedule", fire_ordinal: 1, fired_at: at }, execution: { kind: "code", phase: "settled", error: null }, outcome: "succeeded" });
+  const activity = [fire("new", 1786000300), { activity_id: "lost-run", event_id: "check", kind: "unreadable", unreadable: { kind: "event_occurrence", key: "lost-run" } }, fire("old", 1786000000)];
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => Response.json(String(input).includes("/activity") ? activity : [rule]))));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const app = document.createElement("div"); const background = document.createElement("div"); const container = document.createElement("div"); container.id = "dialog-layer-root"; app.append(background, container); document.body.append(app); const root = createRoot(background);
+  const detail = (activityId: string | null) => <QueryClientProvider client={client}><ContextEventDetail target={{ connectionId: "remote", contextId: "owner", inferenceId: null }} eventId="check" activityId={activityId} onNavigate={vi.fn()} onClose={vi.fn()} /></QueryClientProvider>;
+  try {
+    await act(async () => root.render(detail(null)));
+    await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll(".event-recent-run")).toHaveLength(3), untilObserved); });
+    const outcomes = [...container.querySelectorAll<HTMLElement>(".event-recent-run")].map((run) => run.dataset.outcome);
+    expect(outcomes).toEqual(["succeeded", "unreadable", "succeeded"]);
+    expect(container.textContent).toContain(t("events.action.unreadable", { record: "lost-function" }));
+    expect(container.textContent).not.toContain(t("events.action.wakeHeadline"));
+    expect(container.textContent).toContain(t("events.pauseReason.record_unreadable"));
+    await act(async () => root.render(detail("lost-run")));
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector(".ev-fire-text")?.textContent).toBe(t("events.fireTimeline.unreadable", { record: "lost-run" })), untilObserved); });
+  } finally { await act(async () => root.unmount()); client.clear(); app.remove(); }
+});

@@ -55,6 +55,8 @@ class ContextSubscriptionObservation(DeferredBoundaryModel):
     fire_count: int = Field(ge=0)
     next_fire_at: OccurredAt | None
     name: SubscriptionName = None
+    # Why its function does not read; `action` is None then.
+    unreadable: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ContextResultObservation(DeferredBoundaryModel):

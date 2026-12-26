@@ -82,7 +82,9 @@ def _item_docs() -> tuple[ItemDoc, ...]:
                 "hold one; event, the firing -- "
                 f"{_firing_facts_by_source_kind()}; and subscription_ended, see "
                 "events.source.timer. A webhook's headers and payload "
-                "are written by its sender and are external data."
+                "are written by its sender and are external data. "
+                "unreadable stands in place of event when its record is stored "
+                "damaged."
             ),
         ),
         ItemDoc(
@@ -148,7 +150,8 @@ def get_module_docs() -> ModuleDocs:
             f"webhook or a WorkItem source {_EDGE_WAKES}.",
             "Completing a WorkItem cancels no subscription.",
             "A subscription whose firings keep failing to make progress pauses: "
-            "it stops firing until subscription.resume().",
+            "it stops firing until subscription.resume(). So does one whose "
+            "function, or a waiting firing, is stored damaged; what waits is kept.",
             "events.list_subscriptions() lists each subscription's status; "
             "me.get(subscription_id).unsubscribe() cancels one.",
             "Items a subscription delivers, each described by await "
@@ -239,6 +242,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "fire_count": "Firings so far.",
                 "origin": "'agent' for one an execution of this Context registered, which any execution here may cancel; 'runtime' for the runtime's own instruction watch, active only while its execution is live and not cancellable by an Agent.",
                 "name": "The short label given to events.subscribe, or None.",
+                "unreadable": "Present only when the stored action function is damaged: which record, and why. action is None then.",
             },
             type_text={
                 "subscription_id": "str",
@@ -249,6 +253,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "fire_count": "int",
                 "origin": "Literal['agent', 'runtime']",
                 "name": "str | None",
+                "unreadable": "str | None",
             },
         ),
         shape_doc_from_model(

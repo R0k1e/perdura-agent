@@ -112,14 +112,20 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceExecution,
     InferencePhase,
+    UnreadableRow,
     code_run_id_of,
     ended_without_result,
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.firing_rows import startable_firings
+from perdura.kernel.context.events.models import EventActionId, HeldSubscription
 from perdura.kernel.context.events.occurrences import EventFiringDispatchRefused
 from perdura.kernel.context.events.registration import (
     cancelled_commands_program,
+    canonical_action_program,
+    readable_action,
+    unreadable_row_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.flag_rows import (
@@ -133,7 +139,6 @@ from perdura.kernel.context.inference_admission import (
 from perdura.kernel.context.lane_rows import (
     LaneWork,
     controlled_inference,
-    firings_to_start,
     interrupted_maintenance,
     lane_work,
     open_calls,
@@ -151,7 +156,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     active_inference,
 )
-from perdura.kernel.context.submitted_code import code_of
+from perdura.kernel.context.submitted_code import readable_code_of
 from perdura.kernel.context.workspace_grants import (
     CONTEXT_WORKSPACE_GRANT_REVOKED,
     ContextWorkspaceGrantRevoked,
@@ -161,6 +166,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.observation_deltas import code_head_call
 from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
@@ -179,7 +185,9 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     MessageLogPage,
+    StoredRowInvalid,
 )
+from perdura.kernel.messaging.rows import RowPage
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.failure import InferenceRequestFailed, RunFailure
@@ -964,7 +972,7 @@ class ContextLanes:
                 # says what the firing was to do, and for which event.
                 event = await self._event_of(submission)
                 code = await self._read(
-                    partial(code_of, code_run_id=submission.code_run_id)
+                    partial(readable_code_of, code_run_id=submission.code_run_id)
                 )
                 told = "" if event is None else f"{FIRING_EVENT_FOLLOWS}{event}"
                 settlement = settlement.model_copy(
@@ -1016,13 +1024,17 @@ class ContextLanes:
         """
 
         found = await self._read(
-            lambda rows: rows.where(
-                EVENT_OCCURRENCE, "code_run", str(submission.code_run_id)
+            lambda rows: rows.readable(
+                EVENT_OCCURRENCE,
+                RowPage(lookup=("code_run", str(submission.code_run_id)), limit=1),
             )
         )
         if not found:
             return None
-        event = json.dumps(event_task_argument(found[0].source), ensure_ascii=False)
+        occurrence = found[0][1]
+        if isinstance(occurrence, StoredRowInvalid):
+            return str(occurrence)
+        event = json.dumps(event_task_argument(occurrence.source), ensure_ascii=False)
         return clip_cell(event, _EVENT_CHARS)
 
     async def _claim_code_run(
@@ -1174,11 +1186,31 @@ class ContextLanes:
         if (await self._contexts.now(self.context_id)).record.paused:
             return False
         await self._name_cancelled_commands()
-        goal, firings = await self._read(
-            lambda rows: (goal_revision(rows), firings_to_start(rows, limit=64))
+        position, goal, firings = await self._read(
+            lambda rows: (
+                rows.position,
+                goal_revision(rows),
+                startable_firings(rows, limit=64),
+            )
         )
+        head_calls: dict[EventActionId | None, str | None] = {}
         for fire, record in firings:
             subscription = record.subscription
+            if isinstance(fire, StoredRowInvalid):
+                await self._pause_unreadable(subscription, fire, position, goal)
+                return True
+            if fire.action not in head_calls:
+                action = await self._read(
+                    partial(readable_action, action_id=fire.action)
+                )
+                if isinstance(action, StoredRowInvalid):
+                    await self._pause_unreadable(subscription, action, position, goal)
+                    return True
+                head_calls[fire.action] = (
+                    None
+                    if action is None
+                    else code_head_call(canonical_action_program(action))
+                )
             command_id = event_code_command_id(fire.message_id)
             code_run_id = fire.code_run_id
             if fire.action is None:
@@ -1210,11 +1242,62 @@ class ContextLanes:
                             subscription_id=subscription.subscription_id,
                             claimed_message_id=fire.claimed_message_id,
                         ),
+                        head_call=head_calls[fire.action],
                     ),
                 ),
                 required_message_id=message_id,
             )
         return bool(firings)
+
+    async def _pause_unreadable(
+        self,
+        subscription: HeldSubscription,
+        damage: StoredRowInvalid,
+        position: LogPosition,
+        goal: int,
+    ) -> None:
+        """Pause a subscription that needs a damaged row, and tell its Agent.
+
+        The code says it, and fails, as the last failure of any paused
+        subscription does. The position makes the pause after a resume another
+        one.
+        """
+
+        command_id = CommandId(
+            derive_intent_digest(
+                "event.record-unreadable",
+                str(subscription.subscription_id),
+                damage.kind,
+                damage.key,
+                str(position),
+            )
+        )
+        code_run_id = code_run_id_of(command_id)
+        message_id = derive_message_id(CommandId(str(code_run_id)), 0)
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=SUBMIT_CODE_RUN,
+                data=SubmitCodeRun(
+                    message_id=message_id,
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        code_run_id=code_run_id,
+                        context_id=self.context_id,
+                        canonical_code=unreadable_row_program(damage),
+                        inputs=CodeRuntimePreparation(
+                            args=PythonValueGraph(payload=dump_namespace({}))
+                        ),
+                        goal_revision=goal,
+                        title=subscription.name,
+                        subscription_id=subscription.subscription_id,
+                        unreadable=UnreadableRow(kind=damage.kind, key=damage.key),
+                    ),
+                ),
+            ),
+            required_message_id=message_id,
+        )
 
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         """Claim every submitted CodeRun and run it beside the others.

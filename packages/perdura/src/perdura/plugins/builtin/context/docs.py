@@ -132,6 +132,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "fire_count": "Number of committed firings.",
                 "next_fire_at": "Next pending timer instant in Unix seconds, or None.",
                 "name": "Optional short label recorded at registration, in the person's language. None when the subscription has none. It does not change the source, the action, or when it fires.",
+                "unreadable": "Present only when the stored action function is damaged: which record, and why. action is None then.",
             },
             type_text={
                 "subscription_id": "str",
@@ -142,6 +143,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "fire_count": "int",
                 "next_fire_at": "float | None",
                 "name": "str | None",
+                "unreadable": "str | None",
             },
         ),
         shape_doc_from_model(

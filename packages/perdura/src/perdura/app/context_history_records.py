@@ -18,7 +18,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
 )
-from perdura.kernel.context.submitted_code import code_of
+from perdura.kernel.context.submitted_code import readable_code_of
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId
@@ -75,10 +75,10 @@ def ended_or_unreadable(
 
 
 def _code(rows: RowReader, code_run_id: CodeRunId) -> JsonObject:
-    try:
-        return {"code": code_of(rows, code_run_id)}
-    except StoredRowInvalid as damage:
-        return {"unreadable": str(damage)}
+    code = readable_code_of(rows, code_run_id)
+    if isinstance(code, StoredRowInvalid):
+        return {"unreadable": str(code)}
+    return {"code": code}
 
 
 def code_run_history_item(rows: RowReader, ended: EndedCodeRun) -> JsonObject:

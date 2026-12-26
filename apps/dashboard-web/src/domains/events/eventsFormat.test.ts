@@ -387,4 +387,9 @@ describe("outcomeClassOf", () => {
 
     expect(outcomeClassOf(rejection)).toBe(OutcomeClass.REJECTED);
   });
+
+  it("states of a damaged record neither an ending nor a wait", () => {
+    const damaged: EventActivity = { activity_id: "act-2", event_id: "e1", kind: "unreadable", unreadable: { kind: "event_occurrence", key: "act-2" } };
+    expect(outcomeClassOf(damaged)).toBe(OutcomeClass.UNREADABLE);
+  });
 });

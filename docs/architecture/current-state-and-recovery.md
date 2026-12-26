@@ -198,7 +198,11 @@ A read that the other rows still answer shows them and names the damaged one:
 `me.history()` and search over code list that CodeRun with `unreadable` in place
 of its code. The Dashboard's lists of code and activity show a CodeRun whose
 settlement is damaged with the status `unreadable`; its detail is refused by
-name. The delegations of an Agent are brought up to date each on its own.
+name. `events.list_subscriptions()`, the observation of an Agent and the
+Dashboard's list of triggers show a subscription whose function is damaged with
+`unreadable`, and its activity marks a damaged occurrence; an input whose
+occurrence is damaged reaches the model with `unreadable` in place of the event.
+The subscription itself pauses, and the others go on. The delegations of an Agent are brought up to date each on its own.
 A damaged one is left alone and logged once by name, code that awaits it is
 refused by name, and the rest goes on. Its result, or a reply to its request,
 is kept and starts nothing until the row reads again: only that row says which

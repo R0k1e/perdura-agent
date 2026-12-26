@@ -70,6 +70,7 @@ class DriverKind(StrEnum):
 class EventActivityKind(StrEnum):
     FIRED = "fired"
     SOURCE_REJECTED = "source_rejected"
+    UNREADABLE = "unreadable"
 
 
 class EventExecutionKind(StrEnum):
@@ -843,6 +844,14 @@ class EventSubscriptionStatus(StrEnum):
     EXHAUSTED = "exhausted"
     CANCELLED = "cancelled"
     PAUSED = "paused"
+
+
+class EventId(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Event Id")]
 
 
 class EventWakeExecutionView(BaseModel):
@@ -1792,6 +1801,7 @@ class SubscriptionHoldReason(StrEnum):
 
     CONSECUTIVE_FAILURES = "consecutive_failures"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    RECORD_UNREADABLE = "record_unreadable"
 
 
 class SubscriptionSourceKind(StrEnum):
@@ -2267,6 +2277,7 @@ class ContextEvent(BaseModel):
     ]
     source_runtime: EventSourceRuntimeStatus
     status: EventSubscriptionStatus
+    unreadable: UnreadableRecord | None = None
 
 
 class ContextEventListResponse(RootModel[list[ContextEvent]]):
@@ -2356,6 +2367,24 @@ class EventScheduleListResponse(RootModel[list[EventScheduleOccurrenceView]]):
     root: Annotated[
         list[EventScheduleOccurrenceView], Field(title="EventScheduleListResponse")
     ]
+
+
+class EventUnreadableView(BaseModel):
+    """
+    A stored occurrence that does not read, in its place among the others.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    activity_id: Annotated[str, Field(min_length=1, title="Activity Id")]
+    event_id: Annotated[EventId | None, Field(title="Event Id")] = None
+    kind: Annotated[Literal[EventActivityKind.UNREADABLE], Field(title="Kind")] = (
+        EventActivityKind.UNREADABLE
+    )
+    unreadable: UnreadableRecord
 
 
 class FileTreeNode(BaseModel):
@@ -3128,13 +3157,16 @@ class ContextCreateSpec(BaseModel):
     user_timezone: Annotated[str | None, Field(title="User Timezone")] = None
 
 
-class EventActivityListResponse1(RootModel[EventSourceRejectedView | EventFiredView]):
+class EventActivityListResponse1(
+    RootModel[EventSourceRejectedView | EventFiredView | EventUnreadableView]
+):
     model_config = ConfigDict(
         defer_build=True,
         frozen=True,
     )
     root: Annotated[
-        EventSourceRejectedView | EventFiredView, Field(discriminator="kind")
+        EventSourceRejectedView | EventFiredView | EventUnreadableView,
+        Field(discriminator="kind"),
     ]
 
 

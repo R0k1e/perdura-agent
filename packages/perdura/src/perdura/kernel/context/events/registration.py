@@ -21,6 +21,7 @@ from perdura.kernel.context.events.models import (
     HeldSubscription,
 )
 from perdura.kernel.context.rows import EVENT_ACTION, SUBSCRIPTION
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 
 # The one source Personal watches: the messages it receives. Timer, file,
@@ -41,6 +42,25 @@ def refuse_personal_source(role: AgentRole, source: RuntimeEventSourceSpec) -> N
         )
 
 
+def missing_action(action_id: EventActionId) -> StoredRowInvalid:
+    """A named function whose row is gone reads like a damaged one."""
+
+    return StoredRowInvalid(
+        kind=EVENT_ACTION.name, key=action_id, reason="The store holds no such row"
+    )
+
+
+def readable_action(
+    rows: RowReader, action_id: EventActionId | None
+) -> EventFunctionAction | StoredRowInvalid | None:
+    """The function, or the damage of its row, for a list that shows the others."""
+
+    try:
+        return held_action(rows, action_id)
+    except StoredRowInvalid as damage:
+        return damage
+
+
 def held_action(
     rows: RowReader, action_id: EventActionId | None
 ) -> EventFunctionAction | None:
@@ -50,7 +70,7 @@ def held_action(
         return None
     action = rows.get(EVENT_ACTION, action_id)
     if action is None:
-        raise LookupError(f"This Context holds no such function; {action_id=}")
+        raise missing_action(action_id)
     return action
 
 
@@ -77,8 +97,12 @@ def subscription_handle_row(
 ) -> JsonObject:
     """The current state of the retained subscription, through its owning snapshot."""
 
+    action = readable_action(rows, record.subscription.action)
     return {
-        **_row(record.subscription, held_action(rows, record.subscription.action)),
+        **_row(
+            record.subscription,
+            None if isinstance(action, StoredRowInvalid) else action,
+        ),
         "status": record.status.value,
         "fire_count": record.fire_count,
     }
@@ -89,7 +113,9 @@ def subscription_list_row(
 ) -> JsonObject:
     """One row of ``events.list_subscriptions()``."""
 
+    action = readable_action(rows, record.subscription.action)
     return {
+        **({"unreadable": str(action)} if isinstance(action, StoredRowInvalid) else {}),
         **subscription_handle_row(rows, record),
         "origin": record.subscription.origin.value,
         "name": record.subscription.name,
@@ -128,6 +154,22 @@ def canonical_action_program(action: EventFunctionAction) -> str:
     return parsed.canonical_code if parsed.error is None else program
 
 
+def unreadable_row_program(damage: StoredRowInvalid) -> str:
+    """Code that says why a subscription paused: it cannot read a row it needs."""
+
+    what = (
+        "its function"
+        if damage.kind == EVENT_ACTION.name
+        else "one of its firings that waits"
+    )
+    said = (
+        f"This subscription paused because {what} is stored damaged: {damage}. "
+        "Its firings that wait are kept. Once the row is repaired, resume() runs "
+        "them. Without a repair, unsubscribe() and subscribe again."
+    )
+    return f"raise RuntimeError({said!r})\n"
+
+
 def cancelled_commands_program(
     rows: RowReader,
 ) -> tuple[tuple[SubscriptionId, ...], str] | None:
@@ -137,7 +179,10 @@ def cancelled_commands_program(
         (record.subscription.subscription_id, action.code)
         for record in rows.all(SUBSCRIPTION)
         if record.cancelled
-        and (action := held_action(rows, record.subscription.action)) is not None
+        and isinstance(
+            action := readable_action(rows, record.subscription.action),
+            EventFunctionAction,
+        )
         and action.name == CANCELLED_COMMAND_ACTION
     )
     if not cancelled:
@@ -167,8 +212,11 @@ __all__ = [
     "cancelled_commands_program",
     "canonical_action_program",
     "held_action",
+    "missing_action",
+    "readable_action",
     "refuse_personal_source",
     "subscription_handle_row",
     "subscription_list_row",
     "subscription_row",
+    "unreadable_row_program",
 ]
