@@ -1078,14 +1078,12 @@ class FileWatchAuthority:
         self,
         current: ContextNow,
         record: EventSubscriptionRecord,
+        proof: FilesystemWatchSource,
         projection: ContextFilesystemProjection,
         policy: CurrentFilePolicy,
         storage_profile: SandboxProfile,
     ) -> _AuthorizedWatch | None:
         self.coordinator.require_held()
-        proof = record.subscription.filesystem_source
-        if proof is None:
-            return None
         key = (current.record.context_id, record.subscription.subscription_id)
         resource = self._resources.get(key)
         if resource is None:
@@ -1142,8 +1140,8 @@ class FileWatchAuthority:
     ) -> AsyncIterator[HeldFileWatches]:
         """Hold every source that may be read now.
 
-        A folder that is not there or may not be read is left out; any other
-        reason is in `unread`.
+        A folder that is not there, or that the Agent's permissions leave out,
+        is left out; any other reason is in `unread`.
         """
         async with self._observation_inputs(
             state.record.context_id, records
@@ -1160,11 +1158,15 @@ class FileWatchAuthority:
                 for watch in active:
                     record = watch.record
                     subscription_id = record.subscription.subscription_id
+                    proof = record.subscription.filesystem_source
+                    if proof is None:
+                        continue
                     try:
                         flagged = with_run_security(policy, watch.flags)
                         source = self._authorized_resource_held(
                             current,
                             record,
+                            proof,
                             projection,
                             self._subscription_policy(
                                 current, flagged, record.subscription
@@ -1179,8 +1181,9 @@ class FileWatchAuthority:
                     except (FileNotFoundError, NotADirectoryError):
                         continue
                     except (OSError, ValueError) as error:
-                        source_folder = record.subscription.source.directory
-                        unread[subscription_id] = OSError(f"{source_folder}: {error}")
+                        unread[subscription_id] = OSError(
+                            f"{proof.requested_identity.path}: {error}"
+                        )
                 yield HeldFileWatches(selected, unread)
             finally:
                 for source in selected.values():

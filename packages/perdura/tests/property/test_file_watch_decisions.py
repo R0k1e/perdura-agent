@@ -232,7 +232,8 @@ async def _compare(
                     compile_for_owner=lambda **_: SimpleNamespace(profile=storage)
                 ),
             )
-            async with authority.hold(now, record) as source:
+            async with authority.hold_many(now, (record,)) as held:
+                source = held.get(record.subscription.subscription_id)
                 if source is None:
                     # The watched folder itself is refused, so nothing is read.
                     return
