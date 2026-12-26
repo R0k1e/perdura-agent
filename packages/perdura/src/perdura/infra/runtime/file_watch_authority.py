@@ -1128,11 +1128,9 @@ class FileWatchAuthority:
             ownership=ownership,
             refusal_aliases=((requirement, aliases),),
         )
-        return (
-            _AuthorizedWatch(resource, policy, ownership)
-            if decision.permits_effect
-            else None
-        )
+        if not decision.permits_effect:
+            raise PermissionError("The permissions of this Agent do not allow it")
+        return _AuthorizedWatch(resource, policy, ownership)
 
     @asynccontextmanager
     async def hold_many(
@@ -1140,8 +1138,8 @@ class FileWatchAuthority:
     ) -> AsyncIterator[HeldFileWatches]:
         """Hold every source that may be read now.
 
-        A folder that is not there, or that the Agent's permissions leave out,
-        is left out; any other reason is in `unread`.
+        A folder that is not there is left out; any other reason, also that the
+        Agent's permissions refuse it, is in `unread`.
         """
         async with self._observation_inputs(
             state.record.context_id, records

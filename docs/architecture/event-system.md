@@ -560,7 +560,8 @@ part is the backoff and the facts.
 A file watcher the OS refuses (`EMFILE`, `ENOSPC`, or a running watcher that
 failed), or whose Context's watches cannot be read, is that third case for its
 Context's file sources: a folder that cannot be read is no sign that its files
-are gone. A single watch that cannot be read is a source of its own, named by its
+are gone. A single watch that cannot be read, or that the
+permissions of the Agent no longer allow, is a source of its own, named by its
 subscription and with its own episodes and row; its reason names the folder, and
 the others go on and stay `ready`; a folder that is not there yet is no failure.
 The binding states it, keeps everything else, and asks for the watch again with

@@ -277,3 +277,40 @@ async def test_a_watched_folder_that_is_not_there_is_no_failure(
         await _watching()
         await runtime.settled()
         assert _told(runtime) == []
+
+
+async def test_a_watch_the_permissions_refuse_is_told_until_they_allow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path.resolve()
+    kept, refused = _logs(root, "kept"), _logs(root, "refused")
+    async with _watched(root, monkeypatch, kept, refused) as (
+        runtime,
+        bindings,
+        authority,
+    ):
+        policy = authority.configurations.runtime_file_policy
+
+        async def protects(state: ContextNow) -> CurrentFilePolicy:
+            allowed = await policy(state)
+            lineage = allowed.lineage.model_copy(
+                update={"protected_read_roots": (str(refused),)}
+            )
+            return allowed.model_copy(update={"lineage": lineage})
+
+        with monkeypatch.context() as revoked:
+            revoked.setattr(authority.configurations, "runtime_file_policy", protects)
+            await runtime.code_ran()
+            await bindings.reconcile(_CONTEXT)
+            await _until("the Agent to be told", lambda: _told(runtime))
+            await _watching()
+            (kept / "deep" / "later.log").write_text("another\n")
+            await _read_again()
+            await runtime.settled()
+        [told] = [c.data for c in runtime.submitted if c.name == RECORD_SOURCE_FAILURE]
+        fact = RecordSourceFailure.model_validate(told)
+        assert (fact.source.name, str(refused) in fact.reason) == ("refused", True)
+        assert _fired(runtime) == [("deep/later.log", FileChangeKind.CREATED)]
+
+        await _until("the Agent to be told again", lambda: len(_told(runtime)) == 2)
+        assert _told(runtime) == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
