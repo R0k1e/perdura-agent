@@ -21,15 +21,16 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution"
 _WATCH = """async def look(event):
     return "nothing"
 
-for name in ("door", "gate", "bell"):
-    await events.subscribe(
-        source=events.source.timer.every(1), action=look, name=name
-    )
 await events.subscribe(
     source=events.source.file.watch(["*.txt"], changes=["created"]),
     action=look,
     name="folder",
 )
+# The newest is one of the damaged.
+for name in ("bell", "door", "gate"):
+    await events.subscribe(
+        source=events.source.timer.every(1), action=look, name=name
+    )
 await me.dashboard.send("Watching in " + str(me.workspace))"""
 
 _REPLACE = """rows = await events.list_subscriptions()

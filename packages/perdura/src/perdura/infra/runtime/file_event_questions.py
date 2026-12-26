@@ -154,9 +154,10 @@ def _watch_flags(rows: RowReader, record: EventSubscriptionRecord) -> RequestFla
 
 
 def _last_place[RowT: BaseModel](rows: RowReader, kind: RowKind[RowT]) -> int:
-    return next(
-        (place for place, _ in rows.page(kind, RowPage(limit=1, newest_first=True))), 0
-    )
+    """The place of the newest row, which a damaged one keeps too."""
+
+    newest = rows.readable(kind, RowPage(limit=1, newest_first=True))
+    return next((place for place, _ in newest), 0)
 
 
 __all__ = [

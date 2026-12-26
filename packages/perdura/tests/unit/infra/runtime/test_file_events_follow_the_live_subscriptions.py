@@ -105,13 +105,15 @@ async def test_only_active_file_subscriptions_are_watched(tmp_path: Path) -> Non
         second,
     )
     assert await _names(store) == ["first", "second"]
-    for harmed in ("first", "hook", "timer"):
+    newest = (await store.read(file_events)).last_place
+    for harmed in ("first", "hook", "timer", "second"):
         with damaged_store_rows(
             tmp_path / "domain.db", SUBSCRIPTION.name, keys=(harmed,)
         ):
             assert await _names(store) == [
                 name for name in ("first", "second") if name != harmed
             ]
+            assert (await store.read(file_events)).last_place == newest
             assert ("deploys", "hook") in (
                 await store.read(webhook_subscriptions)
             ) or harmed == "hook"
