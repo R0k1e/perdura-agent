@@ -44,10 +44,8 @@ class ContextRows(RowReader):
         answers: StandingAnswers | None = None,
         besides: str | None = None,
     ) -> None:
-        super().__init__(store)
+        super().__init__(store, asked)
         self._position = position
-        # The kinds of row that were asked for, found or not.
-        self._asked: set[str] = set() if asked is None else asked
         # Only answers of this very position are of these rows.
         self._answers = (
             answers if answers is not None and answers.position == position else None
@@ -55,10 +53,6 @@ class ContextRows(RowReader):
         # The kind that a view shows otherwise than the store.
         self._besides = besides
         self._context: ContextMetadata | None = None
-
-    def _asking(self, *kinds: str) -> RowStore:
-        self._asked.update(kinds)
-        return super()._asking(*kinds)
 
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         with self._meeting_damage():
@@ -83,7 +77,7 @@ class ContextRows(RowReader):
 
     @property
     def position(self) -> LogPosition:
-        self._asked.add(EVERY_COMMIT)
+        self._rows.note(EVERY_COMMIT)
         return self._position
 
     def seen_through(
@@ -92,16 +86,16 @@ class ContextRows(RowReader):
         """The same position, as `view` shows its rows, or those of one `kind`."""
 
         return ContextRows(
-            view(self._store),
+            self._rows.seen_through(view),
             self._position,
-            asked=self._asked,
+            asked=self._rows.asked,
             answers=None if kind is None else self._answers,
             besides=kind,
         )
 
     @property
     def context(self) -> ContextMetadata:
-        self._asked.add(CONTEXT_ROW_KIND)
+        self._rows.note(CONTEXT_ROW_KIND)
         if self._context is None:
             self._context = context_of(self)
         return self._context
@@ -113,17 +107,19 @@ class ContextRows(RowReader):
             return question.ask(self)
         kept = self._answers.find(question, besides=self._besides)
         if kept is not None:
-            self._asked |= kept.asked
+            self._rows.asked |= kept.asked
             return kept.answer
-        before = frozenset(self._asked)
-        self._asked.clear()
+        before = frozenset(self._rows.asked)
+        self._rows.asked.clear()
         try:
             answer = question.ask(self)
-            if self._besides not in self._asked:
-                self._answers.keep(KeptAnswer(question, answer, frozenset(self._asked)))
+            if self._besides not in self._rows.asked:
+                self._answers.keep(
+                    KeptAnswer(question, answer, frozenset(self._rows.asked))
+                )
         finally:
             # A question around this one rests on what both of them read.
-            self._asked |= before
+            self._rows.asked |= before
         return answer
 
 

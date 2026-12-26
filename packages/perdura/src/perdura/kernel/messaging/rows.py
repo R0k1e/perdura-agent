@@ -215,7 +215,19 @@ class RowPage(NamedTuple):
     newest_first: bool = False
 
 
-class RowStore(Protocol):
+class RowWrites(Protocol):
+    """What writes the rows of one store, and reads none."""
+
+    def put(
+        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
+    ) -> None:
+        """Store a row. One equal to the stored row writes nothing."""
+        ...
+
+    def delete(self, kind: str, key: str) -> None: ...
+
+
+class RowStore(RowWrites, Protocol):
     """The rows and facts of one store, inside one SQLite transaction."""
 
     def get(self, kind: str, key: str) -> StoredRow | None: ...
@@ -243,14 +255,6 @@ class RowStore(Protocol):
     def lookups(self, kind: str, number: int) -> Iterable[tuple[str, str]]:
         """What one row is found by, also when the row itself does not read."""
         ...
-
-    def put(
-        self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]
-    ) -> None:
-        """Store a row. One equal to the stored row writes nothing."""
-        ...
-
-    def delete(self, kind: str, key: str) -> None: ...
 
 
 def decode_stored[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) -> RowT:
@@ -283,19 +287,43 @@ def _found[RowT: BaseModel](
     return row
 
 
+class AskedRows:
+    """The rows of a store, for whoever says which kinds of row it asks for.
+
+    A kept answer ends with a commit to a kind it rests on, so nobody else holds
+    the store: a read cannot leave out what it asked.
+    """
+
+    def __init__(self, store: RowStore, asked: set[str] | None = None) -> None:
+        self.__store = store
+        # The kinds of row that were asked for, found or not.
+        self.asked: set[str] = set() if asked is None else asked
+
+    def of(self, kind: str, *others: str) -> RowStore:
+        """The store, asked for rows of these kinds."""
+
+        self.asked.update((kind, *others))
+        return self.__store
+
+    def note(self, kind: str) -> None:
+        """Something was told from what was read before, or from the position alone."""
+
+        self.asked.add(kind)
+
+    def seen_through(self, view: Callable[[RowStore], RowStore]) -> RowStore:
+        """The store as `view` shows it, for a reader that shares `asked`."""
+
+        return view(self.__store)
+
+
 class RowReader:
     """Typed reads over one store. Each read returns what the store holds now."""
 
-    def __init__(self, store: RowStore) -> None:
-        self._store = store
-
-    def _asking(self, *kinds: str) -> RowStore:
-        """The store, asked for rows of these kinds. Every read passes here."""
-
-        return self._store
+    def __init__(self, store: RowStore, asked: set[str] | None = None) -> None:
+        self._rows = AskedRows(store, asked)
 
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
-        stored = self._asking(kind.name).get(kind.name, row_key(*key))
+        stored = self._rows.of(kind.name).get(kind.name, row_key(*key))
         return None if stored is None else decode_stored(kind, stored)
 
     def named[RowT: BaseModel](
@@ -306,14 +334,14 @@ class RowReader:
         keys = {row_key(name): name for name in names}
         if not keys:
             return {}
-        found = self._asking(kind.name).named(kind.name, tuple(keys))
+        found = self._rows.of(kind.name).named(kind.name, tuple(keys))
         return {keys[stored.key]: decode_stored(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put, also when it is damaged."""
 
         try:
-            stored = self._asking(kind.name).get(kind.name, row_key(*key))
+            stored = self._rows.of(kind.name).get(kind.name, row_key(*key))
         except StoredRowInvalid as damage:
             if damage.number is None:
                 raise
@@ -341,7 +369,7 @@ class RowReader:
 
         return tuple(
             model.model_validate_json(value)
-            for value in self._asking(kind.name).values(kind.name, "figures")
+            for value in self._rows.of(kind.name).values(kind.name, "figures")
         )
 
     def identities[RowT: BaseModel](
@@ -349,7 +377,7 @@ class RowReader:
     ) -> tuple[tuple[str, ...], ...]:
         """The identity of every row of a kind, in no order, without a body."""
 
-        return tuple(map(key_parts, self._asking(kind.name).identities(kind.name)))
+        return tuple(map(key_parts, self._rows.of(kind.name).identities(kind.name)))
 
     def greatest[RowT: BaseModel](
         self, kind: RowKind[RowT], lookup: str
@@ -361,7 +389,7 @@ class RowReader:
 
         self._require_lookup(kind, lookup)
         for value in sorted(
-            set(self._asking(kind.name).values(kind.name, lookup)), reverse=True
+            set(self._rows.of(kind.name).values(kind.name, lookup)), reverse=True
         ):
             if held := self.sound(kind, RowPage(lookup=(lookup, value))):
                 return held[-1][1]
@@ -378,7 +406,7 @@ class RowReader:
         """How many rows have this lookup value. It reads no row."""
 
         self._require_lookup(kind, lookup)
-        return self._asking(kind.name).count(kind.name, (lookup, value), after or 0)
+        return self._rows.of(kind.name).count(kind.name, (lookup, value), after or 0)
 
     def counts[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str
@@ -386,7 +414,7 @@ class RowReader:
         """How many rows each value of a lookup has. It reads no row."""
 
         self._require_lookup(kind, lookup)
-        return Counter(self._asking(kind.name).values(kind.name, lookup))
+        return Counter(self._rows.of(kind.name).values(kind.name, lookup))
 
     def keys[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str, value: str
@@ -396,7 +424,7 @@ class RowReader:
         self._require_lookup(kind, lookup)
         return tuple(
             (number, key_parts(key))
-            for number, key in self._asking(kind.name).keys(kind.name, (lookup, value))
+            for number, key in self._rows.of(kind.name).keys(kind.name, (lookup, value))
         )
 
     def found_by[RowT: BaseModel](
@@ -405,7 +433,7 @@ class RowReader:
         """The value one row has for a lookup, also when it does not read."""
 
         self._require_lookup(kind, lookup)
-        return dict(self._asking(kind.name).lookups(kind.name, number)).get(lookup)
+        return dict(self._rows.of(kind.name).lookups(kind.name, number)).get(lookup)
 
     @staticmethod
     def _require_lookup[RowT: BaseModel](kind: StoredKind[RowT], lookup: str) -> None:
@@ -419,7 +447,7 @@ class RowReader:
 
         return tuple(
             (stored.number, _found(kind, stored, page.lookup))
-            for stored in self._asking(kind.name).select(kind.name, page)
+            for stored in self._rows.of(kind.name).select(kind.name, page)
         )
 
     def stored_by_kind(
@@ -428,7 +456,7 @@ class RowReader:
         """Every stored row of these kinds, grouped by kind in put order."""
 
         by_kind: dict[str, list[StoredRow]] = {kind.name: [] for kind in kinds}
-        for stored in self._asking(*by_kind).select_kinds(tuple(by_kind)):
+        for stored in self._rows.of(*by_kind).select_kinds(tuple(by_kind)):
             by_kind[stored.kind].append(stored)
         for grouped in by_kind.values():
             grouped.sort(key=lambda row: row.number)
@@ -522,6 +550,7 @@ class Transaction(RowReader):
 
     def __init__(self, store: RowStore, position: LogPosition) -> None:
         super().__init__(store)
+        self._writes: RowWrites = store
         self.start_position = position
         self.facts: list[Message] = []
         self.tombstones: list[MessageTombstone] = []
@@ -535,7 +564,7 @@ class Transaction(RowReader):
             kind = self.kinds.of(row)
             key = kind.key(row)
             body = row.model_dump_json(by_alias=True)
-            self._store.put(kind.name, key, body, kind.lookup_values(row))
+            self._writes.put(kind.name, key, body, kind.lookup_values(row))
             self.changes[kind.name, key] = row
 
     def delete(self, *rows: BaseModel | None) -> None:
@@ -546,13 +575,13 @@ class Transaction(RowReader):
                 continue
             kind = self.kinds.of(row)
             key = kind.key(row)
-            self._store.delete(kind.name, key)
+            self._writes.delete(kind.name, key)
             self.changes[kind.name, key] = None
 
     def discard(self, kind: StoredKind[BaseModel], *key: str) -> None:
         """Delete a row that may be damaged, which `delete` cannot name."""
 
-        self._store.delete(kind.name, row_key(*key))
+        self._writes.delete(kind.name, row_key(*key))
         self.changes[kind.name, row_key(*key)] = None
 
     @property
@@ -571,6 +600,7 @@ class Transaction(RowReader):
 __all__ = [
     "CONTEXT_ROW_KIND",
     "EVERY_COMMIT",
+    "AskedRows",
     "DeclaredKind",
     "EndingKind",
     "KindTable",

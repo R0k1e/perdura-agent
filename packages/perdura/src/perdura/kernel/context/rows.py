@@ -960,8 +960,7 @@ class ContextTransaction(Transaction):
     def _settled_as(self, code_run_id: CodeRunId) -> int | None:
         """The place of a CodeRun in the order in which they settled."""
 
-        stored = self._store.get(CODE_RUN_SETTLEMENT.name, str(code_run_id))
-        return None if stored is None else stored.number
+        return self.number(CODE_RUN_SETTLEMENT, str(code_run_id))
 
     def _read_last_by(self, operation: NativeOperationRecord) -> None:
         for source in {read.source for read in operation.sources}:
