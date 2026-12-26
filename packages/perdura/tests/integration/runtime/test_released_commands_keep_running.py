@@ -121,6 +121,7 @@ async def _shown(
 
 
 _RAN = ("fired", "code", "succeeded", None)
+_WAITS = ("fired", "code", None, None)
 _SKIPPED = ("source_rejected",)
 
 
@@ -129,7 +130,7 @@ _SKIPPED = ("source_rejected",)
     [
         ("used_up_command", [_RAN] * 2, 2),
         ("cancelled_command", [_RAN] * 3, 2),
-        ("pending_command", [_RAN, ("fired", "code", None, None)], 1),
+        ("pending_command", [_RAN, _WAITS], 1),
     ],
 )
 async def test_each_earlier_firing_says_how_its_command_ended(
@@ -147,7 +148,11 @@ async def test_each_earlier_firing_says_how_its_command_ended(
             )
             subscription_id = str(_command(opened).subscription.subscription_id)
             listed, shown = await _shown(host, context_id, subscription_id)
-    assert shown == firings
+    assert shown[: len(firings)] == firings
+    # An active command's time may come while the Host is open; it waits too.
+    due = shown[len(firings) :]
+    active = _command(opened).status is EventSubscriptionStatus.ACTIVE
+    assert due == ([_WAITS] * len(due) if active else [])
     # What an earlier firing states wakes no Agent: every Run is a released one.
     assert len(opened.inferences) == released_runs
     assert listed["pause_error"] is None

@@ -47,6 +47,11 @@ window.Notification = class {
 };
 """
 
+_LOOK = """state => {
+  Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}"""
+
 _RECORD_THE_LEDGER = """
 item = await work.create('Summarise the quince ledger', done_when='report delivered')
 report = me.workspace / 'quince-report.md'
@@ -401,10 +406,14 @@ async def test_a_person_follows_and_steers_their_work_on_the_dashboard(
             "Count it by hand in the yard log"
         )
         await first.get_by_role("button", name="Deny", exact=True).click()
+        # The system tells a person who looks elsewhere. What they see arrive in
+        # the open conversation is seen, and needs no notification.
+        await page.evaluate(_LOOK, "hidden")
         await second.get_by_role("button", name="Allow, never ask again").click()
         await page.wait_for_function(
             "() => window.__shown.some(n => n.body?.includes('count is finished'))"
         )
+        await page.evaluate(_LOOK, "visible")
         await desk.agent_reads("Count it by hand in the yard log")
 
         await page.goto(f"{desk.base_url}/dashboard/ui?center=settings")
