@@ -396,13 +396,15 @@ async def test_a_message_that_comes_during_a_reminder_is_answered(
             await person.write(agent, _ASK)
             own = Path((await person.told(agent, "Folder ")).removeprefix("Folder "))
             asked = await person.write(agent, "What time is it?")
-            (own / "gate").touch()
+            # The message ends the wait for the code, which still runs.
             await person.told(agent, "It is noon")
-            await _rests_after(person, agent, 3)
+            (own / "gate").touch()
+            # The fourth input is the end of that code.
+            await _rests_after(person, agent, 4)
             view = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(agent)
             )
-            answer = view.inferences[-1]
+            _asked, _reminder, answer, _ended = view.inferences
             assert (answer.request_message_id, answer.additional_input_ids) == (
                 asked,
                 (),
