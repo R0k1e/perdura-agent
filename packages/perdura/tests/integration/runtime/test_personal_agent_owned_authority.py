@@ -20,6 +20,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from perdura.app import context_settings_use_cases
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
@@ -270,26 +271,34 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
             path = f"/ui-api/v1/contexts/{context_id}/permissions"
             before = await host.http.get(path)
             assert before.status_code == 200, before.text
-            changed = await host.http.patch(
-                path,
-                json={
-                    "expected_revision": before.json()["revision"],
-                    "permissions": {
-                        "rules": [
-                            {
-                                "object": {
-                                    "kind": "context",
-                                    "instance_id": "local",
-                                    "context_id": context_id,
-                                },
-                                "level": "none",
-                                "lifetime": "continuing",
-                            }
-                        ]
-                    },
+            rules = {
+                "expected_revision": before.json()["revision"],
+                "permissions": {
+                    "rules": [
+                        {
+                            "object": {
+                                "kind": "context",
+                                "instance_id": "local",
+                                "context_id": context_id,
+                            },
+                            "level": "none",
+                            "lifetime": "continuing",
+                        }
+                    ]
                 },
-                headers=headers("explicit-none", "explicit-none"),
+            }
+            refused_rule = await host.http.patch(
+                path, json=rules, headers=headers("refused-none", "refused-none")
             )
+            assert refused_rule.status_code == 400, refused_rule.text
+            with monkeypatch.context() as earlier:
+                # An earlier version stored such a rule without this check.
+                earlier.setattr(
+                    context_settings_use_cases, "rule_without_effect", lambda _: None
+                )
+                changed = await host.http.patch(
+                    path, json=rules, headers=headers("explicit-none", "explicit-none")
+                )
             assert changed.status_code == 200, changed.text
             await post_directed_message(
                 host, context_id, "Try the stored context none."
