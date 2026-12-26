@@ -1012,14 +1012,14 @@ async def test_graph_response_drives_the_recorded_email_outcome(
 
 
 class _AcceptedGraphResponse(httpx.AsyncByteStream):
-    def __init__(self, cut: Callable[[], None]) -> None:
+    def __init__(self, cut: Callable[[], Awaitable[None]]) -> None:
         self._cut = cut
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield b""
 
     async def aclose(self) -> None:
-        self._cut()
+        await self._cut()
 
 
 def _send_until_graph_accepts(
@@ -1034,6 +1034,18 @@ def _send_until_graph_accepts(
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setenv("SSL_CERT_FILE", str(ca_cert_path))
             contexts: list[str] = []
+            states: list[HostServerState] = []
+
+            async def hold(evidence: bytes) -> None:
+                # The code that sent the mail and its Inference end first, so the
+                # next Host has only the delivery to tell of.
+                await wait_for_context_state(
+                    states[0],
+                    context_id=contexts[0],
+                    predicate=lambda snapshot: snapshot.active_inference is None,
+                    what="the Inference that sent the mail to end",
+                )
+                hold_host_at_cut(connection, evidence)
 
             def accepted(request: httpx.Request) -> httpx.Response:
                 mime = _received_graph_mime(request)
@@ -1043,9 +1055,7 @@ def _send_until_graph_accepts(
                 ).encode()
                 return httpx.Response(
                     202,
-                    stream=_AcceptedGraphResponse(
-                        partial(hold_host_at_cut, connection, evidence)
-                    ),
+                    stream=_AcceptedGraphResponse(partial(hold, evidence)),
                 )
 
             _route_microsoft_egress(
@@ -1056,7 +1066,8 @@ def _send_until_graph_accepts(
             )
             with _SetupInference(_SEND_ONE) as inference:
                 await configure_local_provider(root, inference.port, monkeypatch)
-                async with _open_host(root) as (client, operator, _):
+                async with _open_host(root) as (client, operator, state):
+                    states.append(state)
                     created = await create_agent_context(
                         client,
                         "Set up a Microsoft mailbox and send one message.",
