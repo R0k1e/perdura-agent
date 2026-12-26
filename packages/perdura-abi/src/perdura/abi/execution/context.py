@@ -36,6 +36,7 @@ from perdura.primitive.identities import (
     ContextId,
     InstanceId,
     OperationId,
+    ResourceId,
     RunId,
     StepId,
     normalized_model_id,
@@ -460,11 +461,23 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
         """Grant one verified route for the duration of one filesystem effect."""
         ...
 
+    def filesystem_target(
+        self,
+        path: str,
+        *,
+        required_access: FileAccess = FileAccess.READ_ONLY,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+        follow_final_symlink: bool = True,
+    ) -> AbstractAsyncContextManager[tuple[FilesystemTargetPort, VerifiedRoute]]:
+        """Prepare one target, hold its verified route, and close it at the end."""
+        ...
+
     async def python_value_fingerprint(self, reference: PythonValueRef) -> str: ...
 
     @property
     def run_id(self) -> RunId | None:
-        """The Run whose Step made the call; None for a call of a CodeRun."""
+        """What submitted the code that makes the call, for an operation of a package:
+        the Inference, or the code itself without one. None outside code."""
         ...
 
     @property
@@ -550,6 +563,16 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
         self,
     ) -> tuple[TaskSessionControlledEgressRoute, ...]: ...
 
+    @property
+    def input_resource_ids(self) -> tuple[ResourceId, ...]:
+        """Always empty: no call has resources attached to it."""
+        ...
+
+    @property
+    def readonly_resource_roots(self) -> tuple[Path, ...]:
+        """The directories this call reads at most: Host storage and reference files."""
+        ...
+
     async def submit_outbound_email(
         self, intent: EmailOutboundIntent
     ) -> EmailOutboundQueuedReceipt: ...
@@ -584,7 +607,14 @@ class StepKernelCtx(ExecutionFileAdmission, Protocol):
     def operation_origin(self) -> OperationOrigin: ...
 
     @property
-    def step_id(self) -> StepId | None: ...
+    def step_id(self) -> StepId | None:
+        """The code that makes the call, for an operation of a package."""
+        ...
+
+    @property
+    def effective_sandbox_profile(self) -> SandboxProfile:
+        """The file and process authority a process of this call starts under."""
+        ...
 
     @property
     def process_boundary(self) -> ResolvedProcessBoundary: ...

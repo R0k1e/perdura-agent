@@ -30,6 +30,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     OperationOrigin,
     RecordedSyscallFailure,
@@ -242,6 +243,8 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
             environment_root=context_environment_root(root, OWNER),
             media_inputs_root=context_media_inputs_root(root, OWNER),
             shared_dir=filesystem.shared_root,
+            sandbox_profile_resolver=lambda: SandboxProfile(profile_id="test"),
+            readonly_resource_roots=(),
             process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),

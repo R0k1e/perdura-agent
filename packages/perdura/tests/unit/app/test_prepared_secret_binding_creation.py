@@ -46,6 +46,7 @@ from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.handle_work import HandleWorkFailed
 from perdura.abi.execution.process_boundary import SandboxMode
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     DeveloperDiagnostic,
     OperationOutcome,
@@ -400,6 +401,8 @@ async def _fixture(
             media_inputs_root=root / "media",
             shared_dir=root / "shared",
             settings=queries.resident_configuration(caller.context_id).settings,
+            sandbox_profile_resolver=lambda: SandboxProfile(profile_id="test"),
+            readonly_resource_roots=(),
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),

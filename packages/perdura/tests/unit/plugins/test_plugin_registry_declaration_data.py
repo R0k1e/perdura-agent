@@ -3,8 +3,10 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from importlib import import_module
 from pathlib import Path
 from threading import Barrier, Event, get_ident
+from typing import ClassVar
 
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -53,9 +55,13 @@ from perdura.abi.plugin.sandbox_bindings import (
     ToolClassSpec,
 )
 from perdura.abi.tool.definition import ToolCallKind, ToolReturnKind, tool_contract
+from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.specification import (
+    AsyncResultProtocol,
     HandleAttributeSpec,
     HandleDisclosureTier,
+    HandleLifecycleKind,
     HandleSpec,
     ToolGist,
     ToolTier,
@@ -74,6 +80,7 @@ from perdura.primitive.identities import (
     RunId,
     StepId,
 )
+from pydantic import Field
 from returns.result import Result, Success
 
 
@@ -691,6 +698,41 @@ def test_shared_public_abi_handle_aliases_retain_one_package_bound_reference(
     assert registry.list_handle_specs() == ()
     with pytest.raises(KeyError, match="not declared"):
         registry.handle_classes.resolve(declaration.contract.handle_type)
+
+
+def test_a_handle_whose_result_nothing_reads_is_refused() -> None:
+    class UnreadHandle(BaseHandle):
+        contract: ClassVar[HandleSpec] = HandleSpec(
+            handle_type="UnreadHandle",
+            tier=HandleDisclosureTier.RESIDENT,
+            description="Work whose result has no reader.",
+            native_identity_kind=HandleIdentityKind.RUNTIME_INSTALL,
+            visible_prefix="unread",
+            resource_type="unread",
+            identity_fields=("operation_id",),
+            lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
+            protocols=(
+                AsyncResultProtocol(
+                    gist=ToolGist.VALUE, result_authority=MessageAuthority.RUNTIME
+                ),
+            ),
+        )
+        operation_id: str = Field(frozen=True)
+
+    with pytest.raises(TypeError, match="AsyncResultMixin"):
+        handle_class_spec(UnreadHandle)
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    (
+        ("perdura.abi.execution.sandbox", "SuspendSignal"),
+        ("perdura.abi.tool.async_result", "HandleNotReady"),
+    ),
+)
+def test_a_name_that_is_gone_says_what_to_do_instead(module: str, name: str) -> None:
+    with pytest.raises(ImportError, match=f"{name} does not exist any more"):
+        getattr(import_module(module), name)
 
 
 @pytest.mark.parametrize(

@@ -1152,7 +1152,8 @@ def _guides_that_never_run(
                         f"Agent is given a Message named {str(guide.target)!r}"
                     ),
                     fix=(
-                        "Return what the Agent should read from the Tool call, or "
+                        "Put the advice into the result that the Tool or its "
+                        "Handle returns, or into the description of the Tool, or "
                         f"target one of {sorted(map(str, AGENT_INPUT_NAMES))}"
                     ),
                     location=guide.contributor.as_string(),

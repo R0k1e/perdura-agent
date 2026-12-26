@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "released-notebook",
+  "version": "0.1.0",
+  "description": "Reads one value back in the code process and starts a child with it.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register"
+    }
+  }
+}

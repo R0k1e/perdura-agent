@@ -46,6 +46,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOperationSummary,
     CodeRunOrigin,
     CodeRunOutcome,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
     InferencePhase,
@@ -368,6 +369,14 @@ def calling_code(
     return claim
 
 
+def code_of_call(rows: RowReader, operation_id: OperationId) -> CodeRunRecord | None:
+    """The record of the code one call acts for, if it acts for code."""
+
+    operation = rows.get(OPERATION, str(operation_id))
+    claim = None if operation is None else calling_code(rows, operation)
+    return None if claim is None else rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+
+
 def ended_by_cancel(context: ContextMetadata, claim: CodeRunClaim) -> bool:
     """Whether a person cancelled the Context's work after this code was taken.
 
@@ -642,6 +651,7 @@ __all__ = [
     "awaits_now",
     "calling_code",
     "claimed_answer",
+    "code_of_call",
     "consume_returned_input",
     "end_inputs",
     "end_old_news",

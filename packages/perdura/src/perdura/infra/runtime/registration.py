@@ -464,6 +464,17 @@ class RuntimeDriverRegistry:
             return registrar.acquire_runtime_registrar()
         return registrar
 
+    def is_operation_of_foreign_package(
+        self, operation_name: str, *, chain: ContributionOwnerChain
+    ) -> bool:
+        """Whether a package Perdura does not ship serves this operation here."""
+
+        registrar = self.resolve_execution_registrar(operation_name, chain=chain)
+        return registrar is not None and any(
+            entry.registrar is registrar and entry.owner in self._foreign_runtimes
+            for entry in self._entries()
+        )
+
     def _track_special_driver(self, handler: object) -> None:
         if isinstance(handler, BrowserDashboardDriver):
             self._browser_driver = handler

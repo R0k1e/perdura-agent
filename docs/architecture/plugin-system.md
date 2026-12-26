@@ -471,6 +471,28 @@ is a warning of admission, and the package is accepted. The Plugin detail page
 shows the same for a catalogued package, also for one an
 earlier version admitted.
 
+An operation name belongs to Perdura when a package it ships declares it. The
+nearest owner of a name answers its calls, so another package that declares such
+a name would do the work of Perdura in its place without anyone being told.
+Admission refuses it. A Context that holds one from an earlier version works on
+without the code of that package: its Skills and MCP servers stay, and the Plugin
+detail page says why. An operation of a package reads in its context the `run_id`
+and the `step_id` its hooks read; the operations Perdura ships read none, because
+what they hold belongs to the Context.
+
+A Tool whose signature begins with `await` returns its Handle once the submission
+is committed, and one without returns the Handle at once, whatever the class
+inherits. The method a Handle declares for its result reads it, or the `get` of the
+class where the contract names none; a Handle that declares a result nothing reads
+is refused. A guide runs only on a Message that enters a model input, so one on
+`handle.ready` never runs, because a result is read by awaiting it. Admission and the
+Plugin detail page name each such guide: its advice belongs in the result the Tool
+or its Handle returns, or in the description of the Tool.
+
+A name the Plugin interface had and a decision removed, `SuspendSignal` and
+`HandleNotReady`, raises an `ImportError` that says what to write instead. The
+Plugin then fails at admission and not in the middle of the work.
+
 A repeated matching settled operation short-circuits before any hook.
 
 Each selected hook invocation runs in its own AnyIO cancellation scope, bounded

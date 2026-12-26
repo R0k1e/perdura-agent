@@ -130,6 +130,18 @@ async def read_async_result(handle: BaseHandle, *, operation_id: str) -> object:
     raise operation_failure(outcome.kind, outcome.error)
 
 
+def __getattr__(name: str) -> object:
+    if name == "HandleNotReady":
+        raise ImportError(
+            "HandleNotReady does not exist any more: read_async_result, and "
+            "awaiting a Handle, wait until the work has ended and then return "
+            "its result. Remove this import and the except branch that uses it. "
+            "To look without waiting: `(await handle.state())['outcome']` is "
+            "None while the work goes on."
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "AsyncResultMixin",
     "HandleResultUnavailable",

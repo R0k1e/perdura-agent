@@ -28,8 +28,8 @@ from perdura.abi.plugin.hooks import (
     ToolPreUseHookInput,
 )
 from perdura.abi.tool.released_call import ReleasedCall
-from perdura.kernel.context.code_run_state import CodeRunRecord
-from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
+from perdura.kernel.context.code_run_state import CodeRunRecord, code_run_submitter
+from perdura.primitive.identities import ContextId, OperationId, StepId
 
 
 class ToolPostUseHookContractViolation(SyscallHandlerStepAbort):
@@ -80,7 +80,7 @@ class ToolCallHooks:
                 ToolPreUseHookInput(
                     phase=HookPhase.TOOL_PRE_USE,
                     context_id=self.context_id,
-                    run_id=RunId(str(self.code.inference_id or self.code.code_run_id)),
+                    run_id=code_run_submitter(self.code),
                     step_id=StepId(str(self.code.code_run_id)),
                     step_seq=self.code.seq,
                     tool_name=named.tool_name,
@@ -104,7 +104,7 @@ class ToolCallHooks:
                 ToolPostUseHookInput(
                     phase=HookPhase.TOOL_POST_USE,
                     context_id=self.context_id,
-                    run_id=RunId(str(self.code.inference_id or self.code.code_run_id)),
+                    run_id=code_run_submitter(self.code),
                     step_id=StepId(str(self.code.code_run_id)),
                     step_seq=self.code.seq,
                     tool_name=named.tool_name,

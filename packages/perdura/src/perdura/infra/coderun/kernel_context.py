@@ -48,17 +48,17 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import FilesystemViewLoo
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.code_run_state import CodeRunClaim, code_run_submitter
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.inference_admission import InferenceAdmission
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE, OPERATION
-from perdura.kernel.inbox.claims import calling_code
+from perdura.kernel.inbox.claims import calling_code, code_of_call
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import with_run_security
-from perdura.primitive.identities import ContextId, OperationId, PluginName
+from perdura.primitive.identities import ContextId, OperationId, PluginName, StepId
 
 
 class _NoMemory:
@@ -226,13 +226,24 @@ async def code_run_kernel_context(
             provider_name, chain=chain
         )
 
+    # A package keys what it keeps by these ids. The drivers of Perdura read
+    # none: what they hold belongs to the Context.
+    code = (
+        await runtime.contexts.read(
+            context_id, partial(code_of_call, operation_id=call.operation_id)
+        )
+        if selected.driver_registry.is_operation_of_foreign_package(
+            str(request.name), chain=chain
+        )
+        else None
+    )
     model_id = configuration.settings.default_model_id
     return LiveStepKernelContext(
         context_id=context_id,
         context_lineage=tuple(node.context_id for node in configuration.lineage),
         workspace_context_id=configuration.workspace_id,
-        run_id=None,
-        step_id=None,
+        run_id=None if code is None else code_run_submitter(code),
+        step_id=None if code is None else StepId(str(code.code_run_id)),
         operation_id=call.operation_id,
         operation_origin=call.operation_origin,
         request=request,
@@ -252,6 +263,15 @@ async def code_run_kernel_context(
         settings=configuration.settings,
         process_boundary_resolver=lambda: boundary_under(
             security.sandbox or runtime.configurations.security.sandbox
+        ),
+        sandbox_profile_resolver=lambda: compiled(policy).profile,
+        readonly_resource_roots=tuple(
+            dict.fromkeys(
+                (
+                    *runtime.profile.protected_storage_roots(),
+                    filesystem.reference_inputs_root,
+                )
+            )
         ),
         pending_signals=frozenset(),
         runtime_config_resolver=runtime_config,

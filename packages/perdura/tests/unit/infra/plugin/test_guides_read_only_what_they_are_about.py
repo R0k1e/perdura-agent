@@ -87,7 +87,11 @@ def _package(*targets: str) -> PluginPackage:
         ((), [], 0),
         ((_package(),), [], 0),
         ((_package("plugin.orders.tool_result"),), ["message"], 0),
-        ((_package(_POSTED),), ["message", "endpoint"], 1),
+        (
+            (_package(_POSTED),),
+            ["message", "endpoint", "namespace_view", "work_item"],
+            1,
+        ),
     ],
     ids=["no-package", "no-guide", "guide-on-another-message", "guide-on-the-input"],
 )

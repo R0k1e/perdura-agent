@@ -51,11 +51,14 @@ from typing import (
     TYPE_CHECKING,
     Any,  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
 )
+from uuid import uuid4
 
+import greenback
 from anyio import to_thread
 from loguru import logger
+from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.file_write_capture import WriteContentCaptureStatus
-from perdura.abi.execution.python_value import PythonValueTransfer
+from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
 from perdura.abi.execution.syscall import (
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
@@ -87,10 +90,14 @@ from perdura.infra.runtime.sandbox.sandbox_channel import (
     SandboxMessageTooLarge,
     encode_message,
 )
+from perdura.infra.runtime.sandbox.visible_message import (
+    VisibleMessage,
+    visible_message,
+)
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
 )
-from perdura.kernel.execution.namespace_generation import load_namespace
+from perdura.kernel.execution.namespace_generation import dump_namespace, load_namespace
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -488,6 +495,10 @@ class SandboxCtxBus:
         return normalized_value or None
 
     @property
+    def execution_mode(self) -> str:
+        return "agent_step"
+
+    @property
     def current_output_buf(self) -> SyscallBoundaryValue:
         return self._inner.current_output_buf
 
@@ -507,6 +518,33 @@ class SandboxCtxBus:
     def value_excerpt(self, value: object) -> str:
         return build_value_excerpt(value, VALUE_EXCERPT_CHARS)
 
+    def export_python_value(self, value: object) -> PythonValueTransfer:
+        transfer = PythonValueTransfer(shared_memory_uid=uuid4().hex)
+        self._inner.arrived_values[transfer.shared_memory_uid] = dump_namespace(value)
+        return transfer
+
+    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
+        return decode_declared_handle(
+            reference.handle_type,
+            {field.name: field.value for field in reference.identity},
+        )
+
+    def visible_message(self, message_id: str) -> VisibleMessage | None:
+        return visible_message(
+            greenback.await_(
+                self.sys_call(
+                    ContextHostOperation.HISTORY.value,
+                    {"context_id": str(self._inner.context_id), "refs": [message_id]},
+                )
+            )
+        )
+
+    def mark_work_item_started(self, item_id: str) -> None:
+        del item_id
+
+    def mark_work_item_terminal(self, item_id: str) -> None:
+        del item_id
+
     async def import_python_value(
         self,
         transfer: PythonValueTransfer,
@@ -517,10 +555,7 @@ class SandboxCtxBus:
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
-            handle = decode_declared_handle(
-                reference.handle_type,
-                {field.name: field.value for field in reference.identity},
-            )
+            handle = self.restore_local_handle(reference)
             if not isinstance(handle, BaseHandle):
                 raise TypeError("Returned Handle type must implement BaseHandle")
             if reference.owner_context_id is not None:

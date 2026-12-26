@@ -25,6 +25,8 @@ from perdura.abi.notice.message_transform import (
     MESSAGE_POSTED,
     AgentViewContext,
     EndpointAuthorityBinding,
+    HandleNameBinding,
+    WorkItemGoalBinding,
 )
 from perdura.abi.plugin.declaration_document import PluginMessageGuideDocument
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -38,7 +40,13 @@ from perdura.kernel.communication.models import (
     resolve_endpoint_authority,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.rows import ENDPOINT, INPUT, MESSAGE
+from perdura.kernel.context.rows import (
+    ENDPOINT,
+    INPUT,
+    MESSAGE,
+    NAMESPACE_VIEW,
+    WORK_ITEM,
+)
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -51,10 +59,12 @@ GUIDE_CHARS = 500
 
 @dataclass(frozen=True)
 class GuideInputs:
-    """The Messages and endpoint authorities read from rows for guide queries."""
+    """The Messages guides are asked about, and what the rows say beside them."""
 
     messages: tuple[Message, ...] = ()
     endpoint_authorities: tuple[EndpointAuthorityBinding, ...] = ()
+    handle_names: tuple[HandleNameBinding, ...] = ()
+    work_item_goals: tuple[WorkItemGoalBinding, ...] = ()
 
 
 @runtime_checkable
@@ -120,6 +130,34 @@ def _endpoint_authorities(rows: RowReader) -> tuple[EndpointAuthorityBinding, ..
     )
 
 
+def _handle_names(rows: RowReader) -> tuple[HandleNameBinding, ...]:
+    """The Handles the last code left in the namespace, by the names they have."""
+
+    view = rows.get(NAMESPACE_VIEW, "singleton")
+    return tuple(
+        HandleNameBinding(
+            handle_type=handle.handle_type,
+            public_path=handle.public_path,
+            identity=tuple(
+                (name, str(value)) for name, value in handle.state.identity.items()
+            ),
+        )
+        for handle in (() if view is None else view.observed().handles)
+    )
+
+
+def _work_item_goals(rows: RowReader) -> tuple[WorkItemGoalBinding, ...]:
+    return tuple(
+        WorkItemGoalBinding(
+            work_item_id=str(item.work_item_id),
+            goal=item.goal,
+            context_id=str(item.context_id),
+            is_open=not item.phase.is_terminal,
+        )
+        for item in rows.all(WORK_ITEM)
+    )
+
+
 def _declared_guides(
     packages: Iterable[PluginPackage],
 ) -> tuple[tuple[PluginModulePackage, PluginMessageGuideDocument], ...]:
@@ -158,7 +196,7 @@ class PluginMessageGuides:
         """The inputs of one inference that a guide of these packages is about.
 
         The packages are asked first: without a guide nothing is read, and
-        without one for these inputs no endpoint is.
+        without one for these inputs nothing beside them is.
         """
 
         targets = frozenset(
@@ -173,9 +211,13 @@ class PluginMessageGuides:
             and (message := _input_fact(rows, input_id, self._definitions)) is not None
             and message.meta.name in targets
         )
+        if not messages:
+            return GuideInputs()
         return GuideInputs(
             messages=messages,
-            endpoint_authorities=_endpoint_authorities(rows) if messages else (),
+            endpoint_authorities=_endpoint_authorities(rows),
+            handle_names=_handle_names(rows),
+            work_item_goals=_work_item_goals(rows),
         )
 
     async def for_inference(
@@ -200,6 +242,8 @@ class PluginMessageGuides:
                 timezone_policy=TimezonePolicy(user_timezone=user_timezone),
                 tool_docs_snapshot=tool_docs,
                 endpoint_authorities=inputs.endpoint_authorities,
+                handle_names=inputs.handle_names,
+                work_item_goals=inputs.work_item_goals,
                 viewer_endpoint_id=context_endpoint_id(context.context_id),
                 requester_endpoint_id=(
                     None if parent is None else context_endpoint_id(parent)

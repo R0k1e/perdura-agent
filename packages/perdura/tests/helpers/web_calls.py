@@ -24,6 +24,7 @@ from perdura.abi.execution.handle_work import (
     PreparedHandleWork,
 )
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -420,6 +421,8 @@ async def web_request_execution(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=resolve_context(lineage).settings,
+            sandbox_profile_resolver=lambda: SandboxProfile(profile_id="test"),
+            readonly_resource_roots=(),
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=runtime_config,

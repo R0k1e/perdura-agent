@@ -42,6 +42,7 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.run_owned_operations import OperationOperation
+from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     OperationPhase,
@@ -173,6 +174,8 @@ class _Fixture:
             environment_root=root / "environment",
             media_inputs_root=root / "media",
             shared_dir=None,
+            sandbox_profile_resolver=lambda: SandboxProfile(profile_id="test"),
+            readonly_resource_roots=(),
             process_boundary_resolver=lambda: ResolvedProcessBoundary(
                 kind=ProcessBoundaryKind.MANAGED_PROCESS,
                 guarantees=(ProcessBoundaryGuarantee.PROCESS_LIFECYCLE,),

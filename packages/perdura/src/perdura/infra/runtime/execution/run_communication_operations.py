@@ -110,7 +110,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, code_run_submitter
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.operation_source import (
     CodeRunOperationSource,
@@ -125,7 +125,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.delivery.models import GreetedActivation
 from perdura.kernel.delivery.send_rows import unreached_author
-from perdura.kernel.inbox.claims import calling_code
+from perdura.kernel.inbox.claims import calling_code, code_of_call
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.rows import RowReader
@@ -1027,14 +1027,27 @@ class RunCommunicationOperations:
     ) -> EmailOutboundQueuedReceipt:
         async with self.context.coordinator.hold():
             await self.context.live_held()
+            code = await self.context.read(
+                partial(code_of_call, operation_id=self.source.operation_id)
+            )
             execution = intent.route.execution
-            if (execution.context_id, execution.run_id) != (
-                self.context.context_id,
-                None,
+            if execution.context_id != self.context.context_id or (
+                execution.run_id is not None
+                and (code is None or execution.run_id != code_run_submitter(code))
             ):
                 raise ValueError(
                     "Outbound Email route must belong to its submitting execution"
                 )
+            # Its send is the Context's own from here on.
+            intent = intent.model_copy(
+                update={
+                    "route": intent.route.model_copy(
+                        update={
+                            "execution": execution.model_copy(update={"run_id": None})
+                        }
+                    )
+                }
+            )
             channel = await self.context.read(
                 partial(operator_channel, context_id=self.context.context_id)
             )

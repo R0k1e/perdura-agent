@@ -25,5 +25,12 @@ This directory holds immutable plugin packages written against the released `v0.
 - `released_jobs/`, `released_plain_reader/`, `released_readers/`: written against and run on
   `v0.1.4`. Their Tools are awaited and give the Handle of a job. The result is read by the
   shared reader, by a `get` of the class alone, and by a `get` its contract names.
+- `released_guides/`: written against and run on `v0.1.4`. Its guide states which fields of the
+  Message and of the Agent's view it was given. Two of its five targets are no Messages any
+  more and one never enters a model input, so it also shows what the installation says then.
+- `released_ledger/`: written against and run on `v0.1.4`. Its operations read a file and the
+  facts of their execution through `StepKernelCtx`.
+- `released_notebook/`: written against and run on `v0.1.4`. Its Tools use `ISandboxCtx`: they
+  copy a value, restore a Handle and read one message by its id.
 
 Every package here must continue to admit, load, and work unchanged on newer Hosts.

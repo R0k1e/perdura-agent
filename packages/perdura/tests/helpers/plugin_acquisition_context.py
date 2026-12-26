@@ -252,6 +252,8 @@ async def context(
             media_inputs_root=root / "media",
             shared_dir=None,
             settings=ExecutionSettings(),
+            sandbox_profile_resolver=lambda: SandboxProfile(profile_id="test"),
+            readonly_resource_roots=(),
             process_boundary_resolver=lambda: SHARED_LOOPBACK_BOUNDARY,
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),

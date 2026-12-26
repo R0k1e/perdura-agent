@@ -96,6 +96,7 @@ from perdura.primitive.identities import (
     ContextId,
     InstanceId,
     OperationId,
+    ResourceId,
     RunId,
     StepId,
 )
@@ -130,6 +131,8 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     shared_dir: Path | None
     settings: ExecutionSettings
     process_boundary_resolver: Callable[[], ResolvedProcessBoundary]
+    sandbox_profile_resolver: Callable[[], SandboxProfile]
+    readonly_resource_roots: tuple[Path, ...]
     pending_signals: frozenset[AgentSignal]
     runtime_config_resolver: RuntimeConfigResolver
     memory_runtime_resolver: MemoryRuntimeResolver
@@ -157,6 +160,14 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
     def process_boundary(self) -> ResolvedProcessBoundary:
         """The boundary of a process this call starts now."""
         return self.process_boundary_resolver()
+
+    @property
+    def effective_sandbox_profile(self) -> SandboxProfile:
+        return self.sandbox_profile_resolver()
+
+    @property
+    def input_resource_ids(self) -> tuple[ResourceId, ...]:
+        return ()
 
     @property
     def filesystem_ownership(self) -> tuple[PermissionRequirement, ...]:
@@ -294,6 +305,26 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
                 yield grant.route
             finally:
                 grant.lease.end()
+
+    @asynccontextmanager
+    async def filesystem_target(
+        self,
+        path: str,
+        *,
+        required_access: FileAccess = FileAccess.READ_ONLY,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+        follow_final_symlink: bool = True,
+    ) -> AsyncIterator[tuple[FilesystemTargetPort, VerifiedRoute]]:
+        target = self.prepare_filesystem_target(
+            path, extent=extent, follow_final_symlink=follow_final_symlink
+        )
+        try:
+            async with self.admit_filesystem_route(
+                target, required_access=required_access, extent=extent
+            ) as route:
+                yield target, route
+        finally:
+            target.close()
 
     def resolve_provider_capability(
         self, provider_name: str

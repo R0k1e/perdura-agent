@@ -111,6 +111,40 @@ def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+async def _payloads_of_a_run_with(
+    package: str,
+    program: object,
+    store_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[dict]:
+    """What a Context with one v0.1.4 package sends once *program* succeeded."""
+
+    async with (
+        scripted_inference(
+            store_root, monkeypatch, ("Ready.", program, "Done.")
+        ) as inference,
+        open_lane_host(store_root) as host,
+    ):
+        created = (
+            await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Work with a v0.1.4 package.",
+                    spec=ContextCreateSpec(
+                        model_id=SCRIPTED_MODEL_ID,
+                        mcp_servers=[],
+                        plugins=[_V014_FIXTURES / package],
+                    ),
+                ),
+                idempotency_key=IdempotencyKey(f"v014-{package}"),
+            )
+        ).unwrap()
+        await first_turn_ends(host, str(created.context_id))
+        await converse(host, str(created.context_id), "Run the program.")
+    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
+    assert told["outcome"] == "succeeded", told
+    return inference.received_payloads
+
+
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="Calls immutable v0.1.4 skill and extended ABI fixture tools in the sandbox.",
@@ -237,36 +271,12 @@ async def test_an_awaited_v014_tool_gives_a_handle_its_own_reader_reads(
     wrapped: bool,
 ) -> None:
     _isolate_home(tmp_path, monkeypatch)
-    store_root = tmp_path / "instance"
-    async with (
-        scripted_inference(
-            store_root,
-            monkeypatch,
-            (
-                "Ready.",
-                _reads_the_result_of_a_v014_job(start, read, wrapped=wrapped),
-                "Done.",
-            ),
-        ) as inference,
-        open_lane_host(store_root) as host,
-    ):
-        created = (
-            await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    instructions="Run the jobs of a v0.1.4 package.",
-                    spec=ContextCreateSpec(
-                        model_id=SCRIPTED_MODEL_ID,
-                        mcp_servers=[],
-                        plugins=[_V014_FIXTURES / package],
-                    ),
-                ),
-                idempotency_key=IdempotencyKey("v014-jobs"),
-            )
-        ).unwrap()
-        await first_turn_ends(host, str(created.context_id))
-        await converse(host, str(created.context_id), "Run the jobs.")
-    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
-    assert told["outcome"] == "succeeded", told
+    await _payloads_of_a_run_with(
+        package,
+        _reads_the_result_of_a_v014_job(start, read, wrapped=wrapped),
+        tmp_path / "instance",
+        monkeypatch,
+    )
 
 
 @local_launch_effect(
@@ -313,30 +323,126 @@ async def test_a_v0_1_4_hook_acts_on_the_calls_that_do_the_work_now(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _isolate_home(tmp_path, monkeypatch)
+    await _payloads_of_a_run_with(
+        "hooks_by_tool_name",
+        _calls_a_v014_package_gates(),
+        tmp_path / "instance",
+        monkeypatch,
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Reads one file it wrote through the operations of a v0.1.4 fixture.",
+)
+def _reads_through_a_v014_operation():
+    return execute_python_turn(
+        "Ask the v0.1.4 package what its call was given.",
+        """from pathlib import Path
+Path("ledger.txt").write_text("first line\\nsecond line\\n")
+assert await ledger_read(str(Path("ledger.txt").resolve())) == "first line"
+assert await ledger_inputs() == {"inputs": 0}
+assert (await ledger_roots())["roots"] > 0
+profile = await ledger_profile()
+assert profile["workdir_is_writable"] is True, profile
+entry = await ledger_entry()
+assert await ledger_entry() == entry
+assert "None" not in str(entry), entry""",
+    )
+
+
+async def test_a_v0_1_4_operation_reads_files_and_facts_through_its_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_home(tmp_path, monkeypatch)
+    await _payloads_of_a_run_with(
+        "released_ledger",
+        _reads_through_a_v014_operation(),
+        tmp_path / "instance",
+        monkeypatch,
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Calls the Tools of a v0.1.4 fixture, which touch only their own process.",
+)
+def _uses_the_sandbox_through_a_v014_tool():
+    return execute_python_turn(
+        "Use what the v0.1.4 Tools read from their sandbox.",
+        """import asyncio
+assert await notebook_mode() == "agent_step"
+value = {"a": [1, 2], "b": {3}}
+assert await notebook_copy(value) == value
+session = await shell.new_session()
+assert await notebook_same_handle(session) == {
+    "type": type(session).__name__, "same": True
+}
+assert await notebook_work("w_none") is True
+sent = await me.dashboard.send("an answer to look up")
+assert await asyncio.gather(
+    notebook_message(sent.message_id), notebook_message("m_none")
+) == ["an answer to look up", "no such message"]""",
+    )
+
+
+async def test_a_v0_1_4_tool_uses_its_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_home(tmp_path, monkeypatch)
+    await _payloads_of_a_run_with(
+        "released_notebook",
+        _uses_the_sandbox_through_a_v014_tool(),
+        tmp_path / "instance",
+        monkeypatch,
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY, reason="Creates one WorkItem and opens one shell session."
+)
+def _makes_work_and_a_handle():
+    return execute_python_turn(
+        "Have work and a Handle.",
+        """await work.create("keep the harbour log", done_when=["the log is kept"])
+session = await shell.new_session()
+await me.dashboard.send("begun")""",
+    )
+
+
+async def test_a_v0_1_4_guide_reads_the_work_and_the_handles_of_its_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_home(tmp_path, monkeypatch)
     store_root = tmp_path / "instance"
     async with (
         scripted_inference(
-            store_root, monkeypatch, ("Ready.", _calls_a_v014_package_gates(), "Done.")
+            store_root,
+            monkeypatch,
+            ("Ready.", _makes_work_and_a_handle(), "Done.", "Read."),
         ) as inference,
         open_lane_host(store_root) as host,
     ):
         created = (
             await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    instructions="Work under the hooks of a v0.1.4 package.",
+                    instructions="Work under the guide of a v0.1.4 package.",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[],
-                        plugins=[_V014_FIXTURES / "hooks_by_tool_name"],
+                        plugins=[_V014_FIXTURES / "released_guides"],
                     ),
                 ),
-                idempotency_key=IdempotencyKey("v014-hooks-by-tool-name"),
+                idempotency_key=IdempotencyKey("v014-released-guides"),
             )
         ).unwrap()
         await first_turn_ends(host, str(created.context_id))
-        await converse(host, str(created.context_id), "Make the calls.")
-    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
-    assert told["outcome"] == "succeeded", told
+        await converse(host, str(created.context_id), "Begin the work.")
+        await converse(host, str(created.context_id), "Go on.")
+    read = json.dumps(inference.received_payloads[-1]["messages"][-1])
+    assert "GUIDE communication.message_posted" in read, read
+    assert "work_item_goals=1" in read, read
+    assert "handle_names=" in read, read
 
 
 async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_host(

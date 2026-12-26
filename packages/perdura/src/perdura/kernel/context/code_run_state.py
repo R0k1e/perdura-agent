@@ -780,6 +780,13 @@ def code_run_source(record: CodeRunRecord) -> str:
     return str(record.inference_id or record.subscription_id or "none")
 
 
+def code_run_submitter(record: CodeRunRecord) -> RunId:
+    """What a package reads as the Run of a call: the Inference that submitted the
+    code, or the code itself without one."""
+
+    return RunId(str(record.inference_id or record.code_run_id))
+
+
 def code_run_public_execution_id(
     record: CodeRunRecord | CodeRunFigures,
 ) -> InferenceAddress | None:

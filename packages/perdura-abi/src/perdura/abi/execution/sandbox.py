@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.python_value import PythonValueTransfer
+from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
 from perdura.abi.execution.sandbox_policy import one_spelling
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
 from perdura.abi.plugin.capability import (
@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 if TYPE_CHECKING:
     from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
+    from perdura.abi.tool.handle import BaseHandle
 
 
 class OnSyscallCallback(Protocol):
@@ -728,10 +729,19 @@ class ISandboxCtx(Protocol):
         """The configured user timezone for the owning agent scope."""
         ...
 
+    @property
+    def execution_mode(self) -> str:
+        """Always ``"agent_step"``: every call comes from code of the Agent."""
+        ...
+
     async def sys_call(
         self, op: str, args: dict[str, Any] | None = None
     ) -> SandboxBoundaryValue:
         """The one kernel-crossing verb — a named one-shot kernel op."""
+        ...
+
+    def export_python_value(self, value: object) -> PythonValueTransfer:
+        """Copy one value graph out, for one `import_python_value` of this process."""
         ...
 
     def value_excerpt(self, value: object) -> str:
@@ -750,6 +760,26 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
+    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
+        """The Handle of the declared type that one stored identity names."""
+        ...
+
+    def visible_message(self, message_id: str) -> object | None:
+        """The message or input this Context keeps under one id, or None.
+
+        It has ``meta``, a JSON object that holds the id, and ``gist``, what the
+        message says.
+        """
+        ...
+
+    def mark_work_item_started(self, item_id: str) -> None:
+        """Does nothing: `work.start` alone starts a WorkItem."""
+        ...
+
+    def mark_work_item_terminal(self, item_id: str) -> None:
+        """Does nothing: the WorkItem's own operations alone end it."""
+        ...
+
     def register_grounded_write_grant(self, *, path: str, sha256: str) -> None:
         """Seed this-Task create grounding for a Host kernel write.
 
@@ -759,6 +789,18 @@ class ISandboxCtx(Protocol):
         on that absolute path is grounded.
         """
         ...
+
+
+def __getattr__(name: str) -> object:
+    if name == "SuspendSignal":
+        raise ImportError(
+            "SuspendSignal does not exist any more: a Tool cannot stop the code "
+            "that calls it. Remove this import, the call of "
+            "record_suspend_request, the sys_call of 'run.suspend' and the "
+            "raise. If the Tool has to wait, let it "
+            "`await asyncio.sleep(seconds)` and return."
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @runtime_checkable
