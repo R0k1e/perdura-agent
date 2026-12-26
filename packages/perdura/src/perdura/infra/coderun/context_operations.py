@@ -332,6 +332,7 @@ class CodeContextOperations:
                 operations.context_id,
                 FileAccess.READ_ONLY,
             )
+            reader = await configurations.configuration_for_held(state)
             page = await context_execution_history(
                 self.runtime.contexts,
                 request.context_id,
@@ -340,6 +341,7 @@ class CodeContextOperations:
                 before=request.before,
                 work_item_id=request.work_item_id,
                 refs=request.refs,
+                timezone_name=reader.settings.user_timezone,
             )
             return page.response(request.context_id)
 

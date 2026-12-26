@@ -562,7 +562,7 @@ async def test_webhook_fire_retains_its_payload_without_a_follow_up_action(
             "fire",
         ) == (str(EVENT_FIRED),)
         assert (await _record(store)).fire_count == 1
-        assert (await _told(store)).source.payload == payload
+        assert (await _told(store)).event["payload"] == payload
 
 
 async def test_a_firing_without_an_action_is_told_without_one(tmp_path: Path) -> None:
@@ -579,7 +579,7 @@ async def test_a_firing_without_an_action_is_told_without_one(tmp_path: Path) ->
         )
 
         assert (await _record(store)).fire_count == 1
-        assert (await _told(store)).action is None
+        assert (await _told(store)).event["fire_ordinal"] == 1
 
 
 async def test_exhausted_one_shot_source_releases_its_pending_schedule(

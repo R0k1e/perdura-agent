@@ -18,11 +18,16 @@ from perdura.abi.plugin.events import (
     WebhookEventSource,
     WebhookEventValue,
 )
+from perdura.kernel.context.events.commands import (
+    RECORD_MISSED_EVENT_TIMER,
+    RecordMissedEventTimer,
+)
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.rows import INPUT, SUBSCRIPTION
-from perdura.kernel.inbox.said_rows import what_input_says
+from perdura.kernel.inbox.said_rows import InputReader, what_input_says
 from perdura.primitive.identities import MessageId, OccurredAt
 
+_READER = InputReader(timezone_name="Asia/Shanghai")
 _CONTENT = "a delivery that only its row holds"
 
 
@@ -49,24 +54,59 @@ async def test_a_timer_says_what_v0_1_4_said(tmp_path: Path, last: bool) -> None
     )
 
     (entry,) = await store.read(lambda rows: rows.all(INPUT))
-    said = await store.read(lambda rows: what_input_says(rows, entry))
+    said = await store.read(lambda rows: what_input_says(rows, entry, _READER))
 
     # The order of the names is part of what the model reads.
     assert said.name == EVENT_FIRED
     assert json.dumps(said.body) == json.dumps(
         {
             "subscription_id": str(timer),
-            "source": {
+            "event": {
                 "kind": "timer",
-                "schedule_id": str(held.schedule_id),
-                "fired_at": 61.0,
+                "fired_at": "1970-01-01T08:01:01+08:00",
                 "fire_ordinal": 1,
             },
-            "action": None,
-            "timer_due_at": None if last else 120.0,
-            **({"last_firing": True} if last else {}),
+            **({"subscription_ended": True} if last else {}),
         }
     )
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("fires", "after"),
+    [
+        (None, {"next_fire_at": "1970-01-01T08:00:25+08:00"}),
+        (1, {"subscription_ended": True}),
+    ],
+)
+async def test_a_missed_timer_says_when_it_fires_next_or_that_it_ended(
+    tmp_path: Path, fires: int | None, after: dict[str, object]
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    timer = await register(store, "timer", TimerEverySource(seconds=5, max_fires=fires))
+    held = await store.read(lambda rows: rows.get(SUBSCRIPTION, str(timer)))
+    assert held is not None
+    await store.run(
+        EVENT_COMMANDS,
+        RECORD_MISSED_EVENT_TIMER,
+        RecordMissedEventTimer(
+            schedule_id=held.schedule_id,
+            observed_at=OccurredAt(22.0),
+            missed_message_id=MessageId("missed"),
+        ),
+        command_id="miss",
+    )
+
+    (entry,) = await store.read(lambda rows: rows.all(INPUT))
+    said = await store.read(lambda rows: what_input_says(rows, entry, _READER))
+
+    assert said.body == {
+        "subscription_id": str(timer),
+        "missed_firings": 1 if fires else 2,
+        "first_missed_at": "1970-01-01T08:00:15+08:00",
+        "last_missed_at": f"1970-01-01T08:00:{15 if fires else 20}+08:00",
+        **after,
+    }
     await store.log.close()
 
 

@@ -38,10 +38,10 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.told_firing import ToldFiring
 from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     FILE_WATCH_DIRECTORY_MISSING,
     FileEventSource,
-    FileEventValue,
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.runtime.native_notification import NativeNotificationRoot
@@ -220,7 +220,7 @@ async def _wake_on(
         final = await view_context(state.services.runtime, ContextId(context_id))
 
     fired = [
-        ToldFiring.model_validate(fact["body"]).source
+        ToldFiring.model_validate(fact["body"]).event
         for fact in native_input_facts(inference, kinds={"event.fired"})
     ]
     watch = _watch(final)
@@ -228,12 +228,12 @@ async def _wake_on(
     return [_relative(item, folder) for item in fired], watch[1]
 
 
-def _relative(fired: object, folder: Path) -> tuple[str, str]:
-    assert isinstance(fired, FileEventValue), fired
-    path = Path(fired.path)
+def _relative(fired: JsonObject, folder: Path) -> tuple[str, str]:
+    assert fired["kind"] == "file", fired
+    path = Path(str(fired["path"]))
     if path.is_absolute():
         path = path.relative_to(folder.resolve())
-    return (path.as_posix(), str(fired.change))
+    return (path.as_posix(), str(fired["change"]))
 
 
 def _gist(fired: object) -> tuple[object, object]:

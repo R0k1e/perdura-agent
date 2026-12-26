@@ -46,7 +46,7 @@ from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.context.work.records import WorkReturn, WorkWait
 from perdura.kernel.context.work.wait_rows import wait_ended, wait_for
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id, work_item_id_forms
+from perdura.kernel.messaging.idempotency import derive_message_id, derive_work_item_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
     CommandId,
@@ -138,7 +138,7 @@ class RunWorkOperations:
         if arguments.get("context_id") is None:
             arguments.pop("context_id", None)
         item_id = (
-            work_item_id_forms(str(self.context.operation_id))[0]
+            derive_work_item_id(str(self.context.operation_id))
             if operation is WorkOperation.CREATE
             else WorkItemId(_required_text(arguments, "work_item_id"))
             if operation is not WorkOperation.LIST

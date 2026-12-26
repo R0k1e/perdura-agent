@@ -4,17 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.plugin.events import (
+    EventFunctionAction,
     EventSubscriptionOrigin,
 )
 from perdura.kernel.context.code_run_state import (
     FIRING_CODE_FOLLOWS,
     FIRING_EVENT_FOLLOWS,
+    CodeRunId,
 )
 from perdura.kernel.context.events.firing_rows import last_judged_firing
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.occurrences import EventOccurrence
-from perdura.kernel.context.events.released_commands import last_command_error
-from perdura.kernel.context.events.subscription_reads import sound_subscriptions
+from perdura.kernel.context.events.registration import readable_action
+from perdura.kernel.context.events.released_commands import (
+    RELEASED_COMMAND_FUNCTION,
+    last_command_error,
+)
+from perdura.kernel.context.events.subscription_reads import (
+    sound_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.rows import (
     EVENT_OCCURRENCE,
     SUBSCRIPTION,
@@ -54,6 +65,75 @@ def pause_error(rows: RowReader, subscription_id: SubscriptionId) -> str | None:
         return last_command_error(rows, subscription_id)
     failed = last.detail.partition(FIRING_CODE_FOLLOWS)[0]
     return failed.partition(FIRING_EVENT_FOLLOWS)[0] or None
+
+
+def subscription_ended_by(
+    rows: RowReader, code_run_id: CodeRunId
+) -> SubscriptionId | None:
+    """The subscription whose last firing this CodeRun is of, if it is of one.
+
+    An occurrence or a subscription that is stored damaged says nothing here.
+    """
+
+    found = rows.readable(
+        EVENT_OCCURRENCE, RowPage(lookup=("code_run", str(code_run_id)))
+    )
+    if not found or isinstance(found[0][1], StoredRowInvalid):
+        return None
+    occurrence = found[0][1]
+    record = sound_subscription(rows, occurrence.subscription_id)
+    if record is None or not _is_last_firing(rows, occurrence, record):
+        return None
+    return occurrence.subscription_id
+
+
+def firing_notify(
+    rows: RowReader, occurrence: EventOccurrence, record: EventSubscriptionRecord
+) -> CodeRunNotify:
+    """Which ends of this firing's code wake the model.
+
+    The function of a released command tells its last end whatever it is, as the
+    release did. An Agent that subscribed a function chose its `notify`.
+    """
+
+    chosen = record.subscription.notify
+    if (
+        chosen is not CodeRunNotify.ON_FAILURE
+        or occurrence.action is None
+        or not _is_last_firing(rows, occurrence, record)
+    ):
+        return chosen
+    action = readable_action(rows, occurrence.action)
+    return (
+        CodeRunNotify.ALWAYS
+        if isinstance(action, EventFunctionAction)
+        and action.name.startswith(RELEASED_COMMAND_FUNCTION)
+        else chosen
+    )
+
+
+def _is_last_firing(
+    rows: RowReader, occurrence: EventOccurrence, record: EventSubscriptionRecord
+) -> bool:
+    """Whether its subscription fires no more and nothing that runs came after."""
+
+    if not record.used_up:
+        return False
+    subscription_id = str(occurrence.subscription_id)
+    newest = _newest(rows, "subscription", subscription_id)
+    if newest is not None and newest.command_selected is False:
+        # A release skipped the firings that came while a command still waited.
+        newest = _newest(rows, "released_command", subscription_id)
+    return newest is not None and newest.message_id == occurrence.message_id
+
+
+def _newest(rows: RowReader, lookup: str, value: str) -> EventOccurrence | None:
+    found = rows.readable(
+        EVENT_OCCURRENCE, RowPage(lookup=(lookup, value), limit=1, newest_first=True)
+    )
+    if not found or isinstance(found[0][1], StoredRowInvalid):
+        return None
+    return found[0][1]
 
 
 def readable_occurrence(
@@ -125,8 +205,10 @@ def occurrences(
 
 
 __all__ = [
+    "firing_notify",
     "next_agent_timer_fire_at",
     "occurrences",
     "pause_error",
     "readable_occurrence",
+    "subscription_ended_by",
 ]

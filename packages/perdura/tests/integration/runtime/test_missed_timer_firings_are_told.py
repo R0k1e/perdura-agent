@@ -9,6 +9,7 @@ firings, and do end a missed one-off timer.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from time import time
 
@@ -24,11 +25,10 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
-from helpers.told_firing import ToldFiring
-from perdura.abi.plugin.events import EventSubscriptionStatus, TimerEventValue
+from helpers.told_firing import ToldFiring, ToldMissedFirings
+from perdura.abi.plugin.events import EventSubscriptionStatus
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.events.models import EventTimerMissed
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
@@ -132,18 +132,25 @@ def _next_due(state: ContextView) -> float:
 
 def _timer_facts(
     inference: QueuedInferenceServer,
-) -> list[ToldFiring | EventTimerMissed]:
+) -> list[ToldFiring | ToldMissedFirings]:
     return [
         ToldFiring.model_validate(fact["body"])
         if fact["kind"] == _FIRED
-        else EventTimerMissed.model_validate(fact["body"])
+        else ToldMissedFirings.model_validate(fact["body"])
         for fact in native_input_facts(inference, kinds={_MISSED, _FIRED})
     ]
 
 
+def _told_at(instant: float) -> datetime:
+    """An instant as an input states it, to the second."""
+
+    return datetime.fromtimestamp(int(instant), UTC)
+
+
 def _ordinal(fact: ToldFiring) -> int:
-    assert isinstance(fact.source, TimerEventValue)
-    return fact.source.fire_ordinal
+    ordinal = fact.event["fire_ordinal"]
+    assert isinstance(ordinal, int)
+    return ordinal
 
 
 @pytest.mark.parametrize("interruption", ["restart", "sleep"])
@@ -199,12 +206,13 @@ async def test_firings_missed_across_a_stop_or_sleep_are_told_once_and_not_run(
 
     first, notice, second = facts
     assert all(fact.subscription_id == subscription for fact in facts)
+    assert {fact.subscription for fact in facts} == {"ticks"}
     assert isinstance(first, ToldFiring) and _ordinal(first) == 1
-    assert isinstance(notice, EventTimerMissed)
-    assert notice.missed_count == 2
-    assert notice.first_missed_at == pytest.approx(first_due + _HOUR)
-    assert notice.last_missed_at == pytest.approx(first_due + 2 * _HOUR)
-    assert notice.next_due_at == pytest.approx(first_due + 3 * _HOUR)
+    assert isinstance(notice, ToldMissedFirings)
+    assert notice.missed_firings == 2
+    assert notice.first_missed_at == _told_at(first_due + _HOUR)
+    assert notice.last_missed_at == _told_at(first_due + 2 * _HOUR)
+    assert notice.next_fire_at == _told_at(first_due + 3 * _HOUR)
     assert isinstance(second, ToldFiring) and _ordinal(second) == 2
 
 
@@ -250,14 +258,15 @@ async def test_a_counted_timer_spends_no_count_on_missed_firings(
 
     notice, first, last = facts
     assert all(fact.subscription_id == subscription for fact in facts)
-    assert isinstance(notice, EventTimerMissed)
-    assert notice.missed_count == 2
-    assert notice.first_missed_at == pytest.approx(first_due)
-    assert notice.last_missed_at == pytest.approx(first_due + _HOUR)
-    assert notice.next_due_at == pytest.approx(first_due + 4 * _HOUR)
+    assert {fact.subscription for fact in facts} == {"ticks"}
+    assert isinstance(notice, ToldMissedFirings)
+    assert notice.missed_firings == 2
+    assert notice.first_missed_at == _told_at(first_due)
+    assert notice.last_missed_at == _told_at(first_due + _HOUR)
+    assert notice.next_fire_at == _told_at(first_due + 4 * _HOUR)
     assert isinstance(first, ToldFiring) and isinstance(last, ToldFiring)
     assert [_ordinal(first), _ordinal(last)] == [1, 2]
-    assert last.last_firing
+    assert [fact.subscription_ended for fact in facts] == [False, False, True]
 
 
 @local_launch_effect(
@@ -328,9 +337,10 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
                 note for note in completed.notes if note.text == "The wait has ended."
             ]
             assert str(ending_note.input_message_id) == first["message_id"]
-            notice = EventTimerMissed.model_validate(first["body"])
+            notice = ToldMissedFirings.model_validate(first["body"])
 
     assert notice.subscription_id == subscription
-    assert notice.missed_count == 1
-    assert notice.first_missed_at == pytest.approx(fire_at)
-    assert notice.next_due_at is None
+    assert notice.missed_firings == 1
+    assert notice.first_missed_at == _told_at(fire_at)
+    assert notice.next_fire_at is None
+    assert notice.subscription_ended

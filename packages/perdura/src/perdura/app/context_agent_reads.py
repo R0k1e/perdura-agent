@@ -48,7 +48,7 @@ from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.end_rows import last_end
 from perdura.kernel.inbox.claims import find_input
-from perdura.kernel.inbox.said_rows import what_input_says
+from perdura.kernel.inbox.said_rows import InputReader, what_input_says
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -267,16 +267,16 @@ class ContextHistoryPage:
         return response
 
 
-def _ref_record(rows: RowReader, ref: str) -> JsonObject:
+def _ref_record(rows: RowReader, ref: str, reader: InputReader) -> JsonObject:
     """The exact record one context-entry source names, or that it is damaged."""
 
     try:
-        return _named_record(rows, ref)
+        return _named_record(rows, ref, reader)
     except StoredRowInvalid as damage:
         return {"ref": ref, "unreadable": str(damage)}
 
 
-def _named_record(rows: RowReader, ref: str) -> JsonObject:
+def _named_record(rows: RowReader, ref: str, reader: InputReader) -> JsonObject:
     posted = rows.get(MESSAGE, ref)
     if posted is not None:
         return {"ref": ref, "message": posted.model_dump(mode="json")}
@@ -304,7 +304,7 @@ def _named_record(rows: RowReader, ref: str) -> JsonObject:
         }
     entry = find_input(rows, MessageId(ref))
     if entry is not None:
-        said = what_input_says(rows, entry)
+        said = what_input_says(rows, entry, reader)
         return {"ref": ref, "input": {"kind": str(said.name), "body": said.body}}
     return {"ref": ref, "missing": "No record with this id is kept in this Context."}
 
@@ -375,13 +375,15 @@ async def context_execution_history(
     before: MessageId | None = None,
     work_item_id: WorkItemId | None = None,
     refs: tuple[str, ...] = (),
+    timezone_name: str | None = None,
 ) -> ContextHistoryPage:
     """Project exact execution facts after the caller has been authorized."""
     if refs:
         if step_seq is not None or before is not None or work_item_id is not None:
             raise ValueError("History refs are read alone, without a cursor or filter")
+        reader = InputReader(timezone_name)
         records = await reads.read(
-            context_id, lambda rows: [_ref_record(rows, ref) for ref in refs]
+            context_id, lambda rows: [_ref_record(rows, ref, reader) for ref in refs]
         )
         return ContextHistoryPage(items=records)
     if step_seq is not None:

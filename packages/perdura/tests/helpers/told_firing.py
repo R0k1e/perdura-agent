@@ -1,8 +1,8 @@
 """A firing as the model reads it in an input."""
 
-from perdura.abi.plugin.events import EventSourceValue, SubscriptionId
-from perdura.primitive.identities import MessageId, OccurredAt
-from pydantic import BaseModel, ConfigDict
+from perdura.abi.json import JsonObject
+from perdura.abi.plugin.events import SubscriptionId
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 
 class ToldFiring(BaseModel):
@@ -11,12 +11,24 @@ class ToldFiring(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subscription_id: SubscriptionId
-    source: EventSourceValue
-    # A firing that runs a function is not told to the model.
-    action: None
-    timer_due_at: OccurredAt | None
-    last_firing: bool = False
-    claimed_input: MessageId | None = None
+    # The name of its Handle, when the Agent holds one.
+    subscription: str | None = None
+    event: JsonObject
+    subscription_ended: bool = False
 
 
-__all__ = ["ToldFiring"]
+class ToldMissedFirings(BaseModel):
+    """The body of an `event.timer_missed` input."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subscription_id: SubscriptionId
+    subscription: str | None = None
+    missed_firings: int
+    first_missed_at: AwareDatetime
+    last_missed_at: AwareDatetime
+    next_fire_at: AwareDatetime | None = None
+    subscription_ended: bool = False
+
+
+__all__ = ["ToldFiring", "ToldMissedFirings"]

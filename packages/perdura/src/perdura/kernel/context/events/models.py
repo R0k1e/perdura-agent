@@ -254,6 +254,12 @@ class EventSubscriptionRecord(BaseModel):
         )
 
     @property
+    def used_up(self) -> bool:
+        """Whether it fired its last time; a pause leaves that so, a cancel does not."""
+
+        return not self.cancelled and _is_exhausted(self)
+
+    @property
     def waits_until(self) -> OccurredAt | None:
         """The time this timer fires at, None while it cannot fire."""
 

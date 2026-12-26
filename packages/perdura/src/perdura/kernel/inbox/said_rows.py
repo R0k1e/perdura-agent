@@ -5,9 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
+from perdura.abi.json import JsonObject
+from perdura.abi.notice.agent_context import AgentDataPlaneHandleObservation
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.events import (
+    EventSourceValue,
+    SubscriptionId,
+    event_firing_facts,
+)
+from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -17,14 +25,18 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
-from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired
-from perdura.kernel.context.events.projections import readable_occurrence
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunId
+from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.models import EventFired, EventTimerMissed
+from perdura.kernel.context.events.projections import (
+    readable_occurrence,
+    subscription_ended_by,
+)
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     MESSAGE,
+    NAMESPACE_VIEW,
     OPERATION,
     context_of,
 )
@@ -55,16 +67,26 @@ class SaidInput(NamedTuple):
     body: JsonValue
 
 
-def what_input_says(rows: RowReader, entry: InboxEntry) -> SaidInput:
+class InputReader(NamedTuple):
+    """What of the Agent that reads an input decides how some of it is written."""
+
+    timezone_name: str | None = None
+    # The Handles it holds; without them they are read from its namespace.
+    handles: tuple[AgentDataPlaneHandleObservation, ...] | None = None
+
+
+def what_input_says(
+    rows: RowReader, entry: InboxEntry, reader: InputReader | None = None
+) -> SaidInput:
     """What an input says: what it names is read from its row."""
 
     by_row = _SAID_BY_ITS_ROW.get(entry.name)
     if by_row is None:
         return SaidInput(entry.name, entry.body)
-    return by_row(rows, entry)
+    return by_row(rows, entry, reader or InputReader())
 
 
-def _message(rows: RowReader, entry: InboxEntry) -> SaidInput:
+def _message(rows: RowReader, entry: InboxEntry, _reader: InputReader) -> SaidInput:
     """A Message of a Channel, whether it was posted here or received."""
 
     message = input_message(rows, entry)
@@ -77,7 +99,7 @@ def _message(rows: RowReader, entry: InboxEntry) -> SaidInput:
     )
 
 
-def _settled_code(rows: RowReader, entry: InboxEntry) -> SaidInput:
+def _settled_code(rows: RowReader, entry: InboxEntry, reader: InputReader) -> SaidInput:
     """How a CodeRun ended, with the files it read, which its Operations keep."""
 
     settlement = settlement_of(rows, entry.body)
@@ -87,35 +109,100 @@ def _settled_code(rows: RowReader, entry: InboxEntry) -> SaidInput:
     )
     return SaidInput(
         entry.name,
-        settlement.model_copy(update=files._asdict()).model_dump(mode="json"),
-    )
-
-
-def _firing(rows: RowReader, entry: InboxEntry) -> SaidInput:
-    """A firing that wakes the model, with what occurred."""
-
-    fired = EventFired.model_validate(entry.body)
-    occurrence = readable_occurrence(rows, entry.message_id)
-    if isinstance(occurrence, StoredRowInvalid):
-        return SaidInput(
-            entry.name,
-            {
-                "subscription_id": str(fired.subscription_id),
-                "unreadable": str(occurrence),
-            },
-        )
-    return SaidInput(
-        entry.name,
         {
-            "subscription_id": str(fired.subscription_id),
-            "source": occurrence.source.model_dump(mode="json"),
-            "action": None,
-            **fired.model_dump(mode="json", exclude={"subscription_id", "runs_code"}),
+            **settlement.model_copy(update=files._asdict()).model_dump(mode="json"),
+            **subscription_end(rows, settlement.claim.code_run_id, reader),
         },
     )
 
 
-def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
+def _firing(rows: RowReader, entry: InboxEntry, reader: InputReader) -> SaidInput:
+    """A firing that wakes the model, with what occurred."""
+
+    fired = EventFired.model_validate(entry.body)
+    occurrence = readable_occurrence(rows, entry.message_id)
+    return SaidInput(
+        entry.name,
+        {
+            **_named(rows, fired.subscription_id, reader),
+            **(
+                {"unreadable": str(occurrence)}
+                if isinstance(occurrence, StoredRowInvalid)
+                else {"event": _firing_facts(occurrence.source, reader)}
+            ),
+            **_ended(fired.last_firing),
+        },
+    )
+
+
+def _firing_facts(source: EventSourceValue, reader: InputReader) -> JsonObject:
+    """What occurred, without the internal name of the time a timer waited for."""
+
+    facts = event_firing_facts(source)
+    facts.pop("schedule_id", None)
+    for name in ("fired_at", "occurred_at"):
+        if isinstance(at := facts.get(name), int | float):
+            facts[name] = _instant(at, reader)
+    return facts
+
+
+def _missed_timer(rows: RowReader, entry: InboxEntry, reader: InputReader) -> SaidInput:
+    """Firings of a timer whose time passed, and when it fires next, if it does."""
+
+    missed = EventTimerMissed.model_validate(entry.body)
+    return SaidInput(
+        entry.name,
+        {
+            **_named(rows, missed.subscription_id, reader),
+            "missed_firings": missed.missed_count,
+            "first_missed_at": _instant(missed.first_missed_at, reader),
+            "last_missed_at": _instant(missed.last_missed_at, reader),
+            **(
+                _ended(True)
+                if missed.next_due_at is None
+                else {"next_fire_at": _instant(missed.next_due_at, reader)}
+            ),
+        },
+    )
+
+
+def subscription_end(
+    rows: RowReader, code_run_id: CodeRunId, reader: InputReader
+) -> JsonObject:
+    """What the end of a CodeRun says when it was of its subscription's last firing."""
+
+    ended = subscription_ended_by(rows, code_run_id)
+    return {} if ended is None else {**_named(rows, ended, reader), **_ended(True)}
+
+
+def _named(
+    rows: RowReader, subscription_id: SubscriptionId, reader: InputReader
+) -> JsonObject:
+    """The id of a subscription, with the name of its Handle when one is held."""
+
+    said: JsonObject = {"subscription_id": str(subscription_id)}
+    handles = reader.handles
+    if handles is None:
+        view = rows.get(NAMESPACE_VIEW, "singleton")
+        handles = () if view is None else view.observed().handles
+    for handle in handles:
+        if handle.state.identity.get("subscription_id") == str(subscription_id):
+            said["subscription"] = handle.public_path
+            break
+    return said
+
+
+def _instant(at: float, reader: InputReader) -> str:
+    return render_iso_timestamp(float(at), timezone_name=reader.timezone_name)
+
+
+def _ended(ended: bool) -> JsonObject:
+    """What an input says when its subscription never fires again."""
+
+    return {"subscription_ended": True} if ended else {}
+
+
+def _call_end(rows: RowReader, entry: InboxEntry, _reader: InputReader) -> SaidInput:
     """How a call ended. An end that a released build recorded says it itself."""
 
     if entry.schema_version != context_message_version(entry.name):
@@ -134,12 +221,15 @@ def _call_end(rows: RowReader, entry: InboxEntry) -> SaidInput:
     )
 
 
+type _Said = Callable[[RowReader, InboxEntry, InputReader], SaidInput]
+
 # How an input that names a row is said. Any other says what its own body holds.
-_SAID_BY_ITS_ROW: Mapping[MessageName, Callable[[RowReader, InboxEntry], SaidInput]] = {
+_SAID_BY_ITS_ROW: Mapping[MessageName, _Said] = {
     MESSAGE_POSTED: _message,
     CONTEXT_MESSAGE_RECEIVED: _message,
     CODE_RUN_SETTLED: _settled_code,
     EVENT_FIRED: _firing,
+    EVENT_TIMER_MISSED: _missed_timer,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_end),
 }
 
@@ -169,4 +259,10 @@ def inference_reply_input(
     return None
 
 
-__all__ = ["SaidInput", "inference_reply_input", "what_input_says"]
+__all__ = [
+    "InputReader",
+    "SaidInput",
+    "inference_reply_input",
+    "subscription_end",
+    "what_input_says",
+]

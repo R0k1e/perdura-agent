@@ -17,6 +17,7 @@ from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.native_inference_inputs import native_current_inputs
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
@@ -167,6 +168,9 @@ async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_on
             assert "the second tick has no ledger" in str(
                 inference.received_payloads[-1]["messages"]
             )
+            settled = native_current_inputs(inference)[-1]
+            assert settled["outcome"] == "failed"
+            assert settled["subscription_ended"] is True
             assert [item["outcome"] for item in await _firings(host, context)] == [
                 "failed",
                 "succeeded",
@@ -195,7 +199,7 @@ async def test_a_subscription_without_an_action_wakes_the_model_with_the_event(
             assert await _requests_settle(inference) == requests + 1
             woken = str(inference.received_payloads[-1]["messages"])
             assert '"fire_ordinal": 1' in woken
-            assert '"action": null' in woken
+            assert '"subscription_ended": true' in woken
             assert not _subscription_runs(await view_context(runtime, context), opened)
             (firing,) = await _firings(host, context)
             assert firing["execution"]["kind"] == "wake"

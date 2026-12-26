@@ -23,7 +23,6 @@ from helpers.told_firing import ToldFiring
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    TimerEventValue,
 )
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -178,10 +177,10 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
 
     assert len(firings) == _FIRES
     assert all(str(fact.subscription_id) == counted for fact in firings)
-    assert all(isinstance(fact.source, TimerEventValue) for fact in firings)
-    assert [
-        fact.source.fire_ordinal
-        for fact in firings
-        if isinstance(fact.source, TimerEventValue)
-    ] == list(range(1, _FIRES + 1))
-    assert [fact.last_firing for fact in firings] == [False, True]
+    assert {fact.event["kind"] for fact in firings} == {"timer"}
+    assert [fact.event["fire_ordinal"] for fact in firings] == list(
+        range(1, _FIRES + 1)
+    )
+    # The name under which the Agent holds the Handle of this subscription.
+    assert {fact.subscription for fact in firings} == {"ticks"}
+    assert [fact.subscription_ended for fact in firings] == [False, True]

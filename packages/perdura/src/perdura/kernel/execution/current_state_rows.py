@@ -75,7 +75,7 @@ from perdura.kernel.inbox.damaged_inputs import (
     lost_inputs,
     sound_inputs,
 )
-from perdura.kernel.inbox.said_rows import what_input_says
+from perdura.kernel.inbox.said_rows import InputReader, what_input_says
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -254,6 +254,15 @@ class StateReading:
         self.initial_workspace = initial_workspace
         self.timezone_name = timezone_name
 
+    @property
+    def reader(self) -> InputReader:
+        """The Agent this state is written for."""
+
+        return InputReader(
+            self.timezone_name,
+            None if self.namespace is None else self.namespace.handles,
+        )
+
 
 def _entry(
     entry_id: str,
@@ -278,7 +287,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 
     entries: list[ContextEntry] = []
     for item in sound_inputs(reading.rows, "unclaimed"):
-        said = what_input_says(reading.rows, item)
+        said = what_input_says(reading.rows, item, reading.reader)
         body = json.dumps(said.body, ensure_ascii=False, default=str)
         text = f"{said.name} {item.message_id}: {excerpt_of(body, item.message_id)}"
         if (damage := refusing_damage(reading.rows, item)) is not None:

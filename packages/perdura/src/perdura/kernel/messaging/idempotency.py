@@ -118,12 +118,6 @@ def resource_id_forms(idempotency_key: IdempotencyKey) -> tuple[ResourceId, Reso
     )
 
 
-def work_item_id_forms(operation_id: str) -> tuple[WorkItemId, WorkItemId]:
-    """Return the short WorkItem identity of an Operation and its pre-short form."""
-
-    return (derive_work_item_id(operation_id), WorkItemId(f"work:{operation_id}"))
-
-
 def derive_intent_digest(domain: str, *parts: str) -> str:
     """Hash one boundary-validated mutation payload for retry comparison."""
 
@@ -150,5 +144,4 @@ __all__ = [
     "message_id_forms",
     "resource_id_forms",
     "stored_message_id",
-    "work_item_id_forms",
 ]

@@ -7,7 +7,8 @@ runs at each firing, once; a used-up or cancelled one never runs; a paused one
 stays paused until it is resumed; a firing v0.1.4 selected while its Context
 was paused runs once when the Context is resumed. Its Event pages still say
 how each earlier firing's command ended, which firings ran none, and why a
-paused one stopped. An end v0.1.4 had given to no Run yet is answered once.
+paused one stopped. The Agent is told of the last firing's command, however it
+ended. An end v0.1.4 had given to no Run yet is answered once.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from helpers.context_view import ContextView
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.native_inference_inputs import native_current_inputs
 from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.plugin.events import (
@@ -197,14 +199,21 @@ async def test_a_live_command_runs_once_at_each_of_its_times(
                 context_id,
                 lambda view: _command(view).status is EventSubscriptionStatus.EXHAUSTED
                 and _all_ran(view)
-                and len(view.inferences) == 2
+                and len(view.inferences) == 3
                 and parked(view),
                 "the command to use its last firing and the Agent to answer",
             )
         # The Agent is told once of the times that passed while the Host was
-        # stopped; no firing of the command asks it anything.
-        assert inference.request_count == 1
+        # stopped, and, as v0.1.4 told it, that the last command ended the
+        # subscription. The firing before that asks it nothing.
+        assert inference.request_count == 2
+        missed, last = native_current_inputs(inference)
     record = _command(done)
+    subscription_id = str(record.subscription.subscription_id)
+    assert json_object(missed["input"], context="input")["kind"] == "event.timer_missed"
+    assert last["outcome"] == "succeeded"
+    assert last["subscription_ended"] is True
+    assert last["subscription_id"] == subscription_id
     # v0.1.4 ran the first of three firings; the upgrade ran the other two.
     assert record.fire_count == 3
     assert record.subscription.name == "Mark the ledger"

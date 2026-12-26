@@ -15,6 +15,8 @@ from perdura.kernel.operation.records import NativeOperationRecord
 
 # The end of a failed command's error output that is shown.
 _STDERR_CHARS = 2000
+# How the function is named that the upgrade writes for a released command.
+RELEASED_COMMAND_FUNCTION = "released_command_"
 # A release kept one selected command waiting at a time.
 _NEWEST = 2
 
@@ -58,4 +60,9 @@ def last_command_error(rows: RowReader, subscription_id: SubscriptionId) -> str 
     return None
 
 
-__all__ = ["command_end", "last_command_error", "released_command"]
+__all__ = [
+    "RELEASED_COMMAND_FUNCTION",
+    "command_end",
+    "last_command_error",
+    "released_command",
+]

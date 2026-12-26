@@ -121,6 +121,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.firing_rows import startable_firings
 from perdura.kernel.context.events.models import EventActionId, HeldSubscription
 from perdura.kernel.context.events.occurrences import EventFiringDispatchRefused
+from perdura.kernel.context.events.projections import firing_notify
 from perdura.kernel.context.events.registration import (
     cancelled_commands_program,
     canonical_action_program,
@@ -1237,6 +1238,11 @@ class ContextLanes:
                     f"message_id={fire.message_id!r}"
                 )
             arguments = {"event": event_task_argument(fire.source)}
+            notify = subscription.notify
+            if record.used_up:
+                notify = await self._read(
+                    partial(firing_notify, occurrence=fire, record=record)
+                )
             now = self._clock()
             message_id = derive_message_id(CommandId(str(code_run_id)), 0)
             await self._submit_retry(
@@ -1255,7 +1261,7 @@ class ContextLanes:
                                 args=PythonValueGraph(payload=dump_namespace(arguments))
                             ),
                             goal_revision=goal,
-                            notify=subscription.notify,
+                            notify=notify,
                             title=subscription.name,
                             subscription_id=subscription.subscription_id,
                             claimed_message_id=fire.claimed_message_id,

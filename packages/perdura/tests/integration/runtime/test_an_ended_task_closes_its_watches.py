@@ -34,7 +34,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    FileEventValue,
 )
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
@@ -449,9 +448,9 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
         )
         # The inference the Event woke was given what fired.
         [fired] = native_input_facts(session.inference, kinds={"event.fired"})
-        source = ToldFiring.model_validate(fired["body"]).source
-        assert isinstance(source, FileEventValue)
-        assert (source.path, str(source.change)) == ("arrivals/hit.txt", "created")
+        event = ToldFiring.model_validate(fired["body"]).event
+        assert event["kind"] == "file"
+        assert (event["path"], event["change"]) == ("arrivals/hit.txt", "created")
 
         [event] = await registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE

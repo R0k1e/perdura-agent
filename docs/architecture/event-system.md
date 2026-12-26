@@ -262,11 +262,12 @@ one-shot. There is no expiry field.
 
 The firing that uses a timer subscription's last count records `last_firing`,
 and its owner is told the subscription ended, once and with that firing: the
-`event.fired` input of a subscription without an action, or the settlement of
-the last action CodeRun, carries `subscription_ended`, whatever its outcome. A
-last occurrence that waits behind a running action CodeRun ends the
-subscription when that CodeRun settles. A subscription its owner cancels gives no such
-notice.
+`event.fired` input of a subscription without an action, or the input that
+reports the settlement of the last firing's CodeRun, says `subscription_ended`,
+whatever its outcome. `notify` decides whether that settlement is an input; the
+last end of a command a release ran on a timer always is, as it was there. A
+missed fact after which nothing fires says it too. A subscription its owner
+cancels gives no such notice.
 
 A timer occurrence whose time passed while the Host was stopped or the computer
 slept is not run late. The schedule executor finds a time missed

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,7 @@ from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     FileEventSource,
-    FileEventValue,
     TimerEventSource,
-    TimerEventValue,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -29,7 +28,8 @@ _OBSERVATION_KEY = "an-event-firing-states-what-happened"
 
 _WATCH_AND_WRITE = code_tool_turn(
     "Watch an inbox and write a file into it.",
-    """from pathlib import Path
+    """from datetime import datetime
+from pathlib import Path
 workdir = Path(me.workspace)
 (workdir / "inbox").mkdir(parents=True, exist_ok=True)
 watch = await events.subscribe(
@@ -122,11 +122,10 @@ async def test_a_file_firing_states_its_path_and_change_to_its_owner(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fired = await _sole_firing(module_temp_root, monkeypatch, "file")
-    assert fired.action is None
-    assert isinstance(fired.source, FileEventValue)
-    assert fired.source.path == "inbox/hit.txt"
-    assert fired.source.change.value == "created"
-    assert fired.source.occurred_at > 0
+    assert fired.event["kind"] == "file"
+    assert fired.event["path"] == "inbox/hit.txt"
+    assert fired.event["change"] == "created"
+    assert datetime.fromisoformat(str(fired.event["occurred_at"])).tzinfo
 
 
 @pytest.mark.anyio
@@ -134,8 +133,7 @@ async def test_a_timer_firing_states_its_schedule_facts_to_its_owner(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fired = await _sole_firing(module_temp_root, monkeypatch, "timer")
-    assert fired.action is None
-    assert isinstance(fired.source, TimerEventValue)
-    assert fired.source.fire_ordinal == 1
-    assert fired.source.fired_at > 0
-    assert fired.last_firing
+    assert fired.event["kind"] == "timer"
+    assert fired.event["fire_ordinal"] == 1
+    assert datetime.fromisoformat(str(fired.event["fired_at"])).tzinfo
+    assert fired.subscription_ended

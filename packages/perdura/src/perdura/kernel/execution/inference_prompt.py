@@ -114,7 +114,9 @@ from perdura.kernel.execution.entry_room import entries_within
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.said_rows import (
+    InputReader,
     inference_reply_input,
+    subscription_end,
     what_input_says,
 )
 from perdura.kernel.messaging.message_log import StoredRowInvalid
@@ -551,7 +553,11 @@ def render_inference_prompt(
         _maintenance_input(rows, changed_sources)
         if maintenance
         else _current_input(
-            rows, execution, origin, conversation_anchor=conversation_anchor
+            rows,
+            execution,
+            origin,
+            reading.reader,
+            conversation_anchor=conversation_anchor,
         )
     )
     input_text = "\n".join(
@@ -819,13 +825,15 @@ def _delegation_view(settled: DelegationSettled) -> dict[str, object]:
     return view
 
 
-def _inbox_input(rows: RowReader, message_id: MessageId) -> dict[str, object]:
+def _inbox_input(
+    rows: RowReader, message_id: MessageId, reader: InputReader
+) -> dict[str, object]:
     """One Inbox input as the model reads it: its kind and committed body."""
 
     entry = find_input(rows, message_id)
     if entry is None:
         raise ValueError(f"Inbox input does not exist; message_id={message_id!r}")
-    said = what_input_says(rows, entry)
+    said = what_input_says(rows, entry, reader)
     body = said.body
     if said.name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(body)
@@ -863,6 +871,7 @@ def _current_input(
     rows: RowReader,
     execution: InferenceExecution,
     origin: ContextInferenceOrigin,
+    reader: InputReader,
     *,
     conversation_anchor: MessageId | None,
 ) -> str:
@@ -882,14 +891,14 @@ def _current_input(
                 "channel_id": str(original.channel_id),
             }
         else:
-            current = {"message": _inbox_input(rows, origin.input_message_id)}
+            current = {"message": _inbox_input(rows, origin.input_message_id, reader)}
     elif is_opening_input(rows, origin.input_message_id):
         # The Context was just opened: its instructions, above, are the input.
         current = {"opening": {"message_id": str(origin.input_message_id)}}
     elif (continued := continued_inference(rows, origin.input_message_id)) is not None:
-        current = _continued_input(rows, origin, continued)
+        current = _continued_input(rows, origin, continued, reader)
     else:
-        current = _wake_input(rows, origin)
+        current = _wake_input(rows, origin, reader)
     if (
         conversation_anchor is not None
         and communication_origin is None
@@ -904,13 +913,13 @@ def _current_input(
         for input_id in dict.fromkeys(execution.admission.additional_input_ids)
         if input_id != origin.input_message_id
     )
-    if claimed := _claimed_beside(rows, beside):
+    if claimed := _claimed_beside(rows, beside, reader):
         current["claimed"] = claimed
     return json.dumps(current, ensure_ascii=False)
 
 
 def _claimed_beside(
-    rows: RowReader, input_ids: tuple[MessageId, ...]
+    rows: RowReader, input_ids: tuple[MessageId, ...], reader: InputReader
 ) -> list[dict[str, object]]:
     """Inputs an inference claimed beside the one it answers, each as it reads.
 
@@ -925,14 +934,18 @@ def _claimed_beside(
             continue
         if (continued := continued_inference(rows, input_id)) is not None:
             claimed.append(
-                {"continue": _left_unfinished(rows, unfinished_inputs(rows, continued))}
+                {
+                    "continue": _left_unfinished(
+                        rows, unfinished_inputs(rows, continued), reader
+                    )
+                }
             )
             continue
         item = rows.get(INPUT, str(input_id))
         if item is not None and item.channel_id is not None:
             original = inference_reply_input(rows, input_id)
             claimed.append(
-                {"message": _inbox_input(rows, input_id)}
+                {"message": _inbox_input(rows, input_id, reader)}
                 if original is None
                 else {
                     "message_id": str(original.message_id),
@@ -952,22 +965,23 @@ def _claimed_beside(
                     "outcome": settlement.outcome.value,
                     "tail_entry": fact_entry_id(SETTLEMENT_KIND, code_run),
                     **_subscription_pause(rows, settlement),
+                    **subscription_end(rows, settlement.claim.code_run_id, reader),
                 }
             )
         else:
-            claimed.append({"input": _inbox_input(rows, input_id)})
+            claimed.append({"input": _inbox_input(rows, input_id, reader)})
     return claimed
 
 
 def _left_unfinished(
-    rows: RowReader, input_ids: tuple[MessageId, ...]
+    rows: RowReader, input_ids: tuple[MessageId, ...], reader: InputReader
 ) -> list[dict[str, object]]:
     """Inputs a full inference had claimed; a message it replied to says so."""
 
     return [
         {**view, "replied": True} if replied_to(rows, input_id) else view
         for input_id in input_ids
-        for view in _claimed_beside(rows, (input_id,))
+        for view in _claimed_beside(rows, (input_id,), reader)
     ]
 
 
@@ -975,6 +989,7 @@ def _continued_input(
     rows: RowReader,
     origin: ContextInferenceOrigin,
     continued: InferenceContextFull,
+    reader: InputReader,
 ) -> dict[str, object]:
     """The input whose work an inference that ran full left unfinished."""
 
@@ -988,14 +1003,14 @@ def _continued_input(
     elif is_opening_input(rows, message_id):
         work = {"opening": {"message_id": str(message_id)}}
     elif rows.get(MESSAGE, str(message_id)) is not None:
-        work = {"message": _inbox_input(rows, message_id)}
+        work = {"message": _inbox_input(rows, message_id, reader)}
     else:
         work = _wake_input(
-            rows, origin.model_copy(update={"input_message_id": message_id})
+            rows, origin.model_copy(update={"input_message_id": message_id}), reader
         )
     if replied_to(rows, message_id):
         work["replied"] = True
-    also = _left_unfinished(rows, tuple(others))
+    also = _left_unfinished(rows, tuple(others), reader)
     return {
         "continue": work,
         **({"continue_also": also} if also else {}),
@@ -1017,7 +1032,9 @@ def _claimed_code_run(rows: RowReader, claim_id: MessageId) -> str:
     return str(ran[-1].code_run_id) if ran else str(claim_id)
 
 
-def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, object]:
+def _wake_input(
+    rows: RowReader, origin: ContextInferenceOrigin, reader: InputReader
+) -> dict[str, object]:
     entry = find_input(rows, origin.input_message_id)
     if entry is None:
         raise ValueError(
@@ -1036,7 +1053,7 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
         and ended_send(rows, entry.name, entry.body) is None
     ):
         # A call waited for an approval longer than its code lived.
-        ended = _inbox_input(rows, origin.input_message_id)
+        ended = _inbox_input(rows, origin.input_message_id, reader)
         operation = (
             rows.get(OPERATION, str(entry.body["operation_id"]))
             if isinstance(entry.body, dict)
@@ -1058,7 +1075,7 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
     if entry.name != CODE_RUN_SETTLED:
         # A handle result, a child's result, a cross-Agent message: one typed
         # input, shown as it was committed.
-        return {"input": _inbox_input(rows, origin.input_message_id)}
+        return {"input": _inbox_input(rows, origin.input_message_id, reader)}
     settlement = settlement_of(rows, entry.body)
     if settlement.decision is not None:
         decision: dict[str, object] = {
@@ -1076,6 +1093,7 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
                 "message_id": str(claimed.message_id),
                 "channel_id": str(claimed.channel_id),
             }
+        decision.update(subscription_end(rows, settlement.claim.code_run_id, reader))
         return decision
     code_run = str(settlement.claim.code_run_id)
     current: dict[str, object] = {
@@ -1115,6 +1133,7 @@ def _wake_input(rows: RowReader, origin: ContextInferenceOrigin) -> dict[str, ob
             if operation.request.name != FILE_READ_OPERATION
         ]
     current.update(_subscription_pause(rows, settlement))
+    current.update(subscription_end(rows, settlement.claim.code_run_id, reader))
     return current
 
 
