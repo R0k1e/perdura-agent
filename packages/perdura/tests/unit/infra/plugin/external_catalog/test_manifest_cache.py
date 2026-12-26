@@ -9,6 +9,7 @@ import pytest
 from perdura.infra.plugin.external_catalog.manifest_cache import (
     MarketplaceManifestCache,
 )
+from perdura.primitive.durable_io import hold_directories
 
 _CONFIGURED = "https://raw.githubusercontent.com/example/one/main/marketplace.json"
 _OTHER_CONFIGURED = (
@@ -92,3 +93,25 @@ def test_a_body_beyond_the_limit_or_an_unconfigured_url_is_never_stored(
             content=b"{}",
         )
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_record_written_as_the_instance_is_lost_does_not_bring_it_back(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    entry = root / "cache" / "manifests"
+    entry.mkdir(parents=True)
+
+    def found_and_then_lost() -> None:
+        root.rename(tmp_path / "lost")
+
+    cache = MarketplaceManifestCache(
+        entry,
+        configured_urls=frozenset({_CONFIGURED}),
+        body_limit=_LIMIT,
+        storage_guard=found_and_then_lost,
+    )
+    with hold_directories((root,)), pytest.raises(FileNotFoundError):
+        cache.store(_CONFIGURED, etag=None, last_modified=None, content=b"{}")
+
+    assert not root.exists()

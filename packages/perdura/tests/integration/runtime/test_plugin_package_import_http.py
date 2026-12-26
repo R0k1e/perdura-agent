@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import socket
 import zipfile
 from collections.abc import Callable
@@ -106,7 +105,9 @@ async def test_a_marketplace_response_cannot_publish_after_observed_instance_los
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await manifest_requested.wait()
                         await installed_source_finished.wait()
-                    shutil.rmtree(store_root)
+                    # In one step: the Host still writes what other catalogs
+                    # answered, and would refill a folder emptied file by file.
+                    store_root.rename(tmp_path / "lost")
                     if replacement:
                         store_root.mkdir()
                         (store_root / "replacement.txt").write_text("separate owner")
