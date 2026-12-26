@@ -303,6 +303,25 @@ async def test_nonregular_domain_path_and_sqlite_sidecar_are_rejected(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("left", ["domain.db-shm", "domain.db-wal"])
+async def test_what_is_left_of_a_lost_instance_store_refuses_the_start(
+    tmp_path: Path, left: str
+) -> None:
+    """A start would make a new Instance store, which names no Context."""
+
+    instance_root = tmp_path / "instance"
+    side_file = instance_root / "_instance" / "db" / left
+    side_file.parent.mkdir(parents=True)
+    side_file.write_bytes(b"what was left")
+
+    with pytest.raises(InstanceStoreGenerationRejected) as captured:
+        await inspect_instance_store_generation(instance_root)
+
+    assert captured.value.relative_paths == (Path("_instance/db") / left,)
+    assert side_file.read_bytes() == b"what was left"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "root_kind",
     [_RootKind.SYMLINK, _RootKind.REGULAR_FILE],

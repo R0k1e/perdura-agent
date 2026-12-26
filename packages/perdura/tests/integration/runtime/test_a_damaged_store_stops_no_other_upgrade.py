@@ -232,3 +232,21 @@ def test_a_store_in_a_folder_nobody_may_write_loses_no_grant(tmp_path: Path) -> 
             assert _always_allowed(connection) == 1
     finally:
         store.parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("left", ["domain.db-shm", "domain.db-wal"])
+async def test_a_store_that_is_gone_but_for_its_side_file_stops_only_its_context(
+    tmp_path: Path, warnings: list[str], left: str
+) -> None:
+    root, ids = _released(tmp_path, _GRANTS / "removed_grant")
+    store = context_store_path(root, ContextId(ids["archived_id"]))
+    store.unlink()
+    side_file = store.with_name(left)
+    side_file.write_bytes(b"what was left")
+    for _start in range(2):
+        async with open_lane_host(root) as host:
+            assert await _status(host, ids["personal_id"]) == 200
+            assert await _status(host, ids["archived_id"]) == 503
+        assert not store.exists()
+        assert side_file.read_bytes() == b"what was left"
+    assert any(store.parent.name in line for line in warnings)

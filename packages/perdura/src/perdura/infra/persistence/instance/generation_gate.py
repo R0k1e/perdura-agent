@@ -556,44 +556,23 @@ def _is_observation_database(relative_path: Path) -> bool:
 
 
 def _is_domain_database_sidecar(instance_root: Path, relative_path: Path) -> bool:
-    """True when `relative_path` is a domain database's own SQLite sidecar.
+    """True when `relative_path` is a SQLite sidecar at the place of a store.
 
-    A domain database's own journal-mode sidecar (`-wal`, `-shm`, `-journal`)
-    is not a store violation, on the same terms an observation database's own
-    sidecar already is not (`_is_observation_database`): the candidate must
-    name a domain database plus a recognised sidecar suffix, and the sidecar
-    must sit exactly where that base domain database itself is allowed to sit
-    -- `_instance/db/domain.db[...]` or a Context store's
-    `domain.db`, the same two placements `_direct_context_root` and
-    `_INSTANCE_LOG_RELATIVE_PATH` already enforce for the exact database name.
+    A sidecar has no format of its own, so it says nothing about which release
+    can open the store. Without its database, a Context's store is missing, and
+    only that Context is unavailable. The Instance's own store has to be there:
+    a start would make a new one, which names no Context.
     """
 
-    if not _matches_sqlite_family_name(relative_path.name, DOMAIN_DATABASE_NAMES):
-        return False
-    if relative_path.name in DOMAIN_DATABASE_NAMES:
-        return False
     for sidecar_suffix in _SQLITE_SIDECAR_SUFFIXES:
         if not relative_path.name.endswith(sidecar_suffix):
             continue
-        base_name = relative_path.name[: -len(sidecar_suffix)]
-        base_relative_path = relative_path.with_name(base_name)
-        if (
-            base_relative_path != _INSTANCE_LOG_RELATIVE_PATH
-            and _direct_context_root(instance_root, base_relative_path) is None
-        ):
-            return False
-        # An orphan sidecar with no owning domain database beside it is
-        # unexplained state, not a recognised sidecar: only accept it when
-        # the base domain database it names is actually present as a
-        # regular file, the same standard `_validate_domain_database`
-        # applies to the base file itself.
-        try:
-            base_metadata = (instance_root / base_relative_path).stat(
-                follow_symlinks=False
-            )
-        except OSError:
-            return False
-        return stat.S_ISREG(base_metadata.st_mode)
+        database = relative_path.with_name(
+            relative_path.name.removesuffix(sidecar_suffix)
+        )
+        if database == _INSTANCE_LOG_RELATIVE_PATH:
+            return (instance_root / database).is_file()
+        return _direct_context_root(instance_root, database) is not None
     return False
 
 
