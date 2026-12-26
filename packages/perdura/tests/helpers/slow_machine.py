@@ -42,7 +42,7 @@ def _reached(variable: str) -> None:
             reached.write(json.dumps([test.partition("::")[0], variable]) + "\n")
 
 
-def starting_late(code: str, arguments: str | None) -> tuple[str, str | None]:
+def starting_late(code: str, arguments: str) -> tuple[str, str]:
     """The code and arguments of a call whose code starts late.
 
     The call keeps the wait it states, so code that is waited for ends inside
@@ -53,15 +53,18 @@ def starting_late(code: str, arguments: str | None) -> tuple[str, str | None]:
     if not seconds:
         return code, arguments
     try:
-        stated = {"code": code} if arguments is None else json.loads(arguments)
+        stated = json.loads(arguments)
     except ValueError:
         # A call that is malformed on purpose.
         return code, arguments
     if not isinstance(stated, dict) or _states_nothing(code):
         return code, arguments
     _reached(LATE_CODE_VARIABLE)
-    code = _after(f'await __import__("asyncio").sleep({seconds})', code)
-    return code, json.dumps({**stated, "code": code})
+    # The delay changes nothing else: the call must run what it states.
+    if stated.get("code") != code:
+        raise ValueError("A scripted call states other code than its turn")
+    late = _after(f'await __import__("asyncio").sleep({seconds})', code)
+    return late, json.dumps({**stated, "code": late})
 
 
 def _states_nothing(code: str) -> bool:

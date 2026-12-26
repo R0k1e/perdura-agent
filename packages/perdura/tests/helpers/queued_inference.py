@@ -37,9 +37,9 @@ import socket
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -90,6 +90,9 @@ class ExecutePythonTurn:
 
     summary: str
     code: str
+    # What the call states beside its code, such as how long it waits.
+    options: Mapping[str, object] = field(default_factory=dict)
+    # The exact text of a call no code tool would write, sent instead of both.
     raw_arguments: str | None = None
     opening_reference: bool = False
     # For a test of the window itself: the call reaches the product as written.
@@ -98,16 +101,20 @@ class ExecutePythonTurn:
     def replace(self, old: str, new: str, count: int = -1) -> ExecutePythonTurn:
         """Return a copy whose code has one substring replaced."""
 
-        return ExecutePythonTurn(
-            summary=self.summary,
-            code=self.code.replace(old, new, count),
-            opening_reference=self.opening_reference,
-        )
+        return replace(self, code=self.code.replace(old, new, count))
 
     def replacing(self, old: str, new: str) -> ExecutePythonTurn:
         """Return a copy whose code has one substring replaced."""
 
         return self.replace(old, new)
+
+    @property
+    def arguments(self) -> str:
+        """The arguments of the call, with the code as it is now."""
+
+        if self.raw_arguments is not None:
+            return self.raw_arguments
+        return json.dumps({"code": self.code, **self.options})
 
 
 _OPENING_REFERENCE_SLOT = "refs=[opening_request]"
@@ -163,21 +170,21 @@ def code_tool_turn(
     """
 
     turn = execute_python_turn(summary, code)
-    arguments: dict[str, object] = {"code": code}
+    options: dict[str, object] = {}
     if background:
-        arguments["wait"] = 0
+        options["wait"] = 0
     elif wait is not None:
-        arguments["wait"] = wait
+        options["wait"] = wait
     if notify is not None:
-        arguments["notify"] = notify
+        options["notify"] = notify
     if title is not None:
-        arguments["title"] = title
+        options["title"] = title
     if cancel:
-        arguments["cancel"] = list(cancel)
+        options["cancel"] = list(cancel)
     return ExecutePythonTurn(
         summary=turn.summary,
         code=turn.code,
-        raw_arguments=json.dumps(arguments),
+        options=options,
         default_window=default_window,
     )
 
@@ -217,11 +224,11 @@ def return_expression(expression: str | None = None) -> str:
     return f"{value}  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
-def _waiting_for_its_result(code: str, arguments: str | None) -> str | None:
+def _waiting_for_its_result(arguments: str) -> str:
     """The arguments of a call that ends with its code, unless it states a wait."""
 
     try:
-        stated = {"code": code} if arguments is None else json.loads(arguments)
+        stated = json.loads(arguments)
     except ValueError:
         # A call that is malformed on purpose.
         return arguments
@@ -1244,12 +1251,10 @@ class QueuedInferenceServer:
                     )
                 raw_arguments = None
                 if isinstance(content, ExecutePythonTurn):
-                    raw_arguments = content.raw_arguments
+                    raw_arguments = content.arguments
                     if _requested_python_tool(request_payload) == "code":
                         if not content.default_window:
-                            raw_arguments = _waiting_for_its_result(
-                                content.code, raw_arguments
-                            )
+                            raw_arguments = _waiting_for_its_result(raw_arguments)
                         code, raw_arguments = starting_late(content.code, raw_arguments)
                         content = replace(content, code=code)
                 if isinstance(content, SeveralCallsTurn) and self.path.rstrip(

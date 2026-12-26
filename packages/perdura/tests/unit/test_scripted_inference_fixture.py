@@ -395,8 +395,8 @@ def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
         assert server.unserved_turns == (1 if answered_off_the_script else 0)
 
 
-def _stated_wait(turn: ExecutePythonTurn) -> object:
-    """The wait the product reads in the call a scripted turn is sent as."""
+def _stated(turn: ExecutePythonTurn) -> dict[str, object]:
+    """The arguments the product reads in the call a scripted turn is sent as."""
 
     with QueuedInferenceServer((turn,)) as server:
         status, body = _post_turn(server.port, "start", tools=(_CODE_TOOL,))
@@ -408,8 +408,21 @@ def _stated_wait(turn: ExecutePythonTurn) -> object:
         for choice in json.loads(line.removeprefix(b"data: "))["choices"]
         for call in choice["delta"].get("tool_calls") or ()
     ]
-    arguments = json.loads("".join(call["function"]["arguments"] for call in calls))
-    return arguments.get("wait")
+    return json.loads("".join(call["function"]["arguments"] for call in calls))
+
+
+def _stated_wait(turn: ExecutePythonTurn) -> object:
+    return _stated(turn).get("wait")
+
+
+def test_code_that_is_completed_later_is_the_code_the_call_states() -> None:
+    turn = code_tool_turn("Ask.", "ask(NAME)", background=True, title="Ask")
+
+    assert _stated(turn.replacing("NAME", "'one'")) == {
+        "code": "ask('one')",
+        "wait": 0,
+        "title": "Ask",
+    }
 
 
 def test_a_program_is_waited_for_unless_the_script_says_otherwise() -> None:
