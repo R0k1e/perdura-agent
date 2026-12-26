@@ -16,6 +16,10 @@ from perdura.abi.plugin.email import (
     EmailOperationContext,
     EmailOperationPort,
 )
+from perdura.abi.plugin.provider_stream_liveness import (
+    HostIsStopping,
+    wait_for_provider_stop,
+)
 from perdura.app.context_runtime_queries import ContextQuestions
 from perdura.app.plugin_host.runtime_config_binding import (
     InstanceRuntimeConfigState,
@@ -78,6 +82,8 @@ async def restore_email_connections(
                 connections=connections,
                 prepare_lease=prepare_lease,
             )
+        except HostIsStopping:
+            break
         except Exception as error:
             reason = sanitize_diagnostic_text(str(error))
             logger.error(
@@ -105,7 +111,7 @@ async def retry_email_restores(
     ],
     source_failures: SourceNoticeRuntime,
 ) -> None:
-    """Retry each unrestored connection with backoff until it is restored or gone.
+    """Retry each unrestored connection until it is restored or gone, or the Host stops.
 
     Its Context is told what it could not be told before, on the same retries.
     The connection that works again tells it the end.
@@ -115,7 +121,8 @@ async def retry_email_restores(
     failures = 0
     while pending:
         failures += 1
-        await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(failures))
+        if await wait_for_provider_stop(SOURCE_RETRY_BACKOFF.delay(failures)):
+            return
         retained = runtime.state.gateways.email_connections
         still: list[UnrestoredEmailConnection] = []
         for failed in pending:
@@ -131,6 +138,8 @@ async def retry_email_restores(
                     connections=connections,
                     prepare_lease=prepare_lease,
                 )
+            except HostIsStopping:
+                return
             except Exception as error:
                 logger.warning(
                     "[email-restore] retry failed; connection_id={} exception_type={}",

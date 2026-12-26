@@ -315,6 +315,24 @@ class StandardGatewayProfileFailureReporter:
         )
 
 
+async def end_runtimes_of_an_earlier_host(runtime: BackendGatewayCommandAccess) -> None:
+    """State as stopped every account that an earlier Host held to its end."""
+
+    facts = StandardGatewayProfileFailureReporter(runtime)
+    gateways = runtime.state.gateways
+    for held in gateways.runtime_ready:
+        if gateways.profile(held.profile_id) is None:
+            continue
+        await facts.stopped(
+            GatewayProfileRuntimeStopped(
+                profile_id=held.profile_id,
+                platform=held.platform,
+                connection_name=held.connection_name,
+                generation_id=held.generation_id,
+            )
+        )
+
+
 def _command_id(operation_id: OperationId, action: str) -> CommandId:
     return CommandId(f"gateway-session:{operation_id}:{action}")
 
@@ -327,4 +345,5 @@ __all__ = [
     "GatewaySessionUseCases",
     "StandardGatewayProfileActivator",
     "StandardGatewayProfileFailureReporter",
+    "end_runtimes_of_an_earlier_host",
 ]

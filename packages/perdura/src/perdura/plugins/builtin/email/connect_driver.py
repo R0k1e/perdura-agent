@@ -69,6 +69,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
+from perdura.abi.plugin.provider_stream_liveness import HostIsStopping
 from perdura.abi.plugin.security import SecretMaskedError
 from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.abi.tool.handle_status import ResultState, SessionState
@@ -519,13 +520,17 @@ class EmailConnectDriver:
             raise ValueError(
                 "Context has more than one canonical Email connection for an account"
             )
-        result = await port.connect(
-            name,
-            context,
-            acquisition_id=operation_id,
-            retained=retained_connections[0] if retained_connections else None,
-            transport=transport,
-        )
+        try:
+            result = await port.connect(
+                name,
+                context,
+                acquisition_id=operation_id,
+                retained=retained_connections[0] if retained_connections else None,
+                transport=transport,
+            )
+        except HostIsStopping:
+            # Interrupted, not refused: the release of its Context ends the call.
+            await anyio.sleep_forever()
         try:
             await connections.register(
                 result.connection,

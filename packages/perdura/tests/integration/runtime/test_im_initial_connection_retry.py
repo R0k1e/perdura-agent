@@ -2,10 +2,15 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-import httpx
 import pytest
-import requests
+from helpers.scripted_vendors import (
+    ScriptedVendors,
+    VendorReply,
+    VendorRequest,
+    json_reply,
+)
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     GatewayProfileId,
@@ -34,6 +39,7 @@ async def local_socket() -> AsyncIterator[str]:
 @pytest.mark.parametrize("recovers", (True, False))
 async def test_feishu_sdk_initial_provider_failure_is_bounded(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     status: int,
     recovers: bool,
 ) -> None:
@@ -63,28 +69,33 @@ async def test_feishu_sdk_initial_provider_failure_is_bounded(
     )
     async with local_socket() as url:
 
-        def endpoint(*args, **kwargs):
+        def endpoint(request: VendorRequest) -> VendorReply:
             nonlocal attempts
+            assert request.path == "/callback/ws/endpoint"
             attempts += 1
             if recovers and attempts > 1:
-                return httpx.Response(200, json={"code": 0, "data": {"URL": url}})
-            return httpx.Response(status, json={"msg": "provider refused connection"})
+                return json_reply({"code": 0, "data": {"URL": url}})
+            return json_reply({"msg": "provider refused connection"}, status)
 
-        monkeypatch.setattr(requests, "post", endpoint)
         monkeypatch.setattr(feishu, "fetch_bot_identity", identity)
-        async with IMAdapterRuntime(builder=Builder(), ingress=Ingress()) as runtime:
-            if recovers and status != 401:
-                await runtime.connect(profile)
-                assert (
-                    runtime.profile_status(profile.profile_id)
-                    is GatewayProfileRuntimeStatus.READY
-                )
-                assert attempts == 2
-            else:
-                with pytest.raises(feishu.FeiShuWebSocketStartupFailure):
+        vendors = ScriptedVendors(tmp_path, {"open.feishu.cn": endpoint})
+        vendors.route(monkeypatch)
+        with vendors:
+            async with IMAdapterRuntime(
+                builder=Builder(), ingress=Ingress()
+            ) as runtime:
+                if recovers and status != 401:
                     await runtime.connect(profile)
-                assert (
-                    runtime.profile_status(profile.profile_id)
-                    is GatewayProfileRuntimeStatus.FAILED
-                )
-                assert attempts == (1 if status == 401 else 4)
+                    assert (
+                        runtime.profile_status(profile.profile_id)
+                        is GatewayProfileRuntimeStatus.READY
+                    )
+                    assert attempts == 2
+                else:
+                    with pytest.raises(feishu.FeiShuWebSocketStartupFailure):
+                        await runtime.connect(profile)
+                    assert (
+                        runtime.profile_status(profile.profile_id)
+                        is GatewayProfileRuntimeStatus.FAILED
+                    )
+                    assert attempts == (1 if status == 401 else 4)

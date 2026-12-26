@@ -388,6 +388,17 @@ reconnect takes it over, so the Host, the Context and the other accounts go on.
 A later restoration leaves an account to its running reconnect, unless its
 credentials or saved settings changed: those are tried at once.
 
+Every account, a mailbox included, connects through `open_account`
+(`infra/runtime/gateway/account_connection.py`), which either returns a
+connected transport or closes all it opened. It ends with the Host's stop: once
+that has begun, a connect that is under way is given up, no reconnect goes on
+and no stream reads another event, so an adapter needs no knowledge of the
+stop. A connection that is up stays open for what is still sent until the Host
+closes it. A stopping Host does not state that its accounts stopped, because
+its Instance takes no new command by then; the next Host states it before it
+connects an account (`end_runtimes_of_an_earlier_host`), as it also must after
+a Host that was killed.
+
 An Instance account without a configuration in effect, because the shipped
 Plugin refuses the saved one or none is saved, is not started. The profile is
 marked failed with that cause, and the Host and other accounts start.

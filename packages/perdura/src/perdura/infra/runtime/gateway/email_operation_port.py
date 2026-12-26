@@ -45,6 +45,11 @@ from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.im_profile import resolve_im_profile
 from perdura.abi.plugin.messaging_identity import resolve_email_account
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.provider_stream_liveness import (
+    HostIsStopping,
+    provider_stop_marked,
+    wait_for_provider_stop,
+)
 from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import SecretMask, SecretMaskedError, secret_mask
 from perdura.abi.plugin.upstream_error import upstream_error_text
@@ -54,6 +59,10 @@ from perdura.app.source_supervision import (
     SourceNoticeRuntime,
     SupervisedSource,
     email_source,
+)
+from perdura.infra.runtime.gateway.account_connection import (
+    open_account,
+    received_until_stop,
 )
 from perdura.infra.runtime.source_retries import SourceNotices
 from perdura.primitive.identities import ContextId, OperationId
@@ -264,7 +273,9 @@ class StandardEmailOperationPort(EmailOperationPort):
         the connection unavailable as a whole: its Context is told once, the
         connection is not reported held, and a replacement adapter is acquired
         with `SourceNotices` until one connects, which tells the Context
-        it is restored. A release or `aclose` cancels this task and ends it.
+        it is restored. A release or `aclose` cancels this task and ends it. Once
+        the Host's stop has begun it receives and reconnects no more; a connection
+        that is up stays held for what is still sent.
         """
 
         inbound = self._inbound
@@ -302,12 +313,15 @@ class StandardEmailOperationPort(EmailOperationPort):
                         credentials=live.mask.forms,
                     ).message
                 telling.cancel_scope.cancel()
+            if provider_stop_marked():
+                await anyio.sleep_forever()
             with anyio.CancelScope(shield=True):
                 with contextlib.suppress(Exception):
                     await live.adapter.disconnect()
             self._unavailable.add(connection_id)
             while True:
-                await anyio.sleep(await notices.failed(reason))
+                if await wait_for_provider_stop(await notices.failed(reason)):
+                    return
                 try:
                     replaced = await self._replace_adapter(connection_id, live)
                 except asyncio.CancelledError:
@@ -334,7 +348,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         """Deliver every event of one adapter's stream; a transient failure retries."""
 
         async with contextlib.aclosing(adapter.events()) as stream:
-            async for event in stream:
+            async for event in received_until_stop(stream):
                 attempt = 0
                 while True:
                     binding_wake = self._binding_wakes[connection_id]
@@ -369,14 +383,11 @@ class StandardEmailOperationPort(EmailOperationPort):
         transport = await self._retained_transport(failed.connection)
         created = self._factory.create(transport=transport)
         try:
-            await created.adapter.connect()
-        except BaseException as error:
-            with anyio.CancelScope(shield=True):
-                with contextlib.suppress(Exception):
-                    await created.adapter.disconnect()
-            if isinstance(error, Exception):
-                raise SecretMaskedError(error, created.mask) from None
+            await open_account(created.adapter)
+        except HostIsStopping:
             raise
+        except Exception as error:
+            raise SecretMaskedError(error, created.mask) from None
         if self._stopped or self._adapters.get(connection_id) is not failed:
             with anyio.CancelScope(shield=True):
                 await created.adapter.disconnect()
@@ -504,28 +515,15 @@ class StandardEmailOperationPort(EmailOperationPort):
             created = self._factory.create(transport=transport)
             adapter = created.adapter
             try:
-                await adapter.connect()
-                if self._stopped:
-                    raise RuntimeError(
-                        "Email port stopped while connection was starting"
-                    )
-            except BaseException as error:
-                try:
-                    await adapter.disconnect()
-                except Exception as cleanup_error:
-                    logger.error(
-                        "[email-runtime] failed connection cleanup; exception_type={} reason={!r}",
-                        type(cleanup_error).__qualname__,
-                        upstream_error_text(
-                            body=None,
-                            text=str(cleanup_error),
-                            error_type=type(cleanup_error).__name__,
-                            credentials=created.mask.forms,
-                        ).message,
-                    )
-                if isinstance(error, Exception):
-                    raise SecretMaskedError(error, created.mask) from None
+                await open_account(adapter)
+            except HostIsStopping:
                 raise
+            except Exception as error:
+                raise SecretMaskedError(error, created.mask) from None
+            if self._stopped:
+                with anyio.CancelScope(shield=True):
+                    await adapter.disconnect()
+                raise RuntimeError("Email port stopped while connection was starting")
             self._adapters[connection_id] = _LiveEmailConnection(
                 connection, adapter, selected, created.mask
             )

@@ -197,13 +197,19 @@ _FAKE_LARK_FILES: dict[str, str] = {
     "lark_oapi/api/contact/v3/__init__.py": _BUILDER_MOD,
     "lark_oapi/api/im/__init__.py": "",
     "lark_oapi/api/im/v1/__init__.py": _BUILDER_MOD,
-    "lark_oapi/channel/__init__.py": "",
-    "lark_oapi/channel/bot_identity.py": (
-        "from types import SimpleNamespace\n"
-        "async def fetch_bot_identity(_c): return SimpleNamespace(open_id='ou_bot', name='Local Bot')\n"
-    ),
     "lark_oapi/core/__init__.py": "",
-    "lark_oapi/core/model.py": "class RequestOption:\n  tenant_access_token = ''\n",
+    "lark_oapi/core/enum.py": (
+        "class AccessTokenType: TENANT = 'tenant'\nclass HttpMethod: GET = 'GET'\n"
+    ),
+    "lark_oapi/core/http.py": (
+        "import json\nfrom types import SimpleNamespace\n"
+        "class Transport:\n  @staticmethod\n  async def aexecute(_c, _r, _o):\n"
+        "    return SimpleNamespace(content=json.dumps({'code': 0, 'bot': {'open_id': 'ou_bot', 'app_name': 'Local Bot'}}))\n"
+    ),
+    "lark_oapi/core/model.py": (
+        "class RequestOption:\n  tenant_access_token = ''\n"
+        "class BaseRequest: pass\nclass Config: pass\n"
+    ),
     "lark_oapi/core/token.py": "def verify(_c, _r, opt): opt.tenant_access_token = 'tok'\n",
     "lark_oapi/event/__init__.py": "",
     "lark_oapi/event/callback/__init__.py": "",
@@ -439,63 +445,89 @@ def _put_v014_record(
 
 
 def seed_v014_feishu_store(dest: Path, *, enabled: bool = True) -> None:
+    seed_v014_account_store(
+        dest,
+        "feishu",
+        fields={"app_id": DUMMY_FEISHU_APP_ID},
+        secrets={"app_secret": _DUMMY_FEISHU_SECRET},
+        enabled=enabled,
+    )
+
+
+def seed_v014_account_store(
+    dest: Path,
+    platform: str,
+    *,
+    fields: dict[str, str],
+    secrets: dict[str, str],
+    enabled: bool = True,
+) -> None:
+    """A stored Instance with one account of `platform`, called main."""
+
     shutil.copytree(RELEASED_V014, dest)
-    secret_ref = OpaqueSecretRef(name="feishu-main-app-secret")
+    secret_refs = {
+        field: OpaqueSecretRef(name=f"{platform}-main-{field.replace('_', '-')}")
+        for field in secrets
+    }
     backend = SecretOperationBackend(
         build_secret_backend(SecretBackendKind.LOCAL, instance_secrets_dir(dest))
     )
-    revision = backend.set(
-        CommandId("cmd-v014-feishu-secret"),
-        SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id=str(LOCAL_INSTANCE_ID),
-            name=secret_ref.name,
-        ),
-        _DUMMY_FEISHU_SECRET,
-    )
-    secret_binding = InstanceSecretBinding(
-        name=SecretName(secret_ref.name),
-        binding_identity=SecretBindingId(f"instance:{secret_ref.name}"),
-        revision=revision,
-    )
+    secret_bindings = [
+        InstanceSecretBinding(
+            name=SecretName(ref.name),
+            binding_identity=SecretBindingId(f"instance:{ref.name}"),
+            revision=backend.set(
+                CommandId(f"cmd-v014-{ref.name}"),
+                SecretBindingKey(
+                    owner_kind=SecretBindingOwnerKind.INSTANCE,
+                    owner_id=str(LOCAL_INSTANCE_ID),
+                    name=ref.name,
+                ),
+                secrets[field],
+            ),
+        )
+        for field, ref in secret_refs.items()
+    ]
     db = sqlite3.connect(dest / "_instance" / "db" / "domain.db")
     try:
         row = db.execute(
             "SELECT payload_json FROM actor_state_record "
-            "WHERE partition = 'instance.plugin_binding' AND record_key = 'feishu'"
+            "WHERE partition = 'instance.plugin_binding' AND record_key = ?",
+            (platform,),
         ).fetchone()
         assert row is not None
         digest = PluginContentDigest(json.loads(row[0])["content_digest"])
         profile = IMPluginProfileConfig(
             name="main",
             enabled=enabled,
-            fields={"app_id": DUMMY_FEISHU_APP_ID},
-            secret_refs={"app_secret": secret_ref},
+            fields=dict(fields),
+            secret_refs=secret_refs,
         )
         plugin_config = InstancePluginConfiguration(
-            name=PluginName("feishu"),
+            name=PluginName(platform),
             config=ValidatedPluginConfig(
                 content_digest=digest,
                 values=IMPluginConfig(profiles=(profile,)).model_dump(mode="json"),
             ),
-            configuration_message_id=MessageId("msg-v014-feishu-config"),
+            configuration_message_id=MessageId(f"msg-v014-{platform}-config"),
         )
         gateway = GatewayProfile(
-            profile_id=gateway_profile_id(IMProfileOwner.instance(), "feishu", "main"),
+            profile_id=gateway_profile_id(IMProfileOwner.instance(), platform, "main"),
             owner=IMProfileOwner.instance(),
-            platform="feishu",
+            platform=platform,
             connection_name="main",
         )
-        _put_v014_record(
-            db,
-            "instance.settings_secret_binding",
-            str(secret_binding.name),
-            secret_binding.model_dump_json(),
-        )
+        for binding in secret_bindings:
+            _put_v014_record(
+                db,
+                "instance.settings_secret_binding",
+                str(binding.name),
+                binding.model_dump_json(),
+            )
         _put_v014_record(
             db,
             "instance.plugin_configuration",
-            "feishu",
+            platform,
             plugin_config.model_dump_json(),
         )
         _put_v014_record(

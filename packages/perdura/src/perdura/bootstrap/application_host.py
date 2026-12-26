@@ -80,6 +80,7 @@ from perdura.app.email_connection_restore import (
 )
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
+from perdura.app.gateway_session_use_cases import end_runtimes_of_an_earlier_host
 from perdura.app.mcp_oauth_use_cases import (
     CompositeMcpOAuthServerResolver,
     HostMcpSignIn,
@@ -1291,6 +1292,7 @@ async def _open_live_host(
             host, runtime, context, email=email, residencies=lambda: residencies
         )
         try:
+            await end_runtimes_of_an_earlier_host(runtime)
             async with im_runtime:
                 for profile in runtime.state.gateways.profiles:
                     if (

@@ -11,9 +11,10 @@ Transport:
     fixed keyword set. The SDK exposes no transport, socket or client seam to
     inject one, and the egress port yields a byte stream rather than a socket,
     so moving this path means replacing the SDK with a Feishu client written
-    against the shared adapter. Inbound resource bodies stream through Host
-    egress and the shared ingress byte budget; the SDK supplies authentication
-    only. Device-flow app registration uses Host egress independently.
+    against the shared adapter. The websocket address is read through Host
+    egress. Inbound resource bodies stream through it too, under the shared
+    ingress byte budget; the SDK supplies authentication only. Device-flow app
+    registration uses Host egress independently.
 
 The lark-oapi WSClient owns access-token refresh, reconnect, and heartbeat.
 Its dedicated thread waits for canonical acceptance before replying to each
@@ -41,7 +42,7 @@ from hashlib import sha256
 from importlib.abc import Loader
 from importlib.machinery import ModuleSpec
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import anyio
@@ -75,8 +76,9 @@ from lark_oapi.api.im.v1 import (  # Type-boundary rationale: must import from t
     ListChatRequest,
     P2ImMessageReceiveV1,
 )
-from lark_oapi.channel.bot_identity import fetch_bot_identity
-from lark_oapi.core.model import RequestOption
+from lark_oapi.core.enum import AccessTokenType, HttpMethod
+from lark_oapi.core.http import Transport
+from lark_oapi.core.model import BaseRequest, Config, RequestOption
 from lark_oapi.core.token import verify
 from lark_oapi.event.callback.model.p2_card_action_trigger import (  # Type-boundary rationale: P2CardActionTrigger/P2CardActionTriggerResponse are not re-exported via the top-level lark namespace; must import from the internal module path. Category (1): third-party SDK lacks top-level type export.
     P2CardActionTrigger,
@@ -215,6 +217,8 @@ class _WebSocketConnection:
     loop: asyncio.AbstractEventLoop | None = None
     thread: threading.Thread | None = None
     ready_once: bool = False
+    receiving: bool = True
+    lookup: concurrent.futures.Future[httpx.Response] | None = None
     sdk_running: bool = True
     cleanup_error: Exception | None = None
 
@@ -225,6 +229,8 @@ class _WebSocketConnection:
                 return
             self.stopped.set()
             self.shutdown.set()
+            if self.lookup is not None:
+                self.lookup.cancel()
             loop = self.loop
             if loop is not None and not loop.is_closed():
                 loop.call_soon_threadsafe(self._cancel_sdk_tasks)
@@ -247,6 +253,79 @@ class _WebSocketConnection:
         if self.sdk_running and self.stopped.is_set():
             task.cancel()
         return task
+
+
+class _Bot(NamedTuple):
+    open_id: str
+    name: str
+
+
+async def fetch_bot_identity(config: Config) -> _Bot | None:
+    """Who the bot of this application is, or None when Feishu does not say.
+
+    The second address is asked when the first names no bot. The SDK reads the
+    access token without giving way to its loop, so a connection that was
+    stopped meanwhile ends before the next request.
+    """
+
+    for uri, holders in (
+        ("/open-apis/bot/v3/info", ("bot",)),
+        (
+            f"/open-apis/application/v6/applications/{config.app_id}?lang=zh_cn",
+            ("app", "application"),
+        ),
+    ):
+        request = BaseRequest()
+        request.http_method = HttpMethod.GET
+        request.uri = uri
+        request.token_types = {AccessTokenType.TENANT}
+        option = RequestOption()
+        try:
+            verify(config, request, option)
+            await asyncio.sleep(0)
+            response = await Transport.aexecute(config, request, option)
+            body = json.loads(response.content or b"{}")
+        except Exception as error:
+            logger.debug("[feishu] bot identity; exception_type={}", type(error))
+            await asyncio.sleep(0)
+            continue
+        if body.get("code"):
+            continue
+        body = body.get("data") or body
+        described = next((body[name] for name in holders if body.get(name)), body)
+        bot = described.get("bot_info") or described.get("bot") or described
+        if open_id := bot.get("open_id") or bot.get("openid"):
+            return _Bot(
+                open_id, described.get("app_name") or described.get("name") or ""
+            )
+    return None
+
+
+@dataclass(frozen=True)
+class _EndpointLookup:
+    """What the SDK reads its websocket address with, in place of `requests`.
+
+    The SDK waits for the answer without a limit, and nothing ends that wait
+    from outside. This request runs on the Host loop, where a stop cancels it.
+    """
+
+    connection: _WebSocketConnection
+    client: httpx.AsyncClient | None
+
+    def post(
+        self, url: str, *, headers: dict[str, str], json: dict[str, object]
+    ) -> httpx.Response:
+        if self.client is None:
+            raise RuntimeError("[feishu] the address lookup requires an open client")
+        connection = self.connection
+        with connection.loop_lock:
+            if connection.stopped.is_set():
+                raise ConnectionError("[feishu] the connection has stopped")
+            lookup = asyncio.run_coroutine_threadsafe(
+                self.client.post(url, headers=headers, json=json), connection.host_loop
+            )
+            connection.lookup = lookup
+        return lookup.result()
 
 
 # ── Connectivity probe (server-side, no user message) ─────────────────────────
@@ -469,8 +548,6 @@ class FeiShuAdapter:
             self._egress, self._client.config.domain
         )
 
-        self._agent_identity = await self._resolve_agent_identity()
-
         await asyncio.wait_for(
             self._start_websocket(),
             timeout=_WEBSOCKET_READINESS_TIMEOUT_SECONDS,
@@ -481,6 +558,9 @@ class FeiShuAdapter:
 
     async def _resolve_agent_identity(self) -> str:
         """Return this bot's own open_id, or empty when it cannot be resolved.
+
+        It runs in the SDK thread: the SDK reads the token of the application
+        without giving way to its loop.
 
         Group mention attribution compares against it, so it is resolved once
         here rather than per event. A failure is not fatal: an unresolved
@@ -785,6 +865,16 @@ class FeiShuAdapter:
     async def events(self) -> AsyncIterator[IMEvent]:
         """Yield inbound events until this connection stops; raise its failure."""
         connection = self._connection
+        try:
+            async for event in self._received(connection):
+                yield event
+        finally:
+            if connection is not None:
+                connection.receiving = False
+
+    async def _received(
+        self, connection: _WebSocketConnection | None
+    ) -> AsyncIterator[IMEvent]:
         queue = self._queue
         while not self._stopped:
             offered = asyncio.ensure_future(queue.get())
@@ -854,6 +944,7 @@ class FeiShuAdapter:
 
         # SDK start creates this wait after _connect; cancellation may run first.
         ws_module._select = wait_for_stop
+        ws_module.requests = _EndpointLookup(connection, self._media_client)
         ws_client = ws_module.Client(
             self._app_id,
             self._app_secret,
@@ -874,6 +965,9 @@ class FeiShuAdapter:
                 connection.loop = thread_loop
             try:
                 if not connection.stopped.is_set():
+                    self._agent_identity = thread_loop.run_until_complete(
+                        self._resolve_agent_identity()
+                    )
                     ws_client.start()
             except asyncio.CancelledError:
                 if not connection.stopped.is_set():
@@ -933,7 +1027,8 @@ class FeiShuAdapter:
         The SDK's `_connect` coroutine is the single authoritative point where
         the initial handshake and all reconnect handshakes complete. Wrapping it
         lets the adapter expose a concrete startup-readiness result to the host
-        loop and still keep reconnect backfill event-driven.
+        loop and still keep reconnect backfill event-driven. Nobody receives
+        from a connection whose `events` ended, so the SDK renews none.
         """
         original_connect = getattr(ws_client, "_connect", None)
         if not callable(original_connect):
@@ -944,6 +1039,8 @@ class FeiShuAdapter:
             None
         ):  # Wraps the SDK-private coroutine at the adapter boundary.
             try:
+                if not connection.receiving:
+                    raise ConnectionError("[feishu] the events of this account ended")
                 await original_connect()
             except Exception as exc:
                 self._publish_thread_failure(exc, connection)

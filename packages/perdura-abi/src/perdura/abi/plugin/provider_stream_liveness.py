@@ -20,11 +20,13 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonValue
 
 __all__ = [
+    "HostIsStopping",
     "ProviderRequestStopped",
     "ProviderStop",
     "ProviderStreamIdleTimeout",
     "ProviderStreamWait",
     "bind_provider_stop",
+    "ends_with_provider_stop",
     "iterate_with_idle_guard",
     "provider_stop_bound",
     "provider_stop_marked",
@@ -109,11 +111,14 @@ class ProviderStop:
     def __init__(self) -> None:
         self._marked = False
         self._waiters: list[anyio.Event] = []
+        self._scopes: list[anyio.CancelScope] = []
 
     def set(self) -> None:
         self._marked = True
         for waiter in tuple(self._waiters):
             waiter.set()
+        for scope in tuple(self._scopes):
+            scope.cancel()
 
     def is_set(self) -> bool:
         return self._marked
@@ -129,6 +134,19 @@ class ProviderStop:
             await waiter.wait()
         finally:
             self._waiters.remove(waiter)
+
+    @contextmanager
+    def ending(self) -> Iterator[anyio.CancelScope]:
+        """A scope that this stop cancels, at once if it is already set."""
+
+        with anyio.CancelScope() as scope:
+            if self._marked:
+                scope.cancel()
+            self._scopes.append(scope)
+            try:
+                yield scope
+            finally:
+                self._scopes.remove(scope)
 
 
 def provider_stop_bound() -> bool:
@@ -165,6 +183,25 @@ def bind_provider_stop(stop: ProviderStop) -> Iterator[None]:
         yield
     finally:
         _PROVIDER_STOP.reset(token)
+
+
+class HostIsStopping(Exception):
+    """An account does not connect: the stop of this Host has begun."""
+
+    def __init__(self) -> None:
+        super().__init__("The account does not connect: the Host is stopping")
+
+
+@contextmanager
+def ends_with_provider_stop() -> Iterator[anyio.CancelScope]:
+    """Cancel the body once this task's host asks provider work to end.
+
+    ``cancel_called`` tells afterwards whether it did.
+    """
+
+    stop = _PROVIDER_STOP.get()
+    with anyio.CancelScope() if stop is None else stop.ending() as scope:
+        yield scope
 
 
 async def wait_for_provider_stop(seconds: float) -> bool:

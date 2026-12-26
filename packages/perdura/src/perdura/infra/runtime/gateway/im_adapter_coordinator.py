@@ -75,6 +75,12 @@ from perdura.abi.plugin.interaction import (
 )
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.provider_stream_liveness import (
+    HostIsStopping,
+    ends_with_provider_stop,
+    provider_stop_marked,
+    wait_for_provider_stop,
+)
 from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
@@ -87,6 +93,10 @@ from perdura.app.prepared_communication_targets import (
 from perdura.app.provider_request import SendAttempt
 from perdura.app.source_supervision import SupervisedSource
 from perdura.infra.plugin.validation_rules import check_python_dependencies
+from perdura.infra.runtime.gateway.account_connection import (
+    open_account,
+    received_until_stop,
+)
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
     transient_connection_failure,
@@ -511,6 +521,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                 await self._connect_serialized(profile, attempts=1)
             if not was_live:
                 self._tell_the_end(profile)
+        except HostIsStopping:
+            return
         except Exception as error:
             if self.profile_status(profile.profile_id) is not (
                 GatewayProfileRuntimeStatus.FAILED
@@ -613,18 +625,15 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
             activity = IMInboundActivityRecorder()
             for attempt in range(1, attempts + 1):
-                adapter = self._builder.build(profile)
-                if isinstance(adapter, InboundActivityAdapter):
-                    adapter.record_inbound_activity(activity)
+                built = self._builder.build(profile)
+                if isinstance(built, InboundActivityAdapter):
+                    built.record_inbound_activity(activity)
                 try:
-                    await adapter.connect()
+                    adapter = await open_account(built)
                 except Exception as error:
                     if attempt == attempts or not transient_connection_failure(error):
                         raise
-                    # Release partial acquisition before building the next transport.
-                    await adapter.disconnect()
-                    adapter = None
-                    await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(attempt))
+                    await wait_for_provider_stop(SOURCE_RETRY_BACKOFF.delay(attempt))
                 else:
                     break
             if adapter is None:
@@ -671,7 +680,10 @@ class IMAdapterRuntime(IMTransportControlPort):
                     live.cancel_scope.cancel()
                     await live.finished.wait()
                     self._live.pop(profile.profile_id, None)
-                if lifecycle.status in {
+                if provider_stop_marked():
+                    lifecycle.stop()
+                    lifecycle.close()
+                elif lifecycle.status in {
                     GatewayProfileRuntimeStatus.STARTING,
                     GatewayProfileRuntimeStatus.READY,
                 }:
@@ -685,6 +697,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                         "IM adapter acquisition and cleanup failed",
                         [error, cleanup_error],
                     ) from None
+                if lifecycle.status is GatewayProfileRuntimeStatus.CLOSED:
+                    raise
                 await self._report_failure_safely(
                     profile=profile,
                     generation_id=generation_id,
@@ -1082,7 +1096,7 @@ class IMAdapterRuntime(IMTransportControlPort):
             "IMAdapterRuntime._consume",
         )
         try:
-            async for event in live.adapter.events():
+            async for event in received_until_stop(live.adapter.events()):
                 live.activity.received()
                 try:
                     result = await self._ingress.ingest_provider_event(
@@ -1242,12 +1256,13 @@ class IMAdapterRuntime(IMTransportControlPort):
 
         The routed Contexts are told once that the connection is unavailable,
         and once that it is restored when a reconnect becomes ready; one that
-        comes and goes is told as `SourceRetries` states. An explicit connect or disconnect, a disabled profile or `aclose` ends it.
+        comes and goes is told as `SourceRetries` states. An explicit connect or
+        disconnect, a disabled profile, `aclose` or the Host's stop ends it.
         """
 
         profile = pending.profile
         try:
-            with pending.cancel_scope:
+            with pending.cancel_scope, ends_with_provider_stop():
                 notices = self._notices(profile)
                 while profile.profile_id not in self._live:
                     delay = await notices.failed(reason)
@@ -1257,6 +1272,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                             profile.platform, profile.connection_name
                         ):
                             await self._connect_serialized(profile, attempts=1)
+                    except HostIsStopping:
+                        return
                     except Exception as error:
                         logger.warning(
                             "[gateway-runtime] background reconnect failed "
@@ -1346,7 +1363,9 @@ class IMAdapterRuntime(IMTransportControlPort):
         generation_id: RuntimeGenerationId,
     ) -> None:
         reporter = self._failure_reporter
-        if reporter is None:
+        # The next Host states what ended with this one: a stopping Instance
+        # takes no new Command, and a killed one never could.
+        if reporter is None or provider_stop_marked():
             return
         stopped = GatewayProfileRuntimeStopped(
             profile_id=profile.profile_id,
