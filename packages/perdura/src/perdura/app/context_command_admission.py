@@ -156,11 +156,7 @@ class ContextCommandAdmission:
             command.data, PostCommunicationMessage
         ):
             raise ValueError("Conditional IM ingress requires its canonical Message")
-        if self._coordinator.held_by_current_task():
-            return await self._submit_im_discovery_held(
-                context_id, operation_id, command, deadline=deadline
-            )
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._submit_im_discovery_held(
                 context_id, operation_id, command, deadline=deadline
             )

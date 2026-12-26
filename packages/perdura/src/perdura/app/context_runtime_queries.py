@@ -294,11 +294,7 @@ class ContextRuntimeQueries:
     async def plugin_configuration(
         self, context_id: ContextId, run_id: RunId | InferenceAddress | None
     ) -> BuiltContext:
-        if self._coordinator.held_by_current_task():
-            return await self.configuration_for_held(
-                await self._current(context_id), run_id
-            )
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self.configuration_for_held(
                 await self._current(context_id), run_id
             )
@@ -308,10 +304,7 @@ class ContextRuntimeQueries:
         self, reference: SendAttempt
     ) -> AsyncIterator[ContextLineage]:
         """Hold the exact queued attempt and current declarations for admission."""
-        if self._coordinator.held_by_current_task():
-            yield await self._current_delivery_held(reference)
-            return
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             yield await self._current_delivery_held(reference)
 
     async def _current_delivery_held(self, reference: SendAttempt) -> ContextLineage:
@@ -344,10 +337,7 @@ class ContextRuntimeQueries:
         self, context_id: ContextId
     ) -> AsyncIterator[ContextLineage]:
         """Hold current Context ancestry for an already identified Host effect."""
-        if self._coordinator.held_by_current_task():
-            yield await self._current_lineage_held(context_id)
-            return
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             yield await self._current_lineage_held(context_id)
 
     async def _current_lineage_held(self, context_id: ContextId) -> ContextLineage:
@@ -359,9 +349,7 @@ class ContextRuntimeQueries:
 
     async def runtime_file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """Freeze current full ancestry for the native File execution artifact."""
-        if self._coordinator.held_by_current_task():
-            return await self._runtime_file_policy_held(state)
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._runtime_file_policy_held(state)
 
     async def _runtime_file_policy_held(self, state: ContextNow) -> CurrentFilePolicy:
@@ -382,9 +370,7 @@ class ContextRuntimeQueries:
         self, context_id: ContextId
     ) -> tuple[ContextNow, CurrentFilePolicy]:
         """Read who the Context is and its File authority under one admission hold."""
-        if self._coordinator.held_by_current_task():
-            return await self._runtime_file_authority_held(context_id)
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._runtime_file_authority_held(context_id)
 
     async def _runtime_file_authority_held(
@@ -407,10 +393,7 @@ class ContextRuntimeQueries:
         )
 
     async def require_context_access(self, context_id: ContextId) -> None:
-        if self._coordinator.held_by_current_task():
-            await self.require_context_access_held(context_id)
-            return
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             await self.require_context_access_held(context_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
@@ -529,9 +512,7 @@ class ContextRuntimeQueries:
         )
 
     async def lineage(self, context_id: ContextId) -> ContextLineage:
-        if self._coordinator.held_by_current_task():
-            return await self._lineage_held(context_id)
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._lineage_held(context_id)
 
     async def _lineage_held(self, context_id: ContextId) -> ContextLineage:

@@ -57,11 +57,15 @@ class CodeRunLivePermissions:
         ownership: tuple[PermissionRequirement, ...] = (),
         refusal_aliases: FilesystemRefusalAliases = (),
     ) -> ObjectPermissionDecision:
-        if not self.coordinator.held_by_current_task():
-            async with self.coordinator.hold():
-                return await self.resolve(
-                    requirements, ownership=ownership, refusal_aliases=refusal_aliases
-                )
+        async with self.coordinator.held():
+            return await self._resolve_held(requirements, ownership, refusal_aliases)
+
+    async def _resolve_held(
+        self,
+        requirements: tuple[PermissionRequirement, ...],
+        ownership: tuple[PermissionRequirement, ...],
+        refusal_aliases: FilesystemRefusalAliases,
+    ) -> ObjectPermissionDecision:
         state = await self.contexts.now(self.context_id)
         projection = self.filesystems.context_projection_held(
             await self.configurations.configuration_for_held(state)
@@ -127,11 +131,7 @@ class ContextOwnedPermissions:
         *,
         ownership: tuple[PermissionRequirement, ...] = (),
     ) -> ObjectPermissionDecision:
-        if self.coordinator.held_by_current_task():
-            return await self.live_permissions.resolve(
-                requirements, ownership=ownership
-            )
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self.live_permissions.resolve(
                 requirements, ownership=ownership
             )

@@ -861,9 +861,7 @@ class FileWatchAuthority:
             _PASS.reset(token)
 
     async def _preparation_profile(self, ctx: StepKernelCtx) -> SandboxProfile:
-        if self.coordinator.held_by_current_task():
-            return await self._preparation_profile_held(ctx)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._preparation_profile_held(ctx)
 
     async def _preparation_profile_held(self, ctx: StepKernelCtx) -> SandboxProfile:
@@ -1208,11 +1206,7 @@ class FileWatchAuthority:
         Every grant, rule and goal epoch in the lineage is part of it, so two
         equal values decide every file watch request alike.
         """
-        if self.coordinator.held_by_current_task():
-            return await self.configurations.runtime_file_policy(
-                await self.contexts.now(state.record.context_id)
-            )
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self.configurations.runtime_file_policy(
                 await self.contexts.now(state.record.context_id)
             )

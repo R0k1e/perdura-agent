@@ -156,9 +156,7 @@ class LocalContextMemoryAccess:
     async def authorize(
         self, run: NativeMemoryCaller, target: ContextId, access: FileAccess
     ) -> ResolvedContext:
-        if self.coordinator.held_by_current_task():
-            return await self._authorize_held(run, target, access)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._authorize_held(run, target, access)
 
     @asynccontextmanager
@@ -171,13 +169,7 @@ class LocalContextMemoryAccess:
         prepared: MemoryAccessTarget,
         resource: MemoryFilesystemResource,
     ) -> AsyncIterator[MemoryFilesystemPort]:
-        if self.coordinator.held_by_current_task():
-            async with self._hold_held(
-                run, target, access, prepared, resource
-            ) as configuration:
-                yield configuration
-            return
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             async with self._hold_held(
                 run, target, access, prepared, resource
             ) as configuration:
@@ -292,9 +284,7 @@ class LocalContextMemoryAccess:
         resource: MemoryFilesystemResource,
         access: FileAccess,
     ) -> MemoryAccessTarget:
-        if self.coordinator.held_by_current_task():
-            return await self._prepare_held(run, target, resource, access)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._prepare_held(run, target, resource, access)
 
     async def _prepare_held(

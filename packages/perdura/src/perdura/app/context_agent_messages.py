@@ -157,11 +157,7 @@ class ContextAgentMessages:
         *,
         expected_owner: ContextId,
     ) -> ReferencedChannelTarget:
-        if self._coordinator.held_by_current_task():
-            return await self._inspect_channel_held(
-                caller, intent, expected_owner=expected_owner
-            )
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._inspect_channel_held(
                 caller, intent, expected_owner=expected_owner
             )
@@ -173,7 +169,6 @@ class ContextAgentMessages:
         *,
         expected_owner: ContextId,
     ) -> ReferencedChannelTarget:
-        self._coordinator.require_held()
         await self._access.validate_channel_send_preparation(caller, intent)
         owner = await self._access.read(
             caller.context_id, lambda rows: channel_owner(rows, intent.channel_id)
@@ -210,16 +205,7 @@ class ContextAgentMessages:
         expected_members: tuple[EndpointId, ...],
         publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
-        if self._coordinator.held_by_current_task():
-            return await self._send_channel_held(
-                caller,
-                intent,
-                expected_owner=expected_owner,
-                delivery_targets=delivery_targets,
-                expected_members=expected_members,
-                publications=publications,
-            )
-        async with self._coordinator.hold():
+        async with self._coordinator.held():
             return await self._send_channel_held(
                 caller,
                 intent,
@@ -239,7 +225,6 @@ class ContextAgentMessages:
         expected_members: tuple[EndpointId, ...],
         publications: AgentSubmissionFiles | None = None,
     ) -> JsonObject | None:
-        self._coordinator.require_held()
         await self._access.validate_channel_send(caller, intent)
         owner = await self._access.read(
             caller.context_id, lambda rows: channel_owner(rows, intent.channel_id)

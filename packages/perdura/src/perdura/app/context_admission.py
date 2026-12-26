@@ -23,6 +23,20 @@ class ContextAdmissionCoordinator:
         finally:
             self._lock.release()
 
+    @asynccontextmanager
+    async def held(self) -> AsyncIterator[None]:
+        """The hold this task already has, else a new one.
+
+        For what reads or commits under the hold and never waits for others.
+        What waits uses ``hold``, which refuses a task that already has it.
+        """
+
+        if self.held_by_current_task():
+            yield
+            return
+        async with self.hold():
+            yield
+
     async def settled(self) -> None:
         """Wait until the admission in progress has finished; nothing new starts on it."""
         if self._lock.statistics().owner == anyio.get_current_task():
