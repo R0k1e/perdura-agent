@@ -17,6 +17,7 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import (
     ImEndpointDescriptor,
     InteractionRequestContent,
+    PostedCommunicationMessage,
 )
 from perdura.kernel.context.context_tail import fact_entry_id
 from perdura.kernel.context.entry_text import entry_showing
@@ -126,6 +127,20 @@ def shown_on_dashboard(rows: RowReader, message_id: MessageId) -> bool:
         and isinstance(member.descriptor, ImEndpointDescriptor)
         and member.descriptor.platform == DASHBOARD_PLATFORM
         for member in channel_members(rows, posted.channel_id)
+    )
+
+
+def unreached_author(rows: RowReader, posted: PostedCommunicationMessage) -> str | None:
+    """Why whoever wrote the Message this one answers does not get it."""
+
+    answered = (
+        None if posted.reply_to is None else rows.get(MESSAGE, str(posted.reply_to))
+    )
+    author = None if answered is None else answered.unreached_author
+    return (
+        None
+        if author is None
+        else f"{author.name} is not reached; the reply stands only in this Channel"
     )
 
 

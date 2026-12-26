@@ -5,6 +5,7 @@ from __future__ import annotations
 from perdura.abi.plugin.endpoint import (
     ImportedSpeakerRole,
 )
+from perdura.kernel.communication.models import UnreachedAuthor
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
     ChannelId,
@@ -27,6 +28,22 @@ def import_history_message_ids(
     return tuple(
         derive_message_id(command_id, index)
         for index in range(_FACT_PREFIX_COUNT + count)
+    )
+
+
+IMPORTED_SPEAKER_NAMES = {
+    ImportedSpeakerRole.USER: "Imported User",
+    ImportedSpeakerRole.ASSISTANT: "Imported Assistant",
+}
+
+
+def imported_author(role: ImportedSpeakerRole, conversation: str) -> UnreachedAuthor:
+    """The speaker of an imported conversation, who is nowhere to be reached."""
+
+    return UnreachedAuthor(
+        name=f"{IMPORTED_SPEAKER_NAMES[role]} of the imported conversation "
+        f"{conversation}",
+        way=None,
     )
 
 
@@ -63,7 +80,9 @@ class ImportChannelHistory(BaseModel):
 
 
 __all__ = [
+    "IMPORTED_SPEAKER_NAMES",
     "IMPORT_CHANNEL_HISTORY",
     "ImportChannelHistory",
     "ImportedHistoryMessage",
+    "imported_author",
 ]

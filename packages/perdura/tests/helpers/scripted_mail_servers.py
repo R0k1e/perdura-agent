@@ -561,6 +561,11 @@ class ScriptedIMAPServer:
 
         return [command for command in list(self.commands) if command.name == name]
 
+    def arrives(self, uid: int, mail: bytes) -> None:
+        """A new mail lies in the mailbox; the next search finds it."""
+
+        self._messages[uid] = mail
+
     def release_greeting(self) -> None:
         """Let every waiting connection past the greeting."""
 

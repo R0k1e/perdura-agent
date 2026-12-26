@@ -14,6 +14,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
+    UnreachedAuthor,
 )
 from perdura.kernel.delivery.models import GreetedActivation
 from perdura.primitive.identities import (
@@ -64,7 +65,11 @@ def new_post(
     greets_for: GreetedActivation | None = None,
     expected_members: tuple[EndpointId, ...] | None = None,
 ) -> PostCommunicationMessage:
-    """What posts one Message; a caller states what differs from a plain text."""
+    """What posts one Message written in Perdura: a reply reaches its author.
+
+    A caller states what differs from a plain text. A Message from outside is an
+    `arrived_post`.
+    """
 
     return PostCommunicationMessage(
         message=PostedCommunicationMessage(
@@ -90,6 +95,38 @@ def new_post(
     )
 
 
+def arrived_post(
+    message_id: MessageId,
+    *,
+    channel_id: ChannelId,
+    sender: EndpointId,
+    says: str | MessageContent,
+    at: OccurredAt,
+    unreached_author: UnreachedAuthor | None,
+    reply_to: MessageId | None = None,
+    attachments: tuple[ResourceAttachment, ...] = (),
+    addressing: MessageAddressing = MessageAddressing.DIRECTED,
+) -> PostCommunicationMessage:
+    """What posts one Message from outside.
+
+    Whoever takes it in states whether a reply posted beside it reaches its
+    author, which is None, or names the author and any other way to them.
+    """
+
+    post = new_post(
+        message_id,
+        channel_id=channel_id,
+        sender=sender,
+        says=says,
+        at=at,
+        reply_to=reply_to,
+        attachments=attachments,
+        addressing=addressing,
+    )
+    message = post.message.model_copy(update={"unreached_author": unreached_author})
+    return post.model_copy(update={"message": message})
+
+
 def post_content(data: PostCommunicationMessage) -> JsonObject:
     """A post as Command receipts were fingerprinted: the Message's fields beside
     those of its commit, two of which no post states any more."""
@@ -106,6 +143,7 @@ __all__ = [
     "POST_MESSAGE",
     "DirectDeliveryTarget",
     "PostCommunicationMessage",
+    "arrived_post",
     "new_post",
     "post_content",
 ]

@@ -45,7 +45,11 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.context.work.projection import work_item_handle_data
-from perdura.kernel.delivery.send_rows import sends_of, shown_on_dashboard
+from perdura.kernel.delivery.send_rows import (
+    sends_of,
+    shown_on_dashboard,
+    unreached_author,
+)
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
@@ -314,6 +318,8 @@ def observe_communication_message_handle(
     deliveries = [send.progress for send in sends_of(rows, message.message_id)]
     if shown_on_dashboard(rows, message.message_id):
         deliveries.append("succeeded")
+    if (unreached := unreached_author(rows, message)) is not None:
+        deliveries.append(f"failed: {unreached}")
     return DurableControlObservation(
         refresh_details=True,
         data={

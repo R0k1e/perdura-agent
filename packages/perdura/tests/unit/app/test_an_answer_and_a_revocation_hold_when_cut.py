@@ -411,6 +411,7 @@ async def test_an_allow_once_pressed_in_a_chat_is_held_when_its_delivery_was_cut
         ).ingest_bound(
             NormalizedIngressEnvelope(
                 profile=_PROFILE,
+                unreached_author=None,
                 endpoint_id=PERSON,
                 idempotency_key=IdempotencyKey("one-press"),
                 content=InteractionResponseContent(

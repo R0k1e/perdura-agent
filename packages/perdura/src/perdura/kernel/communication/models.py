@@ -387,6 +387,16 @@ class MessageFigures(BaseModel):
     answers: bool = False
 
 
+class UnreachedAuthor(BaseModel):
+    """The author of a Message whom a reply posted beside it does not reach."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    # How to answer them instead; None where nothing reaches them.
+    way: str | None
+
+
 class PostedCommunicationMessage(BaseModel):
     """One Message: what its row stores, what posts it and what every reader reads."""
 
@@ -409,6 +419,10 @@ class PostedCommunicationMessage(BaseModel):
     )
     # What a parent's narrower work lets the child do for it.
     request_flags: RequestFlags | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What took the Message in from outside stated it; `arrived_post` asks for it.
+    unreached_author: UnreachedAuthor | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -440,5 +454,6 @@ __all__ = [
     "MessageContentKind",
     "PostedCommunicationMessage",
     "TextMessageContent",
+    "UnreachedAuthor",
     "resolve_endpoint_authority",
 ]

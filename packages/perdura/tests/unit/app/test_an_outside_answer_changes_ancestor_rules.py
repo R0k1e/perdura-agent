@@ -172,6 +172,7 @@ async def _allow(ingress: StoredIngress, *writers: ContextId) -> None:
     ).ingest_bound(
         NormalizedIngressEnvelope(
             profile=_PROFILE,
+            unreached_author=None,
             endpoint_id=PERSON,
             idempotency_key=IdempotencyKey("one-press"),
             content=InteractionResponseContent(

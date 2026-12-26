@@ -334,12 +334,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         what = "message" if own else "input"
         channel_id = channel_of_lost_input(reading.rows, damage)
         where = "" if channel_id is None else f" of channel {channel_id}"
-        told = (
-            "whoever wrote it there may not know: answer them if they should, "
-            f"with me.get({damage.key!r}).reply(text)"
-            if own and channel_id is not None
-            else "tell whoever waits for it"
-        )
+        told = _how_to_tell_the_author(reading.rows.sound_row(MESSAGE, damage.key))
         entries.append(
             _entry(
                 f"inbox:unreadable:{damage.key}",
@@ -349,6 +344,20 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             )
         )
     return tuple(entries)
+
+
+def _how_to_tell_the_author(lost: PostedCommunicationMessage | None) -> str:
+    """What to do about a Message that starts no work, None when it is lost too."""
+
+    author = None if lost is None else lost.unreached_author
+    if lost is None or (author is not None and author.way is None):
+        return "tell whoever waits for it"
+    way = (
+        f"with me.get({str(lost.message_id)!r}).reply(text)"
+        if author is None
+        else f"{author.way}; me.history(refs=[{str(lost.message_id)!r}]) shows it"
+    )
+    return "whoever wrote it there may not know: answer them if they should, " + way
 
 
 def lost_work_entries(reading: StateReading) -> tuple[ContextEntry, ...]:

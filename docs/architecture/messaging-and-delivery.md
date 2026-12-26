@@ -51,6 +51,15 @@ provider names, so a later call of the Context finds the Message too, without
 reading Channel history. Activation owns its greeting this way: its identity
 names the calling Operation, with one generation per failed send.
 
+A plain send is meant for the person in Perdura and the members of the Channel
+that can be reached there. A reply is meant for the author of the Message it
+answers too. Whatever takes in a Message from outside states whether a reply here
+reaches its author, and otherwise the way that does, if there is one; the Message
+keeps that. Where there is another way, a reply is refused before anything is
+posted and names it: a mail, once opened, has a `reply` of its own. Without one,
+as for the speaker of an imported conversation, the reply is posted, and its
+receipt and Handle say that this author was not reached.
+
 Dashboard delivery and an external provider delivery are distinct recipients.
 A dashboard projection does not prove that an IM or email provider accepted the
 message.

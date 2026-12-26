@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from .context_entries import write_context_entries
+from .message_replies import with_unreached_author
 from .stored_records import (
     RELEASED_TABLES,
     ReleasedOwner,
@@ -351,7 +352,10 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
 
     for name, partition in _COPIED.items():
         for record in tuple(released_records(connection, partition)):
-            rows.put(kinds.CONTEXT_KINDS.named(name), record.fields)
+            fields = record.fields
+            if name == kinds.MESSAGE.name:
+                fields = with_unreached_author(fields)
+            rows.put(kinds.CONTEXT_KINDS.named(name), fields)
     if _file_events_unavailable(connection):
         rows.put_row(UnavailableSource(kind=SourceKind.FILE_EVENTS))
     calls: dict[MessageId, list[NativeOperationRecord]] = {}

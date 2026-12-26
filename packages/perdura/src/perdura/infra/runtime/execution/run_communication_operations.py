@@ -124,6 +124,7 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.delivery.models import GreetedActivation
+from perdura.kernel.delivery.send_rows import unreached_author
 from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -643,9 +644,12 @@ class RunCommunicationOperations:
             else ""
         )
         sends = sends_of_messages(rows, (posted.message_id,)).get(posted.message_id, ())
-        delivery_state = _SEND_RECEIPT_DELIVERY_STATE[
-            _delivery(posted.message_id, sends).state
-        ]
+        unreached = unreached_author(rows, posted)
+        delivery_state = (
+            _SEND_RECEIPT_DELIVERY_STATE[_delivery(posted.message_id, sends).state]
+            if unreached is None
+            else "failed"
+        )
         return {
             "channel_id": str(posted.channel_id),
             "message_id": str(posted.message_id),
@@ -664,6 +668,7 @@ class RunCommunicationOperations:
                 str(posted.reply_to) if posted.reply_to is not None else ""
             ),
             "delivery_state": delivery_state,
+            "delivery_error": unreached or "",
             "provider_delivery_state": delivery_state,
             "delivery_id": str(sends[0].operation_id) if sends else "",
             "provider_message_id": "",
@@ -1158,6 +1163,12 @@ def _require_reply_in_its_channel(
     original = rows.get(MESSAGE, str(intent.reply_to_message_id))
     if original is None or original.channel_id != intent.channel_id:
         raise PermissionError("A reply must answer a message of the same Channel")
+    author = original.unreached_author
+    if author is not None and author.way is not None:
+        raise ValueError(
+            f"A reply here would not reach {author.name}: nothing was sent. "
+            f"Instead, {author.way}"
+        )
 
 
 def _session_of_channel(rows: RowReader, *, channel_id: ChannelId) -> EndpointId | None:

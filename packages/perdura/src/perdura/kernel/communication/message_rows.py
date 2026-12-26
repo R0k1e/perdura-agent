@@ -34,13 +34,15 @@ from perdura.kernel.communication.channel_rows import (
 from perdura.kernel.communication.endpoint_commands import RegisterEndpoint
 from perdura.kernel.communication.history_import_commands import (
     IMPORT_CHANNEL_HISTORY,
+    IMPORTED_SPEAKER_NAMES,
     ImportChannelHistory,
+    imported_author,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     DirectDeliveryTarget,
     PostCommunicationMessage,
-    new_post,
+    arrived_post,
     post_content,
 )
 from perdura.kernel.communication.messages import (
@@ -490,11 +492,7 @@ def import_channel_history(tx: ContextTransaction, data: ImportChannelHistory) -
                         source=data.source,
                         conversation=data.conversation,
                         role=role,
-                        name=(
-                            "Imported User"
-                            if role is ImportedSpeakerRole.USER
-                            else "Imported Assistant"
-                        ),
+                        name=IMPORTED_SPEAKER_NAMES[role],
                     ),
                 ),
                 message_id=next(fact_ids),
@@ -515,12 +513,13 @@ def import_channel_history(tx: ContextTransaction, data: ImportChannelHistory) -
     for item, message_id in zip(data.messages, fact_ids, strict=True):
         _write_message(
             tx,
-            new_post(
+            arrived_post(
                 message_id,
                 channel_id=data.channel_id,
                 sender=speakers[item.role],
                 says=item.content,
                 at=data.occurred_at,
+                unreached_author=imported_author(item.role, data.conversation),
                 addressing=MessageAddressing.AMBIENT,
             ).message,
             members,

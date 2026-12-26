@@ -93,7 +93,7 @@ from perdura.kernel.communication.interaction_commands import (
 from perdura.kernel.communication.interaction_rows import require_answer_is_current
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
-    new_post,
+    arrived_post,
 )
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
@@ -108,6 +108,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
+    UnreachedAuthor,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.source_failure import (
@@ -370,6 +371,7 @@ def normalize_im_event(
         idempotency_key=key,
         source_account=account,
         content=content,
+        unreached_author=None,
         attachments=event.attachments,
         refused_items=event.refused_items,
         provider_reply_to_message_id=event.reply_to_message_id or None,
@@ -410,10 +412,19 @@ def normalize_email_event(
         content=TextMessageContent(
             kind=MessageContentKind.TEXT, text=_watched_mail_text(event)
         ),
+        unreached_author=UnreachedAuthor(
+            name=event.sender.address,
+            way=f"open the mail with {_opening(event)} and "
+            "await message.reply(body=...) on it",
+        ),
         provider_reply_to_message_id=event.in_reply_to or None,
         occurred_at=occurred_at,
         provider_addressing=MessageAddressing.DIRECTED,
     )
+
+
+def _opening(event: EmailEvent) -> str:
+    return f"EmailHandle.open(folder={event.folder!r}, imap_uid={event.imap_uid!r})"
 
 
 def _watched_mail_text(event: EmailEvent) -> str:
@@ -448,8 +459,8 @@ def _watched_mail_text(event: EmailEvent) -> str:
         for item in event.attachments
     )
     lines.append(
-        f"Read: EmailHandle.open(folder={event.folder!r}, imap_uid={event.imap_uid!r})"
-        ", then message.read() or message.download_attachment(index)."
+        f"Read: {_opening(event)}, then message.read() or message.download_attachment(index). "
+        "Answer: message.reply(body=...) on the opened mail."
     )
     return "\n".join(lines)
 
@@ -1221,12 +1232,13 @@ class CommunicationIngressService:
             command = Command(
                 command_id=command_id,
                 name=POST_MESSAGE,
-                data=new_post(
+                data=arrived_post(
                     derive_message_id(command_id, 0),
                     channel_id=channel_id,
                     sender=envelope.endpoint_id,
                     says=content,
                     at=envelope.occurred_at,
+                    unreached_author=envelope.unreached_author,
                     reply_to=reply_to,
                     attachments=attachments,
                     addressing=addressing,

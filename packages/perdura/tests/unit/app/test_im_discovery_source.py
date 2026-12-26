@@ -200,6 +200,7 @@ def _source(chat: str = "first-chat", *, attachment: bool = False):
     )
     envelope = NormalizedIngressEnvelope(
         profile=profile,
+        unreached_author=None,
         endpoint_id=im_session_endpoint_id(
             profile.platform, profile.connection_name, chat
         ),

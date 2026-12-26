@@ -7,7 +7,11 @@ from perdura.abi.plugin.gateway import (
     RefusedInboundItem,
 )
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
-from perdura.kernel.communication.models import MessageAddressing, MessageContent
+from perdura.kernel.communication.models import (
+    MessageAddressing,
+    MessageContent,
+    UnreachedAuthor,
+)
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import EndpointId, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +39,8 @@ class NormalizedIngressEnvelope(BaseModel):
     display_name: str = ""
     idempotency_key: IdempotencyKey
     content: MessageContent | None
+    # Its author, when a reply posted in Perdura does not reach them.
+    unreached_author: UnreachedAuthor | None
     attachments: tuple[InboundMessageAttachment, ...] = ()
     refused_items: tuple[RefusedInboundItem, ...] = ()
     provider_reply_to_message_id: str | None = None

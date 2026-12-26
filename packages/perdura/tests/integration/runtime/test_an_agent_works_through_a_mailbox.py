@@ -6,10 +6,20 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
-from helpers.http_sdk_lane_app import open_lane_host
-from helpers.person_at_the_host import AgentScript, Person
+from helpers.damaged_rows import damaged_rows
+from helpers.host_state import host_server_state
+from helpers.http_app import read_test_context_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.person_at_the_host import AgentScript, Person, member
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.rows import INPUT
+from perdura.kernel.execution.handle_authorities import (
+    observe_communication_message_handle,
+)
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -24,6 +34,20 @@ await mail.reply(body="Tuesday suits me.")
 await mail.mark_read()
 await mail.move("Archive")
 await me.dashboard.send("Filed: " + mail.subject)"""
+
+_TAKE_MAIL = """account = await comms.email.connect(name="default")
+await account.attach()
+await me.dashboard.send("Attached.")"""
+
+_ANSWER_THE_MAIL = """try:
+    await me.get(message_id).reply("Only here.")
+    refused = "nothing"
+except Exception as error:
+    refused = str(error)
+account = await comms.email.connect(name="default")
+mail = await account.open("INBOX", "7")
+await mail.reply(body="Tuesday suits me.")
+await me.dashboard.send("Refused: " + refused)"""
 
 _LEAVE = """attached = await account.attach()
 left = await account.detach()
@@ -49,6 +73,18 @@ def _set_up(imap_port: int, smtp_port: int) -> str:
     username="agent@example.test",
     **{{"pass" + "word": "agent-passphrase"}})
 await me.dashboard.send("Set up.")"""
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Fixed code; only the id of one stored message is inserted.",
+)
+def _answers_by_the_mail(message_id: str) -> str:
+    return f"""lost = repr(await me.history(refs=[{message_id!r}]))
+assert "EmailHandle.open(folder=" in lost and "imap_uid 7;" in lost, lost
+account = await comms.email.connect(name="default")
+mail = await account.open("INBOX", "7")
+await mail.reply(body="Please write that again.")"""
 
 
 def _question() -> bytes:
@@ -99,3 +135,114 @@ async def test_a_mail_is_answered_marked_read_and_filed(
             await inbox.until(
                 lambda: inbox.open_connections == 0, what="the closed mailbox"
             )
+
+
+async def _delivery(host: LaneHost, context: str, message_id: str) -> str:
+    contexts = host_server_state(host.app).services.runtime
+    seen = await host.on_loop(
+        contexts.read,
+        ContextId(context),
+        lambda rows: observe_communication_message_handle(rows, message_id),
+    )
+    assert seen is not None
+    return str(seen.data["delivery"])
+
+
+async def test_a_reply_to_a_mail_goes_by_mail_or_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reply that stays in Perdura must not look like an answer to the sender."""
+
+    store = tmp_path / "instance"
+    with (
+        AgentScript() as script,
+        ScriptedIMAPServer(mailbox={}, response_delay=0.05) as inbox,
+        ScriptedSMTPServer() as outbox,
+    ):
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.personal()
+            script.when("Set up the mailbox", _set_up(inbox.port, outbox.port))
+            await person.write(context, "Set up the mailbox")
+            await person.allows(context, "Set up.", "always")
+            script.when("Answer mail from now on", _TAKE_MAIL)
+            await person.write(context, "Answer mail from now on")
+            await person.allows(context, "Attached.", "always")
+
+            script.when("Subject: Which day?", _ANSWER_THE_MAIL)
+            inbox.arrives(7, _question())
+            said = await person.allows(context, "Refused: ", "always")
+            assert "lin@example.test" in said
+            assert "message.reply(body=...)" in said
+            await outbox.until(lambda: bool(outbox.accepted_messages), what="the reply")
+            [sent] = outbox.accepted_messages
+            assert "lin@example.test" in str(sent.parsed["To"])
+            assert sent.parsed["In-Reply-To"] == "<which-day@example.test>"
+            assert "Tuesday suits me." in sent.parsed.as_string()
+            texts = {
+                str(member(row, "data").get("text", "")): str(row["message_id"])
+                for row in await person.messages(context)
+            }
+            assert "Only here." not in texts
+            # Lin stays a member of the conversation; this was not meant for him.
+            assert await _delivery(host, context, texts[said]) == "succeeded"
+
+
+async def test_a_mail_whose_row_is_damaged_is_told_to_the_agent_which_answers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing else tells whoever wrote a mail that it was lost."""
+
+    store = tmp_path / "instance"
+    with (
+        AgentScript() as script,
+        ScriptedIMAPServer(mailbox={}, response_delay=0.05) as inbox,
+        ScriptedSMTPServer() as outbox,
+    ):
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.personal()
+            script.when("Set up the mailbox", _set_up(inbox.port, outbox.port))
+            await person.write(context, "Set up the mailbox")
+            await person.allows(context, "Set up.", "always")
+            script.when("Answer mail from now on", _TAKE_MAIL)
+            # The Agent works, so the mail that arrives meanwhile waits.
+            script.pause_after("Answer mail from now on")
+            await person.write(context, "Answer mail from now on")
+            await person.allows(context, "Attached.", "always")
+            inbox.arrives(7, _question())
+
+            async def waits() -> str | None:
+                state = await host.read(read_test_context_state, ContextId(context))
+                return next(
+                    (
+                        str(entry.message_id)
+                        for entry in state.open_inputs
+                        if (said := state.find_message(entry.source_message_id))
+                        is not None
+                        and isinstance(said.content, TextMessageContent)
+                        and "Subject: Which day?" in said.content.text
+                    ),
+                    None,
+                )
+
+            key = await person.until(waits, "the mail", context=context)
+            script.when(
+                INPUT_UNREADABLE,
+                _answers_by_the_mail(key),
+            )
+            async with damaged_rows(store, context, INPUT.name, keys=(key,)):
+                script.go_on()
+
+                async def answered() -> bool | None:
+                    for card in await person.cards(context):
+                        await person.approve(context, card, "always")
+                    return bool(outbox.accepted_messages) or None
+
+                await person.until(answered, "the answer", context=context)
+                [sent] = outbox.accepted_messages
+                assert "lin@example.test" in str(sent.parsed["To"])
+                assert "Please write that again." in sent.parsed.as_string()
+                await person.rests(context)

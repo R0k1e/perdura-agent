@@ -99,6 +99,10 @@ class CommunicationMessageHandle(BaseHandle):
     replies: int = 0
     delivery: str = "committed"
 
+    def __repr__(self) -> str:
+        shown = f" {self.delivery}" if self.delivery.startswith("failed") else ""
+        return f"<{type(self).__name__} handle{shown}>"
+
     def __await__(self) -> Generator[object, None, CommunicationMessageHandle]:
         return self._sent().__await__()
 
@@ -131,7 +135,12 @@ def communication_message_handle(result: object) -> CommunicationMessageHandle:
             "communication_message_handle: channel operation returned no canonical "
             f"message_id; actual={message_id!r}"
         )
-    return CommunicationMessageHandle(message_id=message_id)
+    error = result.get("delivery_error")
+    return (
+        CommunicationMessageHandle(message_id=message_id, delivery=f"failed: {error}")
+        if error
+        else CommunicationMessageHandle(message_id=message_id)
+    )
 
 
 def _pack_channel_text(text: str | OpaqueSecretRef) -> JsonValue:
