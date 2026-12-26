@@ -771,6 +771,10 @@ def initial_workspace_entries(reading: StateReading) -> tuple[ContextEntry, ...]
     lines.extend(f"  {entry.path}" for entry in listing.entries)
     if listing.entries_not_listed:
         lines.append(f"  ... and {listing.entries_not_listed} more not listed")
+    if listing.folders_not_opened:
+        lines.append(
+            f"  (folders not opened, so not counted: {listing.folders_not_opened})"
+        )
     if listing.truncated:
         lines.append("  (not everything could be listed)")
     return (_entry("workspace_files", WORKSPACE_FILES_KIND, "\n".join(lines)),)

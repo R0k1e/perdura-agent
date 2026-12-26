@@ -32,6 +32,8 @@ class WorkdirListing(BaseModel):
 
     entries: tuple[WorkdirListingEntry, ...] = ()
     entries_not_listed: int = Field(default=0, ge=0)
+    # Folders seen whose contents were not read, listed or not.
+    folders_not_opened: int = Field(default=0, ge=0)
     truncated: bool = False
 
 
@@ -105,6 +107,7 @@ def bound_workdir_listing(
     return WorkdirListing(
         entries=tuple(entries),
         entries_not_listed=not_listed + deeper,
+        folders_not_opened=len(directory_set) - len(listed_directories),
         truncated=truncated,
     )
 

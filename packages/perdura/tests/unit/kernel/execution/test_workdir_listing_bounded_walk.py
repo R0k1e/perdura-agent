@@ -90,6 +90,8 @@ def test_list_workdir_never_walks_huge_folders_or_deep_subtrees(
     assert entry_count[0] == 12 + 501 + 7
     assert listing.truncated is False
     assert listing.entries_not_listed == 501 - WORKDIR_LISTING_ENTRY_LIMIT
+    # dir_08, dir_09 and dir_00/a_nested.
+    assert listing.folders_not_opened == 3
 
     paths = [entry.path for entry in listing.entries]
     assert "readme.md" in paths
