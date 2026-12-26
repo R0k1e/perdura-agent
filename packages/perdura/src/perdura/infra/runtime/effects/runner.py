@@ -90,7 +90,6 @@ from perdura.infra.runtime.execution.long_text_spill import (
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
-    caller_bound_handle_operation,
     note_authorization,
     resume_allowed,
 )
@@ -583,22 +582,6 @@ class ContextEffects:
             )
             return
         if verdict is not AuthorizationVerdict.GRANTED:
-            return
-        if caller_bound_handle_operation(operation):
-            # Its descriptor and unsent bytes ended with the code: opening the
-            # path now would create or truncate a file nobody finishes.
-            await self._settle(
-                row,
-                operation,
-                OperationOutcome.CANCELLED,
-                code="authorization_source_not_live",
-                summary="The code ended before this file handle could be used",
-                sentence=call_outcome_sentence(
-                    label,
-                    CallOutcome.NOT_STARTED,
-                    "its authorization can no longer continue",
-                ),
-            )
             return
         await self._note_granted(operation)
         request = operation.request.model_copy(

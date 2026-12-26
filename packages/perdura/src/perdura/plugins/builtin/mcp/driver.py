@@ -1727,6 +1727,7 @@ class MCPDriver(ResourceDriver):
             _execute=self.mcp_connect,
             requirements=requirements,
             ownership=self._ownership(requirements, ctx),
+            needs_its_code=True,
         )
 
     async def prepare_list(

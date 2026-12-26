@@ -13,12 +13,18 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_sentence
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationOutcomeCertainty,
+    OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     operation_outcome_certainty,
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
@@ -115,6 +121,7 @@ from perdura.kernel.context.rows import (
     SECTION_ENTRY,
     WORK_ITEM,
     ContextTransaction,
+    context_of,
 )
 from perdura.kernel.context.section_rows import (
     append_to_tail,
@@ -152,6 +159,7 @@ from perdura.kernel.execution.progress import (
 from perdura.kernel.inbox.claims import (
     end_inputs,
     end_old_news,
+    ended_by_cancel,
     goal_revision,
     receive_own_fact,
     release_inputs,
@@ -161,10 +169,14 @@ from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import OperationEnd, RecordOperation
+from perdura.kernel.syscall.identity import derive_syscall_command_id
+from perdura.kernel.syscall.operation_rows import record_operation
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
     MessageId,
+    OperationId,
     SubscriptionId,
     WorkItemId,
 )
@@ -253,6 +265,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     submission = tx.get(CODE_RUN, str(claim.code_run_id))
     if submission is None or tx.get(CODE_RUN_CLAIM, str(claim.claim_id)) != claim:
         raise ContextCommandRefused("Code settlement does not match a running claim")
+    ended = frozenset(_end_calls_that_need_this_code(tx, data))
     # Reading a file is not something the code did to anything, so it neither
     # shows in the settlement nor counts as progress.
     operations = tuple(
@@ -261,7 +274,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         if operation.request.name not in {TOOL_OUTCOME_SYSCALL, FILE_READ_OPERATION}
     )
     changed_work = _changed_work(tx, operations)
-    fact = _settlement(tx, data, submission, operations)
+    fact = _settlement(tx, data, submission, operations, ended)
     _record_files(tx, fact, data)
     fact = _apply_context_edit(tx, data, fact, submission)
     settled = CodeRunSettled(code_run_id=claim.code_run_id)
@@ -405,11 +418,63 @@ def _name_collisions(
     )
 
 
+def _end_calls_that_need_this_code(
+    tx: ContextTransaction, data: SettleCodeRun
+) -> Iterator[OperationId]:
+    """End the calls that wait for a person and that only this code could use.
+
+    Gives those the model is told of: a person who cancelled the work asked for
+    none of it again.
+    """
+
+    claim = data.settlement.claim
+    cancelled = ended_by_cancel(context_of(tx), claim)
+    for operation in tx.where(OPERATION, "claim", str(claim.claim_id)):
+        if (
+            operation.phase is not OperationPhase.REQUEST_COMMITTED
+            or operation.authorization is None
+            or not operation.authorization.needs_its_code
+        ):
+            continue
+        identity = operation.operation_id
+        record_operation(
+            tx,
+            RecordOperation(
+                operation_id=identity,
+                occurred_at=data.occurred_at,
+                end=OperationEnd(
+                    outcome=OperationOutcome.CANCELLED,
+                    error=SyscallError(
+                        category=SyscallErrorCategory.EXTERNAL,
+                        code=SyscallErrorCode("code_ended_before_approval"),
+                        developer=DeveloperDiagnostic(
+                            summary="The code that needed this call ended before "
+                            "a person decided"
+                        ),
+                        agent_sentence=call_outcome_sentence(
+                            str(operation.request.name),
+                            CallOutcome.NOT_STARTED,
+                            "its code ended before a person decided, and only that "
+                            "code could use it",
+                        ),
+                        details={"operation_id": str(identity)},
+                    ),
+                ),
+                end_message_id=derive_message_id(
+                    derive_syscall_command_id(identity, "code-ended"), 0
+                ),
+            ),
+        )
+        if not cancelled:
+            yield identity
+
+
 def _settlement(
     tx: ContextTransaction,
     data: SettleCodeRun,
     submission: CodeRunSubmission,
     operations: tuple[NativeOperationRecord, ...],
+    ended_with_it: frozenset[OperationId],
 ) -> CodeRunSettlement:
     """What the code reported, with everything the Context decides about it."""
 
@@ -434,6 +499,7 @@ def _settlement(
                     certainty=operation_outcome_certainty(
                         operation.phase, operation.outcome
                     ),
+                    ended_with_its_code=operation.operation_id in ended_with_it,
                 )
                 for operation in operations
             ),

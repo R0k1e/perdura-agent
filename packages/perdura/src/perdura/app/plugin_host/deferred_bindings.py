@@ -56,6 +56,7 @@ from perdura.abi.plugin.host_ports import (
     PluginKernelOpRunScope,
     PluginKernelOpShutdown,
     PreparedEffectPort,
+    effect_needs_its_code,
 )
 from perdura.abi.plugin.im_config_view import IMPluginConfigView
 from perdura.abi.plugin.manifest import PluginManifest
@@ -338,6 +339,10 @@ class _ScopedPreparedEffect:
     @property
     def refusal_aliases(self) -> FilesystemRefusalAliases:
         return self.prepared.refusal_aliases
+
+    @property
+    def needs_its_code(self) -> bool:
+        return effect_needs_its_code(self.prepared)
 
     @property
     def display(self) -> RequestDisplay | None:

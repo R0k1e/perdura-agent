@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from enum import StrEnum, unique
 
-from perdura.abi.execution.file_io import FileIOAction
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationAuthorizationState,
@@ -37,22 +36,6 @@ from perdura.kernel.syscall.commands import (
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
-# These actions return or consume a descriptor that exists only in the caller
-# process. The bytes of a Python write are a later action. Running open after
-# that process is gone creates or truncates a file nobody finishes.
-_CALLER_BOUND_FILE_ACTIONS = frozenset(
-    {
-        FileIOAction.OPEN,
-        FileIOAction.PREPARE,
-        FileIOAction.SNAPSHOT,
-        FileIOAction.READ,
-        FileIOAction.WRITE,
-        FileIOAction.SEEK,
-        FileIOAction.TRUNCATE,
-        FileIOAction.CLOSE,
-    }
-)
-
 
 def requested_requirements(
     permissions: tuple[PermissionRequest, ...],
@@ -64,23 +47,6 @@ def requested_requirements(
             for requirement in permission.requirements
         )
     )
-
-
-def caller_bound_handle_operation(operation: OperationRecord) -> bool:
-    """Whether this recorded call is one slice of a live file-handle session."""
-
-    if operation.request.name != "file.python_io":
-        return False
-    arguments = operation.request.arguments
-    if not isinstance(arguments, dict):
-        return False
-    action = arguments.get("action")
-    if not isinstance(action, str):
-        return False
-    try:
-        return FileIOAction(action) in _CALLER_BOUND_FILE_ACTIONS
-    except ValueError:
-        return False
 
 
 def authorization_note_target(
@@ -138,6 +104,7 @@ async def note_authorization(
     state: OperationAuthorizationState,
     request_message_ids: tuple[MessageId, ...],
     goal_epoch: int,
+    needs_its_code: bool = False,
     occurred_at: OccurredAt,
 ) -> None:
     """Record the wait or the grant while the effect has not started.
@@ -152,6 +119,7 @@ async def note_authorization(
         state=state,
         request_message_ids=request_message_ids,
         goal_epoch=goal_epoch,
+        needs_its_code=needs_its_code,
     )
     if operation.authorization == authorization:
         return

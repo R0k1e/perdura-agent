@@ -36,6 +36,7 @@ from perdura.abi.json import validate_json_value
 from perdura.abi.plugin.host_ports import (
     KernelOperationRegistration,
     PreparedEffectPort,
+    effect_needs_its_code,
 )
 from perdura.abi.plugin.ownership import (
     ContributionOwnerChain,
@@ -307,6 +308,7 @@ class VFSDispatcher:
                     disclosure=prepared.disclosure,
                     refusal_aliases=prepared.refusal_aliases,
                     display=prepared.display,
+                    needs_its_code=effect_needs_its_code(prepared),
                     claim=claim,
                 )
             await ctx.require_permissions(

@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "operation": PersistedStructure(
-        digest="d2a5e0ee305f6384ad7b1d709c899f92624c36f9448ab26f9956887567d31a33"  # pragma: allowlist secret
+        digest="cb1fce33f4df8535f024959001f30be975037849f026f542d0fcfab17a1c7741"  # pragma: allowlist secret
     ),
 }
 
@@ -19,7 +19,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="4ac7f1f2f2aab49b95d05f852b44d1810e47df57709da9bab5fd5b535db002b9"
     ),
     MessageName("syscall.authorization_noted"): PersistedStructure(
-        digest="36eb4de3e7b1c631c2a60f66f693603386a405dced732b63776fccf4e2c729ee"
+        digest="3f0f9b3e6a29647ba317069853ab2d62c85cea48ecd611c61e87a7cf2863a821"
     ),
     MessageName("syscall.cancelled"): PersistedStructure(
         digest="19f0f7cebc3bc9a7c6fd548f59383e8aaa14605f46a5f6d2470bdc3083cd36d6"

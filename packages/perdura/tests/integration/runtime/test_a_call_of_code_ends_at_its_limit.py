@@ -186,6 +186,7 @@ def _hold_its_admission(
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        needs_its_code: bool = False,
         claim: EffectClaim,
     ) -> GrantedObject | None:
         if operation in reason:
@@ -200,6 +201,7 @@ def _hold_its_admission(
             disclosure=disclosure,
             refusal_aliases=refusal_aliases,
             display=display,
+            needs_its_code=needs_its_code,
             claim=claim,
         )
 

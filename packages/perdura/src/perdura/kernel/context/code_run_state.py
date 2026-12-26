@@ -469,6 +469,12 @@ class NeedsDecision(Exception):
         super().__init__(self.request.reason)
 
 
+ENDED_WITH_ITS_CODE = (
+    "not done: nobody had decided when this code ended, and only this code could "
+    "use it. Its request is withdrawn; ask again if it is still needed"
+)
+
+
 class CodeRunOperationSummary(BaseModel):
     """One Operation a CodeRun committed, as its settlement reports it."""
 
@@ -478,6 +484,8 @@ class CodeRunOperationSummary(BaseModel):
     name: SyscallName
     outcome: OperationOutcome | None
     certainty: OperationOutcomeCertainty
+    # It waited for a person, and only this code could use what it gives.
+    ended_with_its_code: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
     def waits_for_approval(self) -> bool:

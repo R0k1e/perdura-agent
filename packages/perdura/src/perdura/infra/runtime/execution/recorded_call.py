@@ -163,6 +163,14 @@ class PermissionCards(Protocol):
     ) -> Result[GrantedObject, Refusal]: ...
 
 
+@dataclass
+class _AdmittedEffect:
+    """What the admission of a call's one effect stated and was granted."""
+
+    needs_its_code: bool = False
+    started_with: list[PermissionRequirement] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class RecordedCall:
     """One recorded call of code: its rows, its authority and its commits.
@@ -191,13 +199,18 @@ class RecordedCall:
     _handed_out: list[str] = field(default_factory=list, repr=False)
     _posted_message_ids: list[MessageId] = field(default_factory=list, init=False)
     _committed: list[CommandId] = field(default_factory=list, init=False)
-    # What the start of this call was granted.
-    _started_with: list[PermissionRequirement] = field(default_factory=list, init=False)
+    _effect: _AdmittedEffect = field(default_factory=_AdmittedEffect, init=False)
 
     def for_operation(self, operation_id: str) -> "RecordedCall":
         """This call, acting for the ongoing Operation this call started."""
 
         return replace(self, operation_id=OperationId(operation_id))
+
+    @property
+    def needs_its_code(self) -> bool:
+        """Whether only the code that made this call can use what it gives."""
+
+        return self._effect.needs_its_code
 
     @property
     def code_claim_id(self) -> MessageId:
@@ -558,6 +571,7 @@ class RecordedCall:
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        needs_its_code: bool = False,
         claim: EffectClaim,
     ) -> GrantedObject:
         """Recheck this effect and append its one execution claim under one hold.
@@ -565,6 +579,8 @@ class RecordedCall:
         A missing approval waits outside the hold. The hold ends before the
         caller enters the provider. A denial or a lost claim does not enter.
         """
+
+        self._effect.needs_its_code = needs_its_code
 
         async def attempt() -> GrantedObject:
             granted = await self.require_permissions_held(
@@ -578,7 +594,7 @@ class RecordedCall:
             if self.sources is not None:
                 await self.sources.confirm_held()
             await claim()
-            self._started_with.extend(requirements)
+            self._effect.started_with.extend(requirements)
             return granted
 
         if self.coordinator.held_by_current_task():
@@ -630,7 +646,7 @@ class RecordedCall:
                 refusal_aliases=refusal_aliases,
                 display=display,
                 revision=self.permission_revision(),
-                started_with=() if waits else tuple(self._started_with),
+                started_with=() if waits else tuple(self._effect.started_with),
             )
         )
 
@@ -676,6 +692,7 @@ class RecordedCall:
                 state=state,
                 request_message_ids=noted_ids,
                 goal_epoch=goal_epoch,
+                needs_its_code=self.needs_its_code,
                 occurred_at=self.clock(),
             )
         if state is OperationAuthorizationState.AWAITING:

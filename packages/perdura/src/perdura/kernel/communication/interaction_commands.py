@@ -60,6 +60,8 @@ class AdmitPermissionApproval(BaseModel):
     # without the operation, or the operation without the card.
     operation_id: OperationId | None = None
     authorization_message_id: MessageId | None = None
+    # Whether the call ends with its code: ``OperationAuthorization``.
+    needs_its_code: bool = False
     # What other Channels are told of the card. They commit with a new card and
     # not at all when a pending one is kept, so each is told once.
     notices: tuple[PostCommunicationMessage, ...] = Field(

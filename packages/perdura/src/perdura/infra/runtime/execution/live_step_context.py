@@ -375,6 +375,7 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        needs_its_code: bool = False,
         claim: EffectClaim,
     ) -> GrantedObject | None:
         operations = self.run_owned_operations
@@ -386,6 +387,7 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
                 disclosure=disclosure,
                 refusal_aliases=refusal_aliases,
                 display=display,
+                needs_its_code=needs_its_code,
                 claim=claim,
             )
         await claim()

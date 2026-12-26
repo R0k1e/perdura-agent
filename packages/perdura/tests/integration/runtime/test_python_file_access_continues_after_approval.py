@@ -644,7 +644,7 @@ async def test_a_non_interactive_run_posts_no_card_for_an_outside_write(
     reason="The restarted Host cancels a file-handle slice whose caller Step has ended; the program does not supply a package or bootstrap command.",
 )
 @pytest.mark.anyio
-async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
+async def test_an_open_that_waits_ends_with_the_code_a_restart_interrupts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     host_files: Path,
@@ -698,53 +698,38 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
             assert not destination.exists()
         async with open_lane_host(instance) as restarted:
 
-            def _still_waiting(state: ContextView) -> bool:
+            def _ended_with_its_code(state: ContextView) -> bool:
                 try:
-                    preserved_operation = state.find_operation(operation_id)
+                    ended = state.find_operation(operation_id)
                 except LookupError:
                     # The restarted Host has not loaded this history yet.
                     return False
                 return (
-                    preserved_operation is not None
-                    and preserved_operation.phase is OperationPhase.REQUEST_COMMITTED
+                    ended is not None
+                    and ended.phase is OperationPhase.SETTLED
                     and _inference_open(state, inference_id)
                     and _code_ended(state, claim_id)
                 )
 
-            resumed = await wait_for_context_state(
+            finished = await wait_for_context_state(
                 host_server_state(restarted.app),
                 context_id=context_id,
-                predicate=_still_waiting,
-                what="the same authorization wait to remain after Host restart",
+                predicate=_ended_with_its_code,
+                what="the wait to end with the code the restart interrupted",
             )
-            preserved = resumed.operation(operation_id)
-            assert preserved.authorization is not None
-            assert preserved.authorization.state is OperationAuthorizationState.AWAITING
-            assert preserved.request == operation.request
-            assert not destination.exists()
-            assert len(_cards(resumed)) == 1
             signaled = await anyio.to_thread.run_sync(
                 inference.continuation_requested.wait, 60
             )
             assert signaled, "the restarted Run did not schedule a continuation Step"
-            await _answer(restarted, context_id, card, "approve")
             inference.release_continuation.set()
-            finished = await wait_for_context_state(
-                host_server_state(restarted.app),
-                context_id=context_id,
-                predicate=lambda state: (
-                    state.operation(operation_id).phase is OperationPhase.SETTLED
-                ),
-                what="the original write to finish once after approval",
-            )
             completed = finished.operation(operation_id)
             # Path.write_text is an open, then a later write of the bytes.
-            # Only the open was waiting. The bytes died with the caller, so
-            # the restart must not create the destination or report success.
+            # Only the open was waiting. The bytes died with the caller, so the
+            # call ends with it and no later approval creates the destination.
             assert completed.outcome is OperationOutcome.CANCELLED
             assert completed.error is not None
             assert completed.error.code == SyscallErrorCode(
-                "authorization_source_not_live"
+                "code_ended_before_approval"
             )
             assert completed.request == operation.request
             assert not destination.exists()

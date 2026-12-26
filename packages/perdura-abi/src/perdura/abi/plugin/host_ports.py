@@ -71,6 +71,10 @@ class PreparedEffect[Input: BaseModel]:
     disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE
     refusal_aliases: FilesystemRefusalAliases = ()
     display: RequestDisplay | None = None
+    # What it gives lives only in the code that asks: an open file, a session.
+    # A call that waits for a person ends with that code, since a later approval
+    # would leave something nobody can use. Any other call outlives its code.
+    needs_its_code: bool = False
 
     def __post_init__(self) -> None:
         configuration = type(self.provider_input).model_config
@@ -104,6 +108,20 @@ class PreparedEffectPort(Protocol):
     def display(self) -> RequestDisplay | None: ...
     async def invoke(self, ctx: StepKernelCtx) -> SyscallResult | JsonValue: ...
     def close(self) -> None: ...
+
+
+@runtime_checkable
+class CodeBoundEffectPort(Protocol):
+    """An effect that says whether only the code that asks can use what it gives."""
+
+    @property
+    def needs_its_code(self) -> bool: ...
+
+
+def effect_needs_its_code(prepared: PreparedEffectPort) -> bool:
+    """What the effect says; one that says nothing outlives its code."""
+
+    return isinstance(prepared, CodeBoundEffectPort) and prepared.needs_its_code
 
 
 # Type-boundary rationale: syscall JSON is decoded by each operation into its
@@ -402,6 +420,7 @@ class PluginKernelOpProcessScope(Protocol):
 
 
 __all__ = [
+    "CodeBoundEffectPort",
     "ContextExecutionRegistrarSource",
     "ContextReleaseIntent",
     "EffectPreparation",
@@ -422,5 +441,6 @@ __all__ = [
     "PreparedEffectPort",
     "bind_context_release_intent",
     "context_release_intent",
+    "effect_needs_its_code",
     "kernel_op",
 ]

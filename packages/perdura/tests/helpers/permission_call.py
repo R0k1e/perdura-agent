@@ -33,6 +33,7 @@ class _Call:
     """What one call of running code reaches of its Context."""
 
     user_timezone = "UTC"
+    needs_its_code = False
 
     def __init__(self, held: LivedContext, call: NativeOperationRecord) -> None:
         self._held, self._call = held, call

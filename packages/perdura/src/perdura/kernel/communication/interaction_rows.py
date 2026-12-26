@@ -342,6 +342,7 @@ def _note_wait(
         state=OperationAuthorizationState.AWAITING,
         request_message_ids=card_ids,
         goal_epoch=request.goal_epoch,
+        needs_its_code=data.needs_its_code,
     )
     if operation.authorization == authorization:
         return

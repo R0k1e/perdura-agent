@@ -2580,6 +2580,7 @@ class ShellDriver(ResourceDriver):
             ownership=launch.ownership,
             refusal_aliases=launch.refusal_aliases,
             _close=launch.close,
+            needs_its_code=True,
         )
 
     async def _prepare_session_launch(

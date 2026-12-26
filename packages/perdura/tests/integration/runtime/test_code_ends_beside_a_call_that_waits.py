@@ -5,11 +5,13 @@ Each test runs real code on a real Host and asks a person for a command.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
@@ -70,15 +72,17 @@ async def _ended(person: Person, agent: str, number: int = 1) -> Json:
     return await person.until(read, f"the end of code {number}")
 
 
-async def _command_ended(person: Person, agent: str) -> str:
+async def _command_ended(
+    person: Person, agent: str, call: str = "shell.external"
+) -> str:
     async def read() -> str | None:
         for run in await person.code_runs(agent):
             for name, outcome, _error in run["calls"]:
-                if name == "shell.external" and outcome is not None:
+                if name == call and outcome is not None:
                     return str(outcome)
         return None
 
-    return await person.until(read, "the command to end")
+    return await person.until(read, f"{call} to end")
 
 
 @pytest.mark.parametrize("background", [False, True], ids=["window", "background"])
@@ -152,6 +156,133 @@ async def test_the_call_waits_on_across_a_restart_of_the_host(
             assert len(list(folder.iterdir())) == (decision == "approve")
 
 
+async def test_a_setting_allowed_after_a_restart_of_the_host_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = "instance.settings.write"
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(
+            _ASK,
+            "import asyncio\n"
+            f"mark = {write}('temperature', 0.5)\n{_ENDINGS['gives up']}ended",
+        )
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.personal()
+            await person.write(agent, _ASK)
+            await person.asked(agent)
+            assert (await _ended(person, agent))["status"] == "succeeded"
+        async with open_lane_host(tmp_path) as host:
+            person.host = host
+            [card] = await person.asked(agent)
+            told = script.asked().count("call_settled")
+            await person.approve(agent, card)
+            assert await _command_ended(person, agent, write) == "succeeded"
+            await person.until(
+                lambda: _told_more(script, told), "the Agent to hear of the setting"
+            )
+            assert (
+                host_server_state(host.app).services.runtime.state.settings.temperature
+                == 0.5
+            )
+
+
+async def _told_more(script: AgentScript, before: int) -> bool | None:
+    return script.asked().count("call_settled") > before or None
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program writes one text file in the test's own folder; nothing is installed.",
+)
+def _write_a_file(path: Path, ending: str) -> str:
+    write = f"Path({str(path)!r}).write_text('x')\n"
+    if ending == "restart":
+        return f"from pathlib import Path\n{write}"
+    return (
+        "import asyncio\nfrom pathlib import Path\ntry:\n"
+        f"    async with asyncio.timeout(1):\n        {write}"
+        "except TimeoutError:\n    ended = 'gave up'\nended"
+    )
+
+
+_WITHDRAWN = "only this code could use it"
+
+
+@pytest.mark.parametrize("ending", ["gives up", "restart"])
+async def test_a_call_that_needs_its_code_ends_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: Path, ending: str
+) -> None:
+    """The bytes are in the code: a later approval could only leave an empty file."""
+
+    path = folder / "note.txt"
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(_ASK, _write_a_file(path, ending))
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.personal()
+            await person.write(agent, _ASK)
+            if ending == "gives up":
+                assert (await _ended(person, agent))["status"] == "succeeded"
+                await _withdrawn(person, script, agent)
+                shown = json.dumps(script.received_payloads[-1])
+                assert shown.count(_WITHDRAWN) == 1
+            else:
+                await person.asked(agent)
+        if ending == "restart":
+            async with open_lane_host(tmp_path) as host:
+                person.host = host
+                assert (await _ended(person, agent))["status"] == "interrupted"
+                await _withdrawn(person, script, agent)
+        assert list(folder.iterdir()) == []
+
+
+async def test_a_call_ended_by_a_persons_cancel_is_not_asked_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: Path
+) -> None:
+    """The person's cancel is the reason: the model is not told to ask again."""
+
+    path = folder / "note.txt"
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(_ASK, _write_a_file(path, "restart"))
+        script.when("Look again", "'looked'")
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.personal()
+            await person.write(agent, _ASK)
+            await person.asked(agent)
+            path_of_agent = f"/ui-api/v1/contexts/{agent}"
+            view = await person.view(f"{path_of_agent}/state")
+            await person.change(
+                "POST",
+                f"{path_of_agent}:cancel",
+                {"expected_revision": view["control_revision"]},
+            )
+            assert (await _ended(person, agent))["status"] == "cancelled"
+            await _refuses_an_approval(person, agent)
+
+            await person.write(agent, "Look again")
+            await _ended(person, agent, 2)
+            await person.rests(agent)
+            assert _WITHDRAWN not in script.asked()
+            assert "call_settled" not in script.asked()
+        assert list(folder.iterdir()) == []
+
+
+async def _withdrawn(person: Person, script: AgentScript, agent: str) -> None:
+    """The model read why, once, and nobody can answer the card any more."""
+
+    reason = _WITHDRAWN
+    await person.until(lambda: _shown(script, reason), "the Agent to read the reason")
+    await person.rests(agent)
+    # The end of the code is what says it; no input of its own repeats it.
+    assert "call_settled" not in script.asked()
+    await _refuses_an_approval(person, agent)
+
+
 _TAKE_BACK = (
     "before = await mark.state()\n"
     "first = await mark.cancel()\n"
@@ -200,6 +331,13 @@ async def _taken_back(
 
     assert await person.told(agent, "Told") == _TOLD
     await person.rests(agent)
+    await _refuses_an_approval(person, agent)
+    assert list(folder.iterdir()) == []
+    # The Agent ended the call itself, so nothing tells it of the end.
+    assert "call_settled" not in script.asked()
+
+
+async def _refuses_an_approval(person: Person, agent: str) -> None:
     assert await person.cards(agent) == []
     [card] = [
         row
@@ -217,6 +355,3 @@ async def _taken_back(
     )
     assert refused.status_code == 409, refused.text
     await person.rests(agent)
-    assert list(folder.iterdir()) == []
-    # The Agent ended the call itself, so nothing tells it of the end.
-    assert "call_settled" not in script.asked()

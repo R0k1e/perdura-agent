@@ -10,7 +10,10 @@ raw records: every input is the committed message or the current state.
 
 from __future__ import annotations
 
-from perdura.kernel.context.code_run_state import CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    ENDED_WITH_ITS_CODE,
+    CodeRunSettlement,
+)
 from perdura.kernel.context.context_sections import (
     BUDGET_REASON_PREFIX,
     MAINTENANCE_REQUEST_LIMIT,
@@ -67,6 +70,8 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
         outcome = (
             "waits for an approval, which continues it without this code"
             if operation.waits_for_approval
+            else ENDED_WITH_ITS_CODE
+            if operation.ended_with_its_code
             else "unknown"
             if operation.outcome is None
             else operation.outcome.value

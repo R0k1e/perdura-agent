@@ -425,8 +425,8 @@ def _is_reported(
     code reports only to its own inference. Otherwise
     the submitter's `notify` decides, with its default chosen by origin: a
     model-submitted CodeRun reports every result, a subscription's reports
-    only failures and unknown outcomes. A model chain that stopped making
-    progress is not woken by its own settlements again.
+    only failures, unknown outcomes and calls that ended with it. A model chain
+    that stopped making progress is not woken by its own settlements again.
     """
 
     if claimed_inline:
@@ -446,6 +446,7 @@ def _is_reported(
         return False
     return outcome in _FAILED_OUTCOMES or any(
         operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+        or operation.ended_with_its_code
         for operation in operations
     )
 

@@ -626,6 +626,9 @@ class OperationAuthorization(BaseModel):
     state: OperationAuthorizationState
     request_message_ids: tuple[MessageId, ...] = Field(min_length=1)
     goal_epoch: int = Field(ge=0)
+    # Only the code that made the call can use what it gives, so the call ends
+    # with that code instead of waiting on.
+    needs_its_code: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class OperationRecord(BaseModel):

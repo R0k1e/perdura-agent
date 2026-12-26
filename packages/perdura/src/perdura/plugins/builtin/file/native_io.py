@@ -611,6 +611,9 @@ class HostFileIO:
                 display=FileAction(path=request.path)
                 if owner[2] is None and request.action is FileIOAction.OPEN
                 else None,
+                # The bytes of a Python write come after its open.
+                needs_its_code=held is not None
+                or request.action in {FileIOAction.OPEN, FileIOAction.PREPARE},
             )
         except BaseException:
             leases.close()

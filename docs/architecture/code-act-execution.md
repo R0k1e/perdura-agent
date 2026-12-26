@@ -104,7 +104,12 @@ inside a Host call, for a WorkItem or for an approval, ends as soon as its code
 is cancelled, so the process stays. The end of a wait for an approval does not
 end the call: however its code ended, the call and its card stay open across
 Host restarts, a later approval carries it out once, and the model reads its
-outcome as an Inbox input. While a person decides, `state` of the submitted
+outcome as an Inbox input. A call whose result only that code could use is the
+exception, and it says so where it is prepared (`PreparedEffect.needs_its_code`):
+an open file and the entry a deletion or rename holds, a shell session, an MCP
+connection, a browser and its page. It ends in the commit that ends its code,
+its card is withdrawn, and the settlement tells the model that nothing was done
+and why. While a person decides, `state` of the submitted
 call answers at once with `waits_for_approval`, and `cancel` takes the call
 back: its card can no longer be answered, and nothing starts. Both work from
 the code that made the call, from later code and after a Host restart. A

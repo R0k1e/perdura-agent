@@ -31,6 +31,7 @@ from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.kernel.context.code_run_shown import shown_delivery
 from perdura.kernel.context.code_run_state import (
+    ENDED_WITH_ITS_CODE,
     CodeRunId,
     CodeRunNameCollision,
     CodeRunOutcome,
@@ -398,6 +399,7 @@ def render_code_tool_result(
                 "outcome": None if item.outcome is None else item.outcome.value,
                 "certainty": item.certainty.value,
                 **({"waits_for_approval": True} if item.waits_for_approval else {}),
+                **({"reason": ENDED_WITH_ITS_CODE} if item.ended_with_its_code else {}),
             }
             for item in settlement.operations
         ]

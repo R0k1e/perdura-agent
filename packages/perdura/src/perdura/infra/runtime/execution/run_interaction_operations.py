@@ -535,6 +535,7 @@ class RunInteractionOperations:
                         post=post,
                         operation_id=operation.operation_id,
                         authorization_message_id=authorization_message_id,
+                        needs_its_code=self.context.needs_its_code,
                         notices=()
                         if shared_by is None
                         else await self._notices_of(*shared_by, post),
@@ -687,6 +688,7 @@ class RunInteractionOperations:
                 state=OperationAuthorizationState.GRANTED,
                 request_message_ids=cards,
                 goal_epoch=context.permission_goal_epoch,
+                needs_its_code=self.context.needs_its_code,
                 occurred_at=self.context.clock(),
             )
 

@@ -947,7 +947,13 @@ class BrowserDriver(ResourceDriver):
                 raise TypeError("Browser create requires a session identity")
             return {"browser_id": resource.browser_id}
 
-        return PreparedEffect(intent, execute, (requirement,), ownership=(requirement,))
+        return PreparedEffect(
+            intent,
+            execute,
+            (requirement,),
+            ownership=(requirement,),
+            needs_its_code=True,
+        )
 
     def _require_held_session(
         self, request: BrowserSessionCall, ctx: StepKernelCtx
@@ -1124,7 +1130,11 @@ class BrowserDriver(ResourceDriver):
                     )
 
                 return PreparedEffect(
-                    intent, execute_session, (requirement,), ownership=(requirement,)
+                    intent,
+                    execute_session,
+                    (requirement,),
+                    ownership=(requirement,),
+                    needs_its_code=True,
                 )
             request = BrowserCallWire.model_validate(arguments)
             resource = driver._require_held_session(
