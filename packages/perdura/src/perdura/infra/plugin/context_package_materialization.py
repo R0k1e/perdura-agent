@@ -11,6 +11,7 @@ from types import TracebackType
 from typing import Protocol
 
 from anyio import Lock, move_on_after, to_thread
+from loguru import logger
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.ownership import (
     OwnerScopeKind,
@@ -24,7 +25,12 @@ from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackage
 from perdura.app.plugin_host.status import PluginLoadStatus
-from perdura.infra.plugin.manager import load_package, record_package
+from perdura.infra.plugin.manager import (
+    load_foreign_package,
+    load_package,
+    record_package,
+    takes_operation_names,
+)
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.stop_budget import unwind_seconds
@@ -380,16 +386,32 @@ class ContextPluginRuntime:
             if registry.has_owner(key.registry_key):
                 continue
             plugin = self._open_package(binding, resources)
-            if self._shipped(binding) is None:
-                drivers.expect_foreign(key.registry_key)
+            foreign = self._shipped(binding) is None
             context = self._context_factory(
                 key,
                 registry=registry,
                 driver_registry=drivers,
                 context_secret_resolver_factory=self._secret_resolvers(configuration),
             )
-            status = load_package(context, plugin)
+            if foreign:
+                drivers.expect_foreign(key.registry_key)
+                status = load_foreign_package(
+                    context,
+                    plugin,
+                    operations_of_perdura=self._registry.operation_names(),
+                )
+            else:
+                status = load_package(context, plugin)
             record_package(context, plugin, status=status)
+            packages.append((binding, plugin.module))
+            if takes_operation_names(status):
+                # The Context works on without the code of this package, whose
+                # page says why. Its Skills and MCP servers are files and stay.
+                logger.warning(
+                    "[plugin] {} is not loaded: {}", binding.name, status.error
+                )
+                drivers.release_owner(key.registry_key)
+                continue
             if status.status is not PluginLoadStatus.LOADED:
                 raise ValueError(f"Context Plugin registration failed: {status.error}")
             resources.callback(registry.unregister_owner, key.registry_key)
@@ -398,7 +420,6 @@ class ContextPluginRuntime:
                 self._shutdown_owner, registry, key.registry_key
             )
             registry.mark_owner_loaded(key.registry_key)
-            packages.append((binding, plugin.module))
         registry.validate_contract_references()
 
 

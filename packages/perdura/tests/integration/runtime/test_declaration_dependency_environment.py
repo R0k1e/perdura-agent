@@ -60,7 +60,7 @@ def main():
                 validation_rules.distribution_version = lambda package: "0"
             with open_process_scratch(cache) as scratch:
                 archive = CanonicalPluginArchiveAdapter(scratch, validate_declarations=roots.declarations.validate_declarations)
-                violations = archive.validate_source(package, available_plugins=available, hooked_names=frozenset())
+                violations = archive.validate_source(package, available_plugins=available, hooked_names=frozenset(), operations_of_perdura=frozenset())
             print(json.dumps({"errors": [item.rule_id.value for item in violations if item.severity is RuleSeverity.ERROR], "persisted": (roots.declarations.root / declaration_key(package.content_digest) / "declarations.json").is_file()}))
 if __name__ == "__main__":
     main()

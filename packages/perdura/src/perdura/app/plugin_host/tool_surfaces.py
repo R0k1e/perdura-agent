@@ -511,10 +511,10 @@ class ToolSurfaceRegistry:
 
         return frozenset(
             (
-                *(item.name for item in self._callables()),
+                *self._catalog.callables,
                 *(
                     released.name
-                    for item in self._callables()
+                    for item in self._catalog.callables.values()
                     for released in item.released_as
                 ),
                 *(

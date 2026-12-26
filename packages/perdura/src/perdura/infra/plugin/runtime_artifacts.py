@@ -31,7 +31,9 @@ from perdura.app.plugin_host.status import (
 )
 from perdura.infra.plugin.install import PluginContextFactory
 from perdura.infra.plugin.manager import (
+    PluginOperationNameTakenError,
     PluginRequiredConfigMissingError,
+    load_foreign_package,
     load_package,
 )
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
@@ -117,16 +119,22 @@ class PinnedPluginRuntimeLifecycle:
                     diagnostics=shipped.validation_diagnostics,
                 )
             else:
-                package = shipped or await to_thread.run_sync(
-                    self._open_catalog_package, name
+                context = self.context_factory(owner_key)
+                status = (
+                    load_foreign_package(
+                        context,
+                        await to_thread.run_sync(self._open_catalog_package, name),
+                        operations_of_perdura=self.registry.operation_names(),
+                    )
+                    if shipped is None
+                    else load_package(context, shipped)
                 )
-                status = load_package(self.context_factory(owner_key), package)
             if status.status is not PluginLoadStatus.LOADED:
                 diagnostic = status.diagnostics[0]
-                if (
-                    diagnostic.exception_type
-                    == PluginRequiredConfigMissingError.__name__
-                ):
+                if diagnostic.exception_type in {
+                    PluginRequiredConfigMissingError.__name__,
+                    PluginOperationNameTakenError.__name__,
+                }:
                     known_agent_sentence = diagnostic.message
                 raise RuntimeError(f"{diagnostic.exception_type}: {diagnostic.message}")
             self.registry.mark_owner_loaded(owner_key.registry_key)

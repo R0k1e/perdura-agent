@@ -15,6 +15,7 @@ from perdura.abi.plugin.surfaces import (
     plugin_surfaces_from_manifest,
 )
 from perdura.app.plugin_host.context import PluginContext
+from perdura.app.plugin_host.operation_names import operations_taken_from_perdura
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackage,
     PluginPackageRegistration,
@@ -44,6 +45,10 @@ from perdura.primitive.identities import (
 
 class PluginPackageLoadError(ValueError):
     pass
+
+
+class PluginOperationNameTakenError(ValueError):
+    """A package declares an operation under a name of Perdura."""
 
 
 def load_plugins(
@@ -137,6 +142,44 @@ def load_package(host_context: PluginContext, plugin: PluginPackage) -> PluginSt
                 ),
             ),
         )
+
+
+def load_foreign_package(
+    host_context: PluginContext,
+    plugin: PluginPackage,
+    *,
+    operations_of_perdura: frozenset[str],
+) -> PluginStatus:
+    """Load a package this Host does not ship, unless it takes a name of Perdura."""
+
+    document = plugin.declarations
+    taken = (
+        ()
+        if document is None
+        else operations_taken_from_perdura(document, operations_of_perdura)
+    )
+    if not taken:
+        return load_package(host_context, plugin)
+    return _failed_plugin_status(
+        plugin,
+        tuple(
+            PluginDiagnostic(
+                phase=PluginLoadPhase.VALIDATED,
+                exception_type=PluginOperationNameTakenError.__name__,
+                message=sentence,
+            )
+            for sentence in taken
+        ),
+    )
+
+
+def takes_operation_names(status: PluginStatus) -> bool:
+    """Whether this package was refused for declaring operations of Perdura."""
+
+    return any(
+        item.exception_type == PluginOperationNameTakenError.__name__
+        for item in status.diagnostics
+    )
 
 
 def _blocks(diagnostics: tuple[PluginDiagnostic, ...]) -> bool:

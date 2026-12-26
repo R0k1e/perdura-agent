@@ -143,6 +143,7 @@ class PluginPackageArchive(Protocol):
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         hooked_names: frozenset[str],
+        operations_of_perdura: frozenset[str],
         workspace_authored: bool = False,
         run_package_code: bool = True,
     ) -> tuple[Violation, ...]: ...

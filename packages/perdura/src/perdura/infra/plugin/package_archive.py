@@ -60,6 +60,7 @@ from perdura.app.plugin.package import (
     PluginArchiveWrite,
     PortablePluginPackage,
 )
+from perdura.app.plugin_host.operation_names import operations_taken_from_perdura
 from perdura.app.plugin_host.validation.model import (
     PluginAppProfileRefused,
     PluginValidationResult,
@@ -692,6 +693,7 @@ class CanonicalPluginArchiveAdapter:
         *,
         available_plugins: frozenset[tuple[PluginName, PluginVersion]],
         hooked_names: frozenset[str],
+        operations_of_perdura: frozenset[str],
         workspace_authored: bool = False,
         run_package_code: bool = True,
     ) -> tuple[Violation, ...]:
@@ -704,6 +706,7 @@ class CanonicalPluginArchiveAdapter:
             package,
             available_plugins=available_plugins,
             hooked_names=hooked_names,
+            operations_of_perdura=operations_of_perdura,
             scratch=self._scratch,
             validate_declarations=validator,
             workspace_authored=workspace_authored,
@@ -1050,6 +1053,7 @@ def validate_plugin_source(
     *,
     available_plugins: frozenset[tuple[PluginName, PluginVersion]],
     hooked_names: frozenset[str],
+    operations_of_perdura: frozenset[str],
     scratch: ProcessScratch,
     validate_declarations: PluginDeclarationValidator,
     workspace_authored: bool = False,
@@ -1104,9 +1108,29 @@ def validate_plugin_source(
         return (
             *canonical.admission_warnings,
             *result.violations,
+            *_operations_of_perdura(result.declarations, operations_of_perdura),
             *_guides_that_never_run(result.declarations),
             *_hooks_that_select_no_call(result.declarations, hooked_names),
             *dependency_violations,
+        )
+
+
+def _operations_of_perdura(
+    document: PluginDeclarationDocument | None, names: frozenset[str]
+) -> Iterator[Violation]:
+    """Refuse each operation declared under a name of Perdura."""
+
+    if document is None:
+        return
+    for problem in operations_taken_from_perdura(document, names):
+        yield Violation(
+            severity=RuleSeverity.ERROR,
+            rule_id=RuleId.SURFACE_OPERATION_OF_PERDURA,
+            remediation=Remediation(
+                problem=problem,
+                fix="Rename the operation and the kernel_ops of the Tools that call it",
+                location="kernel_op_registrars",
+            ),
         )
 
 

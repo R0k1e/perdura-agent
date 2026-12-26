@@ -65,7 +65,7 @@ from perdura.app.plugin.package import (
     PortablePluginPackage,
 )
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
-from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity
+from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity, Violation
 from perdura.app.plugin_scaffold import (
     PluginScaffoldCapability,
     PluginScaffoldRequest,
@@ -1067,7 +1067,7 @@ async def present_warnings(
     runtime: PluginCatalogRuntime,
     package: PluginPackageRegistration | ResolvedCatalogPackage,
 ) -> tuple[str, ...]:
-    """The hooks of a catalogued package that never run on this Host.
+    """Why a catalogued package is refused here, and its hooks that never run.
 
     A package admitted by an earlier version is judged here by the present one.
     A package of the Host itself carries no warnings.
@@ -1075,15 +1075,43 @@ async def present_warnings(
 
     if not isinstance(package, ResolvedCatalogPackage):
         return ()
-    judged = await _source_warnings(
-        self,
-        package,
-        self.catalog_packages(runtime),
-        operation="plugins.detail",
-        workspace_authored=False,
-        run_package_code=True,
+    return tuple(
+        violation.remediation.problem
+        for violation in await _source_violations(
+            self,
+            package,
+            self.catalog_packages(runtime),
+            workspace_authored=False,
+            run_package_code=True,
+        )
+        if violation.severity is RuleSeverity.ERROR
+        or violation.rule_id is RuleId.SURFACE_HOOK_SELECTS_NO_CALL
     )
-    return judged.value_or(())
+
+
+async def _source_violations(
+    self: PluginUseCases,
+    portable: PortablePluginPackage,
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    *,
+    workspace_authored: bool,
+    run_package_code: bool,
+) -> tuple[Violation, ...]:
+    """Every rule the present Host finds broken in this package."""
+
+    return await to_thread.run_sync(
+        partial(
+            self._package_archive.validate_source,
+            portable,
+            available_plugins=frozenset(
+                (package.name, package.version) for package in catalog
+            ),
+            hooked_names=self._registry.names_known_to_hooks(),
+            operations_of_perdura=self._registry.operation_names(),
+            workspace_authored=workspace_authored,
+            run_package_code=run_package_code,
+        )
+    )
 
 
 async def _source_warnings(
@@ -1107,16 +1135,12 @@ async def _source_warnings(
     environment-relative recheck remains the authority at activation
     time, when the package is already admitted and immutable.
     """
-    available = frozenset((package.name, package.version) for package in catalog)
-    violations = await to_thread.run_sync(
-        partial(
-            self._package_archive.validate_source,
-            portable,
-            available_plugins=available,
-            hooked_names=self._registry.names_known_to_hooks(),
-            workspace_authored=workspace_authored,
-            run_package_code=run_package_code,
-        )
+    violations = await _source_violations(
+        self,
+        portable,
+        catalog,
+        workspace_authored=workspace_authored,
+        run_package_code=run_package_code,
     )
     blocking = tuple(
         violation

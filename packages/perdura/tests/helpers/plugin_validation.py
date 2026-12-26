@@ -20,6 +20,7 @@ def validate_plugin(
     *,
     available_plugins: frozenset[tuple[PluginName, PluginVersion]] = frozenset(),
     hooked_names: frozenset[str] = frozenset(),
+    operations_of_perdura: frozenset[str] = frozenset(),
 ) -> tuple[Violation, ...]:
     """Every finding of installing the package at ``source``."""
     return CanonicalPluginArchiveAdapter(
@@ -28,6 +29,7 @@ def validate_plugin(
         build_canonical_plugin_package(source),
         available_plugins=available_plugins,
         hooked_names=hooked_names,
+        operations_of_perdura=operations_of_perdura,
     )
 
 

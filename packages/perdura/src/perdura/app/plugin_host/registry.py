@@ -48,6 +48,7 @@ from perdura.abi.plugin.security import NamedSecretBindings
 from perdura.abi.plugin.ui import PluginUiRegistration, UiView
 from perdura.app.plugin_host import tool_docs_binder
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.operation_names import declared_operation_names
 from perdura.app.plugin_host.provider_registry import ProviderRegistry
 from perdura.app.plugin_host.registry_contracts import (
     PluginPackageRegistration,
@@ -170,6 +171,16 @@ class PluginRegistry(ToolSurfaceRegistry):
             for _, registration in sorted(
                 held.packages.items(), key=lambda entry: version_sort_key(entry[0])
             )
+        )
+
+    def operation_names(self) -> frozenset[str]:
+        """Every operation the packages this Host ships declare, withdrawn or not."""
+
+        return frozenset(
+            name
+            for registration in self.list_plugin_packages()
+            if registration.declarations is not None
+            for name in declared_operation_names(registration.declarations)
         )
 
     def resolve_system_plugin_instance(
