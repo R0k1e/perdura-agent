@@ -248,7 +248,6 @@ def _root_cause(error: BaseException) -> str:
 
 class ExecutionContexts(ContextReads, Protocol):
     async def now(self, context_id: ContextId) -> ContextNow: ...
-    async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
     async def read_by_name(
         self,
         context_id: ContextId,
@@ -2486,19 +2485,6 @@ class ContextScheduler:
         finally:
             if self._lanes.get(context_id) is lanes:
                 self._lanes.pop(context_id)
-        if context_id not in self._faults:
-            # The stop waiter may have left before this owner's cleanup finished.
-            # Its actual exit must wake close reconciliation without a new fact.
-            with anyio.CancelScope(shield=True):
-                try:
-                    now = await self._contexts.now(context_id)
-                    if now.record.lifecycle is ContextLifecycle.CLOSING:
-                        await self._contexts.request_close_reconciliation(context_id)
-                except Exception:
-                    logger.exception(
-                        "Context cleanup completion notification failed: context_id={}",
-                        context_id,
-                    )
 
     def _publish_execution_failure(
         self, context_id: ContextId, error: Exception, *, delay: float | None

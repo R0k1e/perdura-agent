@@ -177,6 +177,10 @@ class ContextResidencyCoordinator:
         # What each Context lacked whose last visit can succeed later. It is
         # visited again after a delay: the resource returns without an advance.
         self._tried_again: dict[ContextId, ContextOwnerFailure] = {}
+        # Each Context whose close began and did not finish, with the failures
+        # stated of it. It is tried again after a delay: nothing else needs to
+        # advance.
+        self._unfinished_closes: dict[ContextId, set[str]] = {}
         # The damaged row each Context's last visit met, which is stated once.
         self._damaged: dict[ContextId, DamagedRow] = {}
         # The record each Context's last visit read; None for a CLOSED one.
@@ -218,13 +222,14 @@ class ContextResidencyCoordinator:
         Contexts that are tried again after a delay end the wait as well.
         """
 
-        again = current_time() + TRY_AGAIN_SECONDS if self._tried_again else inf
+        failed = frozenset((*self._tried_again, *self._unfinished_closes))
+        again = current_time() + TRY_AGAIN_SECONDS if failed else inf
         while True:
             quiet = min(self._quiet_since.values(), default=inf)
             with CancelScope(deadline=min(quiet + self._rest_seconds, again)):
                 return await subscription.receive()
             if current_time() >= again:
-                return ContextChanges(frozenset(self._tried_again))
+                return ContextChanges(failed)
             await self._close_resting()
 
     async def _close_resting(self) -> None:
@@ -305,6 +310,7 @@ class ContextResidencyCoordinator:
             context_id = entry.intent.context_id
             if entry.phase is not ContextProvisioningPhase.READY:
                 self._tried_again.pop(context_id, None)
+                self._unfinished_closes.pop(context_id, None)
                 self._revisit.discard(context_id)
                 self._records.pop(context_id, None)
                 self._quiet_since.pop(context_id, None)
@@ -325,6 +331,8 @@ class ContextResidencyCoordinator:
                     self._tried_again[context_id] = refused
                     continue
                 state = await self._contexts.now(context_id)
+                if state.record.lifecycle is not ContextLifecycle.CLOSING:
+                    self._unfinished_closes.pop(context_id, None)
                 if state.record.lifecycle is ContextLifecycle.CLOSED:
                     # Nothing runs in a CLOSED Context, so its owner stays
                     # closed until something reads or reopens it.
@@ -406,13 +414,26 @@ class ContextResidencyCoordinator:
             if isinstance(error, ContextRuntimeUnavailableError)
             else type(error).__name__
         )
+        self._state_failure(
+            context_id, f"Context residency could not reconcile: {cause}"
+        )
+
+    def _state_failure(self, context_id: ContextId | None, summary: str) -> None:
+        """Record a failure, once for all attempts of one close."""
+
+        if context_id is not None:
+            stated = self._unfinished_closes.get(context_id)
+            if stated is not None:
+                if summary in stated:
+                    return
+                stated.add(summary)
         self._diagnostics.publish(
             RuntimeDiagnosticDraft(
                 severity=RuntimeDiagnosticSeverity.ERROR,
                 code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
                 occurred_at=time(),
                 context_id=context_id,
-                summary=f"Context residency could not reconcile: {cause}",
+                summary=summary,
             )
         )
 
@@ -433,17 +454,10 @@ class ContextResidencyCoordinator:
         try:
             await self._evict_environment(context_id, still_closed)
         except Exception as error:
-            self._diagnostics.publish(
-                RuntimeDiagnosticDraft(
-                    severity=RuntimeDiagnosticSeverity.ERROR,
-                    code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
-                    occurred_at=time(),
-                    context_id=context_id,
-                    summary=(
-                        "Closed Context environment could not be evicted "
-                        f"({type(error).__name__})"
-                    ),
-                )
+            self._state_failure(
+                context_id,
+                "Closed Context environment could not be evicted "
+                f"({type(error).__name__})",
             )
             return False
         self._environments_evicted.add(context_id)
@@ -566,17 +580,21 @@ class ContextResidencyCoordinator:
         raise RuntimeError("Context transport open was cancelled before it finished")
 
     async def _settle_closing(self, context_id: ContextId) -> None:
+        self._unfinished_closes.setdefault(context_id, set())
         await self._closing.begin_settlement(context_id)
         current = await self._contexts.now(context_id)
         if current.record.lifecycle is not ContextLifecycle.CLOSING:
             raise ValueError("Context changed during close settlement")
-        if await self._contexts.read(context_id, has_open_code):
-            return
-        if not await self._closing.descendants_closed(context_id):
+        if await self._contexts.read(
+            context_id, has_open_code
+        ) or not await self._closing.descendants_closed(context_id):
+            # The commit that ends the code or closes the descendant wakes this.
+            del self._unfinished_closes[context_id]
             return
         if await self._close(context_id):
             await self._release(None, self._reclaim_cache)
             await self._closing.finalize(context_id, current.record.revision)
+            del self._unfinished_closes[context_id]
 
     async def _open_view(
         self, context_id: ContextId, view: ContextResidencyView
@@ -669,18 +687,10 @@ class ContextResidencyCoordinator:
                 if isinstance(callback, FunctionType | MethodType)
                 else type(callback).__qualname__
             )
-            self._diagnostics.publish(
-                RuntimeDiagnosticDraft(
-                    severity=RuntimeDiagnosticSeverity.ERROR,
-                    code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
-                    occurred_at=time(),
-                    context_id=context_id,
-                    summary=(
-                        "Context residency cleanup failed "
-                        f"({type(error).__name__}); "
-                        f"release={callback_name}"
-                    ),
-                )
+            self._state_failure(
+                context_id,
+                "Context residency cleanup failed "
+                f"({type(error).__name__}); release={callback_name}",
             )
             return False
 
@@ -704,17 +714,9 @@ class ContextResidencyCoordinator:
                 await release(context_id)
             return True
         except Exception as error:
-            self._diagnostics.publish(
-                RuntimeDiagnosticDraft(
-                    severity=RuntimeDiagnosticSeverity.ERROR,
-                    code=RuntimeDiagnosticCode.CONTEXT_RESIDENCY_FAILED,
-                    occurred_at=time(),
-                    context_id=context_id,
-                    summary=(
-                        "Context residency cleanup failed "
-                        f"({type(error).__name__}); "
-                        "release=driver_registry.release_context"
-                    ),
-                )
+            self._state_failure(
+                context_id,
+                "Context residency cleanup failed "
+                f"({type(error).__name__}); release=driver_registry.release_context",
             )
             return False

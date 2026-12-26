@@ -1122,6 +1122,32 @@ class QuietPorts(Ports):
         return released
 
 
+async def test_a_close_whose_cleanup_outlasts_its_time_ends_without_an_advance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(context_residency, "TRY_AGAIN_SECONDS", 0.001)
+    ports = QuietPorts()
+    owner = ContextId("healthy")
+    ports.states[owner] = lifecycle_edit(ports.states[owner], RequestContextClose)
+    stops: list[ContextId] = []
+
+    async def stop(context_id: ContextId) -> None:
+        stops.append(context_id)
+        if len(stops) <= 3:
+            await sleep_forever()
+
+    monkeypatch.setattr(ports, "stop", stop)
+    async with create_task_group() as running:
+        running.start_soon(ports.coordinator(cleanup_timeout_seconds=0.01).run)
+        with fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ports.closed.wait()
+        running.cancel_scope.cancel()
+
+    assert ports.states[owner].record.lifecycle is ContextLifecycle.CLOSED
+    # Stated once, however often it is tried.
+    assert len([item for item in ports.diagnostics if item.context_id == owner]) == 1
+
+
 async def test_a_resting_context_opens_at_the_advance_that_ends_its_rest() -> None:
     owner = ContextId("healthy")
     ports = Ports()

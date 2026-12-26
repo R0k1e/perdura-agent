@@ -73,6 +73,11 @@ page; it opens what it needs again, and a Handle it kept for the old
 session no longer reads open. Its namespace and context are restored from
 their latest snapshots.
 
+A close in which a step fails, such as a driver that does not release in time,
+leaves the Context CLOSING. The residency tries it again at the next log advance
+and otherwise after `TRY_AGAIN_SECONDS`, until it is CLOSED, and records the same
+failure of one close once.
+
 Every actionable message to a workspace or an automatically closed child Agent
 reaches it through one entry,
 `deliver_to_workspace` in `app/reclaimed_workspace_reopening.py`: the person's
