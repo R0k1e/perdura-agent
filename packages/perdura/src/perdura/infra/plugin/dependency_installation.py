@@ -164,7 +164,9 @@ def _context_uses_browser(rows: ContextRows) -> bool:
 
 
 def _context_is_running(rows: ContextRows) -> bool:
-    busy = rows.count(ctx_rows.INFERENCE, "live", "1") or has_open_code(rows)
+    busy = rows.count(
+        ctx_rows.INFERENCE, *ctx_rows.INFERENCE.unfinished
+    ) or has_open_code(rows)
     return bool(busy) and ctx_rows.context_of(rows).lifecycle is ContextLifecycle.OPEN
 
 

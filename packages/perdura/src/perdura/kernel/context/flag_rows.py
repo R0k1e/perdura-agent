@@ -2,8 +2,8 @@
 
 A person's message starts a request of its own, under the Instance's settings.
 Every other input continues work, so it carries the sandbox and approval of
-the request that started that work, until the goal changes. `INPUT_FLAGS`
-names each kind of input once and says where it takes them from.
+the request that started that work, until the goal changes. Each input says
+in `goes_on_from` which request that is.
 """
 
 from __future__ import annotations
