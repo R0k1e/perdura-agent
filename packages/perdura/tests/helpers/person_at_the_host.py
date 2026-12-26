@@ -12,7 +12,7 @@ import json
 import re
 import threading
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 
 import anyio
@@ -25,6 +25,7 @@ from helpers.queued_inference import (
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     execute_python_turn,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -59,10 +60,14 @@ class AgentScript(QueuedInferenceServer):
         LaunchEffect.DATA_ONLY,
         reason="The program text is a literal of the calling test and only reaches the sandbox as a scripted model answer.",
     )
-    def when(self, said: str, code: str) -> None:
+    def when(self, said: str, code: str, *, background: bool = False) -> None:
         """Answer the next inference whose input holds `said` with `code`."""
 
-        turn = execute_python_turn("Do what was asked.", code)
+        turn = (
+            code_tool_turn("Do what was asked.", code, background=True)
+            if background
+            else execute_python_turn("Do what was asked.", code)
+        )
         self._programs[id(turn)] = said
         self.answer_when(said, turn)
 
@@ -94,9 +99,7 @@ class AgentScript(QueuedInferenceServer):
         named = re.findall(r"\bm_[0-9a-z]+", before)
         if not named:
             return selected
-        return execute_python_turn(
-            selected.summary, f"message_id = {named[-1]!r}\n{selected.code}"
-        )
+        return replace(selected, code=f"message_id = {named[-1]!r}\n{selected.code}")
 
     def asked(self) -> str:
         """Everything the model has been shown, as JSON text."""

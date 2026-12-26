@@ -39,12 +39,17 @@ from typing import IO, Any, Protocol, Unpack, runtime_checkable
 import greenback
 from loguru import logger
 from perdura.abi.tool.handle import BaseHandle
-from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
+from perdura.abi.tool.submitted_handle import (
+    CURRENT_SUBMISSIONS,
+    SubmittedHandle,
+    submits_in,
+)
 from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe, absent_tools
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_FILENAME_PREFIX,
     CODE_RUN_LOOP_FILE,
+    CODE_RUN_OWN_END,
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
@@ -199,6 +204,8 @@ class CodeRunTask(ContextHolder):
     stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
+    # Those of the calls it submitted; the others are its own.
+    submitting: set[asyncio.Task[object]] = field(default_factory=set)
     main: asyncio.Task[None] | None = None
     cancel_requested: bool = False
     submissions: list[SubmittedHandle] = field(default_factory=list)
@@ -312,6 +319,9 @@ class CodeRunHost:
             if isinstance(run, CodeRunTask) and isinstance(task, asyncio.Task):
                 run.tasks.add(task)
                 task.add_done_callback(run.tasks.discard)
+                if submits_in(context):
+                    run.submitting.add(task)
+                    task.add_done_callback(run.submitting.discard)
             return task
 
         loop.set_task_factory(create_task)
@@ -598,17 +608,28 @@ def _agent_traceback(error: BaseException, run: CodeRunTask) -> tuple[str, int |
     return rendered, line
 
 
-async def _await_scope(run: CodeRunTask) -> None:
-    """Structured settlement: wait until every task the CodeRun started ends."""
+async def _await_scope(host: CodeRunHost, run: CodeRunTask) -> None:
+    """Structured settlement: wait until every task the CodeRun started ends.
+
+    The Host learns when only submitted calls are left: one that waits for a
+    person then stays open without this code, and the others finish first.
+    """
 
     current = asyncio.current_task()
+    told = False
     while pending := tuple(
         task for task in run.tasks if task is not current and not task.done()
     ):
         if run.cancel_requested:
             for task in pending:
                 task.cancel()
-        await asyncio.wait(pending)
+        own = tuple(task for task in pending if task not in run.submitting)
+        if not own and not told:
+            told = True
+            write_msg(
+                host.ctx, {"type": CODE_RUN_OWN_END, "submission_token": run.token}
+            )
+        await asyncio.wait(own or pending)
 
 
 def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
@@ -625,12 +646,13 @@ def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
 
 
 async def _settle_failure(
+    host: CodeRunHost,
     run: CodeRunTask,
     error: BaseException,
     report: dict[str, Any],
     ns: Mapping[str, object],
 ) -> None:
-    await _await_scope(run)
+    await _await_scope(host, run)
     rendered, line = _agent_traceback(error, run)
     report["exit"] = "failed"
     report["traceback"] = rendered
@@ -851,20 +873,20 @@ async def _run(
                     # `args` names this CodeRun's own arguments, which the
                     # value is: a maintenance pass returns its edited `args`.
                     value = run.args
-            await _await_scope(run)
+            await _await_scope(host, run)
             failed_submission = _unobserved_submission_failure(run)
             if failed_submission is not None:
                 raise failed_submission
         except NeedsDecision as decision:
-            await _await_scope(run)
+            await _await_scope(host, run)
             report["exit"] = "needs_decision"
             report["decision"] = decision.request.model_dump(mode="json")
             report["detail"] = decision.request.reason
         except asyncio.CancelledError as error:
             if not run.cancel_requested:
-                await _settle_failure(run, error, report, ns)
+                await _settle_failure(host, run, error, report, ns)
             else:
-                await _await_scope(run)
+                await _await_scope(host, run)
                 report["exit"] = "cancelled"
                 report["detail"] = "The CodeRun was cancelled"
         except KeyboardInterrupt:
@@ -872,7 +894,7 @@ async def _run(
         except BaseException as error:
             # SystemExit raised by Agent code fails its own CodeRun; the
             # process and its namespace stay for the next one.
-            await _settle_failure(run, error, report, ns)
+            await _settle_failure(host, run, error, report, ns)
         else:
             report["exit"] = "succeeded"
             if value is not None:

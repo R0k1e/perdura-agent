@@ -32,10 +32,12 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    `TimeoutError` in the awaiting code; an unknown outcome raises
    `OperationOutcomeUnknown`. Context-owned object requirements authorize the
    prepared effects dispatched to Host-owned executors.
-4. A CodeRun settles when every task in its scope has ended. Its settlement is
-   one row, named by one `code_run.settled` fact, with state `succeeded`,
-   `failed`, `cancelled`, `interrupted` or `needs_decision`, the value summary,
-   the stdout and stderr tails, the traceback on failure, and the Operations it committed with their
+4. A CodeRun settles when every task in its scope has ended. A submitted call
+   that then still waits for a person's approval belongs to the Context: it does
+   not hold the CodeRun, and stays open with its card. The settlement is one row,
+   named by one `code_run.settled` fact, with state `succeeded`, `failed`,
+   `cancelled`, `interrupted` or `needs_decision`, the value summary, the stdout
+   and stderr tails, the traceback on failure, and the Operations it committed with their
    terminal states, unknown outcomes included. The Host samples the injected
    runtime clock once for that fact; a parent-write retry reuses the same
    Command and never resamples. The model reads this settlement's rendering; there is

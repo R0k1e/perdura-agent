@@ -2,7 +2,8 @@
 
 The Host starts a CodeRun with ``code_run_start`` and may cancel it with
 ``code_run_cancel``; the sandbox answers each start with exactly one
-``code_run_result``. Several CodeRuns run at once, so each message names its
+``code_run_result``. When only calls the code submitted still run, it says so
+first with ``code_run_own_end``. Several CodeRuns run at once, so each message names its
 CodeRun by its submission token.
 """
 
@@ -40,6 +41,8 @@ CODE_RUN_START = "code_run_start"
 CODE_RUN_FILENAME_PREFIX = "<coderun:"
 CODE_RUN_CANCEL = "code_run_cancel"
 CODE_RUN_RESULT = "code_run_result"
+# The code's own lines and tasks have ended; calls it submitted still run.
+CODE_RUN_OWN_END = "code_run_own_end"
 # Where the sandbox's monitor thread records each running CodeRun's position,
 # relative to the runtime-artifact root, so a Host that kills the process can
 # still say where each CodeRun stopped.
@@ -226,6 +229,7 @@ __all__ = [
     "CODE_RUN_CANCEL",
     "CODE_RUN_FILENAME_PREFIX",
     "CODE_RUN_LOOP_FILE",
+    "CODE_RUN_OWN_END",
     "CODE_RUN_POSITIONS_FILE",
     "CODE_RUN_RESULT",
     "CODE_RUN_STACKS_FILE",

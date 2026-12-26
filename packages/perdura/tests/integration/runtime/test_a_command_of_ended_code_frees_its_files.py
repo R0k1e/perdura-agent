@@ -31,9 +31,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.anyio
 
-_NEVER_STARTED = frozenset({"gone", "denied", "withdrawn"})
-# The one check before the launch finds that the directory is gone.
-_NEVER_CHECKED = _NEVER_STARTED - {"gone"}
+# A command whose code has ended is prepared after the answer, so a directory
+# that went during the wait is missed then; one that goes later is missed by the
+# one check before the launch.
+_NEVER_CHECKED = frozenset({"gone", "denied", "withdrawn"})
 _RAN = frozenset({"succeeded", "cancelled"})
 
 
@@ -77,7 +78,16 @@ def _times_held(directory: os.stat_result) -> int:
 
 @pytest.mark.parametrize(
     "ending",
-    ["succeeded", "refused", "gone", "cancelled", "stopped", "denied", "withdrawn"],
+    [
+        "succeeded",
+        "refused",
+        "gone",
+        "launch_gone",
+        "cancelled",
+        "stopped",
+        "denied",
+        "withdrawn",
+    ],
 )
 async def test_the_directory_is_let_go_however_the_command_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path, ending: str
@@ -93,6 +103,8 @@ async def test_the_directory_is_let_go_however_the_command_ends(
         if given.get("verify"):
             launching.set()
             await go_on.wait()
+            if ending == "launch_gone":
+                folder.rmdir()
             if ending == "refused":
                 raise PermissionError("The command is refused at its start")
         async with launch(self, requirements, **given) as plan:
@@ -121,7 +133,7 @@ async def test_the_directory_is_let_go_however_the_command_ends(
                 await person.approve(
                     agent, card, "deny" if ending == "denied" else "approve"
                 )
-            if ending not in _NEVER_STARTED:
+            if ending not in _NEVER_CHECKED:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await launching.wait()
                 assert _times_held(found)

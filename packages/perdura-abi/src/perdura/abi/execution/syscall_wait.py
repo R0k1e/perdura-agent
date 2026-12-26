@@ -27,6 +27,9 @@ WAIT_ONLY_SYSCALLS: frozenset[str] = frozenset(
 SYSCALL_WAIT_ABANDONED = "syscall_wait_abandoned"
 """The sandbox message type, and the cancelled read's error code."""
 
+AUTHORIZATION_WAIT_LEFT_OPEN = "authorization_wait_left_open"
+"""The error code of a call whose code ended while a person had not decided."""
+
 _abandoned: ContextVar[anyio.Event | None] = ContextVar(
     "perdura_syscall_wait_abandoned", default=None
 )
@@ -56,7 +59,11 @@ _code_ended: ContextVar[tuple[str, anyio.Event] | None] = ContextVar(
 
 @contextmanager
 def bind_code_end(event: anyio.Event, operation_id: str) -> Iterator[None]:
-    """Let the call *operation_id*, handled in this scope, see that its code ended."""
+    """Let the call *operation_id*, handled in this scope, see that its code ended.
+
+    That is when its own lines and tasks have ended: calls it submitted and
+    does not await may still run.
+    """
 
     token = _code_ended.set((operation_id, event))
     try:
@@ -80,6 +87,7 @@ def bound_code_end(operation_id: str) -> anyio.Event | None:
 
 
 __all__ = [
+    "AUTHORIZATION_WAIT_LEFT_OPEN",
     "SYSCALL_WAIT_ABANDONED",
     "WAIT_ONLY_SYSCALLS",
     "bind_code_end",

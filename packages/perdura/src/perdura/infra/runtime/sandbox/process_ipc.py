@@ -43,6 +43,7 @@ from perdura.abi.execution.syscall import (
     SyscallName,
 )
 from perdura.abi.execution.syscall_wait import (
+    AUTHORIZATION_WAIT_LEFT_OPEN,
     SYSCALL_WAIT_ABANDONED,
     WAIT_ONLY_SYSCALLS,
     bind_code_end,
@@ -53,6 +54,7 @@ from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.tool.effect import ToolEffect
 from perdura.infra.process.process_broker import ProcessBrokerLost
 from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_OWN_END,
     CODE_RUN_RESULT,
     parse_code_run_result,
 )
@@ -222,6 +224,14 @@ def _track_syscall_task(
     task.add_done_callback(_finalize)
 
 
+def _handle_code_run_own_end(proc: SandboxProcess, msg: Mapping[str, object]) -> None:
+    """End the waits for a person that no line of this code awaits any more."""
+
+    ended = proc._code_run_ends.get(str(msg.get("submission_token")))
+    if ended is not None:
+        ended.set()
+
+
 def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     """Settle the wait of the one CodeRun this result names.
 
@@ -233,7 +243,8 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 
     token = str(msg.get("submission_token"))
     ended = proc._code_run_ends.get(token)
-    if ended is None or ended.is_set():
+    future = proc._code_run_futures.get(token)
+    if ended is None or future is None or future.done():
         # No CodeRun waits for this one, so nothing keeps what it attaches.
         logger.debug("[sandbox.ipc] dropping a result nobody awaits | token={}", token)
         return
@@ -241,7 +252,6 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
 
     async def _resolve() -> None:
         preceding = tuple(proc._code_run_syscalls.get(token, ()))
-        future = proc._code_run_futures.get(token)
         try:
             if preceding:
                 await asyncio.gather(*preceding, return_exceptions=True)
@@ -251,10 +261,10 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                 value=PythonValueGraph(payload=attachments[0]) if attachments else None,
             )
         except Exception as error:
-            if future is not None and not future.done():
+            if not future.done():
                 future.set_exception(error)
             return
-        if future is not None and not future.done():
+        if not future.done():
             future.set_result(result)
 
     task = asyncio.create_task(_resolve())
@@ -378,6 +388,7 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     str,
     Callable[[SandboxProcess, dict[str, Any]], None],
 ] = {
+    CODE_RUN_OWN_END: _handle_code_run_own_end,
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
     SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
@@ -786,7 +797,7 @@ def _authorization_still_open(request: SandboxSyscallRequest) -> SyscallError:
 
     return SyscallError(
         category=SyscallErrorCategory.POLICY,
-        code=SyscallErrorCode("authorization_wait_left_open"),
+        code=SyscallErrorCode(AUTHORIZATION_WAIT_LEFT_OPEN),
         developer=DeveloperDiagnostic(
             summary="The code ended; its call still waits for an approval"
         ),

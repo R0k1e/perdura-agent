@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Generator
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from inspect import isawaitable
 
+from perdura.abi.execution.syscall import OperationFailure
+from perdura.abi.execution.syscall_wait import AUTHORIZATION_WAIT_LEFT_OPEN
 from perdura.abi.tool.specification import ToolReturnKind
 from pydantic import BaseModel
 
@@ -25,6 +27,14 @@ CURRENT_SUBMISSIONS: ContextVar[list[SubmittedHandle] | None] = ContextVar(
     "perdura_current_submissions", default=None
 )
 """The submissions made by the running code's scope, when it tracks them."""
+
+_SUBMITTING: ContextVar[bool] = ContextVar("perdura_submitting", default=False)
+
+
+def submits_in(context: Context | None) -> bool:
+    """Whether a task started in this context, or here, belongs to a submission."""
+
+    return _SUBMITTING.get() if context is None else context.get(_SUBMITTING, False)
 
 
 def submits_on_call(return_kind: str) -> bool:
@@ -53,6 +63,18 @@ class SubmittedHandle:
             and self._submission.exception() is None
         )
 
+    @property
+    def waits_for_approval(self) -> bool:
+        """Whether the code ended first and an approval continues the call."""
+
+        if not self._submission.done() or self._submission.cancelled():
+            return False
+        failure = self._submission.exception()
+        return (
+            isinstance(failure, OperationFailure)
+            and failure.error.code == AUTHORIZATION_WAIT_LEFT_OPEN
+        )
+
     async def handle(self) -> object:
         """The committed Handle; waits for the submission without cancelling it."""
 
@@ -64,7 +86,7 @@ class SubmittedHandle:
 
         if self._observed or not self._submission.done():
             return None
-        if self._submission.cancelled():
+        if self._submission.cancelled() or self.waits_for_approval:
             return None
         return self._submission.exception()
 
@@ -116,6 +138,8 @@ class SubmittedHandle:
     def __repr__(self) -> str:
         if self.submitted:
             return repr(self._submission.result())
+        if self.waits_for_approval:
+            return f"<{self._handle_type} waits for an approval>"
         if self._submission.done():
             return f"<{self._handle_type} submission failed>"
         return f"<{self._handle_type} submitting>"
@@ -166,8 +190,12 @@ def submit_call(
     """Schedule one submission in the running code's scope and return its Handle."""
 
     loop = asyncio.get_running_loop()
+    context = copy_context()
+    context.run(_SUBMITTING.set, True)
     submitted = SubmittedHandle(
-        loop.create_task(call(), name=f"perdura-submission:{handle_type}"),
+        loop.create_task(
+            call(), name=f"perdura-submission:{handle_type}", context=context
+        ),
         handle_type=handle_type,
     )
     tracked = CURRENT_SUBMISSIONS.get()
@@ -222,6 +250,7 @@ __all__ = [
     "declared_handle_class",
     "resolve_submitted",
     "submit_call",
+    "submits_in",
     "submits_on_call",
     "submitting_or_awaitable",
 ]
