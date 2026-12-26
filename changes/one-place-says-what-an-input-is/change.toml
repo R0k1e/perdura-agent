@@ -4,7 +4,7 @@ id = "one-place-says-what-an-input-is"
 
 [change.source]
 kind = "human_direction"
-summary = "Core closure: the core is finished with no feature lost, and a failure is never silent. What an input is, whether it is over and which rows are unfinished is stated once, on the thing itself, in place of tables and lists beside it."
+summary = "Core closure: the core is finished with no feature lost, and a failure is never silent. What an input is, whether it is over and which rows are unfinished is stated once, on the thing itself, in place of tables and lists beside it. The decision constraint 'Wake a model through anything but a typed Inbox input and the one wake table' holds and is not reopened: it forbids a second place that decides whether a model wakes, because several wake checks disagreed about the same fact, and one function serves that better than a table beside it."
 
 [change.approval]
 actor = "repository owner"
@@ -40,11 +40,16 @@ id = "REQ-005"
 outcome = "An input taken past the Agent says itself whether the Agent was told of it."
 acceptance = ["A turn tells how many such inputs came and names at most the newest five.", "What came during a turn is told by the next one."]
 
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "An input states itself which request its work goes on from."
+acceptance = ["A fact that states no source cannot be recorded as an input.", "Work that goes on keeps the permissions of the request that started it, as before."]
+
 [change.contract.autonomy]
 allowed = ["Resolve conflicts with the line so that both sides stay", "Delete a route that nothing reaches together with its test", "Adapt tests to the rows the line stores", "Leave out REQ-005 when it costs more than it removes"]
 requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened", "The third-party plugin interface loses something release 0.1.4 accepted"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
 action = "Take the steps in order, one commit each, and prove each at its public boundary."
