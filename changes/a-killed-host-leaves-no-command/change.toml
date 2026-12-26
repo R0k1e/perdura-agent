@@ -38,7 +38,12 @@ acceptance = ["A foreign process that has the recorded number and another start 
 [[change.contract.requirements]]
 id = "REQ-005"
 outcome = "The Agent is told that a command which ran at the crash may have run and that its outcome is unknown."
-acceptance = ["The call the code waited for reads as outcome unknown and the code as interrupted by the stop of the Host.", "It reads neither as running nor as never run, and it is not run again by the Host."]
+acceptance = ["The call the code waited for reads as outcome unknown and the code as interrupted by the stop of the Host.", "A command left in the background reads as outcome unknown in the next Inference.", "It reads neither as running nor as never run, and it is not run again by the Host."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "The tests of a power loss pass on Linux, where the sandbox leaves folders in the cache that nobody else may read."
+acceptance = ["The kept drive holds the Instance without its cache, which is no store.", "An unreadable folder elsewhere still fails the test."]
 
 [change.contract.autonomy]
 allowed = ["Choose names and modules"]
@@ -46,5 +51,5 @@ requires_confirmation = ["Any change of user-visible behaviour beyond the requir
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006"]
 action = "Record each process before the broker lets it run, end the recorded sessions before the next Host starts its broker, and take the process out of the remote access record."
