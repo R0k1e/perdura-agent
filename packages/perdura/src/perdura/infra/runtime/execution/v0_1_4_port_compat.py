@@ -1,6 +1,6 @@
-"""The port methods a third-party Plugin called directly in v0.1.4.
+"""What a third-party Plugin called directly in v0.1.4.
 
-No built-in provider calls them. Each asks the one owner of its answer.
+No built-in provider uses it. Each member asks the one owner of its answer.
 """
 
 from perdura.abi.execution.search_admission import (
@@ -22,13 +22,16 @@ from perdura.abi.plugin.provider_search import (
 )
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.handle_records import HandleRecords
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
 )
 from perdura.infra.runtime.execution.search_selection import SearchSelection
-from perdura.primitive.identities import OperationId
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.primitive.identities import CommandId, OperationId
 
 
 class ReleasedPortMethods:
@@ -39,6 +42,18 @@ class ReleasedPortMethods:
     @property
     def messaging(self) -> RunCommunicationOperations:
         raise NotImplementedError
+
+    # A Plugin commits a public Command, such as `UPDATE_EVENT_SUBSCRIPTION`, by
+    # submitting it under this hold with an id of this call.
+    @property
+    def coordinator(self) -> ContextAdmissionCoordinator:
+        return self.call.coordinator
+
+    def command_id(self, operation: str) -> CommandId:
+        return self.call.command_id(operation)
+
+    async def submit(self, command: Command) -> AppendReceipt:
+        return await self.call.submit(command)
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         await self.handles.start(operation_id)
