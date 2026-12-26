@@ -6,7 +6,6 @@ the Context are damaged before the next Host starts and repaired while it runs.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from helpers.damaged_rows import damaged_rows
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.kept_instance import keep_instance, put_instance_back
 from helpers.queued_inference import (
     QueuedInferenceServer,
     code_tool_turn,
@@ -122,13 +122,8 @@ async def _kill_while_code_runs(root: Path, inference: QueuedInferenceServer) ->
             predicate=lambda state: bool(state.running_code and state.open_operations),
             what="the code to run",
         )
-        await anyio.to_thread.run_sync(
-            lambda: shutil.copytree(
-                root, killed, ignore=shutil.ignore_patterns("*.sock", "*.lock")
-            )
-        )
-    shutil.rmtree(root)
-    killed.rename(root)
+        await anyio.to_thread.run_sync(keep_instance, root, killed)
+    put_instance_back(root, killed)
     return context
 
 

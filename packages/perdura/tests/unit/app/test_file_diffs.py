@@ -343,18 +343,24 @@ def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> Non
     def _forbidden(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("step_file_changes must perform no filesystem I/O")
 
-    operation = _write_operation(
-        "write-1",
-        name="file.write",
-        arguments={
-            "path": "/task/task-1/report.txt",
-            "before_status": "captured",
-            "before_text": "old",
-            "after_status": "captured",
-            "after_text": "new",
-        },
+    earlier, operation = (
+        _write_operation(
+            f"write-{name}",
+            name="file.write",
+            arguments={
+                "path": f"/task/task-1/{name}.txt",
+                "before_status": "captured",
+                "before_text": "old",
+                "after_status": "captured",
+                "after_text": "new",
+            },
+        )
+        for name in ("earlier", "report")
     )
     operations = (operation,)
+    # A tool that follows the code, such as coverage, asks for the path of a
+    # module at its first call. Another file keeps a remembered answer out.
+    _changes((earlier,))
 
     # Scoped tightly around the call under test and undone immediately
     # after: patching `os.stat`/`os.walk`/`open` process-wide would also trip
