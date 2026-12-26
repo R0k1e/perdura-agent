@@ -13,7 +13,7 @@ statement = "Directed that a failure under load is traced to its cause and repai
 
 [change.contract]
 version = 1
-approved_base = "ac471afec3e2722c2e1ac1cf175f936d1e610868" # pragma: allowlist secret
+approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
