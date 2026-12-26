@@ -772,7 +772,7 @@ class ClaudeCodeSubscriptionService:
                     ),
                     context={"status": status_code, "details": str(exc)},
                 )
-            response_text = _response_text(exc.response)
+            response_text = exc.response.text
             if _is_context_overflow_message(response_text):
                 code = ProviderErrorCode.CONTEXT_OVERFLOW
             elif _is_outdated_client_refusal(response_text):
@@ -1284,7 +1284,7 @@ def _stating_the_upstream_answer(
         )
     elif isinstance(exc, httpx.HTTPStatusError):
         upstream = refused_request_text(
-            _response_text(exc.response),
+            exc.response.text,
             error_type=type(exc).__name__,
             credentials=carried,
             status=exc.response.status_code,
@@ -1294,13 +1294,6 @@ def _stating_the_upstream_answer(
     return error.model_copy(
         update={"context": {**error.context, UPSTREAM_ERROR_KEY: upstream.as_details()}}
     )
-
-
-def _response_text(response: httpx.Response) -> str:
-    try:
-        return response.text
-    except httpx.ResponseNotRead:
-        return ""
 
 
 _CONTEXT_OVERFLOW_MESSAGE_MARKERS = (

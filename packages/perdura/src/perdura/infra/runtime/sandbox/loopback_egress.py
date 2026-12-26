@@ -54,13 +54,9 @@ def source_for(address: str, source_address: str | None) -> str | None:
     an IPv6 target is connected from whatever address the stack picks.
     """
 
-    if source_address is None:
+    if source_address is None or ipaddress.ip_address(address).version != 4:
         return None
-    try:
-        target = ipaddress.ip_address(address)
-    except ValueError:
-        return None
-    return source_address if target.version == 4 else None
+    return source_address
 
 
 def pinned_attempts(addresses: tuple[str, ...]) -> Iterator[tuple[str, bool]]:
