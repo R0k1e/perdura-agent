@@ -115,3 +115,33 @@ def test_start_reaches_capability_owner_without_optional_executable(
     )
     assert code == 0
     assert len(starts) == 1
+
+
+def test_local_run_does_not_fail_lock_validation_when_dashboard_port_is_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instance_root = tmp_path / "instance"
+    prefix = ["--instance", str(instance_root)]
+    assert cli_entrypoint.main([*prefix, "settings", "set", "--seed", "19"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "0")
+    lock = InstanceLock(
+        path=instance_lock_path(instance_root),
+        holder=InstanceLockHolder(
+            pid=os.getpid(), started_at=time(), runtime_id="test-holder"
+        ),
+    )
+    lock.acquire()
+    try:
+        code = cli_entrypoint.main(
+            [*prefix, "run", "2+2", "--model", "primary", "--mcp-servers", "[]"]
+        )
+    finally:
+        lock.release()
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    error = json.loads(captured.err.splitlines()[-1])
+    assert error["error"] == "INSTANCE_IN_USE"

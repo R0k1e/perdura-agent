@@ -682,7 +682,11 @@ async def _open_composed_application(
             pid=os.getpid(),
             started_at=time(),
             runtime_id=f"application-{uuid4().hex}",
-            listen_origin=f"http://127.0.0.1:{opening.dashboard_port}",
+            listen_origin=(
+                f"http://127.0.0.1:{opening.dashboard_port}"
+                if opening.dashboard_port > 0
+                else None
+            ),
             product_version=resolve_product_version(),
         )
         try:
