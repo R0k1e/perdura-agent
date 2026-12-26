@@ -97,6 +97,11 @@ async def _memory_index(memory: BoundMemory | None) -> str | None:
             continue
         if snapshot.prompt_text.strip():
             indexes.append(f"{title}\n{_without_frontmatter(snapshot.prompt_text)}")
+    if memory.incomplete:
+        indexes.append(
+            "Shared memory\nMemory that another Context shares with you may be "
+            "missing: a Context cannot be read now."
+        )
     return "\n\n".join(indexes) or None
 
 

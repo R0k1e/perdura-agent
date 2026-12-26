@@ -76,6 +76,7 @@ class MemoryRuntimeResolver(Protocol):
 class BoundMemory:
     runtimes: Mapping[ContextId, MemoryRuntime]
     recall_policy: MemoryRecallPolicy
+    incomplete: bool
 
 
 @dataclass
@@ -644,7 +645,8 @@ class MemoryRuntimes:
             runtimes[memory_owner] = AuthorizedMemoryRuntime(
                 own.runtime, memory_owner, run, self._access, own.resource
             )
-        for target in await self._access.targets(run):
+        targets = await self._access.targets(run)
+        for target in targets.owners:
             if target == memory_owner:
                 continue
             configuration = await self._access.authorize(
@@ -661,4 +663,8 @@ class MemoryRuntimes:
                 runtimes[target] = AuthorizedMemoryRuntime(
                     held.runtime, target, run, self._access, held.resource
                 )
-        return BoundMemory(MappingProxyType(runtimes), own.policy) if runtimes else None
+        if not runtimes:
+            return None
+        return BoundMemory(
+            MappingProxyType(runtimes), own.policy, incomplete=targets.incomplete
+        )

@@ -30,6 +30,13 @@ class NativeMemoryCaller:
     claim_id: MessageId | None = None
 
 
+@dataclass(frozen=True)
+class MemoryTargets:
+    owners: tuple[ContextId, ...]
+    # Whether a Context that may share its memory could not be read.
+    incomplete: bool
+
+
 class ContextMemoryAccess(Protocol):
     def bind_resource(
         self, target: ContextId, root: Path
@@ -55,7 +62,7 @@ class ContextMemoryAccess(Protocol):
         """Hold current source authorization across the actual resource operation."""
         ...
 
-    async def targets(self, run: NativeMemoryCaller) -> tuple[ContextId, ...]:
+    async def targets(self, run: NativeMemoryCaller) -> MemoryTargets:
         """Return local, workspace-root and explicitly granted memory owners."""
         ...
 

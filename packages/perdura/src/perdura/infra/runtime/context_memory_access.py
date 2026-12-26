@@ -29,9 +29,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_memory_access import (
-    NativeMemoryCaller,
-)
+from perdura.app.context_memory_access import MemoryTargets, NativeMemoryCaller
 from perdura.app.context_runtime_queries import (
     ContextRuntimeQueries,
 )
@@ -121,13 +119,14 @@ class LocalContextMemoryAccess:
         await self.configurations.require_context_access_held(context_id)
         return now
 
-    async def targets(self, run: NativeMemoryCaller) -> tuple[ContextId, ...]:
+    async def targets(self, run: NativeMemoryCaller) -> MemoryTargets:
         async with self.coordinator.hold():
             await self._caller(run)
             caller = run.context_id
             personal = run.configuration.lineage[0].context_id
             root = run.configuration.workspace_id or personal
             targets = [root]
+            incomplete = False
             if personal != root:
                 targets.append(personal)
             for entry in self.instance_state().contexts.entries:
@@ -141,8 +140,9 @@ class LocalContextMemoryAccess:
                 try:
                     shared = (await self.contexts.now(target)).record.declarations
                 except ContextRuntimeUnavailableError:
-                    # A store that cannot be read shares no memory this Run
-                    # could read; every other Context's Run goes on.
+                    # Whether it shares its memory with this Run is unknown;
+                    # every other Context's Run goes on.
+                    incomplete = True
                     continue
                 if (
                     granted_access(
@@ -151,7 +151,7 @@ class LocalContextMemoryAccess:
                     is not None
                 ):
                     targets.append(target)
-            return tuple(targets)
+            return MemoryTargets(tuple(targets), incomplete)
 
     async def authorize(
         self, run: NativeMemoryCaller, target: ContextId, access: FileAccess

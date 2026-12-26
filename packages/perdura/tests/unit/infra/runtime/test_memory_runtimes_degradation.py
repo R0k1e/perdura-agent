@@ -27,9 +27,14 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.data_plane import DataPlaneResidentContentRequest
 from perdura.abi.plugin.memory_provider import MemoryRuntime
 from perdura.abi.plugin.memory_records import MemoryRecord
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.context.layout import ContextDirectories
+from perdura.infra.runtime.execution.data_plane_resolution import (
+    InferenceMemoryIndexProvider,
+)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
@@ -38,7 +43,7 @@ from perdura.kernel.context.settings_commands import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.primitive.identities import CommandId, ContextId, RuntimeComponentId
+from perdura.primitive.identities import CommandId, ContextId, RunId, RuntimeComponentId
 
 
 def _record() -> MemoryRecord:
@@ -265,3 +270,49 @@ async def test_failed_context_provider_release_remains_retryable(
             await manager.release_context(MEMORY_OWNER)
             assert _operator_runtime(manager, snapshots, MEMORY_OWNER) is None
         assert events == [MEMORY_OWNER, MEMORY_OWNER]
+
+
+@pytest.mark.anyio
+async def test_an_agent_is_told_that_shared_memory_may_be_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = memory_registry()
+    request = DataPlaneResidentContentRequest(
+        context_id=MEMORY_OWNER, run_id=RunId("inference")
+    )
+
+    async def index(manager: MemoryRuntimes, snapshots: MemorySnapshots) -> str:
+        bound = await manager.native_binding(snapshots.caller(MEMORY_OWNER))
+        return str(await InferenceMemoryIndexProvider(bound)(request))
+
+    async with memory_contexts(registry) as snapshots:
+        await snapshots.contexts[MEMORY_OTHER].shares(
+            ContextResourceGrant(
+                resource=SharedContextResource.MEMORY,
+                audience=ResourceAudience.CONTEXT,
+                grantee_context_id=MEMORY_OWNER,
+                export_id=None,
+                access=FileAccess.READ_ONLY,
+            )
+        )
+        manager, _queries = memory_runtimes(tmp_path, registry, snapshots)
+        await _seed(
+            ContextDirectories(
+                instance_root=tmp_path, directory=lambda: snapshots.instance.contexts
+            ),
+            MEMORY_OTHER,
+        )
+        async with manager:
+            assert "Finding" in await index(manager, snapshots)
+
+            now = snapshots.now
+
+            async def unreadable(context_id: ContextId) -> object:
+                if context_id == MEMORY_OTHER:
+                    raise ContextRuntimeUnavailableError(context_id)
+                return await now(context_id)
+
+            monkeypatch.setattr(snapshots, "now", unreadable)
+            told = await index(manager, snapshots)
+            assert "Finding" not in told
+            assert "may be missing" in told
