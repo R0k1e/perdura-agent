@@ -21,7 +21,7 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.persistence.instance.upgrade_backup import (
     RetainedUpgradeData,
-    described_gaps,
+    described_limits,
     described_size,
     described_time,
     described_version,
@@ -252,6 +252,9 @@ def _upgrade_backup(
             if retained.backup is None or retained.backup.missing is None
             else [context.model_dump() for context in retained.backup.missing]
         ),
+        "secrets_in_keyring": (
+            retained.backup is not None and retained.backup.secrets_in_keyring
+        ),
         "left_out": (
             []
             if retained.backup is None
@@ -276,14 +279,14 @@ def _upgrade_backup_lines(
             f"{described_time(retained.backup)}",
         )
     ) + tuple(f"what was set aside in {path}" for path in retained.set_aside)
-    gaps = (
+    limits = (
         None
         if retained.backup is None
-        else described_gaps(instance_dir, retained.backup)
+        else described_limits(instance_dir, retained.backup)
     )
     return (
         f"Backup: {' and '.join(kept)}, {described_size(retained.size_bytes)}; "
-        f"remove with: {_REMOVE_BACKUP}" + ("" if gaps is None else f". {gaps}"),
+        f"remove with: {_REMOVE_BACKUP}" + ("" if limits is None else f". {limits}"),
     )
 
 

@@ -52,7 +52,7 @@ from perdura.infra.persistence.instance.upgrade_backup import (
     UpgradeRestoreUnfinished,
     back_up_before_conversion,
     backup_announcement,
-    described_gaps,
+    described_limits,
     finish_upgrade_restore,
     read_upgrade_backup,
     read_upgrade_restore,
@@ -177,7 +177,7 @@ async def test_a_direct_start_backs_up_and_the_backup_restores_all(
     assert backup is not None
     assert backup.product_version == "0.1.0"
     assert (backup.damaged, backup.missing, backup.left_out) == ((), (), ())
-    assert described_gaps(root, backup) is None
+    assert described_limits(root, backup) is None
     assert {
         stat.S_IMODE(path.stat().st_mode) for path in _stores(_backed_up(root))
     } == {0o600}
@@ -395,6 +395,28 @@ async def test_damage_does_not_prevent_the_backup(tmp_path: Path) -> None:
     assert not gone.parent.exists()
 
 
+@pytest.mark.parametrize(
+    ("index", "in_keyring"), [('["LEDGER_TOKEN"]', True), ("[]", False)]
+)
+async def test_secrets_in_the_system_keyring_are_not_claimed(
+    tmp_path: Path, index: str, in_keyring: bool
+) -> None:
+    root = _released(tmp_path / "instance")
+    (root / "secrets/keyring_index.json").write_text(index)
+    await _start(root)
+
+    backup = read_upgrade_backup(root)
+    assert backup is not None
+    assert backup.secrets_in_keyring is in_keyring
+    limits = described_limits(root, backup)
+    if in_keyring:
+        assert limits is not None
+        assert "keyring" in limits
+        assert limits in backup_announcement(root, backup)
+    else:
+        assert limits is None
+
+
 @contextmanager
 def _closed(path: Path) -> Iterator[None]:
     """Nobody may read this file or list this folder."""
@@ -452,9 +474,9 @@ async def test_an_unreadable_folder_is_named_and_does_not_stop_the_start(
     assert backup is not None
     assert backup.left_out == (closed.relative_to(root),)
     assert backup.missing == ()
-    gaps = described_gaps(root, backup)
-    assert gaps is not None
-    assert "1 file or folder" in gaps
+    limits = described_limits(root, backup)
+    assert limits is not None
+    assert "1 file or folder" in limits
 
 
 async def test_an_unreadable_workspace_is_named_to_the_person(tmp_path: Path) -> None:
@@ -490,7 +512,7 @@ async def test_an_unreadable_list_of_workspaces_is_not_an_empty_one(
 
     assert backup is not None
     assert backup.missing is None
-    assert described_gaps(root, backup) is not None
+    assert described_limits(root, backup) is not None
 
 
 _WORKS_ON = execute_python_turn(

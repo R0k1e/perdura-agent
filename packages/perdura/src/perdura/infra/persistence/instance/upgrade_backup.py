@@ -37,7 +37,7 @@ from pathlib import Path
 from time import localtime, strftime, time
 
 from loguru import logger
-from perdura.infra.config.paths import instance_secrets_dir
+from perdura.infra.config.paths import KEYRING_INDEX_FILENAME, instance_secrets_dir
 from perdura.infra.persistence.context.layout import (
     context_store_path,
     is_context_store_directory,
@@ -135,6 +135,8 @@ class UpgradeBackupManifest(BaseModel):
     missing: tuple[MissingContext, ...] | None
     # Files and folders that could not be read or linked, below the Instance.
     left_out: tuple[Path, ...]
+    # The system keyring holds secrets of this Instance; no backup reaches them.
+    secrets_in_keyring: bool
     context_directories: tuple[str, ...]
 
 
@@ -197,17 +199,42 @@ def described_time(manifest: UpgradeBackupManifest) -> str:
 def described_contents(instance_root: Path, manifest: UpgradeBackupManifest) -> str:
     """What the backup holds, and in one sentence what it does not."""
 
-    held = (
-        "It holds the stored conversations, settings, values and secrets of the "
-        "Instance, so keep it as safe. Files in workspaces are not in it; they "
-        "stay where they are."
+    stored = (
+        "settings and values"
+        if manifest.secrets_in_keyring
+        else "settings, values and secrets"
     )
-    lacking = described_gaps(instance_root, manifest)
-    return held if lacking is None else f"{held} {lacking}"
+    held = (
+        f"It holds the stored conversations, {stored} of the Instance, so keep it as "
+        "safe. Files in workspaces are not in it; they stay where they are."
+    )
+    limits = described_limits(instance_root, manifest)
+    return held if limits is None else f"{held} {limits}"
 
 
-def described_gaps(instance_root: Path, manifest: UpgradeBackupManifest) -> str | None:
-    """What the backup should hold and does not, or None when it is complete."""
+def described_limits(
+    instance_root: Path, manifest: UpgradeBackupManifest
+) -> str | None:
+    """What does not come back with this backup, or None when all of it does."""
+
+    limits = [
+        *(
+            (
+                "Secrets kept in the system keyring are not in the backup: one "
+                "replaced or removed since then does not come back.",
+            )
+            if manifest.secrets_in_keyring
+            else ()
+        ),
+        *_described_gaps(instance_root, manifest),
+    ]
+    return " ".join(limits) if limits else None
+
+
+def _described_gaps(
+    instance_root: Path, manifest: UpgradeBackupManifest
+) -> tuple[str, ...]:
+    """What could not be read, in one sentence; nothing when all of it could."""
 
     gaps: list[str] = []
     if manifest.left_out:
@@ -230,8 +257,11 @@ def described_gaps(instance_root: Path, manifest: UpgradeBackupManifest) -> str 
             "possibly some workspaces: the list of workspaces could not be read, so "
             "nobody can tell which are missing"
         )
+    if not gaps:
+        return ()
     return (
-        f"The backup is incomplete. It lacks {'; and '.join(gaps)}." if gaps else None
+        f"The backup is incomplete. It lacks {'; and '.join(gaps)}. "
+        "What it lacks does not come back.",
     )
 
 
@@ -379,6 +409,7 @@ def _publish_backup(
         damaged=tuple(sorted(damaged.intersection(stores))),
         missing=missing,
         left_out=tuple(sorted(left_out)),
+        secrets_in_keyring=_keeps_secrets_in_keyring(root),
         context_directories=tuple(
             sorted(path.name for path in _context_directories(root))
         ),
@@ -555,6 +586,19 @@ def _removable_files(root: Path) -> tuple[tuple[Path, ...], set[Path]]:
                 elif not stat.S_ISDIR(kind):
                     unlisted.add(path.relative_to(root))
     return tuple(published), unlisted
+
+
+def _keeps_secrets_in_keyring(root: Path) -> bool:
+    """Whether the index beside the keyring names a secret."""
+
+    try:
+        names = (instance_secrets_dir(root) / KEYRING_INDEX_FILENAME).read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        # It is there, so the keyring is in use; the copy names it as left out.
+        return True
+    return names.strip() != b"[]"
 
 
 def _missing_contexts(
@@ -902,7 +946,7 @@ __all__ = [
     "backup_announcement",
     "conversion_is_due",
     "described_contents",
-    "described_gaps",
+    "described_limits",
     "described_size",
     "described_time",
     "described_version",

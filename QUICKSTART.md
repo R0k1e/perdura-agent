@@ -77,7 +77,8 @@ you installed it, and tells you where. `perdura status` shows the backup;
 `perdura update --rollback` returns to it, without what was done since, and
 `perdura update --remove-backup` removes it. The backup holds your stored
 conversations, settings, values and secrets, so keep it as safe as the instance.
-Files in workspaces are not in it; they stay where they are. If something could
+Files in workspaces are not in it; they stay where they are. Neither are secrets
+you keep in the system keyring. If something could
 not be read, Perdura still starts and names what the backup lacks. The backup
 needs about as much free disk space as the stored data.
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from perdura.infra.config.paths import KEYRING_INDEX_FILENAME
 from perdura.infra.persistence.security.secrets.backend import (
     ISecretBackend,
     LocalSecretBackend,
@@ -19,7 +20,6 @@ from perdura.infra.persistence.security.secrets.keyring_backend import (
 from perdura.primitive.secrets import SecretBackendKind
 
 LOCAL_SECRETS_FILENAME = "secrets.json"
-KEYRING_INDEX_FILENAME = "keyring_index.json"
 
 _BUILDERS: dict[SecretBackendKind, Callable[[Path], ISecretBackend]] = {
     SecretBackendKind.LOCAL: lambda secrets_dir: LocalSecretBackend(

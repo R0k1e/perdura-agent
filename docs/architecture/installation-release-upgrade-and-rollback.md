@@ -542,8 +542,9 @@ way the version was installed:
   backup does not stop the start. Files in workspaces, `config.yml`,
   the API token, MCP sign-ins and `remote-access.json` are not part of it: the
   conversion does not change them, and the older version reads or ignores them.
-  With the Linux keyring as secret backend the values are in the keyring, and one
-  replaced since has to be entered again.
+  With the system keyring as secret backend the values are in the keyring, and one
+  replaced since has to be entered again; the manifest records this, and the texts
+  for a person say it instead of naming secrets as part of the backup.
 - **Where.** `_instance/superseded/upgrade-backup`, readable by the owner only and
   closed to Task code like the rest of `_instance`. It holds the stored
   conversations, settings, values and secrets of the Instance, also of workspaces
