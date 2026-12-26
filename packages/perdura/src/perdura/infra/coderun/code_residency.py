@@ -93,7 +93,13 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
-from perdura.app.work_result_files import SubmissionFile
+from perdura.app.work_result_files import (
+    SubmissionFile,
+    delivered_file,
+    delivered_version,
+    named_files,
+    staged_files,
+)
 from perdura.infra.coderun.call_operations import code_call_operations
 from perdura.infra.coderun.context_operations import (
     CodeContextOperations,
@@ -296,7 +302,6 @@ from perdura.kernel.run.runtime_projection import (
 )
 from perdura.kernel.syscall.operation_rows import calls_left_by_code, runs_now
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -629,6 +634,9 @@ class _CodeSubmissionFiles:
     async def read_held(self, caller: ContextCaller, path: str) -> SubmissionFile:
         if caller.context_id != self.context_id:
             raise PermissionError("Publication belongs to another Context")
+        return await self.read(path)
+
+    async def read(self, path: str) -> SubmissionFile:
         policy = await self.policy_held()
         try:
             file = await to_thread.run_sync(self.publications.read, path, policy)
@@ -709,6 +717,12 @@ class ContextCodeEffects:
     basis: SourceBasis | None = None
     # The flags of the code whose call is being executed.
     security: RequestFlags = NO_REQUEST_FLAGS
+
+    @property
+    def _submission_files(self) -> _CodeSubmissionFiles:
+        return _CodeSubmissionFiles(
+            self.publications, self.context_id, self._file_policy_held
+        )
 
     async def _file_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """This Context's current policy under the flags of the calling code."""
@@ -850,9 +864,7 @@ class ContextCodeEffects:
                 ),
             ),
             filesystem=self.publications.projection,
-            submission_files=_CodeSubmissionFiles(
-                self.publications, self.context_id, self._file_policy_held
-            ),
+            submission_files=self._submission_files,
             user_timezone=self.user_timezone,
             cancel_delegated=self._cancel_delegated,
             cancel_handle_work=self._cancel_handle_work,
@@ -1094,56 +1106,34 @@ class ContextCodeEffects:
             if not files:
                 await self._confirm_sources_held()
                 return ()
-            policy = await self._file_policy(
-                await runtime.contexts.now(self.context_id)
-            )
-            prepared = {}
-            source = runtime.authorities.resources(self.context_id)
-            for path in dict.fromkeys(files):
-                if path.startswith("result:"):
-                    version = await runtime.contexts.get_message(
-                        self.context_id, MessageId(path.removeprefix("result:"))
-                    )
-                    if version is None or not isinstance(
-                        published := version[2].data, PublishedResult
-                    ):
-                        raise ValueError(f"Delivered file version is absent: {path}")
-                    if published.ref.context_id != self.context_id:
-                        raise PermissionError(
-                            "Result attachment belongs to another Context"
-                        )
-                    resource = published.file.resource
-                    record = await source.resolve_record(resource.resource_id)
-                    prepared[path] = (
-                        resource.name,
-                        record.media_type,
-                        source.content(record),
-                    )
-                else:
-                    file = await to_thread.run_sync(
-                        self.publications.read, path, policy
-                    )
-                    prepared.setdefault(
-                        file.canonical_path, (file.name, file.media_type, file.content)
-                    )
+            named = await named_files(files, self._attached_held)
             await self._confirm_sources_held()
-            target = runtime.authorities.resources(target_id)
-            attachments = []
-            for key, (name, media_type, content) in prepared.items():
-                resource_id = await target.register(
-                    idempotency_key=IdempotencyKey(
-                        derive_intent_digest("context.send.file", str(command_id), key)
-                    ),
-                    data=content,
-                    media_type=media_type,
-                    occurred_at=occurred_at,
-                )
-                attachments.append(
-                    ResourceAttachment(resource_id=resource_id, name=name)
-                )
-            return tuple(attachments)
+            return await staged_files(
+                named,
+                runtime.authorities.resources(target_id),
+                lambda _place, identity: derive_intent_digest(
+                    "context.send.file", str(command_id), identity
+                ),
+                occurred_at,
+            )
 
         return attach
+
+    async def _attached_held(self, path: str) -> SubmissionFile:
+        version_id = delivered_version(path)
+        if version_id is None:
+            return await self._submission_files.read(path)
+        runtime = self.runtime
+        version = await runtime.contexts.get_message(self.context_id, version_id)
+        if version is None or not isinstance(
+            published := version[2].data, PublishedResult
+        ):
+            raise ValueError(f"Delivered file version is absent: {path}")
+        if published.ref.context_id != self.context_id:
+            raise PermissionError("Result attachment belongs to another Context")
+        return await delivered_file(
+            runtime.authorities.resources(self.context_id), published.file.resource
+        )
 
     async def _await_message_reply(
         self,

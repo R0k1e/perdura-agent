@@ -1,6 +1,7 @@
 """The files one call attaches, publishes and shows."""
 
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from typing import Protocol
 
@@ -9,7 +10,14 @@ from perdura.abi.plugin.observation_shown import ObservationShownFact
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.app.context_agent_messages import ContextChannelSender
-from perdura.app.work_result_files import AgentSubmissionFiles, SubmissionFile
+from perdura.app.work_result_files import (
+    AgentSubmissionFiles,
+    ResourceRegistrar,
+    SubmissionFile,
+    delivered_version,
+    named_files,
+    staged_files,
+)
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.execution.file_shown_messages import (
@@ -25,28 +33,18 @@ from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
-    MessageId,
-    OccurredAt,
     ResourceId,
 )
 
 
-class ResourceRegistrarPort(Protocol):
-    async def register(
-        self,
-        *,
-        idempotency_key: IdempotencyKey,
-        data: bytes,
-        media_type: MediaType,
-        occurred_at: OccurredAt,
-    ) -> ResourceId: ...
+class CallResources(ResourceRegistrar, Protocol):
     async def materialize_path(self, resource_id: ResourceId) -> str: ...
 
 
 @dataclass(frozen=True)
 class CallFiles:
     call: RecordedCall
-    resources: ResourceRegistrarPort
+    resources: CallResources
     submission_files: AgentSubmissionFiles
     messages: ContextChannelSender
 
@@ -56,41 +54,23 @@ class CallFiles:
         if not files:
             return ()
         async with self.call.coordinator.held():
-            staged = await self._read_attachment_sources_held(files)
-        attachments = []
-        for index, item in enumerate(staged):
-            if isinstance(item, ResourceAttachment):
-                attachments.append(item)
-                continue
-            resource_id = await self.resources.register(
-                idempotency_key=IdempotencyKey(
-                    f"{self.call.operation_id}:attachment:{index}"
-                ),
-                data=item.content,
-                media_type=item.media_type,
-                occurred_at=self.call.clock(),
-            )
-            attachments.append(
-                ResourceAttachment(resource_id=resource_id, name=item.name)
-            )
+            await self.call.live_held()
+            named = await named_files(files, self._attached_held)
+        attachments = await staged_files(
+            named,
+            self.resources,
+            lambda place, _identity: f"{self.call.operation_id}:attachment:{place}",
+            self.call.clock(),
+        )
         async with self.call.coordinator.held():
             await self.call.live_held()
-        return tuple(attachments)
+        return attachments
 
-    async def _read_attachment_sources_held(
-        self, files: tuple[str, ...]
-    ) -> tuple[ResourceAttachment | SubmissionFile, ...]:
-        await self.call.live_held()
-        staged: dict[str, ResourceAttachment | SubmissionFile] = {}
-        for path in dict.fromkeys(files):
-            if path.startswith("result:"):
-                staged[path] = await self.messages.result_attachment(
-                    self.call.caller, MessageId(path.removeprefix("result:"))
-                )
-            else:
-                item = await self.submission_files.read_held(self.call.caller, path)
-                staged.setdefault(item.canonical_path or path, item)
-        return tuple(staged.values())
+    async def _attached_held(self, path: str) -> SubmissionFile | ResourceAttachment:
+        version = delivered_version(path)
+        if version is not None:
+            return await self.messages.result_attachment(self.call.caller, version)
+        return await self.submission_files.read_held(self.call.caller, path)
 
     async def work_result_files(
         self, files: tuple[str, ...], command_id: CommandId
@@ -100,34 +80,28 @@ class CallFiles:
             await self.call.sources.confirm_held()
         async with self.call.coordinator.held():
             await self.call.live_held()
-            staged = tuple(
-                [
-                    await self.submission_files.read_held(self.call.caller, path)
-                    for path in files
-                ]
+            # A delivered result is not a file of this WorkItem: its name is
+            # read as a path, and there is none.
+            named = await named_files(
+                files, partial(self.submission_files.read_held, self.call.caller)
             )
-        canonical = {}
-        for path, content in zip(files, staged, strict=True):
-            canonical.setdefault(content.canonical_path or path, content)
-        attachments = []
-        for index, (path, content) in enumerate(canonical.items()):
-            resource_id = await self.resources.register(
-                idempotency_key=IdempotencyKey(f"{command_id}:result:{index}"),
-                data=content.content,
-                media_type=content.media_type,
-                occurred_at=self.call.clock(),
+        attachments = await staged_files(
+            named,
+            self.resources,
+            lambda place, _identity: f"{command_id}:result:{place}",
+            self.call.clock(),
+        )
+        return tuple(
+            PublicationFile(
+                path=item.path,
+                resource=SubmittedResource(
+                    resource_id=attachment.resource_id,
+                    name=attachment.name,
+                    location=item.file.location,
+                ),
             )
-            attachments.append(
-                PublicationFile(
-                    path=path,
-                    resource=SubmittedResource(
-                        resource_id=resource_id,
-                        name=content.name,
-                        location=content.location,
-                    ),
-                )
-            )
-        return tuple(attachments)
+            for item, attachment in zip(named, attachments, strict=True)
+        )
 
     async def publish_file_shown(self, fact: FileShowDetection, content: bytes) -> None:
         async with self.call.coordinator.hold():

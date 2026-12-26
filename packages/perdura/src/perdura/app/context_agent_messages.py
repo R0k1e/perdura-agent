@@ -1,6 +1,7 @@
 """Address a Context through its canonical Channel and owning command writer."""
 
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Protocol
 
 from perdura.abi.execution.context_operations import (
@@ -20,7 +21,14 @@ from perdura.app.reclaimed_workspace_reopening import (
     ReclaimedWorkspaceSender,
 )
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.app.work_result_files import AgentSubmissionFiles
+from perdura.app.work_result_files import (
+    AgentSubmissionFiles,
+    SubmissionFile,
+    delivered_file,
+    delivered_version,
+    named_files,
+    staged_files,
+)
 from perdura.kernel.communication.channel_rows import (
     channel_members,
     channel_owner,
@@ -42,7 +50,6 @@ from perdura.kernel.context.rows import MESSAGE, OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -250,6 +257,24 @@ class ContextAgentMessages:
             alert=intent.alert,
         )
 
+    async def _attached_held(
+        self,
+        caller: ContextCaller,
+        publications: AgentSubmissionFiles | None,
+        path: str,
+    ) -> SubmissionFile:
+        version = delivered_version(path)
+        if version is not None:
+            return await delivered_file(
+                self._resources(caller.context_id),
+                await self.result_attachment(caller, version),
+            )
+        if publications is None:
+            raise PermissionError(
+                "Only a call of code attaches the files its process holds"
+            )
+        return await publications.read_held(caller, path)
+
     async def _send_held(
         self,
         caller: ContextCaller,
@@ -304,39 +329,18 @@ class ContextAgentMessages:
             caller.context_id, lambda rows: _flags_of_call(rows, caller.operation_id)
         )
         occurred_at = self._clock()
-        attachments = []
-        seen = set()
-        for index, path in enumerate(dict.fromkeys(files)):
-            if path.startswith("result:"):
-                attachment = await self.result_attachment(
-                    caller, MessageId(path.removeprefix("result:"))
-                )
-                resources = self._resources(caller.context_id)
-                record = await resources.resolve_record(attachment.resource_id)
-                file_bytes, media_type = resources.content(record), record.media_type
-                name = attachment.name
-            else:
-                if publications is None:
-                    raise PermissionError(
-                        "Only a call of code attaches the files its process holds"
-                    )
-                item = await publications.read_held(caller, path)
-                key = item.canonical_path or path
-                if key in seen:
-                    continue
-                seen.add(key)
-                file_bytes, media_type, name = item.content, item.media_type, item.name
-            resource_id = await self._resources(context_id).register(
-                idempotency_key=IdempotencyKey(
-                    derive_intent_digest(
-                        "context.send.file", str(command_id), str(index)
-                    )
+        attachments: tuple[ResourceAttachment, ...] = ()
+        if files:
+            attachments = await staged_files(
+                await named_files(
+                    files, partial(self._attached_held, caller, publications)
                 ),
-                data=file_bytes,
-                media_type=media_type,
-                occurred_at=occurred_at,
+                self._resources(context_id),
+                lambda place, _identity: derive_intent_digest(
+                    "context.send.file", str(command_id), str(place)
+                ),
+                occurred_at,
             )
-            attachments.append(ResourceAttachment(resource_id=resource_id, name=name))
         await self._access.submit_target(
             caller,
             context_id,
@@ -350,7 +354,7 @@ class ContextAgentMessages:
                     says=content,
                     at=occurred_at,
                     reply_to=reply_to,
-                    attachments=tuple(attachments),
+                    attachments=attachments,
                     alert=alert,
                     request_flags=flags,
                     delivery_targets=delivery_targets,
