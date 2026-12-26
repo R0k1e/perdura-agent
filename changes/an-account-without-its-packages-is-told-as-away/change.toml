@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "an-account-without-its-packages-is-told-as-away"
+
+[change.source]
+kind = "human_direction"
+summary = "An account whose Plugin packages are missing does not start, and the Contexts it serves are told nothing: neither that it is away nor, once the packages are installed and the Host has started again, that it is back. And a delivered record says of a failed installation what the Host does not do."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-26
+statement = "Assigned by the coordinating Agent on 2026-12-26. REQ-002 was decided by the coordinating Agent on 2026-12-26 under the owner's approval of 2026-12-18 that an updated Instance goes on without a person. The repository owner has not confirmed this record or its wording separately."
+
+[change.contract]
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The Contexts of an account whose Plugin packages are missing are told once that it is away, and once that it is back when a later Host has connected it."
+acceptance = ["A Host without the packages tells each Context the account serves once, and makes no further attempt to connect the account.", "Another Host that still lacks them does not tell it again.", "The Host that connects the account tells the end, decided from the notice in the Context.", "Once the stop of a Host has begun, no outage of an account is told."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "This replaces REQ-002 of the change an-upgraded-instance-installs-what-it-uses. At normal Host start (excluding check-and-stop), a missing package the Instance uses is installed at most once per start through HostPluginDependencyInstallation.start. A failed or cut-off installation is tried once more at each start; only a cancelled one of the same requirements stays off. Running code has at most ten minutes to end before the restart."
+acceptance = ["A failed (offline) or killed installation is started once more at the next start; a cancelled one of the same requirements is not, nor one that succeeded and left the package missing.", "A restart after an installation waits up to ten minutes for active CodeRuns and Inferences to settle, and names the Contexts it then interrupts.", "The architecture documentation states the same."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and the wording of the notice"]
+requires_confirmation = ["Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Tell the outage on the path of every other outage of an account, without an attempt to connect it."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Check the tests and the documentation of the installation against the replaced rule."
