@@ -5,9 +5,11 @@
 - Stored permission rules of level `none` on services, secret bindings, MCP
   servers, channels, webhook endpoints, browser workspaces, the Plugin catalog
   and Python environments now forbid their use, also rules stored by an earlier
-  version. Rules of level `none` on files, network addresses, Plugins and
-  commands from 0.1.4 are dropped; the sandbox mode and always-allow decide
-  those.
+  version. A messaging account that a rule forbids disconnects, and connects
+  again once the rule is gone. Rules of level `none` from 0.1.4 that never
+  decided anything are dropped: those on files, network addresses, Plugins and
+  commands, which the sandbox mode and always-allow decide, and those on
+  workspaces and an Agent's running work.
 
 ## [0.1.4] - 2026-12-21
 

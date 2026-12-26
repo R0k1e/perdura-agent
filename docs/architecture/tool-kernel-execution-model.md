@@ -237,8 +237,8 @@ an ancestor or blanket rule says that its effect is broader.
 
 The same resolver is the entry point for every typed object. Filesystem,
 network, Plugin binding, and execution-environment objects are the five sandbox
-leavings, which no stored rule decides, nor does one decide a Context or the
-Agent's own running work. For every other object, a stored none that names it
+leavings, which no stored rule decides. A none on a Context or on an Agent's
+own running work is refused when it is stored. For every other object, a stored none that names it
 refuses it, whatever else allows it. An
 all-objects none refuses what work reaches outside its Context: accounts,
 counterparts, channels, MCP servers, services, secret bindings and requests a
@@ -246,7 +246,10 @@ person answers. It leaves what the Context itself runs on. A use that no call
 asks for, such as a webhook delivery, a send or a token renewal, meets the same
 decision through `require_not_forbidden`. The model an Agent thinks with is
 refused only by a rule that names its service or its key, and the inference
-then ends with that reason. Messaging
+then ends with that reason. When a Context's stored rules change, its open
+messaging accounts are asked again: one whose account or secret is forbidden
+disconnects, states the reason where its state is shown, and connects again once
+the rule is gone. Messaging
 accounts and counterparts are requestable unless a current none blocks them.
 A fresh authenticated setup proves only that Context's exact account and
 setup-person conversation: the selected enabled profile, the admitted
