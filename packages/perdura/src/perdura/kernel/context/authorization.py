@@ -22,26 +22,17 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    ChannelPermissionObject,
-    ContextPermissionObject,
-    ExecutionEnvironmentPermissionObject,
-    FilesystemPermissionObject,
-    McpServerPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
-    NetworkEndpointPermissionObject,
     ObjectPermissionRule,
+    PermissionDecider,
     PermissionDeniedError,
     PermissionLevel,
     PermissionObject,
     PermissionRequirement,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
-    PluginBindingPermissionObject,
-    RuntimeResourcePermissionObject,
     SecretBindingPermissionObject,
-    ServicePermissionObject,
-    is_person_answered_object,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permission_match import (
@@ -52,22 +43,6 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import ContextId, MessageId, SecretRevision
 
-_LEAVING_OBJECTS = (
-    FilesystemPermissionObject,
-    NetworkEndpointPermissionObject,
-    PluginBindingPermissionObject,
-    ExecutionEnvironmentPermissionObject,
-)
-
-_REACHED_OBJECTS = (
-    MessagingAccountPermissionObject,
-    MessagingCounterpartPermissionObject,
-    ChannelPermissionObject,
-    McpServerPermissionObject,
-    ServicePermissionObject,
-    SecretBindingPermissionObject,
-)
-
 STALE_SETUP_REFUSAL = (
     "Messaging authentication evidence changed before use. "
     "Approve a fresh provider setup; a permission card cannot repair it."
@@ -77,20 +52,11 @@ STALE_SETUP_REFUSAL = (
 def is_domain_authorization(requirement: PermissionRequirement) -> bool:
     """Whether a card grant is an object rule rather than a sandbox leaving.
 
-    Filesystem, network, Plugin binding, and execution-environment objects
-    are the sandbox leaving families. They keep Always-allow authority even
-    when a card lists them. Every other concrete object is a domain grant.
+    A sandbox leaving keeps Always-allow authority even when a card lists it.
+    Every other concrete object is a domain grant.
     """
 
-    return not isinstance(requirement.object, _LEAVING_OBJECTS)
-
-
-def runs_the_agent(target: PermissionObject) -> bool:
-    """Whether an Agent itself runs on this object, so no NONE decides it."""
-
-    return isinstance(
-        target, (ContextPermissionObject, RuntimeResourcePermissionObject)
-    ) and not is_person_answered_object(target)
+    return requirement.object.decided_by is not PermissionDecider.SANDBOX_MODE
 
 
 def authorization_blocks(
@@ -105,9 +71,9 @@ def authorization_blocks(
     """
 
     target = requirement.object
-    if isinstance(target, _LEAVING_OBJECTS) or runs_the_agent(target):
+    decider = target.decided_by
+    if decider in (PermissionDecider.SANDBOX_MODE, PermissionDecider.NOBODY):
         return ()
-    reached = is_person_answered_object(target) or isinstance(target, _REACHED_OBJECTS)
     leaf = lineage.nodes[-1]
     return tuple(
         AuthorizationBlock(
@@ -128,7 +94,10 @@ def authorization_blocks(
             rule, node.context_id, leaf.context_id, leaf.permission_goal_epoch
         )
         and object_covers(rule.object, target)
-        and (reached or not isinstance(rule.object, AllPermissionObjects))
+        and not (
+            decider is PermissionDecider.NAMING_RULE
+            and isinstance(rule.object, AllPermissionObjects)
+        )
     )
 
 

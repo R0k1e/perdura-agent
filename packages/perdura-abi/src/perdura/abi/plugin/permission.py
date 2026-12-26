@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-from typing import Annotated, Literal, Protocol
+from enum import Enum, StrEnum, auto
+from typing import Annotated, ClassVar, Literal, Protocol
 
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.network import NetworkDestinationRequirement
@@ -125,6 +125,24 @@ class PermissionRuleProvenance(StrEnum):
     APPROVED_REQUEST = "approved_request"
 
 
+class PermissionDecider(Enum):
+    """Who decides whether an object may be used.
+
+    Every member of ``PermissionObject`` states its own as ``decided_by``.
+    """
+
+    SANDBOX_MODE = auto()
+    """The sandbox mode with the approval policy and always-allow."""
+    RULE = auto()
+    """A stored rule: one that names the object, or one for all objects."""
+    NAMING_RULE = auto()
+    """Only a stored rule that names the object: the Context itself runs on it."""
+    PERSON = auto()
+    """A person on its card each time, and a stored rule that forbids it."""
+    NOBODY = auto()
+    """Nobody forbids it: the Agent itself runs on it."""
+
+
 class _PermissionObject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -132,12 +150,14 @@ class _PermissionObject(BaseModel):
 
 
 class AllPermissionObjects(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.ALL] = PermissionObjectKind.ALL
 
 
 class FilesystemPermissionObject(FilesystemIdentity):
     """One actual filesystem identity with an explicit containment extent."""
 
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.FILESYSTEM] = PermissionObjectKind.FILESYSTEM
     extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT
 
@@ -152,17 +172,20 @@ class FilesystemPermissionObject(FilesystemIdentity):
 
 
 class ContextPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NOBODY
     kind: Literal[PermissionObjectKind.CONTEXT] = PermissionObjectKind.CONTEXT
     context_id: ContextId
 
 
 class ChannelPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.CHANNEL] = PermissionObjectKind.CHANNEL
     context_id: ContextId
     channel_id: ChannelId
 
 
 class MessagingAccountPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MESSAGING_ACCOUNT] = (
         PermissionObjectKind.MESSAGING_ACCOUNT
     )
@@ -174,6 +197,7 @@ class MessagingAccountPermissionObject(_PermissionObject):
 
 
 class MessagingCounterpartPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MESSAGING_COUNTERPART] = (
         PermissionObjectKind.MESSAGING_COUNTERPART
     )
@@ -196,6 +220,7 @@ class MessagingCounterpartPermissionObject(_PermissionObject):
 
 
 class NetworkEndpointPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.NETWORK_ENDPOINT] = (
         PermissionObjectKind.NETWORK_ENDPOINT
     )
@@ -212,6 +237,7 @@ class NetworkEndpointPermissionObject(_PermissionObject):
 
 
 class BrowserWorkspacePermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.BROWSER_WORKSPACE] = (
         PermissionObjectKind.BROWSER_WORKSPACE
     )
@@ -220,6 +246,7 @@ class BrowserWorkspacePermissionObject(_PermissionObject):
 
 
 class McpServerPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.MCP_SERVER] = PermissionObjectKind.MCP_SERVER
     owner: IMProfileOwner
     name: str = Field(min_length=1)
@@ -227,6 +254,7 @@ class McpServerPermissionObject(_PermissionObject):
 
 
 class PluginBindingPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.PLUGIN_BINDING] = (
         PermissionObjectKind.PLUGIN_BINDING
     )
@@ -235,6 +263,7 @@ class PluginBindingPermissionObject(_PermissionObject):
 
 
 class PluginCatalogPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.PLUGIN_CATALOG] = (
         PermissionObjectKind.PLUGIN_CATALOG
     )
@@ -242,6 +271,7 @@ class PluginCatalogPermissionObject(_PermissionObject):
 
 
 class PythonEnvironmentPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.PYTHON_ENVIRONMENT] = (
         PermissionObjectKind.PYTHON_ENVIRONMENT
     )
@@ -258,6 +288,7 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
     input, so a grant of one piped script is not a grant of another.
     """
 
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.SANDBOX_MODE
     kind: Literal[PermissionObjectKind.EXECUTION_ENVIRONMENT] = (
         PermissionObjectKind.EXECUTION_ENVIRONMENT
     )
@@ -278,6 +309,7 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
 
 
 class SecretBindingPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.OPAQUE_BINDING] = (
         PermissionObjectKind.OPAQUE_BINDING
     )
@@ -292,6 +324,7 @@ class SecretBindingPermissionObject(_PermissionObject):
 
 
 class WebhookEndpointPermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.NAMING_RULE
     kind: Literal[PermissionObjectKind.WEBHOOK_ENDPOINT] = (
         PermissionObjectKind.WEBHOOK_ENDPOINT
     )
@@ -306,6 +339,12 @@ class RuntimeResourcePermissionObject(_PermissionObject):
     context_id: ContextId
     resource_kind: str = Field(min_length=1)
     resource_identity: str = Field(min_length=1)
+
+    @property
+    def decided_by(self) -> PermissionDecider:
+        if self.resource_kind in PERSON_ANSWERED_RESOURCES:
+            return PermissionDecider.PERSON
+        return PermissionDecider.NOBODY
 
 
 # Exact objects only the person's answer on their card authorizes: never the
@@ -357,14 +396,12 @@ def workspace_folder_object(
     )
 
 
-def is_person_answered_object(target: object) -> bool:
-    return (
-        isinstance(target, RuntimeResourcePermissionObject)
-        and target.resource_kind in PERSON_ANSWERED_RESOURCES
-    )
+def is_person_answered_object(target: PermissionObject) -> bool:
+    return target.decided_by is PermissionDecider.PERSON
 
 
 class ServicePermissionObject(_PermissionObject):
+    decided_by: ClassVar[PermissionDecider] = PermissionDecider.RULE
     kind: Literal[PermissionObjectKind.SERVICE] = PermissionObjectKind.SERVICE
     owner: IMProfileOwner
     service_identity: str = Field(min_length=1)

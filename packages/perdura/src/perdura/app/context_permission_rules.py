@@ -2,49 +2,39 @@
 
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
-    ExecutionEnvironmentPermissionObject,
-    FilesystemPermissionObject,
-    NetworkEndpointPermissionObject,
     ObjectPermissionRule,
     PermissionConfiguration,
+    PermissionDecider,
     PermissionLevel,
-    PermissionObject,
+    PermissionObjectKind,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
-    PluginBindingPermissionObject,
 )
-from perdura.kernel.context.authorization import runs_the_agent
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import CommandId, ContextId
 
-# What the sandbox mode, the approval policy and always-allow decide.
-_SANDBOX_OBJECTS = {
-    FilesystemPermissionObject: ("a file", "the path"),
-    NetworkEndpointPermissionObject: ("a network address", "the address"),
-    PluginBindingPermissionObject: ("a change to a Plugin", "the Plugin"),
-    ExecutionEnvironmentPermissionObject: ("a command", "the command"),
+# How a refusal calls an object and its always-allow entry.
+_SANDBOX_WORDS = {
+    PermissionObjectKind.FILESYSTEM: ("a file", "the path"),
+    PermissionObjectKind.NETWORK_ENDPOINT: ("a network address", "the address"),
+    PermissionObjectKind.PLUGIN_BINDING: ("a change to a Plugin", "the Plugin"),
+    PermissionObjectKind.EXECUTION_ENVIRONMENT: ("a command", "the command"),
 }
-
-
-def rule_can_name(target: PermissionObject) -> bool:
-    """Whether any rule of this object decides something."""
-
-    return type(target) not in _SANDBOX_OBJECTS
 
 
 def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
     """Why a rule of this edit would decide nothing, and what does instead."""
 
     for item in draft.rules:
-        sandboxed = _SANDBOX_OBJECTS.get(type(item.object))
-        if sandboxed is not None:
-            named, entry = sandboxed
+        decider = item.object.decided_by
+        if decider is PermissionDecider.SANDBOX_MODE:
+            named, entry = _SANDBOX_WORDS[item.object.kind]
             return (
                 f"A rule cannot block or allow {named}. "
                 f"Set the sandbox mode, or remove {entry} from always-allow."
             )
-        if item.level is PermissionLevel.NONE and runs_the_agent(item.object):
+        if item.level is PermissionLevel.NONE and decider is PermissionDecider.NOBODY:
             return (
                 "A rule cannot forbid a workspace or an Agent's running work: "
                 "the Agent itself runs on them. Pause or close the workspace instead."

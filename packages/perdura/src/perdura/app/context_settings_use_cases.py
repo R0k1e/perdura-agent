@@ -19,6 +19,7 @@ from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     ContextPermissionObject,
     PermissionConfiguration,
+    PermissionDecider,
     PermissionObject,
     PluginBindingPermissionObject,
 )
@@ -43,7 +44,6 @@ from perdura.app.config.scoped_settings_document import (
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_permission_rules import (
     materialize_permission_rules,
-    rule_can_name,
     rule_without_effect,
 )
 from perdura.app.context_row_reads import OperatorRowReads
@@ -634,7 +634,7 @@ class ContextSettingsUseCases:
             unique = {
                 object.model_dump_json(): object
                 for object in objects
-                if rule_can_name(object)
+                if object.decided_by is not PermissionDecider.SANDBOX_MODE
             }
             return DashboardPermissionObjectCatalogView(
                 context_id=context_id,
