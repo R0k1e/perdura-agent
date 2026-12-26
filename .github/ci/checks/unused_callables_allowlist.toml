@@ -133,6 +133,18 @@ names = [
 ]
 
 [[group]]
+reason = "Members of the call context and the sandbox that packages written for v0.1.4 call; the packages under tests/fixtures/v0_1_4_plugins run them"
+names = [
+  "packages/perdura/src/perdura/infra/runtime/execution/live_step_context.py:effective_sandbox_profile",
+  "packages/perdura/src/perdura/infra/runtime/execution/live_step_context.py:filesystem_target",
+  "packages/perdura/src/perdura/infra/runtime/execution/live_step_context.py:input_resource_ids",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py:execution_mode",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py:export_python_value",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py:mark_work_item_started",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/syscall_bus.py:mark_work_item_terminal",
+]
+
+[[group]]
 reason = "Prepared by the repository's own tooling (prepare_worktree.py) rather than the product"
 names = [
   "packages/perdura/src/perdura/infra/runtime/execution/task_environment.py:publish_shared_task_environment",

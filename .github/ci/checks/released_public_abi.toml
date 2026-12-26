@@ -14,10 +14,18 @@
 release = "v0.1.4"
 reason = "Public v0.1.4 ABI symbols retained for installed plugin compatibility"
 names = [
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.effective_sandbox_profile",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.filesystem_target",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.input_resource_ids",
+  "packages/perdura-abi/src/perdura/abi/execution/context.py:StepKernelCtx.readonly_resource_roots",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.im_session_of_channel",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.read_web_search_service",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.require_subscription_spawn",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:RunOwnedOperationPort.record_handle_operation_started",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.execution_mode",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.export_python_value",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.mark_work_item_started",
+  "packages/perdura-abi/src/perdura/abi/execution/sandbox.py:ISandboxCtx.mark_work_item_terminal",
   "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContribution",
   "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContributor",
   "packages/perdura-abi/src/perdura/abi/plugin/capability.py:REQUESTABLE_ALTERNATIVES_KEY",
@@ -35,8 +43,8 @@ names = [
   "packages/perdura-abi/src/perdura/abi/plugin/gateway_setup_calls.py:gateway_setup_platform",
   "packages/perdura-abi/src/perdura/abi/plugin/host_ports.py:FrozenExecutionRegistrarSource",
   "packages/perdura-abi/src/perdura/abi/plugin/host_ports.py:FrozenExecutionRegistrarSource.resolve_frozen_execution_registrar",
-  "packages/perdura-abi/src/perdura/abi/plugin/im_setup_session.py:IM_SETUP_SESSION_SETTLED",
   "packages/perdura-abi/src/perdura/abi/plugin/im_setup_session.py:IMSetupSessionSettled",
+  "packages/perdura-abi/src/perdura/abi/plugin/im_setup_session.py:IM_SETUP_SESSION_SETTLED",
   "packages/perdura-abi/src/perdura/abi/plugin/permission.py:PermissionWaitDeferredError",
   "packages/perdura-abi/src/perdura/abi/plugin/shell_runtime.py:StepShellLaunchOwner",
   "packages/perdura-abi/src/perdura/abi/plugin/show_guide.py:truncated_show_guide",
@@ -52,4 +60,6 @@ names = [
   "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:plugin_tool_result_permission_denial_guides",
   "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:repeats_what_the_code_holds",
   "packages/perdura-abi/src/perdura/abi/plugin/tool_result.py:request_approval_call",
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:ResultCapability.result_gist",
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:ResultCapability.result_outcome",
 ]
