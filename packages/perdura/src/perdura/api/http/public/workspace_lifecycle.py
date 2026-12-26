@@ -6,6 +6,7 @@ from perdura.api.http.deps import ApplicationServicesDep, PublicMutationContextD
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleReading
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.contracts.public.workspace_lifecycle import (
     PublicDamagedWorkspaceDeleteRequest,
     PublicDamagedWorkspaceDeletionView,
@@ -64,6 +65,7 @@ def _lifecycle_view(reading: ContextLifecycleReading) -> PublicWorkspaceLifecycl
 @router.get(
     "/workspaces",
     response_model=PublicWorkspaceListView,
+    response_model_exclude_unset=True,
     operation_id="workspaces.list",
 )
 async def list_workspaces(
@@ -75,18 +77,25 @@ async def list_workspaces(
             request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
         ),
     )
-    return PublicWorkspaceListView(
-        items=tuple(
-            PublicWorkspaceListItem(
-                workspace_id=item.workspace_id,
-                title=item.title,
-                instructions=item.instructions,
-                revision=item.revision,
-                lifecycle=item.lifecycle,
-                cursor=item.cursor,
-            )
-            for item in reading.items
+    items = tuple(
+        PublicWorkspaceListItem(
+            workspace_id=item.workspace_id,
+            title=item.title,
+            instructions=item.instructions,
+            revision=item.revision,
+            lifecycle=item.lifecycle,
+            cursor=item.cursor,
         )
+        for item in reading.items
+    )
+    if not reading.unavailable:
+        return PublicWorkspaceListView(items=items)
+    return PublicWorkspaceListView(
+        items=items,
+        unavailable=tuple(
+            PublicUnavailableContext.model_validate(item, from_attributes=True)
+            for item in reading.unavailable
+        ),
     )
 
 

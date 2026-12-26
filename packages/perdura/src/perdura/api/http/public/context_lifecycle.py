@@ -17,6 +17,7 @@ from perdura.contracts.public.context_creation import (
 from perdura.contracts.public.context_list import (
     PublicContextListItem,
     PublicContextListView,
+    PublicUnavailableContext,
 )
 from perdura.contracts.public.context_metadata import (
     ContextMetadataPatchRequest,
@@ -42,7 +43,10 @@ async def create_context(
 
 
 @router.get(
-    "/contexts", response_model=PublicContextListView, operation_id="contexts.list"
+    "/contexts",
+    response_model=PublicContextListView,
+    response_model_exclude_unset=True,
+    operation_id="contexts.list",
 )
 async def list_contexts(
     request: Request, services: ApplicationServicesDep
@@ -53,11 +57,18 @@ async def list_contexts(
             request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
         ),
     )
+    items = tuple(
+        PublicContextListItem.model_validate(item, from_attributes=True)
+        for item in reading.items
+    )
+    if not reading.unavailable:
+        return PublicContextListView(items=items)
     return PublicContextListView(
-        items=tuple(
-            PublicContextListItem.model_validate(item, from_attributes=True)
-            for item in reading.items
-        )
+        items=items,
+        unavailable=tuple(
+            PublicUnavailableContext.model_validate(item, from_attributes=True)
+            for item in reading.unavailable
+        ),
     )
 
 

@@ -114,7 +114,10 @@ Host. The workspace uses it as its working directory and keeps its memory in
 validation error for a missing path, a system directory, the instance
 directory or any other folder a Dashboard workspace refuses.
 
-`client.contexts.list()` shows each Context's `layer` and parent.
+`client.contexts.list()` shows each Context's `layer` and parent. A Context that
+cannot open is not among the `items` of this list or of
+`client.workspaces.list()`: `unavailable` names it with its `cause`, and the
+answer carries that field only then.
 
 ## Observe work
 

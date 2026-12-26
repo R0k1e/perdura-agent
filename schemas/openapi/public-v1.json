@@ -5110,6 +5110,14 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
+            "type": "array"
           }
         },
         "required": [
@@ -5372,6 +5380,87 @@
         "title": "PublicTaskPermissionsView",
         "type": "object"
       },
+      "PublicUnavailableContext": {
+        "additionalProperties": false,
+        "description": "A Context a list leaves out of its items because it cannot open.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole"
+          },
+          "parent_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Id"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "minLength": 1,
+            "title": "Unavailable Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "parent_context_id",
+          "layer",
+          "title",
+          "unavailable_context_id",
+          "cause",
+          "failure",
+          "plugins"
+        ],
+        "title": "PublicUnavailableContext",
+        "type": "object"
+      },
       "PublicWorkspaceArchiveRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5514,6 +5603,14 @@
               "$ref": "#/components/schemas/PublicWorkspaceListItem"
             },
             "title": "Items",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
             "type": "array"
           }
         },

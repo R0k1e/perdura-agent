@@ -1472,15 +1472,6 @@ class PublicContextListItem(BaseModel):
     title: Annotated[str | None, Field(title="Title")]
 
 
-class PublicContextListView(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    items: Annotated[list[PublicContextListItem], Field(title="Items")]
-
-
 class PublicContextSchedulingView(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -1559,6 +1550,30 @@ class PublicTaskPermissionUnavailableContext(BaseModel):
     ] = None
 
 
+class PublicUnavailableContext(BaseModel):
+    """
+    A Context a list leaves out of its items because it cannot open.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    cause: ContextUnavailableCause | None
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    failure: ContextOwnerFailure | None
+    layer: AgentRole
+    parent_context_id: Annotated[
+        ParentContextId | None, Field(title="Parent Context Id")
+    ]
+    plugins: Annotated[list[str], Field(title="Plugins")]
+    title: Annotated[str | None, Field(title="Title")]
+    unavailable_context_id: Annotated[
+        str, Field(min_length=1, title="Unavailable Context Id")
+    ]
+
+
 class PublicWorkspaceArchiveRequest(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -1630,6 +1645,10 @@ class PublicWorkspaceListView(BaseModel):
         frozen=True,
     )
     items: Annotated[list[PublicWorkspaceListItem], Field(title="Items")]
+    unavailable: Annotated[
+        list[PublicUnavailableContext],
+        Field(title="Unavailable", validate_default=True),
+    ] = Field(default_factory=list)
 
 
 class PublicWorkspaceRestoreRequest(BaseModel):
@@ -2566,6 +2585,19 @@ class PluginRequestFacts(BaseModel):
     display_name: Annotated[str, Field(min_length=1, title="Display Name")]
     source: PluginRequestSource
     version: Annotated[str, Field(title="Version")]
+
+
+class PublicContextListView(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    items: Annotated[list[PublicContextListItem], Field(title="Items")]
+    unavailable: Annotated[
+        list[PublicUnavailableContext],
+        Field(title="Unavailable", validate_default=True),
+    ] = Field(default_factory=list)
 
 
 class PublicDamagedWorkspaceDeletionView(BaseModel):

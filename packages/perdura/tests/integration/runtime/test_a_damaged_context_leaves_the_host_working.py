@@ -26,6 +26,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.json import JsonObject
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -156,6 +157,18 @@ _DAMAGES = pytest.mark.parametrize(
 )
 
 
+async def _listed(host: LaneHost, plane: str) -> tuple[set[str], list[JsonObject]]:
+    """The identities a public list gives, and what it names as unavailable."""
+
+    answer = await host.http.get(f"/api/v1/{plane}")
+    assert answer.status_code == 200, answer.text
+    listed = answer.json()
+    # An answer without damage has the released fields and no other.
+    assert listed.get("unavailable") != []
+    key = "context_id" if plane == "contexts" else "workspace_id"
+    return {item[key] for item in listed["items"]}, listed.get("unavailable", [])
+
+
 def _damaged_record(
     damage: Callable[[Path, InferenceAdmission], None], admission: InferenceAdmission
 ) -> dict[str, object]:
@@ -202,6 +215,8 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
             workspace = await permitted_workspace_context(host)
             personal = await personal_context_id(host)
             admission = await _interrupted_inference(host, inference, workspace)
+            assert await _listed(host, "contexts") == ({personal, workspace}, [])
+            assert await _listed(host, "workspaces") == ({workspace}, [])
         inference.release_first_response()
         damage(root, admission)
         before = _stored(root, workspace)
@@ -223,6 +238,17 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
             assert refused.json()["detail"]["detail"] == _cause(
                 workspace, failure, _damaged_record(damage, admission)
             )
+            for plane, sound in (("contexts", {personal}), ("workspaces", set())):
+                items, (named,) = await _listed(host, plane)
+                assert items == sound
+                assert named == {
+                    **_cause(workspace, failure),
+                    "parent_context_id": personal,
+                    "layer": "workspace",
+                    "title": named["title"],
+                    "unavailable_context_id": workspace,
+                }
+                assert named["title"]
             # One failure, however often the Context is asked for.
             assert [fault.context_id for fault in owner_faults] == [workspace]
         assert _stored(root, workspace) == before

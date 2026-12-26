@@ -69,7 +69,9 @@ async def _invoke[Outcome: BaseModel](
         if isinstance(result, Failure):
             typer.echo(result.failure().model_dump_json(), err=True)
             return 2
-        typer.echo(result.unwrap().model_dump_json(), file=protocol_stdout())
+        # What the Host sent: a list names unavailable Contexts only when it has some.
+        answer = result.unwrap().model_dump_json(exclude_unset=True)
+        typer.echo(answer, file=protocol_stdout())
         return 0
 
 
