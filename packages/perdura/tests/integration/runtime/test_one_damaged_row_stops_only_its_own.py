@@ -551,10 +551,10 @@ async def test_a_damaged_message_is_left_out_and_everyone_learns_it(
             await _controls(host, workspace, "pause")
             key = str(await post_directed_message(host, workspace, "Lost one"))
             if not restarted:
-                with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                async with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
                     await goes_on(host, workspace, key)
         if restarted:
-            with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+            async with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
                 async with open_lane_host(root) as host:
                     await goes_on(host, workspace, key)
                     # Its row reads again only after the Host stopped.
@@ -607,10 +607,10 @@ async def test_failed_work_on_a_damaged_message_is_not_tried_again(
                 "the refused work to fail",
             )
             if not restarted:
-                with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                async with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
                     await goes_on(host, workspace, key)
         if restarted:
-            with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+            async with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
                 async with open_lane_host(root) as host:
                     await goes_on(host, workspace, key)
 

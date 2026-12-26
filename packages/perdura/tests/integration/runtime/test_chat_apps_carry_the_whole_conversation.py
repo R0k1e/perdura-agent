@@ -797,7 +797,9 @@ async def test_the_agent_reads_that_a_message_of_the_chat_was_lost_and_can_say_s
             "Anything new?",
             f"await me.get({key!r}).reply('Please write that again.')",
         )
-        with damaged_rows(tmp_path / "instance", chat.context, INPUT.name, keys=(key,)):
+        async with damaged_rows(
+            tmp_path / "instance", chat.context, INPUT.name, keys=(key,)
+        ):
             await _controls(chat, "resume")
             phone.writes("Anything new?")
             await phone.reads_text("Please write that again.")
