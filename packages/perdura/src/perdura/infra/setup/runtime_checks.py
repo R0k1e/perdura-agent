@@ -23,6 +23,7 @@ from perdura.infra.config.paths import (
 )
 from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreGenerationRejected,
+    InstanceStoreInspection,
     inspect_instance_store_generation_sync,
 )
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
@@ -139,6 +140,14 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
     refuse the start, so it is named as the reason of a passing check.
     """
 
+    return inspect_instance_store(instance_dir)[0]
+
+
+def inspect_instance_store(
+    instance_dir: Path,
+) -> tuple[RuntimeCheckResult, InstanceStoreInspection | None]:
+    """The store check with what it read, ``None`` when the store is refused."""
+
     try:
         inspection = inspect_instance_store_generation_sync(instance_dir)
     except InstanceStoreGenerationRejected as error:
@@ -151,7 +160,7 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
                 for violation in error.violations
             ),
             fix=error.recovery,
-        )
+        ), None
     return RuntimeCheckResult(
         name=INSTANCE_STORE_CHECK,
         status=RuntimeCheckStatus.OK,
@@ -161,7 +170,7 @@ def instance_store_check(instance_dir: Path) -> RuntimeCheckResult:
             for item in inspection.diagnostics
         )
         or None,
-    )
+    ), inspection
 
 
 def missing_dashboard_assets(

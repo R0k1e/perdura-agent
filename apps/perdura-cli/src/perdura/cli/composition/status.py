@@ -15,7 +15,6 @@ from perdura.cli.composition.status_snapshot import (
     read_cli_status_snapshot,
 )
 from perdura.cli.protocol_stdout import protocol_stdout
-from perdura.contracts.config.models import RuntimeCheckResult
 from perdura.contracts.dashboard.access import DEFAULT_DASHBOARD_PORT
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.host_restart import (
@@ -30,7 +29,11 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockState,
 )
 from perdura.infra.runtime.sandbox_mode import read_host_sandbox_mode
-from perdura.infra.setup.runtime_checks import instance_store_check
+from perdura.infra.setup.runtime_checks import inspect_instance_store
+from perdura.infra.setup.unavailable_contexts import (
+    UnavailableContexts,
+    unavailable_contexts,
+)
 from perdura.infra.transport.remote_access.access import (
     LOCALHOST_IPV4,
     dashboard_ui_url,
@@ -132,7 +135,10 @@ def status_command(
     port: int | None = PATHS_PORT_OPTION,
     json_output: bool = STATUS_JSON_OPTION,
 ) -> int:
-    """Print a short summary of this Instance and its Host."""
+    """Print a short summary of this Instance and its Host.
+
+    Exits 1 when a workspace or another Agent cannot open.
+    """
     snapshot = read_cli_status_snapshot(port=port)
     paths = snapshot.paths
     holder = snapshot.ownership.holder
@@ -141,12 +147,26 @@ def status_command(
     sandbox = _sandbox_status(paths.instance_dir, holder)
     restart = _host_restart(paths.instance_dir, holder)
     # Read now, not at install: whether this build opens the Instance store.
-    store = instance_store_check(paths.instance_dir)
+    store, inspection = inspect_instance_store(paths.instance_dir)
+    unavailable = (
+        None
+        if inspection is None
+        else unavailable_contexts(inspection, host_serves=health is HostHealth.RUNNING)
+    )
+    next_step = None if unavailable is None else _next_step(unavailable, holder)
+    exit_code = 0 if unavailable is None else 1
     stream = protocol_stdout()
     if not json_output:
-        for line in _summary_lines(snapshot, version, health, sandbox, store, restart):
+        store_line = store.status.value + (
+            "" if store.fix is None else f"; {store.fix}"
+        )
+        if unavailable is not None:
+            store_line = f"{unavailable.sentence}; {next_step}"
+        for line in _summary_lines(
+            snapshot, version, health, sandbox, store_line, restart
+        ):
             print(line, file=stream)
-        return 0
+        return exit_code
     payload = {
         "version": version,
         "instance_dir": str(paths.instance_dir),
@@ -172,8 +192,31 @@ def status_command(
         "instance_store": store.model_dump(mode="json", exclude_none=True),
         "remote_access": snapshot.remote_access.model_dump(mode="json"),
     }
+    if unavailable is not None:
+        payload["unavailable_contexts"] = {
+            **unavailable.model_dump(mode="json"),
+            "next_step": next_step,
+        }
     print(json.dumps(payload, indent=2), file=stream)
-    return 0
+    return exit_code
+
+
+def _next_step(
+    unavailable: UnavailableContexts, holder: InstanceLockHolder | None
+) -> str:
+    origin = None if holder is None else holder.listen_origin
+    if origin is None:
+        return (
+            "start Perdura, then `perdura context list --connect <its address>` "
+            "names each with the cause"
+        )
+    listed = f"`perdura context list --connect {origin}` names each with the cause"
+    if unavailable.not_upgraded:
+        return (
+            f"{listed}; restart Perdura to try their upgrade again, and read the "
+            "Host log if it fails again"
+        )
+    return listed
 
 
 def _summary_lines(
@@ -181,7 +224,7 @@ def _summary_lines(
     version: str,
     health: HostHealth,
     sandbox: dict[str, object],
-    store: RuntimeCheckResult,
+    store_line: str,
     restart: HostRestart | None,
 ) -> tuple[str, ...]:
     """The readable summary: one labelled line per fact `--json` carries in full."""
@@ -194,7 +237,6 @@ def _summary_lines(
             host += f" at {holder.listen_origin}"
     backend = sandbox.get("backend")
     sandbox_line = f"{sandbox['state']}" + ("" if backend is None else f" ({backend})")
-    store_line = store.status.value + ("" if store.fix is None else f"; {store.fix}")
     remote = snapshot.remote_access.reason.kind.value.replace("-", " ")
     restarted = (
         () if restart is None else (f"Host restart: {host_restart_text(restart)}",)
