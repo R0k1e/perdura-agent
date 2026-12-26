@@ -8,12 +8,14 @@ from perdura.abi.execution.context import (
     ExecutionSettings,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import PreparedHandleWork
 from perdura.abi.execution.scope_write import (
     ContextPrincipal,
     ScopeWriter,
     ScopeWriteRefusalCode,
     ScopeWriteRefused,
 )
+from perdura.abi.plugin.gateway import IMSetupSessionStartRequest
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -46,18 +48,10 @@ async def test_setup_scope_admission_checks_actual_context_target(scope, target)
     if target is not None:
         arguments["context_id"] = target
     ctx = Context()
-    effects = []
-
-    class RecordingSetup(IMSetupDriver):
-        async def setup_begin(self, request, ctx):
-            effects.append(request)
-            return {}
-
-    driver = RecordingSetup()
+    driver = IMSetupDriver()
     if target == "foreign":
         with pytest.raises(PermissionError):
             await driver.prepare_begin(arguments, ctx)
-        assert effects == []
     elif scope is OwnerScopeKind.INSTANCE:
         with pytest.raises(ScopeWriteRefused) as refused:
             await driver.prepare_begin(arguments, ctx)
@@ -68,10 +62,8 @@ async def test_setup_scope_admission_checks_actual_context_target(scope, target)
         assert refusal.caller == ContextPrincipal(context_id=ctx.context_id)
         assert refusal.writable_by == (ScopeWriter.OPERATOR,)
         assert refusal.statement is None
-        assert effects == []
     else:
         prepared = await driver.prepare_begin(arguments, ctx)
-        assert effects == []
         decision = CurrentFilePolicy(
             instance_id=ctx.instance_id,
             context_id=ctx.context_id,
@@ -89,6 +81,7 @@ async def test_setup_scope_admission_checks_actual_context_target(scope, target)
             ),
         ).resolve(prepared.requirements, ownership=prepared.ownership)
         assert not decision.denied and not decision.missing
-        await prepared.invoke(ctx)
-        assert len(effects) == 1
-        assert effects[0].owner == IMProfileOwner.context(ctx.context_id)
+        assert isinstance(prepared, PreparedHandleWork)
+        request = prepared.provider_input
+        assert isinstance(request, IMSetupSessionStartRequest)
+        assert request.owner == IMProfileOwner.context(ctx.context_id)

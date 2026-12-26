@@ -24,10 +24,18 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.gateway_identity import NoGatewaySpecReads
-from helpers.run_owned_operations import UnexpectedRunOwnedOperations
+from helpers.handle_work import HandleWorkHost
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.run_owned_operations import IMSetupLifecycleSubmission
+from perdura.abi.execution.handle_work import (
+    EffectEntry,
+    HandleWork,
+    HandleWorkFailed,
+)
+from perdura.abi.execution.run_owned_operations import (
+    IMSetupLifecycleSubmission,
+    im_setup_lifecycle_id,
+)
 from perdura.abi.execution.scope_write import (
     ContextPrincipal,
     ScopeWriter,
@@ -35,12 +43,9 @@ from perdura.abi.execution.scope_write import (
     ScopeWriteRefused,
 )
 from perdura.abi.execution.syscall import (
-    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    StepOperationOrigin,
-    SyscallError,
     SyscallName,
     SyscallRequest,
 )
@@ -72,20 +77,16 @@ from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_profile import IMProfileUpsertRequest
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
 from perdura.abi.plugin.permission import PermissionDeniedError, PermissionRequirement
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-    IMSetupIdentity,
-)
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
+from perdura.infra.runtime.effects.running import EffectCall
 from perdura.infra.runtime.gateway.im_operation_port import CoordinatedIMOperationPort
 from perdura.infra.setup.gateway_sessions import (
     GatewaySetupCoordinator,
     GatewaySetupSessionRegistry,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.syscall.commands import OperationEnd
+from perdura.kernel.vfs.dispatcher import finished_work
 from perdura.plugins.builtin.email.provider import (
     build_provider_declaration as email_declaration,
 )
@@ -94,10 +95,7 @@ from perdura.plugins.builtin.feishu.provider import (
     build_provider_declaration as feishu_declaration,
 )
 from perdura.plugins.builtin.feishu.setup_tools import FeishuSetupBeginTool
-from perdura.plugins.builtin.im.setup_driver import (
-    IMSetupDriver,
-    SetupCancellationOwnerUnavailable,
-)
+from perdura.plugins.builtin.im.setup_driver import IMSetupDriver
 from perdura.plugins.builtin.telegram.provider import (
     build_provider_declaration as telegram_declaration,
 )
@@ -113,7 +111,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
-    StepId,
 )
 from returns.result import Success
 
@@ -123,146 +120,74 @@ _PLATFORM = "fakeim"
 _SECRET_FIELD_VALUE = "plaintext-app-secret"  # pragma: allowlist secret
 
 
-class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
-    """A Run-owned operation port that records setup lifecycles and Handles."""
+class _SetupHost(HandleWorkHost):
+    """The Host's operations port, with the Operation a setup session runs on."""
 
-    def __init__(self, *, run_id: RunId | None = _RUN_ID) -> None:
-        self._run_id = run_id
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
+    def __init__(self) -> None:
+        super().__init__()
         self.lifecycle_submissions: dict[OperationId, IMSetupLifecycleSubmission] = {}
-        self.lifecycle_outcomes: dict[
-            OperationId, tuple[OperationOutcome, SyscallError | None]
-        ] = {}
-        self.completions: list[HandleCompletion] = []
         self.refuse: Exception | None = None
+        self._opened_by = OperationId("")
 
-    async def submit_im_setup_lifecycle(
-        self, submission: IMSetupLifecycleSubmission
-    ) -> None:
+    async def call(self, prepare, name, arguments, ctx, *, permit=None):
+        async def opening(given, called_ctx):
+            self._opened_by = called_ctx.operation_id
+            return await prepare(given, called_ctx)
+
+        return await super().call(opening, name, arguments, ctx, permit=permit)
+
+    async def run_im_setup(
+        self, submission: IMSetupLifecycleSubmission, work: HandleWork
+    ) -> OperationId:
         if self.refuse is not None:
             raise self.refuse
-        self.lifecycle_submissions[submission.operation_id] = submission
-
-    async def im_setup_outlives_release(self) -> bool:
-        return False
-
-    async def settle_im_setup_lifecycle(
-        self,
-        operation_id: OperationId,
-        *,
-        outcome: OperationOutcome,
-        error: SyscallError,
-    ) -> bool:
-        previous = self.lifecycle_outcomes.get(operation_id)
-        if previous is not None:
-            if previous[0] is OperationOutcome.SUCCEEDED:
-                return False
-            if previous == (outcome, error):
-                return False
-            raise AssertionError("lifecycle received conflicting terminal outcomes")
-        self.lifecycle_outcomes[operation_id] = (outcome, error)
-        return True
-
-    def commit_lifecycle(self, operation_id: OperationId) -> None:
-        assert operation_id in self.lifecycle_submissions
-        self.lifecycle_outcomes[operation_id] = (OperationOutcome.SUCCEEDED, None)
-
-    async def submit_handle_operation(
-        self, submission: HandleOperationSubmission
-    ) -> None:
-        if self.refuse is not None:
-            raise self.refuse
-        self.submissions[submission.operation_id] = submission
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-
-    def handle_operation_record(
-        self, operation_id: OperationId
-    ) -> OperationRecord | None:
-        origin = (
-            CodeRunOperationOrigin(claim_message_id=MessageId("claim-im-setup-1"))
-            if self._run_id is None
-            else StepOperationOrigin(step_id=StepId("step-im-setup-1"))
-        )
-        lifecycle = self.lifecycle_submissions.get(operation_id)
-        if lifecycle is not None:
-            record = OperationRecord(
+        opened_by = self.records[self._opened_by]
+        operation_id = im_setup_lifecycle_id(opened_by.operation_id)
+        self.lifecycle_submissions[operation_id] = submission
+        row = self._row(
+            OperationRecord(
                 operation_id=operation_id,
-                context_id=_CONTEXT_ID,
-                run_id=self._run_id,
-                origin=origin,
+                context_id=opened_by.context_id,
+                run_id=opened_by.run_id,
+                origin=opened_by.origin,
                 request=SyscallRequest(
                     name=SyscallName("im.setup.lifecycle"),
                     result_authority=MessageAuthority.RUNTIME,
-                    arguments={
-                        "kind": "im_setup_lifecycle",
-                        "session_id": lifecycle.session_id,
-                    },
+                    arguments=submission.model_dump(mode="json"),
                 ),
-                request_message_id=MessageId("request-im-setup-lifecycle-1"),
+                request_message_id=MessageId(f"{operation_id}:requested"),
                 deadline_at=None,
                 requested_at=OccurredAt(1.0),
-                phase=OperationPhase.EXECUTING,
+                phase=OperationPhase.REQUEST_COMMITTED,
             )
-            terminal = self.lifecycle_outcomes.get(operation_id)
-            if terminal is None:
-                return record
-            outcome, error = terminal
-            settled: dict[str, object] = {
-                "outcome": outcome,
-                "terminal_message_id": MessageId("terminal-im-setup-lifecycle-1"),
-                "terminal_at": OccurredAt(2.0),
+        )
+
+        async def body(entry: EffectEntry) -> OperationEnd:
+            await entry.start(None)
+            entry.hand_over(work)
+            try:
+                result = await finished_work(work, None, entry)
+            except HandleWorkFailed as failed:
+                return OperationEnd(outcome=failed.outcome, error=failed.error)
+            return OperationEnd(outcome=OperationOutcome.SUCCEEDED, result=result)
+
+        await self.running.run(EffectCall(row, body))
+        return operation_id
+
+    def commit_lifecycle(self, operation_id: OperationId) -> None:
+        """The configuration that holds the account records this end itself."""
+
+        self.records[operation_id] = self.records[operation_id].model_copy(
+            update={
                 "phase": OperationPhase.SETTLED,
+                "outcome": OperationOutcome.SUCCEEDED,
+                "terminal_message_id": MessageId("configured"),
+                "terminal_at": OccurredAt(2.0),
             }
-            if error is not None:
-                settled["error"] = error
-            return record.model_copy(update=settled)
-        submission = self.submissions.get(operation_id)
-        if submission is None:
-            return None
-        terminal = next(
-            (
-                completion
-                for completion in self.completions
-                if completion.operation_id == operation_id
-            ),
-            None,
         )
-        record = OperationRecord(
-            operation_id=operation_id,
-            context_id=_CONTEXT_ID,
-            run_id=self._run_id,
-            origin=origin,
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-im-setup-1"),
-            deadline_at=OccurredAt(600.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.EXECUTING,
-        )
-        if terminal is None:
-            return record
-        settled: dict[str, object] = {
-            "outcome": terminal.status,
-            "terminal_message_id": MessageId("terminal-im-setup-1"),
-            "terminal_at": OccurredAt(2.0),
-            "phase": OperationPhase.SETTLED,
-        }
-        if isinstance(terminal, HandleCompletionWithResult):
-            settled["result"] = terminal.result
-        else:
-            settled["error"] = terminal.error
-        return record.model_copy(update=settled)
 
     def outcome_of(self, operation_id: OperationId) -> OperationOutcome | None:
-        for completion in self.completions:
-            if completion.operation_id == operation_id:
-                return completion.status
-        return None
+        return self.records[operation_id].outcome
 
 
 class _Provider:
@@ -433,13 +358,15 @@ async def _setup(
 ) -> JsonObject:
     registration = next(item for item in driver.ops() if item.name == operation.value)
     assert registration.prepare is not None
-    effect = await registration.prepare(
-        validate_json_object_projection(arguments, location="setup test"), ctx
+    result = await ctx.run_owned_operations.call(
+        registration.prepare,
+        operation.value,
+        validate_json_object_projection(arguments, location="setup test"),
+        ctx,
+        permit=lambda effect: ctx.require_permissions(
+            effect.requirements, reason="setup test", ownership=effect.ownership
+        ),
     )
-    await ctx.require_permissions(
-        effect.requirements, reason="setup test", ownership=effect.ownership
-    )
-    result = await effect.invoke(ctx)
     assert isinstance(result, dict)
     return result
 
@@ -448,7 +375,7 @@ class _Harness:
     def __init__(self, tmp_path: Path) -> None:
         self.provider = _Provider()
         self.registry = GatewaySetupSessionRegistry()
-        self.recorded = _RecordingHandleOperations()
+        self.recorded = _SetupHost()
         self.coordinator = GatewaySetupCoordinator(
             _Configuration(
                 tmp_path,
@@ -489,6 +416,46 @@ class _Harness:
             self.ctx,
         )
 
+    async def settle(self, begun: JsonObject) -> JsonObject:
+        return await _setup(
+            self.driver,
+            IMOperation.SETUP_SETTLE,
+            {"session_id": begun["session_id"]},
+            self.ctx,
+        )
+
+    async def cancel(
+        self, handle: JsonObject, *, driver: IMSetupDriver | None = None
+    ) -> JsonObject:
+        return await _setup(
+            driver or self.driver,
+            IMOperation.SETUP_CANCEL,
+            {
+                "operation_id": handle["operation_id"],
+                "session_id": handle["session_id"],
+            },
+            self.ctx,
+        )
+
+    async def ended(self, result: JsonObject) -> OperationRecord:
+        """The row of a call that gave this Handle, once it has ended."""
+
+        return await self.recorded.ended(result["operation_id"])
+
+    async def value(self, result: JsonObject) -> JsonObject:
+        """What awaiting this Handle returns."""
+
+        record = await self.ended(result)
+        assert record.outcome is OperationOutcome.SUCCEEDED
+        assert record.result is not None
+        assert isinstance(record.result.value, dict)
+        return record.result.value
+
+    async def release(self) -> None:
+        """Close the Context, as its Host does."""
+
+        await self.recorded.running.release_context(_CONTEXT_ID)
+
     def status(self, session_id: str) -> IMSetupSessionStatus:
         return self.coordinator.get_gateway_session(session_id)
 
@@ -506,47 +473,17 @@ class _Harness:
         ]
 
 
-class _OwnerResolvingOperations(_RecordingHandleOperations):
-    """Resolve cancellation to one already-built driver, or to no owner."""
-
-    def __init__(
-        self, recorded: _RecordingHandleOperations, owner: IMSetupDriver | None
-    ) -> None:
-        super().__init__(run_id=None)
-        self.submissions = recorded.submissions
-        self.lifecycle_submissions = recorded.lifecycle_submissions
-        self.lifecycle_outcomes = recorded.lifecycle_outcomes
-        self.completions = recorded.completions
-        self.refuse = recorded.refuse
-        self._owner = owner
-
-    def acquired_execution_registrars(
-        self, operation_name: str
-    ) -> tuple[IMSetupDriver, ...]:
-        if self._owner is None or operation_name != IMOperation.SETUP_CANCEL.value:
-            return ()
-        return (self._owner,)
-
-
-def _other_driver(
-    harness: _Harness, owner: IMSetupDriver | None
-) -> tuple[IMSetupDriver, SimpleNamespace]:
-    ctx = SimpleNamespace(
-        instance_id=harness.ctx.instance_id,
-        require_permissions=_allow_permissions,
-        run_id=harness.ctx.run_id,
-        context_id=harness.ctx.context_id,
-        private_root=harness.ctx.private_root,
-        gateway_sessions=harness.ctx.gateway_sessions,
-        im_operations=harness.ctx.im_operations,
-        run_owned_operations=_OwnerResolvingOperations(harness.recorded, owner),
-    )
-    return IMSetupDriver(), ctx
-
-
 @pytest.fixture
 def harness(tmp_path: Path) -> _Harness:
     return _Harness(tmp_path)
+
+
+def _ended(harness: _Harness) -> tuple[OperationId, ...]:
+    return tuple(
+        record.operation_id
+        for record in harness.recorded.handle_operation_records()
+        if record.outcome is not None
+    )
 
 
 async def _until(predicate: Callable[[], bool]) -> None:
@@ -555,7 +492,7 @@ async def _until(predicate: Callable[[], bool]) -> None:
             await asyncio.sleep(0)
 
 
-def test_the_driver_owns_setup_ops_and_the_context_lifetime() -> None:
+def test_the_driver_owns_the_setup_ops_and_no_lifetime() -> None:
     driver = IMSetupDriver()
 
     assert {registration.name for registration in driver.ops()} == {
@@ -564,9 +501,10 @@ def test_the_driver_owns_setup_ops_and_the_context_lifetime() -> None:
         IMOperation.SETUP_SETTLE.value,
         IMOperation.SETUP_CANCEL.value,
     }
-    assert isinstance(driver, PluginKernelOpContextScope)
+    context_scoped = isinstance(driver, PluginKernelOpContextScope)
     execution_scoped = isinstance(driver, PluginKernelOpRunScope)
-    assert execution_scoped is False
+    assert not context_scoped
+    assert not execution_scoped
 
 
 def test_every_setup_operation_prepares_an_object_authority() -> None:
@@ -652,31 +590,24 @@ async def test_begin_returns_its_handle_address_while_the_provider_is_open(
     )
     assert harness.provider.upserts == []
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 @pytest.mark.anyio
-async def test_the_recorded_request_arguments_equal_the_identity(
+async def test_neither_the_handle_nor_the_session_states_a_field_value(
     harness: _Harness,
 ) -> None:
-    """SECRET-001 as a relation: the recorded arguments are the identity itself."""
+    """SECRET-001: both name the session and its account, and nothing given to it."""
 
     result = await harness.begin(app_secret=_SECRET_FIELD_VALUE)
-    operation_id = OperationId(str(result["operation_id"]))
-    submission = harness.recorded.submissions[operation_id]
+    (submission,) = harness.recorded.lifecycle_submissions.values()
 
-    assert submission.identity == IMSetupIdentity(
-        session_id=str(result["session_id"]),
-        platform=_PLATFORM,
-        name="main",
+    assert submission == IMSetupLifecycleSubmission(
+        session_id=str(result["session_id"]), platform=_PLATFORM, name="main"
     )
-    record = harness.recorded.handle_operation_record(operation_id)
-    assert record is not None
-    assert record.request.arguments == {
-        "identity": submission.identity.model_dump(mode="json")
-    }
+    assert _SECRET_FIELD_VALUE not in str(result)
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 @pytest.mark.anyio
@@ -684,102 +615,62 @@ async def test_the_challenge_round_completes_with_the_state_carrying_the_qr(
     harness: _Harness,
 ) -> None:
     result = await harness.begin()
-    operation_id = OperationId(str(result["operation_id"]))
 
     harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
+    value = await harness.value(result)
 
-    completion = harness.recorded.completions[0]
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.operation_id == operation_id
-    assert completion.status is OperationOutcome.SUCCEEDED
-    value = completion.result.value
-    assert isinstance(value, dict)
     assert value["status"] == IMSetupSessionState.WAITING_FOR_SCAN.value
     assert value["artifacts"] == {"qr_content": "https://example.invalid/qr"}
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 @pytest.mark.anyio
-async def test_a_settlement_round_completes_once_with_the_final_state(
+async def test_a_settlement_round_completes_with_the_final_state(
     harness: _Harness,
 ) -> None:
     begun = await harness.begin()
     harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
+    await harness.ended(begun)
 
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
+    settled = await harness.settle(begun)
     harness.provider.settle.set()
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
 
-    completions = [
-        completion
-        for completion in harness.recorded.completions
-        if completion.operation_id == settlement_id
-    ]
-    assert len(completions) == 1
-    completion = completions[0]
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status is OperationOutcome.SUCCEEDED
-    value = completion.result.value
-    assert isinstance(value, dict)
+    value = await harness.value(settled)
     assert value["status"] == IMSetupSessionState.COMPLETED.value
     assert harness.provider.upserts == [f"{_PLATFORM}:main"]
+    lifecycle = im_setup_lifecycle_id(OperationId(str(begun["operation_id"])))
+    assert (await harness.recorded.ended(lifecycle)).outcome is (
+        OperationOutcome.SUCCEEDED
+    )
 
 
 @pytest.mark.anyio
-async def test_settlement_observes_completion_during_handle_submission(
+@pytest.mark.parametrize(
+    ("ending", "outcome"),
+    [
+        (IMInteractiveLoginEventKind.EXPIRED, OperationOutcome.TIMED_OUT),
+        (IMInteractiveLoginEventKind.FAILED, OperationOutcome.FAILED),
+    ],
+)
+async def test_a_session_without_an_account_ends_its_own_operation(
     harness: _Harness,
-    monkeypatch: pytest.MonkeyPatch,
+    ending: IMInteractiveLoginEventKind,
+    outcome: OperationOutcome,
 ) -> None:
+    harness.provider.ending = ending
     begun = await harness.begin()
-    session_id = str(begun["session_id"])
     harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
+    await harness.ended(begun)
+    harness.provider.settle.set()
 
-    submitted = asyncio.Event()
-    resume = asyncio.Event()
-    submit = harness.recorded.submit_handle_operation
+    lifecycle = im_setup_lifecycle_id(OperationId(str(begun["operation_id"])))
+    ended = await harness.recorded.ended(lifecycle)
 
-    async def hold_after_submit(submission: HandleOperationSubmission) -> None:
-        await submit(submission)
-        submitted.set()
-        await resume.wait()
-
-    monkeypatch.setattr(harness.recorded, "submit_handle_operation", hold_after_submit)
-    settlement = asyncio.create_task(
-        _setup(
-            harness.driver,
-            IMOperation.SETUP_SETTLE,
-            {"session_id": session_id},
-            harness.ctx,
-        )
-    )
-    try:
-        await submitted.wait()
-        harness.provider.settle.set()
-        await _until(
-            lambda: harness.status(session_id).state is IMSetupSessionState.COMPLETED
-        )
-    finally:
-        resume.set()
-    result = await settlement
-    operation_id = OperationId(str(result["operation_id"]))
-    await _until(lambda: harness.recorded.outcome_of(operation_id) is not None)
-    (completed,) = (
-        item
-        for item in harness.recorded.completions
-        if item.operation_id == operation_id
-    )
-    assert isinstance(completed, HandleCompletionWithResult)
-    assert completed.result.value["status"] == IMSetupSessionState.COMPLETED.value
+    assert ended.outcome is outcome
+    assert ended.error is not None
+    assert ended.error.code == f"im_setup_lifecycle_{outcome.value}"
+    assert harness.provider.upserts == []
 
 
 @pytest.mark.anyio
@@ -794,26 +685,8 @@ async def test_settle_on_a_session_that_already_ended_returns_its_final_state(
         is IMSetupSessionState.COMPLETED
     )
 
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
+    value = await harness.value(await harness.settle(begun))
 
-    completions = [
-        completion
-        for completion in harness.recorded.completions
-        if completion.operation_id == settlement_id
-    ]
-    assert len(completions) == 1
-    completion = completions[0]
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status is OperationOutcome.SUCCEEDED
-    value = completion.result.value
-    assert isinstance(value, dict)
     assert value["status"] == IMSetupSessionState.COMPLETED.value
 
 
@@ -833,156 +706,49 @@ async def test_a_refused_submission_leaves_no_session_and_no_live_login(
     harness.provider.challenge.set()
     harness.provider.settle.set()
     await asyncio.sleep(0)
-    assert harness.recorded.completions == []
+    assert harness.recorded.lifecycle_submissions == {}
     assert harness.provider.upserts == []
     assert harness.registry_states() == [IMSetupSessionState.CANCELLED]
 
 
 @pytest.mark.anyio
-async def test_cancel_stops_the_session_and_settles_its_pending_round(
-    harness: _Harness,
+@pytest.mark.parametrize("from_a_new_view", [False, True])
+async def test_cancel_stops_the_session_and_ends_its_pending_round_once(
+    harness: _Harness, from_a_new_view: bool
 ) -> None:
-    begun = await harness.begin()
-    operation_id = OperationId(str(begun["operation_id"]))
-    harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
+    """No driver holds the session, so a later view of the Context stops it too."""
 
-    answer = await _setup(
-        harness.driver,
-        IMOperation.SETUP_CANCEL,
-        {
-            "operation_id": str(settlement_id),
-            "session_id": begun["session_id"],
-        },
-        harness.ctx,
-    )
+    begun = await harness.begin()
+    harness.provider.challenge.set()
+    await harness.ended(begun)
+    settled = await harness.settle(begun)
+    driver = IMSetupDriver() if from_a_new_view else harness.driver
+
+    answer = await harness.cancel(settled, driver=driver)
 
     assert answer == {
         "ok": True,
         "cancelled": True,
         "session_id": begun["session_id"],
     }
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
-    assert harness.recorded.outcome_of(settlement_id) is OperationOutcome.CANCELLED
-    assert harness.recorded.outcome_of(operation_id) is OperationOutcome.SUCCEEDED
+    cancelled = await harness.ended(settled)
+    assert cancelled.outcome is OperationOutcome.CANCELLED
+    assert cancelled.error is not None
+    assert cancelled.error.code == "im_setup_cancelled"
+    assert (await harness.ended(begun)).outcome is OperationOutcome.SUCCEEDED
     assert harness.status(str(begun["session_id"])).state is (
         IMSetupSessionState.CANCELLED
     )
+    lifecycle = im_setup_lifecycle_id(OperationId(str(begun["operation_id"])))
+    assert (await harness.recorded.ended(lifecycle)).outcome is (
+        OperationOutcome.CANCELLED
+    )
     await _until(lambda: not harness.provider.login_running)
 
-
-@pytest.mark.anyio
-async def test_a_second_cancel_answers_already_ended_and_commits_nothing(
-    harness: _Harness,
-) -> None:
-    begun = await harness.begin()
-    harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    arguments = {
-        "operation_id": settled["operation_id"],
-        "session_id": begun["session_id"],
-    }
-    await _setup(harness.driver, IMOperation.SETUP_CANCEL, arguments, harness.ctx)
-    settlement_id = OperationId(str(settled["operation_id"]))
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
-    committed = len(harness.recorded.completions)
-
-    again = await _setup(
-        harness.driver, IMOperation.SETUP_CANCEL, arguments, harness.ctx
-    )
+    again = await harness.cancel(settled, driver=driver)
 
     assert again["cancelled"] is False
-    assert len(harness.recorded.completions) == committed
-
-
-@pytest.mark.anyio
-async def test_cancel_on_another_driver_stops_the_owning_session(
-    harness: _Harness,
-) -> None:
-    begun = await harness.begin()
-    harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
-    other, ctx = _other_driver(harness, harness.driver)
-    arguments = {
-        "operation_id": settled["operation_id"],
-        "session_id": begun["session_id"],
-    }
-
-    answer = await _setup(other, IMOperation.SETUP_CANCEL, arguments, ctx)
-
-    assert answer == {
-        "ok": True,
-        "cancelled": True,
-        "session_id": begun["session_id"],
-    }
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
-    assert harness.recorded.outcome_of(settlement_id) is OperationOutcome.CANCELLED
-    assert harness.status(str(begun["session_id"])).state is (
-        IMSetupSessionState.CANCELLED
-    )
-    committed = len(harness.recorded.completions)
-
-    again = await _setup(other, IMOperation.SETUP_CANCEL, arguments, ctx)
-
-    assert again["cancelled"] is False
-    assert len(harness.recorded.completions) == committed
-    await _until(lambda: not harness.provider.login_running)
-
-
-@pytest.mark.anyio
-async def test_pending_cancel_without_an_acquired_owner_stays_pending(
-    harness: _Harness,
-) -> None:
-    begun = await harness.begin()
-    harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
-    arguments = {
-        "operation_id": settled["operation_id"],
-        "session_id": begun["session_id"],
-    }
-    try:
-        for owner in (None, IMSetupDriver()):
-            other, ctx = _other_driver(harness, owner)
-            with pytest.raises(SetupCancellationOwnerUnavailable):
-                await _setup(other, IMOperation.SETUP_CANCEL, arguments, ctx)
-            record = ctx.run_owned_operations.handle_operation_record(settlement_id)
-            assert record is not None
-            assert record.phase is OperationPhase.EXECUTING
-            assert record.outcome is None
-        assert harness.recorded.outcome_of(settlement_id) is None
-        assert harness.provider.login_running
-        assert harness.status(str(begun["session_id"])).state is not (
-            IMSetupSessionState.CANCELLED
-        )
-    finally:
-        await harness.driver.release_context(_CONTEXT_ID)
+    assert await harness.ended(settled) == cancelled
 
 
 @pytest.mark.anyio
@@ -996,7 +762,7 @@ async def test_another_context_cannot_settle_a_known_session(harness: _Harness) 
         im_operations=harness.ctx.im_operations,
         run_owned_operations=harness.recorded,
     )
-    operations_before = len(harness.recorded.submissions)
+    ended_before = _ended(harness)
 
     with pytest.raises(PermissionError):
         await _setup(
@@ -1006,7 +772,7 @@ async def test_another_context_cannot_settle_a_known_session(harness: _Harness) 
             foreign_context,
         )
 
-    assert len(harness.recorded.submissions) == operations_before
+    assert _ended(harness) == ended_before
     assert (
         harness.status(str(begun["session_id"])).state is IMSetupSessionState.STARTING
     )
@@ -1024,12 +790,8 @@ async def test_another_contexts_cancel_is_refused(harness: _Harness) -> None:
         run_owned_operations=harness.recorded,
     )
 
-    before = (
-        len(harness.recorded.submissions),
-        len(harness.recorded.completions),
-        len(harness.recorded.lifecycle_submissions),
-    )
-    with pytest.raises(RuntimeError, match="operation access denied"):
+    ended_before = _ended(harness)
+    with pytest.raises(PermissionError, match="operation access denied"):
         await _setup(
             harness.driver,
             IMOperation.SETUP_CANCEL,
@@ -1040,15 +802,11 @@ async def test_another_contexts_cancel_is_refused(harness: _Harness) -> None:
             other_task_ctx,
         )
 
-    assert (
-        len(harness.recorded.submissions),
-        len(harness.recorded.completions),
-        len(harness.recorded.lifecycle_submissions),
-    ) == before
+    assert _ended(harness) == ended_before
     assert harness.status(str(begun["session_id"])).state is (
         IMSetupSessionState.STARTING
     )
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 @pytest.mark.anyio
@@ -1056,13 +814,12 @@ async def test_releasing_the_job_stops_the_login_and_commits_nothing(
     harness: _Harness,
 ) -> None:
     begun = await harness.begin()
-    await harness.driver.open_context(_CONTEXT_ID)
     await _until(lambda: harness.provider.login_running)
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
     await _until(lambda: not harness.provider.login_running)
-    assert harness.recorded.completions == []
+    assert _ended(harness) == ()
     assert harness.status(str(begun["session_id"])).state is (
         IMSetupSessionState.CANCELLED
     )
@@ -1081,11 +838,10 @@ async def test_a_release_after_the_challenge_round_still_stops_the_login(
     """
 
     begun = await harness.begin()
-    await harness.driver.open_context(_CONTEXT_ID)
     harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
+    await harness.ended(begun)
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
     await _until(lambda: not harness.provider.login_running)
     assert harness.status(str(begun["session_id"])).state is (
@@ -1103,31 +859,15 @@ async def test_a_dashboard_cancel_reaches_the_task_as_a_value(
     """A session another route cancelled is a SUCCEEDED round, status cancelled."""
 
     begun = await harness.begin()
-    operation_id = OperationId(str(begun["operation_id"]))
     harness.provider.challenge.set()
-    await _until(lambda: harness.recorded.completions != [])
-    settled = await _setup(
-        harness.driver,
-        IMOperation.SETUP_SETTLE,
-        {"session_id": begun["session_id"]},
-        harness.ctx,
-    )
-    settlement_id = OperationId(str(settled["operation_id"]))
+    await harness.ended(begun)
+    settled = await harness.settle(begun)
 
     harness.coordinator.cancel_gateway_session(str(begun["session_id"]))
-    await _until(lambda: harness.recorded.outcome_of(settlement_id) is not None)
 
-    completion = next(
-        item
-        for item in harness.recorded.completions
-        if item.operation_id == settlement_id
-    )
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status is OperationOutcome.SUCCEEDED
-    value = completion.result.value
-    assert isinstance(value, dict)
+    value = await harness.value(settled)
     assert value["status"] == IMSetupSessionState.CANCELLED.value
-    assert harness.recorded.outcome_of(operation_id) is OperationOutcome.SUCCEEDED
+    assert (await harness.ended(begun)).outcome is OperationOutcome.SUCCEEDED
 
 
 @pytest.mark.anyio
@@ -1140,17 +880,15 @@ async def test_an_expiring_round_bound_times_out_and_cancels_the_session(
         0.05,
     )
     begun = await harness.begin()
-    operation_id = OperationId(str(begun["operation_id"]))
 
-    await _until(lambda: harness.recorded.outcome_of(operation_id) is not None)
-    await _until(
-        lambda: harness.status(str(begun["session_id"])).state
-        is IMSetupSessionState.CANCELLED
+    ended = await harness.ended(begun)
+
+    assert ended.outcome is OperationOutcome.TIMED_OUT
+    assert ended.error is not None
+    assert ended.error.code == "im_setup_round_timed_out"
+    assert harness.status(str(begun["session_id"])).state is (
+        IMSetupSessionState.CANCELLED
     )
-
-    completion = harness.recorded.completions[0]
-    assert isinstance(completion, HandleCompletionWithError)
-    assert completion.status is OperationOutcome.TIMED_OUT
     await _until(lambda: not harness.provider.login_running)
 
 
@@ -1195,8 +933,7 @@ async def test_only_own_context_scope_can_begin_an_agent_setup_session(
     assert request.owner == IMProfileOwner.context(_CONTEXT_ID)
     sessions_before = harness.registry.session_ids()
     lifecycles_before = dict(harness.recorded.lifecycle_submissions)
-    submissions_before = dict(harness.recorded.submissions)
-    completions_before = tuple(harness.recorded.completions)
+    ended_before = _ended(harness)
     upserts_before = tuple(harness.provider.upserts)
     login_running_before = harness.provider.login_running
 
@@ -1230,15 +967,14 @@ async def test_only_own_context_scope_can_begin_an_agent_setup_session(
     assert harness.registry.session_ids() == sessions_before
     assert len(sessions_before) == 1
     assert dict(harness.recorded.lifecycle_submissions) == lifecycles_before
-    assert dict(harness.recorded.submissions) == submissions_before
-    assert tuple(harness.recorded.completions) == completions_before
+    assert _ended(harness) == ended_before
     assert tuple(harness.provider.upserts) == upserts_before
     assert harness.provider.login_running is login_running_before
     kept = harness.registry.get_request(str(result["session_id"]))
     assert isinstance(kept, IMSetupSessionStartRequest)
     assert kept == request
 
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 @pytest.mark.anyio
@@ -1246,9 +982,8 @@ async def test_a_context_can_settle_its_setup_from_a_fresh_execution(
     harness: _Harness,
 ) -> None:
     begun = await harness.begin()
-    await harness.driver.open_context(_CONTEXT_ID)
     harness.provider.challenge.set()
-    await _until(lambda: bool(harness.recorded.completions))
+    await harness.ended(begun)
     harness.ctx.run_id = RunId("im-setup-successor")
     settlement = await _setup(
         harness.driver,
@@ -1260,7 +995,7 @@ async def test_a_context_can_settle_its_setup_from_a_fresh_execution(
     harness.provider.settle.set()
     await _until(lambda: harness.recorded.outcome_of(operation_id) is not None)
     assert harness.recorded.outcome_of(operation_id) is OperationOutcome.SUCCEEDED
-    await harness.driver.release_context(_CONTEXT_ID)
+    await harness.release()
 
 
 def _record_host_owner(
@@ -1353,7 +1088,7 @@ async def test_a_new_driver_refreshes_from_the_recorded_request_owner(
     assert kept.owner == stored.owner
     assert kept.force_new_login is True
     await _until(lambda: harness.provider.login_running)
-    await fresh.release_context(_CONTEXT_ID)
+    await harness.release()
     await _until(lambda: not harness.provider.login_running)
 
 
@@ -1405,9 +1140,6 @@ async def test_independent_hosts_do_not_cross_delete_one_local_session(
         await _prepare_refresh(host_b.driver, session_id, caller_b)
     with pytest.raises(PermissionError, match="not held by this Context"):
         await _prepare_refresh(host_a.driver, session_id, caller_b)
-
-    await host_a.driver.release_context(ContextId("context-host-a"))
-    await host_b.driver.release_context(ContextId("context-host-b"))
 
     assert host_a.operations.get_setup_session_owner(session_id) is stored_a.owner
     assert host_b.operations.get_setup_session_owner(session_id) is stored_b.owner

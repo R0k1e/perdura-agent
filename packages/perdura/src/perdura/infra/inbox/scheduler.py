@@ -847,14 +847,12 @@ class ContextLanes:
         claim: CodeRunClaim,
         *,
         process_lives: bool,
-        host_lives: bool = True,
     ) -> None:
         """Settle what this CodeRun left unsettled and nothing still runs.
 
         A Handle whose work goes on records its own end, however its code
         ended: the Host's own work always, work the Agent's process runs
-        while that process `process_lives`, and a setup code began while the
-        Host that runs it `host_lives`. A call that waits for an approval
+        while that process `process_lives`. A call that waits for an approval
         stays open for its answer.
         """
 
@@ -872,7 +870,6 @@ class ContextLanes:
                     process_lives
                     and operation.host_handle_source_operation_id is not None
                 )
-                and not (host_lives and is_code_setup_call(operation))
             ):
                 await self._settle_call(operation)
 
@@ -885,6 +882,8 @@ class ContextLanes:
                 for operation in open_calls(rows)
                 if operation.phase is OperationPhase.EXECUTING
                 and outlived_its_code(rows, operation)
+                # The start of the Context reads how a setup ended.
+                and not is_code_setup_call(operation)
             )
 
         for operation in await self._read(lost):
@@ -2121,9 +2120,7 @@ class ContextLanes:
                 context_runtime_artifacts_root(self._instance_root, self.context_id)
             )
             for claim in running:
-                await self._reconcile_code_effects(
-                    claim, process_lives=False, host_lives=False
-                )
+                await self._reconcile_code_effects(claim, process_lives=False)
                 await self._settle_code_run(
                     ended_without_result(
                         claim,

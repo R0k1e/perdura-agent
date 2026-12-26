@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 if TYPE_CHECKING:
     from perdura.abi.execution.context import StepKernelCtx
     from perdura.abi.execution.event_operations import EventRequest
+    from perdura.abi.execution.handle_work import HandleWork
     from perdura.abi.execution.plugin_operations import PluginRequest
     from perdura.abi.execution.python_value import PythonValueRef
     from perdura.abi.execution.search_admission import (
@@ -29,9 +30,7 @@ if TYPE_CHECKING:
         SearchAdmission,
     )
     from perdura.abi.execution.syscall import (
-        OperationOutcome,
         OperationRecord,
-        SyscallError,
     )
     from perdura.abi.execution.web_transfer_admission import (
         WebTransferGrant,
@@ -73,10 +72,15 @@ class IMSetupLifecycleSubmission(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    operation_id: OperationId
     session_id: str = Field(min_length=1)
     platform: str = Field(min_length=1)
     name: str = Field(min_length=1)
+
+
+def im_setup_lifecycle_id(operation_id: OperationId) -> OperationId:
+    """The Operation of the setup session that this begin or refresh opened."""
+
+    return OperationId(f"im-setup-lifecycle:{operation_id}")
 
 
 class RunOperation(StrEnum):
@@ -420,23 +424,14 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
 
     async def publish_observation_shown(self, fact: ObservationShownFact) -> None: ...
 
-    async def submit_im_setup_lifecycle(
-        self, submission: IMSetupLifecycleSubmission
-    ) -> None: ...
+    async def run_im_setup(
+        self, submission: IMSetupLifecycleSubmission, work: HandleWork
+    ) -> OperationId:
+        """Admit the setup session this call opened and run its work.
 
-    async def settle_im_setup_lifecycle(
-        self,
-        operation_id: OperationId,
-        *,
-        outcome: OperationOutcome,
-        error: SyscallError,
-    ) -> bool: ...
-
-    async def im_setup_outlives_release(self) -> bool:
-        """Whether a setup this caller started stays open when its Host lets go.
-
-        A setup code started waits for its person past the Host that started
-        it while its Context stays open; the next start of the Context ends it.
+        It returns once the session's Operation has started. The runtime ends
+        the work and records its end; a setup that made its account is ended by
+        the configuration that holds the account.
         """
         ...
 
@@ -491,5 +486,6 @@ __all__ = [
     "WebTransferHandlePort",
     "WorkCancellationOutcome",
     "WorkOperation",
+    "im_setup_lifecycle_id",
     "require_run_owned_operations",
 ]

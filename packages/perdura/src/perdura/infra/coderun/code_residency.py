@@ -139,7 +139,7 @@ from perdura.infra.runtime.context_submission_files import (
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.infra.runtime.effects.outcomes import normalize_vfs_error
-from perdura.infra.runtime.effects.runner import ContextEffects
+from perdura.infra.runtime.effects.runner import ContextEffects, run_beside
 from perdura.infra.runtime.effects.running import RunningEffects
 from perdura.infra.runtime.execution.attachment_materialization import (
     held_attachments,
@@ -846,6 +846,9 @@ class ContextCodeEffects:
                 ),
                 cancel_delegated=self._cancel_delegated,
                 cancel_handle_work=self._cancel_handle_work,
+                run_beside=partial(
+                    run_beside, self.running, runtime.contexts, runtime.clock
+                ),
             ),
         )
         with self.publications.call_files() as files:

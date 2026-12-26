@@ -215,6 +215,9 @@ the caller Context and contributes that ownership to the object resolver for
 challenge reads, refresh and settlement. Explicit NONE can still refuse access;
 knowing another Context's session identity grants nothing. Setup ownership does
 not authorize an external message or another account.
+Each round is the Handle work of its own call. The login session has one more
+Operation, which several rounds wait for: the commit that configures its account
+completes it, and it ends without success when no account came of it.
 
 `mcp.list()` projects the complete effective MCP server inventory for its
 calling Task, including ownerless configured servers and servers contributed by

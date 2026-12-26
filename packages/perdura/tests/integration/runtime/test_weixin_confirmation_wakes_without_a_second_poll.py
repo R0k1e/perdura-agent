@@ -609,17 +609,11 @@ async def _session(dashboard: httpx.AsyncClient, session_id: str) -> dict[str, o
 
 
 def _is_settlement_handle(operation: OperationRecord) -> bool:
-    """The durable wait, not the syscall that submitted it.
+    """A settle call whose wait has begun, which its Handle names."""
 
-    Both records are named ``im.setup.settle``. The Handle is the one whose
-    request carries the setup identity; the syscall only returns that Handle.
-    """
-
-    arguments = operation.request.arguments
-    if not isinstance(arguments, dict):
-        return False
-    return operation.request.name == SyscallName("im.setup.settle") and isinstance(
-        arguments.get("identity"), dict
+    return (
+        operation.request.name == SyscallName("im.setup.settle")
+        and operation.phase is not OperationPhase.REQUEST_COMMITTED
     )
 
 

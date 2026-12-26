@@ -9,13 +9,18 @@ from functools import partial
 from typing import NamedTuple, Protocol
 
 import anyio
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import CallOutcome, call_outcome_sentence
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
-from perdura.abi.execution.handle_work import EffectEntry
+from perdura.abi.execution.handle_work import (
+    EffectEntry,
+    HandleWork,
+    HandleWorkFailed,
+)
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import (
@@ -70,6 +75,7 @@ from perdura.infra.runtime.effects.outcomes import (
 )
 from perdura.infra.runtime.effects.running import (
     EffectCall,
+    EffectContexts,
     EffectNotAdmitted,
     EffectRow,
     EffectRunsAlready,
@@ -107,6 +113,7 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.kernel.syscall.outcome_lookup import recorded_outcome
+from perdura.kernel.vfs.dispatcher import finished_work
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -134,6 +141,46 @@ class CarryOut(Protocol):
         origin: CodeRunOperationOrigin,
         entry: EffectEntry,
     ) -> RecordedSyscallOutcome: ...
+
+
+async def run_beside(
+    running: RunningEffects,
+    contexts: EffectContexts,
+    clock: Callable[[], OccurredAt],
+    request: RecordSyscallRequest,
+    work: HandleWork,
+) -> None:
+    """Run work a call started on an Operation of its own, which outlives the call.
+
+    It returns once that Operation has started. The code reads no Handle of it.
+    """
+
+    row = EffectRow(
+        contexts,
+        request.context_id,
+        request.operation_id,
+        request=request,
+        clock=clock,
+        gives_handle=False,
+    )
+
+    async def body(entry: EffectEntry) -> OperationEnd:
+        await entry.start(None)
+        entry.hand_over(work)
+        try:
+            result = await finished_work(work, None, entry)
+        except HandleWorkFailed as failed:
+            lifecycle = await contexts.read(
+                request.context_id, lambda rows: rows.context.lifecycle
+            )
+            if lifecycle is not ContextLifecycle.OPEN and work.stopped is not None:
+                # Its Context closed under it: it was stopped, it did not fail.
+                stopped = OperationOutcome.CANCELLED
+                return OperationEnd(outcome=stopped, error=work.stopped(stopped))
+            return OperationEnd(outcome=failed.outcome, error=failed.error)
+        return OperationEnd(outcome=OperationOutcome.SUCCEEDED, result=result)
+
+    await running.run(EffectCall(row, body))
 
 
 @dataclass(frozen=True)

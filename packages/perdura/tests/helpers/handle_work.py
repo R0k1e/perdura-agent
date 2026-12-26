@@ -38,6 +38,7 @@ from perdura.infra.runtime.effects.running import (
     HandedOver,
     RunningEffects,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
@@ -86,6 +87,8 @@ class _Row:
         self._write(phase=OperationPhase.EXECUTING)
 
     async def end(self, end: OperationEnd) -> None:
+        if await self.has_ended():
+            raise ContextCommandRefused("The call has already ended")
         self.ended = end
         self._write(
             phase=OperationPhase.SETTLED,
@@ -95,6 +98,9 @@ class _Row:
             terminal_message_id=MessageId(f"{self.operation_id}:ended"),
             terminal_at=OccurredAt(2),
         )
+
+    async def has_ended(self) -> bool:
+        return self.recorded().phase is OperationPhase.SETTLED
 
     def _write(self, **changes: object) -> None:
         self._host.records[self.operation_id] = self.recorded().model_copy(

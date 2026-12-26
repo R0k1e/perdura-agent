@@ -12,18 +12,17 @@ from urllib.parse import urlsplit
 import anyio
 from anyio import to_thread
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.effect_admission import (
     EffectClaim,
     PreparedEffectAdmission,
 )
 from perdura.abi.execution.event_operations import EventRequest
+from perdura.abi.execution.handle_work import HandleWork
 from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.plugin_operations import PluginRequest
@@ -39,6 +38,7 @@ from perdura.abi.execution.run_owned_operations import (
     RunOperation,
     SkillOperation,
     WorkOperation,
+    im_setup_lifecycle_id,
 )
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
@@ -53,12 +53,8 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationAuthorizationState,
-    OperationOutcome,
     OperationPhase,
     OperationRecord,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -98,6 +94,7 @@ from perdura.abi.plugin.file_shown import FileShowDetection, FileShownFact
 from perdura.abi.plugin.gateway import IMDiscoveredSession
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.host_ports import (
+    FrozenExecutionRegistrarSource,
     PluginKernelOpRegistrar,
     PluginKernelOpRuntimeOwner,
     PreparedEffect,
@@ -441,6 +438,10 @@ class RunOperationServices:
     sandbox_profile: SandboxProfile
     configurations: ContextRuntimeQueries | None = None
     cancel_handle_work: Callable[[OperationId], Awaitable[bool]] | None = None
+    # Runs work a call started on an Operation of its own, which outlives the call.
+    run_beside: Callable[[RecordSyscallRequest, HandleWork], Awaitable[None]] | None = (
+        None
+    )
     cancel_delegated: (
         Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]] | None
     ) = None
@@ -497,7 +498,9 @@ class _PreparedProviderSearch:
 
 
 @dataclass(frozen=True)
-class RunOwnedOperationExecutor(PreparedEffectAdmission):
+class RunOwnedOperationExecutor(
+    PreparedEffectAdmission, FrozenExecutionRegistrarSource
+):
     """The Host operations of one recorded call of code."""
 
     contexts: RunOperationContexts
@@ -3291,18 +3294,16 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             deadline=self.deadline_factory(),
         )
 
-    async def submit_im_setup_lifecycle(
-        self, submission: IMSetupLifecycleSubmission
-    ) -> None:
+    async def run_im_setup(
+        self, submission: IMSetupLifecycleSubmission, work: HandleWork
+    ) -> OperationId:
         """Admit a host-owned IM setup lifetime before any provider work starts."""
+
+        if self.services.run_beside is None:
+            raise ContextAccessDenied("IM setup requires its running effects")
         async with self.coordinator.hold():
             state = await self.access.now(self.caller)
-            source, existing = await self.read(
-                lambda rows: (
-                    self._source(rows),
-                    rows.get(OPERATION, str(submission.operation_id)),
-                )
-            )
+            source = await self.read(self._source)
             source_arguments = source.request.arguments
             if not isinstance(source_arguments, dict):
                 raise ContextAccessDenied("IM setup source arguments are not an object")
@@ -3431,105 +3432,24 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 invocation_key=source.request.invocation_key,
                 arguments=arguments,
             )
-            if existing is not None:
-                if (
-                    not self._made(existing)
-                    or existing.request != request
-                    or existing.deadline_at is not None
-                    or existing.host_handle_source_operation_id != self.operation_id
-                ):
-                    raise ContextAccessDenied(
-                        "IM setup lifecycle changed its admitted request"
-                    )
-                if existing.phase is OperationPhase.EXECUTING:
-                    return
-                raise ContextAccessDenied("IM setup lifecycle was already terminal")
-            command_id = handle_command_id(submission.operation_id, "request")
-            await self._begin_held(
+            operation_id = im_setup_lifecycle_id(self.operation_id)
+            await self.services.run_beside(
                 RecordSyscallRequest(
                     context_id=self.context_id,
                     run_id=None,
-                    operation_id=submission.operation_id,
+                    operation_id=operation_id,
                     origin=self.operation_origin,
                     request=request,
-                    message_id=derive_message_id(command_id, 0),
+                    message_id=derive_message_id(
+                        handle_command_id(operation_id, "request"), 0
+                    ),
                     occurred_at=self.clock(),
                     deadline_at=None,
                     host_handle_source_operation_id=self.operation_id,
                 ),
+                work,
             )
-
-    async def im_setup_outlives_release(self) -> bool:
-        state = await self.contexts.now(self.context_id)
-        return state.record.lifecycle is ContextLifecycle.OPEN
-
-    async def settle_im_setup_lifecycle(
-        self,
-        operation_id: OperationId,
-        *,
-        outcome: OperationOutcome,
-        error: SyscallError,
-    ) -> bool:
-        """Settle setup through its canonical operation after source-Step exit."""
-        if outcome is OperationOutcome.SUCCEEDED:
-            raise ValueError("IM setup success must commit with its profile command")
-
-        async with self.coordinator.hold():
-            state, record = await self.read(
-                lambda rows: (context_now(rows), rows.get(OPERATION, str(operation_id)))
-            )
-            if record is None:
-                raise ContextAccessDenied(
-                    "IM setup lifecycle settlement does not match its exact operation"
-                )
-            record_arguments = record.request.arguments
-            if not isinstance(record_arguments, dict):
-                raise ContextAccessDenied(
-                    "IM setup lifecycle settlement arguments are not an object"
-                )
-            if (
-                not self._made(record)
-                or record.request.name != SyscallName("im.setup.lifecycle")
-                or record_arguments.get("kind") != "im_setup_lifecycle"
-                or record_arguments.get("source_operation_id") != str(self.operation_id)
-            ):
-                raise ContextAccessDenied(
-                    "IM setup lifecycle settlement does not match its exact operation"
-                )
-
-            # A setup code started outlives that code; only its Context ends it.
-            if (
-                outcome is OperationOutcome.CANCELLED
-                or state.record.lifecycle is not ContextLifecycle.OPEN
-            ):
-                outcome = OperationOutcome.CANCELLED
-                error = SyscallError(
-                    category=SyscallErrorCategory.EXTERNAL,
-                    code=SyscallErrorCode("im_setup_lifecycle_cancelled"),
-                    developer=DeveloperDiagnostic(
-                        summary=(
-                            "IM setup was cancelled because its owning Context stopped."
-                        )
-                    ),
-                    agent_sentence=stated_text_sentence(
-                        None,
-                        "IM setup was cancelled because its owning Context stopped.",
-                        FailureClause.DID_NOT_COMPLETE,
-                        subject="This call",
-                    ),
-                    details={},
-                )
-
-            if record.phase is OperationPhase.SETTLED:
-                if record.outcome is OperationOutcome.SUCCEEDED:
-                    return False
-                if record.outcome is outcome and record.error == error:
-                    return False
-                raise ContextAccessDenied(
-                    "IM setup lifecycle already has a different terminal outcome"
-                )
-            await self._end(operation_id, OperationEnd(outcome=outcome, error=error))
-            return True
+            return operation_id
 
     async def complete_handle_operation(self, completion: HandleCompletion) -> None:
         async with self.coordinator.hold():

@@ -24,7 +24,12 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
 )
 from perdura.abi.tool.handle_ready import IMActivationIdentity
-from perdura.app.im_setup_restart import SetupAccountExists, lost_setup_end
+from perdura.app.im_setup_restart import (
+    SetupAccountExists,
+    SetupSession,
+    lost_setup_end,
+    lost_setup_session,
+)
 from perdura.kernel.context.app_shell import SHELL_INVOCATION
 from perdura.kernel.context.reads import ContextReads, ContextRows
 from perdura.kernel.context.rows import MESSAGE, OPERATION
@@ -69,25 +74,24 @@ class RecordedOperationRecovery:
 
         def left_open(
             rows: ContextRows,
-        ) -> tuple[tuple[NativeOperationRecord, OperationEnd], ...]:
+        ) -> tuple[
+            tuple[NativeOperationRecord, OperationEnd, SetupSession | None], ...
+        ]:
             return tuple(
-                (operation, end)
+                (operation, end, lost_setup_session(rows, operation))
                 for operation in rows.where(OPERATION, "open", "1")
                 if (end := self._end(rows, operation, now)) is not None
             )
 
-        for operation, end in await self.runtime.read(context_id, left_open):
+        for operation, end, setup in await self.runtime.read(context_id, left_open):
             # HTTP can admit an App's call before this Context's observers
             # start. Its live owner holds the id until it ends the call.
             if self.owns_live_operation(operation.operation_id):
                 continue
-            if operation.phase is OperationPhase.EXECUTING:
+            if operation.phase is OperationPhase.EXECUTING and setup is not None:
                 # The setup may have reached what it was for.
-                end = (
-                    await lost_setup_end(
-                        operation, account_exists=self.setup_account_exists
-                    )
-                    or end
+                end = await lost_setup_end(
+                    operation, setup, account_exists=self.setup_account_exists
                 )
             command_id = derive_syscall_command_id(
                 operation.operation_id, f"recovered-{end.outcome.value}"

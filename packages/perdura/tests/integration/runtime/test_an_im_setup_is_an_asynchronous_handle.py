@@ -275,25 +275,20 @@ async def _run_setup_program(
                         host_server_state(app),
                         context_id=started.context_id,
                         predicate=lambda current: any(
-                            str(operation.request.name) == "im.setup.begin"
-                            and isinstance(
-                                operation.request.arguments.get("identity"), dict
-                            )
+                            str(operation.request.name) == "im.setup.lifecycle"
                             for operation in current.operations
                         ),
                         what="the owner setup session to be admitted",
                     )
-                source = next(
-                    operation
+                session = next(
+                    operation.request.arguments
                     for operation in pending.operations
-                    if str(operation.request.name) == "im.setup.begin"
-                    and isinstance(operation.request.arguments.get("identity"), dict)
+                    if str(operation.request.name) == "im.setup.lifecycle"
                 )
-                identity = source.request.arguments["identity"]
-                assert isinstance(identity, dict)
+                assert isinstance(session, dict)
                 foreign_program = _foreign_setup_program(
-                    operation_id=str(source.operation_id),
-                    session_id=identity["session_id"],
+                    operation_id=str(session["source_operation_id"]),
+                    session_id=str(session["session_id"]),
                 )
                 if isinstance(inference, NativeCommunicationInference):
                     await wait_for_communication_code(

@@ -13,10 +13,10 @@ from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.run_owned_operations import im_setup_lifecycle_id
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
-    OperationRecord,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -26,15 +26,18 @@ from perdura.abi.plugin.gateway import IMSetupSessionState, IMSetupSessionStatus
 from perdura.abi.plugin.gateway_setup_state import im_setup_state_output
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_profile import IMPluginConfig
-from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.runtime_config_binding import (
     effective_context_plugin_configuration,
 )
+from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.plugin_configuration import validate_plugin_config_payload
 from perdura.kernel.syscall.commands import OperationEnd
 from perdura.primitive.identities import ContextId, PluginName
 
+_SESSION = "im.setup.lifecycle"
 _SETUP_ROUNDS = frozenset(
     {
         IMOperation.SETUP_BEGIN.value,
@@ -49,40 +52,40 @@ type SetupAccountExists = Callable[[ContextId, str, str], Awaitable[bool]]
 
 
 @dataclass(frozen=True)
-class _SetupSession:
+class SetupSession:
+    """The login one setup call waited for, and the account it is to make."""
+
     session_id: str
     platform: str
     name: str
 
 
-def _code_setup_session(operation: OperationRecord) -> _SetupSession | None:
-    """The setup session a lost call of code belongs to, if it is a setup's."""
+def is_code_setup_call(operation: NativeOperationRecord) -> bool:
+    """Whether a call belongs to a setup code started, which a Host stop leaves open."""
 
-    if operation.run_id is not None or not isinstance(
-        operation.origin, CodeRunOperationOrigin
-    ):
+    name = str(operation.request.name)
+    return (
+        operation.run_id is None
+        and isinstance(operation.origin, CodeRunOperationOrigin)
+        and (name == _SESSION or (name in _SETUP_ROUNDS and operation.returned_handle))
+    )
+
+
+def lost_setup_session(
+    rows: RowReader, operation: NativeOperationRecord
+) -> SetupSession | None:
+    """The session of a lost setup call. One that opened it names only its account."""
+
+    if not is_code_setup_call(operation):
         return None
-    arguments = operation.request.arguments
+    opened = rows.get(OPERATION, str(im_setup_lifecycle_id(operation.operation_id)))
+    arguments = (opened or operation).request.arguments
     if not isinstance(arguments, dict):
         return None
-    if str(operation.request.name) == "im.setup.lifecycle":
-        fields = arguments if arguments.get("kind") == "im_setup_lifecycle" else None
-    elif str(operation.request.name) in _SETUP_ROUNDS:
-        identity = arguments.get("identity")
-        fields = (
-            identity
-            if isinstance(identity, dict)
-            and identity.get("kind") == HandleIdentityKind.IM_SETUP.value
-            else None
-        )
-    else:
-        return None
-    if fields is None:
-        return None
     session_id, platform, name = (
-        fields.get("session_id"),
-        fields.get("platform"),
-        fields.get("name"),
+        arguments.get("session_id"),
+        arguments.get("platform"),
+        arguments.get("name"),
     )
     if not (
         isinstance(session_id, str)
@@ -90,27 +93,21 @@ def _code_setup_session(operation: OperationRecord) -> _SetupSession | None:
         and isinstance(name, str)
     ):
         return None
-    return _SetupSession(session_id=session_id, platform=platform, name=name)
-
-
-def is_code_setup_call(operation: OperationRecord) -> bool:
-    """Whether a call belongs to a setup code started, which a Host stop leaves open."""
-
-    return _code_setup_session(operation) is not None
+    return SetupSession(session_id=session_id, platform=platform, name=name)
 
 
 async def lost_setup_end(
-    operation: OperationRecord, *, account_exists: SetupAccountExists
-) -> OperationEnd | None:
-    """How one lost setup call ends, or None when it is not a setup's call."""
+    operation: NativeOperationRecord,
+    session: SetupSession,
+    *,
+    account_exists: SetupAccountExists,
+) -> OperationEnd:
+    """How one lost setup call ends."""
 
-    session = _code_setup_session(operation)
-    if session is None:
-        return None
     if await account_exists(operation.context_id, session.platform, session.name):
         value = (
             {}
-            if str(operation.request.name) == "im.setup.lifecycle"
+            if str(operation.request.name) == _SESSION
             else im_setup_state_output(
                 IMSetupSessionStatus(
                     session_id=session.session_id,
@@ -176,6 +173,8 @@ class ConfiguredSetupAccounts:
 __all__ = [
     "ConfiguredSetupAccounts",
     "SetupAccountExists",
+    "SetupSession",
     "is_code_setup_call",
     "lost_setup_end",
+    "lost_setup_session",
 ]

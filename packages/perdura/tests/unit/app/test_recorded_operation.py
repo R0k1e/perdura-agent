@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.execution.run_owned_operations import im_setup_lifecycle_id
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
@@ -148,6 +149,92 @@ async def test_a_lost_setup_ends_by_whether_its_account_exists(
     )
 
     assert (await context.call(call.operation_id)).outcome is outcome
+
+
+@pytest.mark.parametrize(
+    ("account_exists", "outcome"),
+    [(True, OperationOutcome.SUCCEEDED), (False, OperationOutcome.FAILED)],
+)
+async def test_a_lost_round_finds_its_session_on_the_operation_it_opened(
+    context: LivedContext, account_exists: bool, outcome: OperationOutcome
+) -> None:
+    """The code asked for an account; only the session's own row names the login."""
+
+    claim = await context.runs("code")
+    call = await context.calls(
+        claim,
+        "im.setup.begin",
+        {"platform": "slack", "name": "main", "scope": "context"},
+        phase=_REQUESTED,
+    )
+    at = OccurredAt(context.time + 1.0)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=call.operation_id,
+            occurred_at=at,
+            started=RecordSyscallExecutionStarted(
+                operation_id=call.operation_id,
+                message_id=MessageId("round-started"),
+                occurred_at=at,
+                returned_handle=True,
+            ),
+        ),
+    )
+    session = im_setup_lifecycle_id(call.operation_id)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=session,
+            occurred_at=at,
+            request=RecordSyscallRequest(
+                operation_id=session,
+                context_id=context.store.context_id,
+                run_id=None,
+                origin=call.origin,
+                request=SyscallRequest(
+                    name=SyscallName("im.setup.lifecycle"),
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={
+                        "kind": "im_setup_lifecycle",
+                        "session_id": "session",
+                        "platform": "slack",
+                        "name": "main",
+                    },
+                ),
+                message_id=MessageId("session-requested"),
+                occurred_at=at,
+                deadline_at=None,
+                host_handle_source_operation_id=call.operation_id,
+            ),
+            started=RecordSyscallExecutionStarted(
+                operation_id=session,
+                message_id=MessageId("session-started"),
+                occurred_at=at,
+            ),
+        ),
+    )
+
+    async def exists(_context: ContextId, platform: str, name: str) -> bool:
+        assert (platform, name) == ("slack", "main")
+        return account_exists
+
+    await RecordedOperationRecovery(context, setup_account_exists=exists).catch_up(
+        context.store.context_id
+    )
+
+    ended = await context.call(call.operation_id)
+    assert ended.outcome is outcome
+    assert (await context.call(session)).outcome is outcome
+    if account_exists:
+        assert ended.result is not None
+        value = ended.result.value
+        assert isinstance(value, dict)
+        assert (value["session_id"], value["status"]) == ("session", "completed")
+    else:
+        assert ended.error is not None
+        assert ended.error.code == "im_setup_host_restarted"
+        assert ended.error.details["session_id"] == "session"
 
 
 async def test_settling_an_outlived_executing_call_wakes_the_waiting_owner(

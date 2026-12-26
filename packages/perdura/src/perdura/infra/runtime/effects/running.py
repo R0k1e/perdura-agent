@@ -325,7 +325,11 @@ class _Running:
             await self.row.end(end)
             return end
         except Exception as error:
-            if not self.row.started or await self.row.has_ended():
+            ended = not self.row.started or await self.row.has_ended()
+            if ended and self.work is not None:
+                # The work's own Command recorded the end with what it changed.
+                return end
+            if ended:
                 raise
             # A Handle must not wait forever for a result nothing could write.
             logger.warning(
