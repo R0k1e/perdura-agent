@@ -66,6 +66,7 @@ from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_ID,
     PYTHON_VALUE_FORMAT_REVISION,
+    PythonValueCorrupt,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.command_registry import CommandFingerprint
@@ -372,9 +373,7 @@ async def _adopts_each_value_once(
     owner = context_store_root(root, context_id)
     database = context_store_path(root, context_id)
     for _ in range(2):
-        app = create_test_http_app(root)
-        async with app.router.lifespan_context(app):
-            await host_server_state(app).services.runtime.require_owner(context_id)
+        await _open_once(root, context_id)
         assert not legacy_values_root(owner).exists()
         assert _adoptions(database) == 1
 
@@ -394,3 +393,44 @@ async def _adopts_each_value_once(
     assert materialize_python_value(
         repository.read(PythonValueRef(python_value_id=PythonValueId(graph_id)))
     ) == {"kept": ["before", 1]}
+
+
+async def test_a_value_that_does_not_read_stays_beside_the_adopted_ones(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    context_id, values = _prepare_upgraded_store(root)
+    owner = context_store_root(root, context_id)
+    sound, unread = values
+    damaged = _legacy_value(owner, "damaged", b"as written", "utf8_text")
+    payload = legacy_values_root(owner) / damaged / "value-graph.cloudpickle"
+    payload.write_bytes(b"not so now")
+    manifest = legacy_values_root(owner) / unread / "manifest.json"
+    readable = manifest.rename(tmp_path / "manifest.json")
+    # Opening a link to itself fails, though something is there.
+    manifest.symlink_to(manifest)
+    repository = FilesystemPythonValueRepository(owner)
+
+    await _open_once(root, context_id)
+
+    for python_value_id in (unread, damaged):
+        with pytest.raises(PythonValueCorrupt, match=python_value_id):
+            repository.read(
+                PythonValueRef(python_value_id=PythonValueId(python_value_id))
+            )
+    reference = PythonValueRef(python_value_id=PythonValueId(sound))
+    assert repository.read(reference).payload == values[sound]
+
+    manifest.unlink()
+    readable.rename(manifest)
+    await _open_once(root, context_id)
+
+    reference = PythonValueRef(python_value_id=PythonValueId(unread))
+    assert repository.read(reference).payload == values[unread]
+    assert payload.read_bytes() == b"not so now"
+
+
+async def _open_once(root: Path, context_id: ContextId) -> None:
+    app = create_test_http_app(root)
+    async with app.router.lifespan_context(app):
+        await host_server_state(app).services.runtime.require_owner(context_id)

@@ -80,6 +80,7 @@ from perdura.infra.runtime.instance_cache import InstanceCache
 from perdura.infra.runtime.process_scratch import ProcessScratch, open_process_scratch
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+    LegacyValue,
     legacy_values,
 )
 from perdura.kernel.communication.channel_rows import operator_channel
@@ -542,7 +543,7 @@ def _python_value_bodies_member(
     bodies = {
         str(value.entry.python_value_id): value.payload.decode("utf-8")
         for value in legacy_values(context_root)
-        if value.entry.kind is ValueKind.LONG_TEXT
+        if isinstance(value, LegacyValue) and value.entry.kind is ValueKind.LONG_TEXT
     }
     for value in rows.all(VALUE):
         if not isinstance(value, StoredValue) or value.kind is not ValueKind.LONG_TEXT:

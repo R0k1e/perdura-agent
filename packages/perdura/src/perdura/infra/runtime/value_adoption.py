@@ -2,7 +2,8 @@
 
 Runs once when a Context's owner first opens after its store was upgraded:
 each complete value of `python-values/` is put in the store, one adoption fact
-indexes the values the index lacks, and the directory is removed. Each step is
+indexes the values the index lacks, and the directory is removed. It stays while
+one value in it does not read: that one's reader is told so. Each step is
 safe to repeat, so an owner stopped part way adopts the same values on its
 next open. While a version switch may still return to the version before, the
 directory stays for it; once the directory is gone, an open does nothing.
@@ -55,7 +56,8 @@ async def adopt_legacy_values(
 ) -> None:
     if not legacy_values_root(context_root).exists():
         return
-    found = await to_thread.run_sync(legacy_values, context_root)
+    read = await to_thread.run_sync(legacy_values, context_root)
+    found = tuple(value for value in read if isinstance(value, LegacyValue))
     fresh = await log.read_rows(
         lambda rows, position: tuple(
             value
@@ -93,7 +95,7 @@ async def adopt_legacy_values(
             ),
             deadline=create_local_deadline(command_timeout_seconds),
         )
-    if not keep_directory:
+    if len(found) == len(read) and not keep_directory:
         await to_thread.run_sync(remove_legacy_values, context_root)
 
 

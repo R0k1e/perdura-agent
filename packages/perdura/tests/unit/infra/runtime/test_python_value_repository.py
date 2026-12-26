@@ -272,4 +272,5 @@ def test_other_legacy_value_revisions_are_refused_without_rewriting(
     with pytest.raises(PythonValueCorrupt):
         materialize_python_value(FilesystemPythonValueRepository(root).read(reference))
     assert path.read_bytes() == before
-    assert legacy_values(root) == ()
+    (refused,) = legacy_values(root)
+    assert isinstance(refused, PythonValueCorrupt)

@@ -33,6 +33,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.api.http.deps import HostServerState
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
@@ -262,3 +263,34 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     # The Agent rested again after its answer, beside open work.
                     woken.discard("work.idle_reminded")
                 assert woken <= _RELEASED_WAKES, (context_id, woken)
+
+
+async def test_a_namespace_that_could_not_be_read_once_is_upgraded_later(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "card_held" / "instance", root)
+    (context_id,) = _context_ids("card_held")
+    store = root / "contexts" / _store("card_held", context_id).name
+    (manifest,) = (store / "namespace").glob("*/manifest.json")
+    readable = manifest.rename(tmp_path / "manifest.json")
+    # Opening a link to itself fails, though something is there.
+    manifest.symlink_to(manifest)
+
+    async with open_lane_host(root) as host:
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await _state(host_server_state(host.app), context_id)
+    with sqlite3.connect(f"file:{store / 'domain.db'}?mode=ro", uri=True) as db:
+        (kept,) = db.execute(
+            "SELECT count(*) FROM actor_state_record "
+            "WHERE partition = 'context.namespace_head'"
+        ).fetchone()
+    assert kept == 1
+    readable.replace(manifest)
+
+    async with open_lane_host(root) as host:
+        head = (await _state(host_server_state(host.app), context_id)).namespace
+    assert head is not None
+    assert FilesystemNamespaceGenerationStore(root).read(
+        context_id, head.owner, (head.generation,)
+    )

@@ -83,6 +83,8 @@ def give_generation_to_code_run(
 
     A store upgraded away from its Instance, as a read-only copy is, has no
     generation beside it, and nor has one whose released generation is lost.
+    A manifest that is there and cannot be read fails the upgrade instead: the
+    store keeps its format, and the next start tries again.
     """
 
     instance_root = _instance_root(directory, context_id)
@@ -93,7 +95,7 @@ def give_generation_to_code_run(
     )
     try:
         released_bytes = (source / _MANIFEST_FILENAME).read_bytes()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     if sha256(released_bytes).hexdigest() != released.manifest_sha256:
         return None

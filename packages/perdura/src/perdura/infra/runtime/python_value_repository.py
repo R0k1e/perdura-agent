@@ -213,17 +213,19 @@ def legacy_values_root(context_root: Path) -> Path:
     return context_root.resolve() / _LEGACY_ROOT
 
 
-def legacy_values(context_root: Path) -> tuple[LegacyValue, ...]:
-    """Every complete value of a Context's retired directory layout.
+def legacy_values(
+    context_root: Path,
+) -> tuple[LegacyValue | PythonValueCorrupt, ...]:
+    """Every value of a Context's retired directory layout, or why it does not read.
 
     A staging directory an interrupted write left, or a member without a
-    readable manifest and payload, was never published and is skipped.
+    manifest or payload, was never published and is skipped.
     """
 
     root = legacy_values_root(context_root)
     if root.is_symlink() or not root.is_dir():
         return ()
-    found: list[LegacyValue] = []
+    found: list[LegacyValue | PythonValueCorrupt] = []
     for candidate in sorted(root.iterdir(), key=lambda item: item.name):
         if candidate.is_symlink() or not candidate.is_dir():
             continue
@@ -232,7 +234,10 @@ def legacy_values(context_root: Path) -> tuple[LegacyValue, ...]:
                 python_value_id=PythonValueId(candidate.name)
             ).python_value_id
             manifest, payload = read_legacy_value(context_root, identity)
-        except (ValidationError, PythonValueUnavailable, PythonValueCorrupt):
+        except (ValidationError, PythonValueUnavailable):
+            continue
+        except PythonValueCorrupt as damage:
+            found.append(damage)
             continue
         kind = (
             ValueKind.LONG_TEXT
@@ -268,18 +273,25 @@ def read_legacy_value(
     directory = legacy_values_root(context_root) / str(python_value_id)
     manifest_path = directory / _MANIFEST_FILENAME
     payload_path = directory / _PAYLOAD_FILENAME
-    if not manifest_path.is_file() or not payload_path.is_file():
+    try:
+        stored = manifest_path.read_bytes()
+        payload = payload_path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError) as error:
         raise PythonValueUnavailable(
             "read_legacy_value: referenced Python value is unavailable; "
             f"python_value_id={str(python_value_id)!r} "
             f"directory={str(directory)!r}",
             python_value_id=python_value_id,
-        )
+        ) from error
+    except OSError as error:
+        raise PythonValueCorrupt(
+            "read_legacy_value: stored value cannot be read; "
+            f"python_value_id={str(python_value_id)!r} reason={error}",
+            python_value_id=python_value_id,
+        ) from error
     try:
-        manifest = PythonValueManifest.model_validate(
-            json.loads(manifest_path.read_text(encoding="utf-8"))
-        )
-    except (OSError, json.JSONDecodeError, ValidationError) as error:
+        manifest = PythonValueManifest.model_validate(json.loads(stored))
+    except ValueError as error:
         raise PythonValueCorrupt(
             "read_legacy_value: manifest validation failed; "
             f"python_value_id={str(python_value_id)!r} "
@@ -300,7 +312,6 @@ def read_legacy_value(
             f"format_revision={manifest.format_revision!r}",
             python_value_id=python_value_id,
         )
-    payload = payload_path.read_bytes()
     if (
         len(payload) != manifest.byte_size
         or sha256(payload).hexdigest() != manifest.checksum
