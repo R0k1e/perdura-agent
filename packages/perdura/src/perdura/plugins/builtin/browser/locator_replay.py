@@ -420,8 +420,9 @@ async def condition_held_at_start(
     state, the URL matched as ``wait_for_url`` matches it, or the load state
     compared. An event wait has no condition, so it answers ``None``. A check
     Playwright refuses (a throwing expression, an ambiguous locator) or that
-    does not answer within what the Step allows an in-Step call did not hold;
-    the wait itself still starts and reports its own outcome.
+    does not answer within what the Step allows an in-Step call leaves it
+    unknown, ``None`` too; the wait itself still starts and reports its own
+    outcome.
     """
 
     if member.name == "wait_for_event":
@@ -435,7 +436,7 @@ async def condition_held_at_start(
             ),
         )
     except (PlaywrightError, TimeoutError):
-        return False
+        return None
 
 
 async def _condition_check(

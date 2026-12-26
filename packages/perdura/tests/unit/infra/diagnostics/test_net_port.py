@@ -18,8 +18,10 @@ import subprocess
 import sys
 from collections.abc import Iterator
 
+import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
+from perdura.bootstrap.http_server import bind_listen_sockets
 from perdura.infra.diagnostics.net_port import PortOccupant, port_owner
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -97,6 +99,14 @@ def _port_without_a_listener(host: str = "127.0.0.1") -> Iterator[int]:
         yield holder.getsockname()[1]
     finally:
         holder.close()
+
+
+def test_a_port_whose_holder_is_not_found_is_not_said_to_be_another_users() -> None:
+    with _port_without_a_listener() as port:
+        with pytest.raises(RuntimeError, match="already in use") as refused:
+            bind_listen_sockets(("127.0.0.1",), port=port)
+    assert "could not be identified" in str(refused.value)
+    assert "owned by another user" not in str(refused.value)
 
 
 class TestPortOwner:

@@ -489,8 +489,8 @@ every wait but a Page condition.
 `held_at_start` is a boolean for the condition waits -- `wait_for_function` on
 a Page or Locator, `locator.wait_for`, `wait_for_url` and
 `wait_for_load_state` -- set by one check the Host makes of the wait's own
-condition inside the factory call, before the wait starts, and null for
-`wait_for_event`; a delivered result whose `held_at_start` is true was no new
+condition inside the factory call, before the wait starts, and null when that
+check gave no answer and for `wait_for_event`; a delivered result whose `held_at_start` is true was no new
 event, which `man()` says. No live Playwright event,
 element, JSHandle, or callback crosses the Agent boundary.
 

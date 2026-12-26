@@ -98,7 +98,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             descriptions={
                 "wait_kind": "Which wait settled: page_event, locator_state, page_url, page_load, page_function, or locator_function.",
                 "value": "The truthy JSON a page condition's expression returned; null for every other wait kind.",
-                "held_at_start": "Whether the condition already held when the wait started, so its wake was no new event; null for an event wait.",
+                "held_at_start": "Whether the condition already held when the wait started, so its wake was no new event; null when that could not be checked and for an event wait.",
             },
             type_text={
                 "wait_kind": "str",

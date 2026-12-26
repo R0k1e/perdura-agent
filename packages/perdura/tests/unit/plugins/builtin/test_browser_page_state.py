@@ -378,7 +378,7 @@ async def test_a_wait_start_checks_its_condition_within_what_the_step_allows() -
         timeout=class_seconds / 2,
     )
 
-    assert held is False
+    assert held is None
 
 
 # -- Every live-object result has a summary, and only those do.

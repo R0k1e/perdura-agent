@@ -167,6 +167,7 @@ def test_agent_defined_size_hooks_cannot_break_an_observation() -> None:
         def __sizeof__(self) -> int:
             raise RuntimeError("agent size")
 
-    size, reason = estimate_object_size(BrokenSize(), max_depth=2, max_nodes=20)
-    assert size == 0
+    broken = BrokenSize()
+    size, reason = estimate_object_size(broken, max_depth=2, max_nodes=20)
+    assert size == object.__sizeof__(broken) > 0
     assert reason == "specialized_or_bounded_getsizeof"

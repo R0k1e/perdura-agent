@@ -652,8 +652,8 @@ occupant owned by another user cannot be identified without privilege, and the
 refusal must not depend on it. Identification is nonetheless expected wherever
 the host permits it, which includes every occupant owned by the calling user on
 every supported host; the refusal names that occupant. An occupant that stays
-unidentified is reported as belonging to another user, together with the
-privileged command that names it and the port override.
+unidentified is reported as such, together with the privileged command that
+names it and the port override.
 
 Remote Dashboard access is not another listener. The installed Tailscale CLI
 configures one exact HTTPS Funnel mapping on port 8443 from

@@ -28,7 +28,8 @@ class BrowserWaitResult(BaseModel):
     ``value`` is always present: the truthy JSON a page condition's expression
     returned, and null for every other wait kind. ``held_at_start`` is always
     present too: whether a condition wait's condition already held when the
-    wait started, and null for an event wait, which waits for no condition.
+    wait started, and null when that could not be checked and for an event
+    wait, which waits for no condition.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -59,7 +60,7 @@ class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
             "the truthy JSON its "
             "expression returned, and every condition wait's says in "
             "held_at_start whether the condition already held when the wait "
-            "started. No "
+            "started, null if that could not be checked. No "
             "callback or live Playwright object crosses the Agent boundary."
         ),
         visible_prefix="browser.wait",

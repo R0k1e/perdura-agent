@@ -281,8 +281,8 @@ def _bind_failure(host: str, port: int, cause: OSError) -> RuntimeError:
         if occupant is None:
             return RuntimeError(
                 f"[api] location={location}; "
-                f"reason={host}:{port} is already in use by a process owned by "
-                f"another user; "
+                f"reason={host}:{port} is already in use by a process that could not "
+                f"be identified and may belong to another user; "
                 f"context=name it with "
                 f"'sudo lsof -nP -iTCP:{port} -sTCP:LISTEN', then stop it "
                 f"or {override}"
