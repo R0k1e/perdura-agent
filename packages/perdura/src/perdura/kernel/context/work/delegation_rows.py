@@ -289,6 +289,7 @@ def remind_idle(tx: ContextTransaction, data: RemindIdleWork) -> None:
         item = tx.get(WORK_ITEM, str(work_item_id))
         if item is None or item.phase.is_terminal:
             raise ContextCommandRefused("The reminded WorkItems are no longer open")
+        tx.put(item.model_copy(update={"reminded": True}))
     tx.fact(
         data.message_id,
         WORK_IDLE_REMINDED,

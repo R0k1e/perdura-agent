@@ -196,6 +196,9 @@ class WorkItemRecord(BaseModel):
     waiting_for: WorkWait | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Its owner was reminded that it is open. Taking it up again and declaring a
+    # wait are news, after which the owner may have lost sight of it once more.
+    reminded: bool = Field(default=False, exclude_if=lambda value: not value)
     # The owner's latest progress line, shown to the delegator.
     progress: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # Present on a WorkItem another Agent or an operator delegated.

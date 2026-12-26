@@ -294,6 +294,54 @@ async def _inferences(person: Person, agent: str) -> int:
     return len(rows)
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Each command waits for a file in the Agent's own folder; nothing is installed.",
+)
+def _start_beside_open_work(number: int, does: str) -> str:
+    waits = f"while [ ! -e gate-{number} ]; do sleep 0.1; done; echo ended-{number}"
+    return (
+        f"{does}\n"
+        "session = await shell.new_session()\n"
+        f"job = await session.spawn(['sh', '-c', {waits!r}]).handle()\n"
+    )
+
+
+@pytest.mark.parametrize("writes", ["nothing", "progress"])
+async def test_an_agent_is_reminded_once_of_work_it_goes_on_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writes: str
+) -> None:
+    """Five commands, one after another, beside one WorkItem that stays open."""
+
+    commands = 5
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(
+            _ASK,
+            _start_beside_open_work(1, "item = await work.create('Watch the jobs')")
+            + "await me.dashboard.send(f'Folder {me.workspace}')",
+        )
+        for number in range(1, commands):
+            does = (
+                f"await item.update(progress='{number} done')"
+                if writes == "progress"
+                else ""
+            )
+            script.when(f"ended-{number}", _start_beside_open_work(number + 1, does))
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, _ASK)
+            own = Path((await person.told(agent, "Folder ")).removeprefix("Folder "))
+            # What the person asked for, and one reminder of the open work.
+            given = 2
+            await _rests_after(person, agent, given)
+            for number in range(1, commands + 1):
+                (own / f"gate-{number}").touch()
+                await _command_ends(person, agent, number)
+                await _rests_after(person, agent, given + number)
+
+
 async def _inputs_given(person: Person, agent: str) -> int:
     """How many inputs the Agent's inferences began with, whatever they say."""
 

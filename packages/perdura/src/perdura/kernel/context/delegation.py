@@ -309,9 +309,9 @@ def delegation_channel(
 class WorkIdleReminded(InputFact):
     """This Agent went idle while it still owns open WorkItems.
 
-    Recorded once per idle period: ``after_run_id`` is the execution that
-    ended before it, and a reminder's own execution is never followed by
-    another one.
+    Recorded once for each item, until it is taken up again or its owner
+    declares a wait for it. ``after_run_id`` is the execution that ended before
+    it, and a reminder's own execution is never followed by another one.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

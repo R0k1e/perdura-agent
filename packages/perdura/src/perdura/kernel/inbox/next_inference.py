@@ -149,10 +149,11 @@ def forgotten_work(
     Idle means its last Inference ended, no code runs or waits, and nothing
     starts another one. Maintenance between them changes nothing. The time is
     when that Inference ended. An item that waits for something is not
-    forgotten. The Inference that a reminder starts is never followed by
-    another reminder. Neither is a released Run that does not go on after the
-    upgrade: released builds reminded nobody, and an upgrade by itself asks
-    no model.
+    forgotten, and neither are items it was reminded of before: an input that
+    came since says nothing new of them. The Inference that a reminder starts
+    is never followed by another reminder. Neither is a released Run that does
+    not go on after the upgrade: released builds reminded nobody, and an
+    upgrade by itself asks no model.
     """
 
     last = last_ended_turn(rows)
@@ -167,19 +168,13 @@ def forgotten_work(
         or _waiting(rows, definitions).messages
     ):
         return None
-    if _was_reminded(rows, last):
-        return None
-    forgotten = tuple(
-        item.work_item_id
-        for item in rows.where(WORK_ITEM, *WORK_ITEM.unfinished)
-        if item.waiting_for is None
-    )
-    if not forgotten:
+    forgotten = _at_rest(rows)
+    if not forgotten or _was_reminded(rows, last, forgotten):
         return None
     reminder = WorkIdleReminded(
         context_id=context_of(rows).context_id,
         after_inference_id=last.origin.operation_id,
-        open_work_item_ids=forgotten,
+        open_work_item_ids=tuple(item.work_item_id for item in forgotten),
     )
     return reminder, last.lifecycle.settled_at
 
@@ -189,7 +184,7 @@ def stopped_agent(
 ) -> StoppedAgent | None:
     """Whether an Agent did all it will do by itself about its open work.
 
-    It was reminded, the Inference of that reminder ended, nothing asks for
+    It was reminded, an Inference that knew of it ended, nothing asks for
     another one, and nothing it started can still bring it anything. A new
     input ends the stop, and the next one is another.
     """
@@ -199,7 +194,7 @@ def stopped_agent(
         last is None
         or last.lifecycle is None
         or last.lifecycle.settled_at is None
-        or not _was_reminded(rows, last)
+        or not _was_reminded(rows, last, _at_rest(rows))
         or not may_start_inference(rows)
         or not awaits_nothing(rows)
         or work_waits(rows)
@@ -234,7 +229,17 @@ def failure_leaving_open(
     return None if stop is None else stop.failure
 
 
-def _was_reminded(rows: RowReader, turn: InferenceAdmission) -> bool:
+def _at_rest(rows: RowReader) -> tuple[WorkItemRecord, ...]:
+    return tuple(filter(left_open, rows.where(WORK_ITEM, *WORK_ITEM.unfinished)))
+
+
+def _was_reminded(
+    rows: RowReader, turn: InferenceAdmission, items: tuple[WorkItemRecord, ...]
+) -> bool:
+    """Whether the Agent knew at this turn that it leaves these items open."""
+
+    if items and all(item.reminded for item in items):
+        return True
     woken_by = rows.get(INPUT, str(turn.request_message_id))
     return woken_by is not None and woken_by.name == WORK_IDLE_REMINDED
 

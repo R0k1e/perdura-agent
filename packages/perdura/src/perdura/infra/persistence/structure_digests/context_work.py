@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "work_item": PersistedStructure(
-        digest="7e7dc0900155aaeb12bd5c2f4e5a1ff64602f42fda11875649f703164b6193f8"  # pragma: allowlist secret
+        digest="0f7d59517de8bf02350ec292ea6f9509c697b9732279c714bcc52fd08bd1734d"  # pragma: allowlist secret
     ),
     "work_terminal": PersistedStructure(
         digest="fe6cc18b424c129e34d469b1e403ca158729250bf4bc351cfcd513323248449b"  # pragma: allowlist secret

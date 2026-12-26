@@ -64,7 +64,7 @@ What follows from the rule for each fact:
 | The end of a call that went on after its code: it had given a Handle, or waited for an approval | As the settlement of that code would, by its `notify`: with `always` every end, with `on_failure` one that did not succeed, with `never` none. No for a call the Agent took back itself, and none after a person stopped the work |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a Maintenance inference ([Context lifecycle](context-lifecycle-and-data-plane.md)) |
-| Idle with an open WorkItem it owns | One reminder listing those items |
+| Idle with an open WorkItem it owns | One reminder listing those items, until an item is taken up again or a wait is declared for it |
 
 The consecutive no-progress ceiling can stop an inference's CodeRuns from
 waking the model ([Context execution](context-execution-model.md)), and failed

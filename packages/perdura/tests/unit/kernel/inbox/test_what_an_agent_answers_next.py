@@ -19,9 +19,14 @@ from helpers.conversation_rows import (
 )
 from helpers.inbox_entries import inbox_entry
 from helpers.row_commands import commit
-from helpers.work_rows import queued_inference, work_item
+from helpers.work_rows import completes, queued_inference, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import channel_owner
 from perdura.kernel.communication.message_commands import POST_MESSAGE
@@ -41,13 +46,28 @@ from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     MaintenanceRequest,
 )
-from perdura.kernel.context.delegation import DELEGATION_SETTLED, WORK_IDLE_REMINDED
+from perdura.kernel.context.delegation import (
+    DELEGATION_SETTLED,
+    REMIND_IDLE_WORK,
+    WORK_IDLE_REMINDED,
+    RemindIdleWork,
+    WorkIdleReminded,
+)
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.lost_inferences import has_begun
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import DELEGATION, INFERENCE, INPUT, context_of
+from perdura.kernel.context.work.commands import (
+    COMPLETE_WORK,
+    START_WORK,
+    UPDATE_WORK,
+)
+from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
+from perdura.kernel.context.work.item_rows import WORK_COMMANDS
+from perdura.kernel.context.work.models import StartWorkItem, UpdateWorkItem
+from perdura.kernel.context.work.records import WorkWait, WorkWaitKind
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
@@ -67,6 +87,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RuntimeComponentId,
     WorkItemId,
 )
 from pydantic import BaseModel
@@ -320,6 +341,83 @@ async def test_only_a_released_run_that_went_on_is_followed_by_a_reminder(
     )
     reminder = await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS))
     assert (reminder is not None) is reminds
+    # Nor does a delegator hear, by the upgrade alone, that its owner stopped.
+    assert await _stops(store) is None
+    await store.log.close()
+
+
+async def test_an_item_is_named_again_only_after_news_of_it(tmp_path: Path) -> None:
+    store = await _agent(tmp_path, _ended("first"), work_item("task"))
+    commands = {**DELEGATION_COMMANDS, **WORK_COMMANDS}
+    item = {"work_item_id": WorkItemId("task"), "occurred_at": OccurredAt(6.0)}
+
+    async def forgotten() -> WorkIdleReminded | None:
+        found = await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS))
+        return None if found is None else found[0]
+
+    async def reminds(message: str) -> None:
+        reminder = await forgotten()
+        assert reminder is not None
+        await store.run(
+            commands,
+            REMIND_IDLE_WORK,
+            RemindIdleWork(
+                reminder=reminder,
+                message_id=MessageId(message),
+                occurred_at=OccurredAt(6.0),
+                source=RuntimeMessageSource(
+                    kind=MessageSourceKind.RUNTIME,
+                    content_authority=MessageAuthority.RUNTIME,
+                    component_id=RuntimeComponentId("test"),
+                ),
+            ),
+            command_id=message,
+        )
+        told = await store.read(lambda rows: rows.get(INPUT, message))
+        assert told is not None
+        await store.step(
+            lambda tx: tx.put(
+                told.model_copy(update={"ended": True}),
+                # Something else woke this turn, which the reminder does not know.
+                _ended(f"after-{message}"),
+            )
+        )
+
+    await reminds("one")
+    assert await forgotten() is None
+    # The delegator of the item hears of the stop of this turn all the same.
+    stop = await _stops(store)
+    assert stop is not None and stop.after_inference_id == "after-one"
+
+    async def updates(message: str, **changes: object) -> None:
+        await store.run(
+            commands,
+            UPDATE_WORK,
+            UpdateWorkItem.model_validate(
+                {**item, "message_id": MessageId(message), **changes}
+            ),
+            command_id=message,
+        )
+
+    await updates("progress", progress="Half")
+    assert await forgotten() is None
+    # It declares a wait for a call that has ended: nothing more will come.
+    await updates(
+        "waits", waiting_for=WorkWait(kind=WorkWaitKind.OPERATION, target_id="gone")
+    )
+    await reminds("two")
+    assert await forgotten() is None
+
+    await store.run(
+        commands, COMPLETE_WORK, completes("task", "ends", at=7.0), command_id="ends"
+    )
+    await store.run(
+        commands,
+        START_WORK,
+        StartWorkItem.model_validate({**item, "message_id": MessageId("starts")}),
+        command_id="starts",
+    )
+    assert await forgotten() is not None
     await store.log.close()
 
 

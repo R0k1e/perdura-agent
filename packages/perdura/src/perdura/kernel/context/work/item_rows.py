@@ -230,7 +230,11 @@ def start_work(tx: ContextTransaction, data: StartWorkItem) -> None:
     commit_fact(
         tx,
         item.model_copy(
-            update={"phase": WorkPhase.ACTIVE, "terminal_message_id": None}
+            update={
+                "phase": WorkPhase.ACTIVE,
+                "terminal_message_id": None,
+                "reminded": False,
+            }
         ),
         message(
             WORK_STARTED,
@@ -262,6 +266,8 @@ def update_work(tx: ContextTransaction, data: UpdateWorkItem) -> None:
     updated = item.model_copy(
         update={name: value for name, value in changes.items() if value is not None}
     )
+    if data.waiting_for is not None:
+        updated = updated.model_copy(update={"reminded": False})
     wait = updated.waiting_for
     # A reply that came before the wait was declared is the caller's to see.
     if (

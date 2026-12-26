@@ -136,9 +136,12 @@ does not send again.
 
 When an Agent is idle -- no running code, no pending input, no declared
 wait -- while its own WorkItems are open, the Runtime reminds it once and
-lists them.
+lists them. The item keeps that its owner was reminded, so the end of a
+command, a message or any other input that wakes the Agent later brings no
+second reminder of the same work. Taking the item up again, or declaring a wait
+for it, lets the owner be reminded once more.
 
-When the Inference of that reminder has ended, a delegated WorkItem is still
+When an Inference after that reminder has ended, a delegated WorkItem is still
 open and its owner has nothing left to wait for -- no code, call, timer,
 trigger, card or open work it delegated itself -- the Runtime tells the Agent
 that delegated it: the WorkItem is open, its owner stopped, and this is what

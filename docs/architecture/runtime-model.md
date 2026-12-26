@@ -253,7 +253,7 @@ An inference claims every pending input atomically when it starts.
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a maintenance-mode inference |
 | An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
-| An idle Agent with an open WorkItem it owns | One reminder listing those WorkItems |
+| An idle Agent with an open WorkItem it owns | One reminder listing those WorkItems, until an item is taken up again or a wait is declared for it |
 
 A result the `code` tool already returned inline to the model counts as
 claimed and does not wake again.
