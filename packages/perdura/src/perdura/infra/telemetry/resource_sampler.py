@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -200,6 +201,10 @@ class ResidentContexts(ContextReads, Protocol):
         """Up to where an open Context has committed; None when it is not open."""
         ...
 
+    def reading_store(self, context_id: ContextId) -> AbstractContextManager[None]:
+        """Held while the Context's store is open for a read of one's own."""
+        ...
+
     def subscribe_changes(self) -> ContextChangeSubscription: ...
 
 
@@ -290,6 +295,13 @@ class ResourceSampler:
             return False
         return True
 
+    def _records(self, context_id: ContextId, database: Path) -> int | None:
+        try:
+            with self._contexts.reading_store(context_id):
+                return _record_count(database)
+        except ContextRuntimeUnavailableError:
+            return None
+
     def _measure(
         self, at: float, opened: tuple[_Open, ...], closed: tuple[ContextId, ...]
     ) -> ResourceSample:
@@ -307,7 +319,7 @@ class ResourceSampler:
                     item.context_tokens,
                     str(database),
                     self._content.measure(content),
-                    _record_count(database),
+                    self._records(item.context_id, database),
                 )
                 self._measured[item.context_id] = known
             contexts[item.context_id] = ContextResourceSample(

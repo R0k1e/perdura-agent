@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,6 +80,9 @@ class SampledContexts:
     def open_position(self, context_id: ContextId) -> LogPosition | None:
         context = self.opened.get(context_id)
         return None if context is None else context.store.position
+
+    def reading_store(self, _context_id: ContextId) -> AbstractContextManager[None]:
+        return nullcontext()
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]

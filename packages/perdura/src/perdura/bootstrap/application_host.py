@@ -59,6 +59,7 @@ from perdura.app.application_services import (
 from perdura.app.backend_dashboard import BackendServerState
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.context_activity_use_cases import ContextActivityUseCases
+from perdura.app.context_actor_access import ready_context_entry
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
 from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
@@ -1628,13 +1629,15 @@ async def _build_application_services(
     async def write_inference_archive(
         context_id: ContextId, inference_id: InferenceAddress, output: Path
     ) -> None:
-        await to_thread.run_sync(
-            write_inference_diagnostic_bundle,
-            host.instance_root,
-            context_id,
-            inference_id,
-            output,
-        )
+        ready_context_entry(lifecycle.state.contexts, context_id)
+
+        def write() -> None:
+            with context.actors.reading_store(context_id):
+                write_inference_diagnostic_bundle(
+                    host.instance_root, context_id, inference_id, output
+                )
+
+        await to_thread.run_sync(write)
 
     return ApplicationServices(
         activity=ContextActivityUseCases(context.activity),

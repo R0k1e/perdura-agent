@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    closing,
+    contextmanager,
+)
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
@@ -74,6 +79,7 @@ from perdura.infra.runtime.abandoned_reads import AbandonedReads
 from perdura.infra.runtime.context_packages import ContextPackagesUnavailable
 from perdura.infra.runtime.effects.unrecorded import unrecorded_call
 from perdura.infra.runtime.stop_budget import unwind_seconds
+from perdura.infra.runtime.store_reads import StoreReads
 from perdura.infra.runtime.value_adoption import adopt_legacy_values
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import (
@@ -342,6 +348,7 @@ class ContextSupervisor:
         self._failures: dict[ContextId, ContextOwnerFailure] = {}
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
         self._abandoned_reads = AbandonedReads()
+        self._store_reads = StoreReads()
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -495,6 +502,11 @@ class ContextSupervisor:
                 )
         await self._close_owner(context_id)
 
+    def reading_store(self, context_id: ContextId) -> AbstractContextManager[None]:
+        """Held, on any thread, by whoever opens the Context's store itself."""
+
+        return self._store_reads.admitted(context_id)
+
     async def quiesce(self, context_id: ContextId) -> None:
         """Exclude a damaged-deletion member from reopening until Host restart."""
 
@@ -502,6 +514,16 @@ class ContextSupervisor:
         await self._close_owner(context_id)
 
     async def _close_owner(self, context_id: ContextId) -> None:
+        try:
+            await to_thread.run_sync(
+                partial(
+                    self._store_reads.end,
+                    context_id,
+                    within_seconds=self._shutdown_limit(),
+                )
+            )
+        except TimeoutError as error:
+            raise ContextRuntimeUnavailableError(context_id) from error
         async with self._open_lock(context_id):
             await self._close_owner_held(context_id)
             self._unavailable.pop(context_id, None)
@@ -651,30 +673,31 @@ class ContextSupervisor:
             finally:
                 owner.readers -= 1
             return
-        try:
-            log = await SQLiteMessageLog.open_read_only(
-                context_store_path(self._instance_root, context_id),
-                definitions=self._artifacts.message_definitions,
-                scope=MessageScope.CONTEXT,
-                owner_id=LogOwnerId(str(context_id)),
-                validate_history=False,
-            )
-        except (
-            MessageLogOperationFailed,
-            LegacyRuntimeStateDetected,
-            OSError,
-            MemoryError,
-        ) as error:
-            raise self._unread(context_id, error) from error
-        except (MessageLogValidationFailed, StoreRefused) as error:
-            raise _unreadable(
-                context_id, ContextOwnerFailure.RECORDS_INVALID, error
-            ) from error
-        try:
-            yield log
-        finally:
-            with anyio.CancelScope(shield=True):
-                await log.close()
+        with self.reading_store(context_id):
+            try:
+                log = await SQLiteMessageLog.open_read_only(
+                    context_store_path(self._instance_root, context_id),
+                    definitions=self._artifacts.message_definitions,
+                    scope=MessageScope.CONTEXT,
+                    owner_id=LogOwnerId(str(context_id)),
+                    validate_history=False,
+                )
+            except (
+                MessageLogOperationFailed,
+                LegacyRuntimeStateDetected,
+                OSError,
+                MemoryError,
+            ) as error:
+                raise self._unread(context_id, error) from error
+            except (MessageLogValidationFailed, StoreRefused) as error:
+                raise _unreadable(
+                    context_id, ContextOwnerFailure.RECORDS_INVALID, error
+                ) from error
+            try:
+                yield log
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await log.close()
 
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
@@ -688,8 +711,6 @@ class ContextSupervisor:
         """
 
         entry = self._entry(context_id)
-        if context_id in self._quiescing:
-            raise ContextRuntimeUnavailableError(context_id)
         kept = self._kept_answer(context_id, question)
         return await self._answer(entry, question) if kept is None else kept.answer
 
@@ -741,9 +762,10 @@ class ContextSupervisor:
             return question(rows)
 
         try:
-            if owner is None:
-                return read_context_rows(store, context_id, asked)
-            return owner.rows.read(asked, answers)
+            with self.reading_store(context_id):
+                if owner is None:
+                    return read_context_rows(store, context_id, asked)
+                return owner.rows.read(asked, answers)
         except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
             raise self._unread(context_id, error) from error
         except (OSError, MemoryError) as error:
@@ -797,8 +819,6 @@ class ContextSupervisor:
         """
 
         entry = self._entry(context_id)
-        if context_id in self._quiescing:
-            raise ContextRuntimeUnavailableError(context_id)
         kept = self._kept_answer(context_id, question)
         if kept is not None:
             return kept.answer

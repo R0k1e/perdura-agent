@@ -1,6 +1,7 @@
 """Explicit damaged deletion preserves bytes before the existing removal protocol."""
 
 import shutil
+import sqlite3
 import tarfile
 import threading
 from collections.abc import Callable
@@ -30,9 +31,11 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_store_root,
 )
+from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.runtime import context_deletion as deletion_runtime
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -157,6 +160,109 @@ async def test_deletion_workers_preserve_observed_instance_root_loss(
             assert not store_root.exists(), tuple(store_root.rglob("*"))
     finally:
         release.set()
+
+
+class _HeldRead:
+    """Holds one read of a store."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def hold(self) -> None:
+        self.reached.set()
+        if not self.released.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise TimeoutError("The test did not release the read")
+
+    def question(self, rows: ContextRows) -> ContextId:
+        self.hold()
+        return rows.context.context_id
+
+    def before_a_connection(self, monkeypatch: pytest.MonkeyPatch, store: Path) -> None:
+        connect = sqlite3.connect
+
+        def held(
+            database: str | Path, *arguments: object, **options: object
+        ) -> sqlite3.Connection:
+            if database == readonly_uri(store) and not self.reached.is_set():
+                self.hold()
+            return connect(database, *arguments, **options)
+
+        monkeypatch.setattr(sqlite3, "connect", held)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("damaged", "curve"),
+    ((True, False), (True, True), (False, False)),
+    ids=("damaged-question", "damaged-resource-curve", "closed-question"),
+)
+async def test_a_delete_touches_no_store_that_is_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool, curve: bool
+) -> None:
+    """A reader makes the index of the log again, beside or after the copy."""
+
+    title = "Read while deleted"
+    held, touched = _HeldRead(), threading.Event()
+    effect = "backup_damaged_workspace" if damaged else "remove_context_store"
+    original = getattr(deletion_runtime, effect)
+
+    def touching(*arguments: object) -> None:
+        touched.set()
+        original(*arguments)
+
+    monkeypatch.setattr(deletion_runtime, effect, touching)
+    async with scripted_inference(tmp_path, monkeypatch, ()):
+        async with open_lane_host(tmp_path) as host:
+            contexts = host_server_state(host.app).services.runtime.contexts
+            owner = await (_create if damaged else _create_closed)(host, title)
+            answered: list[object] = []
+            deleted: list[httpx.Response] = []
+
+            async def read() -> None:
+                answered.append(
+                    await host.http.get("/ui-api/v1/observability/resources")
+                    if curve
+                    else await contexts.read(owner, held.question)
+                )
+
+            async def delete() -> None:
+                deleted.append(
+                    await host.http.post(
+                        f"/api/v1/workspaces/{owner}:"
+                        f"{'delete-damaged' if damaged else 'delete'}",
+                        json={
+                            "confirmed_workspace_id": owner,
+                            "acknowledge_retained_private_backup": True,
+                        }
+                        if damaged
+                        else {},
+                        headers={"Idempotency-Key": "delete-while-read"},
+                    )
+                )
+
+            if curve:
+                # The open Context keeps a connection for its own questions, so
+                # only the curve opens another.
+                held.before_a_connection(
+                    monkeypatch, context_store_path(tmp_path, owner)
+                )
+            async with anyio.create_task_group() as group:
+                group.start_soon(read)
+                try:
+                    assert await anyio.to_thread.run_sync(
+                        held.reached.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
+                    if damaged:
+                        await _fault(host, tmp_path, owner, title)
+                    group.start_soon(delete)
+                    assert not await anyio.to_thread.run_sync(touched.wait, 0.5)
+                finally:
+                    held.released.set()
+            assert answered
+            assert deleted[0].status_code == 200, deleted[0].text
+            assert touched.is_set()
+            assert not context_store_root(tmp_path, owner).exists()
 
 
 def _backup_content(backup: Path, owner_root: Path, relative: str) -> bytes:

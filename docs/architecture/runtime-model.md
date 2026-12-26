@@ -135,7 +135,10 @@ Explicit damaged-workspace deletion may quiesce owners before the directory
 marks DELETING. Quiescence abandons reconciliation and cancels the execution
 child group immediately rather than waiting for running CodeRuns to settle; it still joins all final cleanup before confirming release.
 The supervisor excludes each member from reopening for the rest
-of its lifetime while confirming the same writer/log closure. The execution
+of its lifetime while confirming the same writer/log closure. Every deletion
+also ends the reads of the store first: a read-only SQLite connection makes the
+log index beside a closed store again, so a store is copied or removed only
+after its last read. The execution
 supervisor retains each admitted loop's resource-release outcome after it
 leaves the live table. Successful release is recorded only after the structured
 child group and every final cleanup complete, before signalling loop completion.

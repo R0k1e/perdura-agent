@@ -57,12 +57,33 @@ from perdura.infra.runtime.shutdown_debt import (
 
 pytestmark = pytest.mark.anyio
 
-_WRITES_ON = "while :; do echo $$ >> writes; sleep 0.05; done"
+_WRITES_ON = "while :; do echo on >> writes; sleep 0.05; done"
 _RUN_IT = execute_python_turn(
     "Running it.",
     "session = await shell.new_session()\n"
     f"await session.spawn(['bash', '-c', {_WRITES_ON!r}])",
 )
+
+
+def _command_run_by(broker: psutil.Process, root: Path) -> list[ProcessIdentity]:
+    """The command, and on Linux its sandbox, by their numbers outside of it."""
+
+    running = [
+        process
+        for process in broker.children(recursive=True)
+        if (command_line(process) or ("",))[-1] == _WRITES_ON
+    ]
+    assert any(process.name() == "bash" for process in running)
+    recorded = ShutdownDebtRecord.model_validate_json(
+        shutdown_debt_path(root).read_text()
+    ).processes
+    numbers = {
+        process.pid for process in recorded if process_identity_still_alive(process)
+    }
+    for process in running:
+        assert numbers & {process.pid, *(parent.pid for parent in process.parents())}
+    identities = [capture_process_identity(process.pid) for process in running]
+    return [identity for identity in identities if identity is not None]
 
 
 def _host_whose_agent_runs_a_command(
@@ -79,15 +100,21 @@ def _host_whose_agent_runs_a_command(
                 while not (written := list(root.glob("contexts/*/workspace/writes"))):
                     await anyio.sleep(0.02)
                 (broker,) = (
-                    process.pid
+                    process
                     for process in psutil.Process().children(recursive=True)
                     if any(
                         "perdura.infra.process.broker" in part
                         for part in command_line(process) or ()
                     )
                 )
+                command = ShutdownDebtRecord(
+                    processes=tuple(_command_run_by(broker, root))
+                )
                 hold_host_at_cut(
-                    connection, json.dumps([broker, str(written[0])]).encode()
+                    connection,
+                    json.dumps(
+                        [broker.pid, str(written[0]), command.model_dump_json()]
+                    ).encode(),
                 )
 
     asyncio.run(run())
@@ -103,16 +130,21 @@ async def test_a_command_of_an_agent_ends_before_the_next_host_opens(
     evidence = await kill_host_at_cut(
         _host_whose_agent_runs_a_command, root, "", kill_first=kill_broker
     )
-    writes = Path(json.loads(evidence)[1])
-    command = capture_process_identity(int(writes.read_text().split()[0]))
+    _broker, written_to, running = json.loads(evidence)
+    writes = Path(written_to)
+    command = ShutdownDebtRecord.model_validate_json(running).processes
+    assert command
     # On Linux bwrap ends the command as soon as its parent dies.
     if sys.platform == "darwin":
-        assert command is not None, "nothing was left for the next Host to end"
+        assert all(map(process_identity_still_alive, command)), (
+            "nothing was left for the next Host to end"
+        )
         # What the command holds proves its Instance once its session has lost
         # its first process.
         held = {
             os.path.realpath(file.path)
-            for file in psutil.Process(command.pid).open_files()
+            for process in command
+            for file in psutil.Process(process.pid).open_files()
         }
         assert os.path.realpath(instance_process_mark_path(root)) in held
     try:
@@ -120,7 +152,7 @@ async def test_a_command_of_an_agent_ends_before_the_next_host_opens(
             scripted_inference(root, monkeypatch, ("Seen.",) * 3) as inference,
             open_lane_host(root),
         ):
-            assert command is None or not process_identity_still_alive(command)
+            assert not any(map(process_identity_still_alive, command))
             written = writes.read_text()
             await anyio.sleep(0.5)
             assert writes.read_text() == written
@@ -131,8 +163,8 @@ async def test_a_command_of_an_agent_ends_before_the_next_host_opens(
             assert "The Host stopped while this CodeRun ran" in told
             assert "operation shell.spawn: outcome_unknown" in told
     finally:
-        if command is not None and process_identity_still_alive(command):
-            os.kill(command.pid, signal.SIGKILL)
+        for process in filter(process_identity_still_alive, command):
+            os.kill(process.pid, signal.SIGKILL)
 
 
 def _record(
