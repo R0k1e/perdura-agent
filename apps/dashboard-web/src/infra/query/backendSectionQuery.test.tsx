@@ -65,10 +65,13 @@ it("keeps an access acknowledgment with its dispatched connection after selectio
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   selected = remote;
   let acknowledge!: (response: Response) => void;
+  let answerFirst!: () => void;
+  const firstAnswer = new Promise<void>((resolve) => { answerFirst = resolve; });
   const pending = new Promise<Response>((resolve) => { acknowledge = resolve; });
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
     if (String(input).includes("remote-access/enable") && init?.method === "POST") return pending;
     if (String(input).includes("/health")) return Response.json({ profile: "quick", status: "ok", items: [] });
+    await firstAnswer;
     return Response.json({ ...DEMO_BACKEND_SECTIONS.disabled, access: { ...DEMO_BACKEND_SECTIONS.disabled.access, primary_action: "enable", host_login_name: selected.id } });
   });
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
@@ -81,6 +84,10 @@ it("keeps an access acknowledgment with its dispatched connection after selectio
   const render = () => root.render(<QueryClientProvider client={client}><AccessSurface /></QueryClientProvider>);
   try {
     await act(async () => render());
+    // Clicked before the first answer: nothing is chosen that the answer would drop.
+    await act(async () => container.querySelectorAll<HTMLButtonElement>(".settings-scope-option")[1].click());
+    expect(container.querySelectorAll(".settings-scope-option")[1].getAttribute("aria-pressed")).toBe("false");
+    answerFirst();
     await act(async () => { await vi.waitFor(() => expect(container.querySelectorAll<HTMLButtonElement>(".settings-scope-option")[1]?.disabled).toBe(false), untilObserved); });
     await act(async () => container.querySelectorAll<HTMLButtonElement>(".settings-scope-option")[1].click());
     selected = { ...remote, id: "other-owner", label: "Other owner", apiBaseUrl: "https://other.example-tailnet.ts.net" };

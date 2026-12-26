@@ -411,7 +411,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
           <Button
             aria-pressed={remoteChosen}
             className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
-            disabled={busy}
+            // The first answer says what choosing it does; a choice before it would be dropped.
+            disabled={busy || loading}
             onClick={() => {
               if (!remoteChosen || (status.isFailure && scopeCommand !== null && !remoteEnabled)) {
                 setChoosingRemote(true);

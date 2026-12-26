@@ -614,6 +614,20 @@ describe("BackendSection remote access phases", () => {
     await unmount();
   });
 
+  it("offers Anywhere only once the first answer says what choosing it does", async () => {
+    sectionObservation = "loading";
+    try {
+      const { container, unmount } = await mountConnections();
+      const { remote } = scopeOptions(container);
+      expect(remote.disabled).toBe(true);
+      await act(async () => remote.click());
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
+      await unmount();
+    } finally {
+      sectionObservation = "loaded";
+    }
+  });
+
   it("sends disable when switching to Local only while sign-in waits", async () => {
     accessView = {
       ...DEMO_BACKEND_SECTIONS["signed-out"].access,
