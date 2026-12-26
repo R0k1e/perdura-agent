@@ -388,6 +388,7 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     write_context_entries(
         ContextTransaction(SQLiteRows(connection, owner.position), owner.position),
         calls,
+        connection,
     )
     for table in RELEASED_TABLES:
         connection.execute(f"DROP TABLE {table}")

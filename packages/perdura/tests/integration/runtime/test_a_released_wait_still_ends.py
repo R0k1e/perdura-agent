@@ -2,8 +2,7 @@
 
 The lived Instance holds both ways it could ask: a workspace whose Agent
 suspended itself for five days, and one whose Agent waits ten days on a
-WorkItem. It also holds two Agents that were called with something and have
-not answered yet.
+WorkItem.
 """
 
 from __future__ import annotations

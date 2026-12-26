@@ -12,6 +12,7 @@ store lost does not keep its Agent from opening.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
@@ -42,6 +43,8 @@ from perdura.kernel.syscall.interrupted_operation_recovery import (
     RUNTIME_INTERRUPTED_BEFORE_EXECUTION,
 )
 from perdura.primitive.identities import MessageId, OccurredAt
+
+from .called_with import called_with
 
 type _Timed = tuple[OccurredAt, ContextEntry]
 type _Work = tuple[CodeRunRecord, ArchivedCodeRun]
@@ -179,7 +182,9 @@ def _in_time_order(
         following = next(waiting, None)
 
 
-def write_context_entries(tx: ContextTransaction, calls: CallsByClaim) -> None:
+def write_context_entries(
+    tx: ContextTransaction, calls: CallsByClaim, connection: sqlite3.Connection
+) -> None:
     """Write the entries of a Context whose other rows are written."""
 
     archive = {kept.code_run_id: kept for kept in tx.all(CODE_RUN_ARCHIVE)}
@@ -217,6 +222,11 @@ def write_context_entries(tx: ContextTransaction, calls: CallsByClaim) -> None:
             carried_steps=work[-1][0].seq + 1 if work else 0,
         )
     )
+    called = called_with(connection, version=version)
+    if called is not None:
+        tx.put(
+            StoredContextEntry(segment=ContextSegment.STANDING, order=0, entry=called)
+        )
     if summarized is not None:
         tx.put(
             StoredContextEntry(
