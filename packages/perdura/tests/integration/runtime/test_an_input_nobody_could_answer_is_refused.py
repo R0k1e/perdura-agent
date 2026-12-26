@@ -22,6 +22,8 @@ from helpers.conversation_runs import (
     personal_context_id,
 )
 from helpers.damaged_rows import captured_refusals, damaged_rows
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -29,6 +31,7 @@ from httpx import Response
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
 )
+from perdura.app.source_supervision import state_source_failure, tell_unavailable
 from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_workspace_root,
@@ -36,6 +39,11 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.events.source_failure import (
+    SourceHandling,
+    SourceIdentity,
+    SourceKind,
+)
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CONFIGURATION,
@@ -312,3 +320,48 @@ await events.subscribe(
 
         async with open_lane_host(root):
             await _until_fired(root, workspace)
+
+
+async def test_a_notice_to_a_context_that_cannot_answer_waits_and_ends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: list[RuntimeDiagnosticDraft],
+) -> None:
+    """The Host itself writes it, so no sender is there to be refused.
+
+    A notice wakes Personal at once; an Agent below that is done reads it later.
+    """
+
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 6):
+        async with open_lane_host(root) as host:
+            personal = ContextId(await personal_context_id(host))
+            await converse(host, personal, "Hello")
+            runtime = host_server_state(host.app).services.runtime
+            mailbox = SourceIdentity(kind=SourceKind.EMAIL, name="main")
+            async with damaged_rows(root, personal, CONFIGURATION.name):
+                await tell_unavailable(
+                    runtime, personal, mailbox, occurrence="one", reason="It is down."
+                )
+                await _until_stated(refusals)
+                # Its owner still answers and takes what the Host has to say.
+                await state_source_failure(
+                    runtime,
+                    context_id=personal,
+                    source=mailbox,
+                    handling=SourceHandling.RESTORED,
+                    occurrence="one",
+                )
+            (stated,) = refusals
+            assert stated.context_id == personal
+            assert (
+                f"a stored record it needs is damaged ({CONFIGURATION.name} "
+                in stated.summary
+            )
+            await converse(host, personal, "Readable again?")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=personal,
+                predicate=lambda state: not state.open_inputs,
+                what="the notices to be taken",
+            )

@@ -32,6 +32,7 @@ from perdura.kernel.messaging.message_log import (
     CommandIdReuseDetected,
     ConcurrentWriterDetected,
     MessageLogCommitRolledBack,
+    StoredRowInvalid,
 )
 from perdura.kernel.messaging.row_commands import (
     CommandStore,
@@ -187,6 +188,7 @@ class ContextActor:
                 CommandIdReuseDetected,
                 CommandRefusal,
                 MessageLogCommitRolledBack,
+                StoredRowInvalid,
             ) as error:
                 # Nothing was written, or all of it was undone: only the request
                 # fails.

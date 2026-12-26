@@ -253,6 +253,10 @@ followup = await conversation.send("Delivery after cancellation.")
 _CLOSE = execute_python_turn(
     "End the work after the activation settled.", return_expression()
 )
+_LEAVE_NO_WORK = execute_python_turn(
+    "Complete the work, so that no reminder of it comes.",
+    "await item.complete()\n" + return_expression(),
+)
 
 
 class _NotingInference(QueuedInferenceServer):
@@ -864,7 +868,7 @@ async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_t
     gate = _SendGate(tmp_path / "damaged-receiver-send-count", hold=True)
     _install_provider(monkeypatch, gate)
     refusals = captured_refusals(monkeypatch)
-    turns = (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CLOSE)
+    turns = (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _LEAVE_NO_WORK)
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
             context_id = await _start_parked_activation(host, gate)

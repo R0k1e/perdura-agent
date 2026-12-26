@@ -955,6 +955,10 @@ class ContextSupervisor:
         owner = await self._owner(self._entry(context_id))
         try:
             return await owner.actor.ref.ask(command, deadline=deadline)
+        except StoredRowInvalid as error:
+            raise _unreadable(
+                context_id, ContextOwnerFailure.RECORDS_INVALID, error
+            ) from error
         except (
             MessageLogOperationFailed,
             ActorFaultedError,

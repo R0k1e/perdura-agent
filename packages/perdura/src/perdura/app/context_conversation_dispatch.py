@@ -362,34 +362,43 @@ class ContextConversationDispatcher:
             if not await self._contexts.read(context_id, _MAY_START_INFERENCE):
                 return
             try:
-                await self._configurations.require_context_access_held(context_id)
-            except ContextAccessDenied:
-                return
-            await self._notice_lost_inputs(context_id)
-            definitions = self._definitions(context_id)
-            due, forgotten, refused, damaged = await self._contexts.read(
-                context_id,
-                lambda rows: (
-                    next_inference(rows, definitions),
-                    forgotten_work(rows, definitions),
-                    refused_inputs(rows),
-                    (*lost_inputs(rows), *damaged_inferences(rows)),
-                ),
+                await self._start_inference_held(context_id)
+            except ContextRuntimeUnavailableError as error:
+                if error.record is None or error.context_id != context_id:
+                    raise
+                # It waits; the next change of this Context asks again.
+                self._commands.cannot_answer(context_id, error)
+
+    async def _start_inference_held(self, context_id: ContextId) -> None:
+        try:
+            await self._configurations.require_context_access_held(context_id)
+        except ContextAccessDenied:
+            return
+        await self._notice_lost_inputs(context_id)
+        definitions = self._definitions(context_id)
+        due, forgotten, refused, damaged = await self._contexts.read(
+            context_id,
+            lambda rows: (
+                next_inference(rows, definitions),
+                forgotten_work(rows, definitions),
+                refused_inputs(rows),
+                (*lost_inputs(rows), *damaged_inferences(rows)),
+            ),
+        )
+        self._delegations.name_damage(
+            context_id, (*(damage for _entry, damage in refused), *damaged)
+        )
+        if due is None:
+            if forgotten is not None:
+                await self._delegations.remind_held(*forgotten)
+        elif due.message is None:
+            if due.wake is None:
+                raise ValueError("A wake names the fact it answers")
+            await self._admit_wake(
+                context_id, due.wake, due.occurred_at, claimed=due.claimed
             )
-            self._delegations.name_damage(
-                context_id, (*(damage for _entry, damage in refused), *damaged)
-            )
-            if due is None:
-                if forgotten is not None:
-                    await self._delegations.remind_held(*forgotten)
-            elif due.message is None:
-                if due.wake is None:
-                    raise ValueError("A wake names the fact it answers")
-                await self._admit_wake(
-                    context_id, due.wake, due.occurred_at, claimed=due.claimed
-                )
-            else:
-                await self._admit_message(context_id, due, due.message)
+        else:
+            await self._admit_message(context_id, due, due.message)
 
     async def _release_lost_held(self, context_id: ContextId) -> None:
         """Give back what each lost Inference took and did not answer."""

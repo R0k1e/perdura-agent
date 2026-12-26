@@ -1,4 +1,4 @@
-"""State the inputs a Context could not take, when no sender can be told."""
+"""State the inputs a Context could not take or answer, when no sender can be told."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ class RefusedInputKind(StrEnum):
     FILE = "file"
     MESSAGE = "message"
     WEBHOOK = "webhook"
+    WAITING = "waiting"
 
 
 class RefusedInputSink(Protocol):

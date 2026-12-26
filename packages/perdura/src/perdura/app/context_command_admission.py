@@ -9,7 +9,7 @@ from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.tool.handle_ready import IMActivationIdentity
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.refused_inputs import RefusedInputs
+from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.kernel.communication.channel_rows import endpoint_row, is_member
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -109,6 +109,19 @@ class ContextCommandAdmission:
             else:
                 if checked and self._refused_inputs is not None:
                     self._refused_inputs.works(context_id)
+
+    def cannot_answer(
+        self, context_id: ContextId, error: ContextRuntimeUnavailableError
+    ) -> None:
+        """State that what a Context has taken in waits, and which row it waits for."""
+
+        if self._refused_inputs is not None:
+            self._refused_inputs.refused(
+                context_id,
+                RefusedInputKind.WAITING,
+                "What an Agent was told waits, and nothing answers it yet.",
+                error,
+            )
 
     async def submit_if_operation_pending(
         self,

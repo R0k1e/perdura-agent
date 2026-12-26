@@ -298,6 +298,13 @@ its sender was answered. `RefusedInputs` publishes one diagnostic for each of
 these four kinds of input until the Context takes an input again. It names the
 conversation, the connection or the webhook, never what the input says.
 
+What the Host itself tells a Context, such as that a connection is away, that work
+ended or that work is still open, has no sender to refuse and is stored. While a
+row its answer needs is damaged it waits, `RefusedInputs` states that as well,
+and each change of the Context asks again. A damaged row that a Command meets
+refuses that Command alone, as it does a read: nothing of it is kept, and the
+owner goes on.
+
 The
 directory names an unavailable Context by the title its store records, read
 without opening its owner, and by no title when that store is unreadable too.
