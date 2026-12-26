@@ -244,7 +244,7 @@ async def test_a_run_goes_on_between_the_firings_of_a_counted_timer(
             running.start_soon(run)
             for answered in (1, 2):
                 state = await _idle_after(cli, answered)
-                (timer,) = state.pending_schedules
+                (timer,) = state.waiting_timers
                 waiting = await sdk.contexts.completion(
                     ContextId(str(state.record.context_id))
                 )
