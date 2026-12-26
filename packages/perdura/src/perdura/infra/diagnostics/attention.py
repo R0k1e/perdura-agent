@@ -55,6 +55,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_source,
     inference_public_id,
 )
+from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
@@ -226,13 +227,16 @@ def _context_occurrences(
         *_code_run_occurrences(rows, inferences),
         *_inference_occurrences(rows, inferences),
         *_diagnostic_occurrences(rows, inferences, diagnostics),
+        *_waiting_occurrences(rows),
     ]
     superseded = _superseded(rows, inferences)
     selected = None if inference_id is None else inferences.at(inference_id)
     return (
         [
             replace(occurrence, superseded=True)
-            if superseded(occurrence)
+            # An input still waits however much succeeded beside it.
+            if occurrence.kind is not AttentionKind.INPUT_WAITS
+            and superseded(occurrence)
             else occurrence
             for occurrence in occurrences
         ],
@@ -590,6 +594,29 @@ def _inference_occurrences(
             )
         )
     return found
+
+
+def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
+    """The inputs that start nothing until a damaged record reads again."""
+
+    return [
+        _Occurrence(
+            kind=AttentionKind.INPUT_WAITS,
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            context_id=context_of(rows).context_id,
+            inference_id=None,
+            inference_name=None,
+            subject=damage.key,
+            summary=(
+                "What a delegated task sent back is not used: "
+                f"the stored {damage.kind} {damage.key} is damaged"
+            ),
+            occurred_at=float(entry.at),
+            code_run_number=None,
+            code_run_id=None,
+        )
+        for entry, damage in refused_inputs(rows)
+    ]
 
 
 def _diagnostic_occurrences(

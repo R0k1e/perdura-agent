@@ -323,7 +323,9 @@ class ContextConversationDispatcher:
                     refused_inputs(rows),
                 ),
             )
-            self._delegations.name_damage(context_id, refused)
+            self._delegations.name_damage(
+                context_id, tuple(damage for _entry, damage in refused)
+            )
             if due is None:
                 if forgotten is not None:
                     await self._delegations.remind_held(*forgotten)

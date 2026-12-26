@@ -203,7 +203,9 @@ A damaged one is left alone and logged once by name, code that awaits it is
 refused by name, and the rest goes on. Its result, or a reply to its request,
 is kept and starts nothing until the row reads again: only that row says which
 request the work was for, and so with which permissions the answer may run.
-Other inputs of the Agent are answered meanwhile.
+Other inputs of the Agent are answered meanwhile. As long as it waits, the
+attention list shows it (`input_waits`), and the Agent reads the reason beside
+the input in its context.
 
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a

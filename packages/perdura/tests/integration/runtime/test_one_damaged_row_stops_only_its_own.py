@@ -349,6 +349,14 @@ async def _controls(host: LaneHost, context_id: str, action: str) -> None:
     assert done.is_success, done.text
 
 
+async def _waiting_on_the_page(host: LaneHost, context_id: str) -> list[dict]:
+    page = await host.http.get(
+        "/ui-api/v1/diagnostics/attention", params={"context_id": context_id}
+    )
+    assert page.status_code == 200, page.text
+    return [group for group in page.json() if group["kind"] == "input_waits"]
+
+
 def _result_waits(state: ContextView) -> bool:
     return any(
         entry.name == DELEGATION_SETTLED
@@ -390,7 +398,14 @@ async def test_a_result_of_a_damaged_delegation_waits_and_a_person_is_answered(
                 assert _result_waits(state)
                 assert state.active_inference is None
                 assert any(DELEGATION.name in said and key in said for said in warned)
+                # The person's page says so once, and so does the Agent's context.
+                (shown,) = await _waiting_on_the_page(host, workspace)
+                assert shown["subject"] == key
+                assert not shown["superseded"]
+                prompt = json.dumps(inference.received_payloads[-1])
+                assert prompt.count(f"starts no work: delegation {key}") == 1
             await converse(host, workspace, "Readable again?")
+            assert await _waiting_on_the_page(host, workspace) == []
             await _state(
                 host,
                 workspace,

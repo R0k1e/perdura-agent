@@ -122,6 +122,7 @@ describe("AttentionList in the reader's language", () => {
     { ...reachable, kind: "diagnostic", subject: "inference.failed", summary: "inference failed: provider unavailable", diagnostic_code: "inference.failed", provider_code: "unavailable" },
     { ...unowned, severity: "error", subject: "sandbox.restart", summary: "sandbox restarted after a crash", diagnostic_code: "sandbox.restart" },
     { ...unowned, kind: "context_unavailable", severity: "error", subject: "definition_pin_unavailable", summary: "Context context-9 cannot open: definition_pin_unavailable", cause: "definition_pin_unavailable", unavailable_context_id: "context-9" },
+    { ...unowned, kind: "input_waits", severity: "error", subject: "m_task", summary: "What a delegated task sent back is not used: the stored delegation m_task is damaged" },
   ];
 
   beforeEach(() => {

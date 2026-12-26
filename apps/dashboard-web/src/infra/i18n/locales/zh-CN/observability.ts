@@ -76,6 +76,8 @@ export const zhCNObservability = {
     operationFailureSentence: "调用返回了错误，打开这次代码运行可查看。",
     diagnosticTitle: "诊断 {code}",
     contextUnavailableTitle: "工作区无法打开",
+    inputWaitsTitle: "委派任务的结果在等待",
+    inputWaitsSentence: "智能体无法处理它：委派记录已损坏。记录可读后会继续处理。",
     occurrenceCount: "×{count}",
     firstSeen: "首次 {time}",
     codeRunLabel: "代码运行 {codeRun}",

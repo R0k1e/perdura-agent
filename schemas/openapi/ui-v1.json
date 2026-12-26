@@ -778,7 +778,8 @@
           "code_run_error",
           "operation_failure",
           "diagnostic",
-          "context_unavailable"
+          "context_unavailable",
+          "input_waits"
         ],
         "title": "AttentionKind",
         "type": "string"

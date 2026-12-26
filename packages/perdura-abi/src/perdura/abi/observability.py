@@ -381,6 +381,8 @@ class AttentionKind(StrEnum):
     OPERATION_FAILURE = "operation_failure"
     DIAGNOSTIC = "diagnostic"
     CONTEXT_UNAVAILABLE = "context_unavailable"
+    # An input starts nothing while the record that says what it may do is damaged.
+    INPUT_WAITS = "input_waits"
 
 
 @unique

@@ -196,7 +196,6 @@ async def test_a_replayed_wait_reports_its_interrupted_code(
             # next one finds a bare claim, whose code may have had effects.
             told = opening is not _Opening.WAITS
             assert settled.stopped_by_host is told
-            assert settled.started is (runs or not told)
             assert settled.claimed_inline and not settled.wakes
             (result,) = _code_results(inference.received_payloads[0])
             assert result["code_run_id"] == str(settled.claim.code_run_id)

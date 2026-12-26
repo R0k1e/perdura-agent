@@ -50,6 +50,8 @@ export function groupTitle(group: AttentionGroupViewOutput): string {
         : t(`observability.attention.diagnostic.${DIAGNOSTIC_WORDS[group.diagnostic_code]}.title`);
     case "context_unavailable":
       return t("observability.attention.contextUnavailableTitle");
+    case "input_waits":
+      return t("observability.attention.inputWaitsTitle");
   }
 }
 
@@ -72,6 +74,8 @@ export function groupSentence(group: AttentionGroupViewOutput): string {
         : t(`observability.attention.diagnostic.${DIAGNOSTIC_WORDS[group.diagnostic_code]}.sentence`);
     case "context_unavailable":
       return t(`observability.attention.unavailableCause.${group.cause ?? "owner_failed"}`);
+    case "input_waits":
+      return t("observability.attention.inputWaitsSentence");
   }
 }
 

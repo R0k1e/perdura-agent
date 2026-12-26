@@ -79,6 +79,8 @@ export const observability = {
     operationFailureSentence: "The call returned an error. Open the code run to read it.",
     diagnosticTitle: "Diagnostic {code}",
     contextUnavailableTitle: "Workspace cannot open",
+    inputWaitsTitle: "A delegated result is waiting",
+    inputWaitsSentence: "The agent cannot act on it: the stored record of the delegation is damaged. It continues once the record can be read.",
     occurrenceCount: "×{count}",
     firstSeen: "first {time}",
     codeRunLabel: "Code run {codeRun}",

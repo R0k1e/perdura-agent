@@ -692,11 +692,13 @@ def refusing_damage(rows: RowReader, entry: InboxEntry) -> StoredRowInvalid | No
     return _damaged(rows, _delegation_of(rows, entry))
 
 
-def refused_inputs(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
-    """The damage behind every waiting input that is refused for it."""
+def refused_inputs(
+    rows: RowReader,
+) -> tuple[tuple[InboxEntry, StoredRowInvalid], ...]:
+    """Every waiting input that is refused, with the damage that refuses it."""
 
     return tuple(
-        damage
+        (entry, damage)
         for entry in rows.where(INPUT, "unclaimed", "1")
         if (damage := refusing_damage(rows, entry)) is not None
     )

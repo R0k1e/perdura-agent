@@ -446,7 +446,8 @@ async def test_an_input_waits_while_the_delegation_it_belongs_to_does_not_read(
     held = _rewrite_handed(tmp_path, b"{}")
     assert await _next(store) is None
     assert await needs() != "input"
-    (refused,) = await store.read(refused_inputs)
+    ((waiting, refused),) = await store.read(refused_inputs)
+    assert waiting.message_id == "told"
     assert (refused.kind, refused.key) == (DELEGATION.name, "handed")
     # A person is answered meanwhile, and that Inference does not take it along.
     _rewrite_handed(tmp_path, held)

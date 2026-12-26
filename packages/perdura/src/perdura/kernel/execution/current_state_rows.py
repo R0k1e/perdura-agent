@@ -40,6 +40,7 @@ from perdura.kernel.context.context_sections import (
     StateOverride,
 )
 from perdura.kernel.context.entry_text import entry_showing, read_whole
+from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -265,6 +266,12 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         said = what_input_says(reading.rows, item)
         body = json.dumps(said.body, ensure_ascii=False, default=str)
         text = f"{said.name} {item.message_id}: {excerpt_of(body, item.message_id)}"
+        if (damage := refusing_damage(reading.rows, item)) is not None:
+            text += (
+                f"\n  starts no work: {damage.kind} {damage.key} cannot be read, "
+                "its stored row is damaged, so the permissions of this input are "
+                "unknown; tell whoever waits for it"
+            )
         entries.append(
             _entry(
                 f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
