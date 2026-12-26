@@ -929,10 +929,8 @@ class RunCommunicationOperations:
     ) -> SentMessageDelivery:
         """Post one text Message under an identity and state its delivery.
 
-        The identity's command is submitted at most once: a Message already
-        posted under it is answered from committed state, whatever ``text``
-        this call carries, so one command identity never meets a second
-        payload.
+        A Message already posted under it with this text is answered from
+        committed state. Another text is refused: nothing of it would be sent.
         """
 
         async with self.context.coordinator.hold():
@@ -941,6 +939,18 @@ class RunCommunicationOperations:
                 channel_id=channel_id, identity=identity
             )
             if existing is not None:
+                posted = await self.context.read(
+                    partial(message_row, message_id=MessageId(existing.message_id))
+                )
+                if (
+                    not isinstance(posted.content, TextMessageContent)
+                    or posted.content.text != text
+                ):
+                    raise ValueError(
+                        f"Nothing was sent: identity {identity!r} already names a "
+                        "Message with another text in this Channel. Post a new "
+                        "Message under a new identity"
+                    )
                 return existing
             owned_channel_id = ChannelId(channel_id)
             sender_endpoint_id = self.sender_endpoint_id

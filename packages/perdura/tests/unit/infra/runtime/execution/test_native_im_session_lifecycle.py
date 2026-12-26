@@ -540,7 +540,7 @@ async def test_a_run_reads_the_delivery_of_the_message_it_owns_by_identity(
 
 @pytest.mark.anyio
 async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> None:
-    """IM-ACT-007: one identity is one Message, whatever a later post carries."""
+    """IM-ACT-007: one identity is one Message; another text is refused."""
     async with _scenario(tmp_path) as runtime:
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         channel_id = await _attach_session(runtime, suffix="attach")
@@ -552,9 +552,17 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
             runtime, call=call, channel_id=channel_id, identity="notice", text="first"
         )
         second = await _post_owned_message(
-            runtime, call=call, channel_id=channel_id, identity="notice", text="second"
+            runtime, call=call, channel_id=channel_id, identity="notice", text="first"
         )
         assert second.message_id == first.message_id
+        with pytest.raises(ValueError, match="Nothing was sent: identity 'notice'"):
+            await _post_owned_message(
+                runtime,
+                call=call,
+                channel_id=channel_id,
+                identity="notice",
+                text="second",
+            )
         assert len((await runtime.view()).messages) == messages_before + 1
         assert len(await _messages_posted_by_run(runtime, channel_id)) == 1
 
@@ -581,6 +589,14 @@ async def test_a_later_call_finds_the_message_a_provider_owns(tmp_path) -> None:
             runtime, call=later, channel_id=channel_id, identity="notice", text="Hello"
         )
         assert again == posted
+        with pytest.raises(ValueError, match="Nothing was sent: identity 'notice'"):
+            await _post_owned_message(
+                runtime,
+                call=later,
+                channel_id=channel_id,
+                identity="notice",
+                text="Bye",
+            )
         # What the call itself owns is its own: a new activation greets anew.
         before = await _messages_posted_by_run(runtime, channel_id)
         await _activate_main_profile(runtime, call=later)

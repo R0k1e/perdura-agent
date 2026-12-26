@@ -350,10 +350,17 @@ async def test_owned_send_retries_preserve_first_message(tmp_path) -> None:
         replay = await communication.post_owned_message(
             channel_id=channel_id,
             identity="welcome",
-            text="Changed",
+            text="Original",
             account=_account(family.context_id),
         )
         assert replay == first
+        with pytest.raises(ValueError, match="Nothing was sent: identity 'welcome'"):
+            await communication.post_owned_message(
+                channel_id=channel_id,
+                identity="welcome",
+                text="Changed",
+                account=_account(family.context_id),
+            )
         view = await family.runtime.view()
         assert view.message(first.message_id).content.text == "Original"
         assert len(view.messages) == count + 1

@@ -214,6 +214,26 @@ steps = [
         },
     ),
     (
+        "post_owned_message_same",
+        "post_owned_message",
+        {
+            "channel_id": channel_id,
+            "identity": "probe-owned-1",
+            "text": "hello from probe package",
+            "account": account,
+        },
+    ),
+    (
+        "post_owned_message_other",
+        "post_owned_message",
+        {
+            "channel_id": channel_id,
+            "identity": "probe-owned-1",
+            "text": "another text",
+            "account": account,
+        },
+    ),
+    (
         "owned_message_delivery_after",
         "owned_message_delivery",
         {"channel_id": channel_id, "identity": "probe-owned-1"},
@@ -516,6 +536,9 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
     report_path = workspace / "probe_report.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
 
+    refused = report.pop("post_owned_message_other")
+    assert refused["ok"] is False
+    assert "Nothing was sent: identity 'probe-owned-1'" in refused["error"]
     failures = {k: v for k, v in report.items() if not v.get("ok")}
     assert not failures, (
         "Failed probes on host:\n"
@@ -660,6 +683,7 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
     }
     assert report["post_owned_message"]["value"]["has_message_id"] is True
     assert report["post_owned_message"]["value"]["state"] in ("pending", "delivered")
+    assert report["post_owned_message_same"]["value"]["has_message_id"] is True
     # A later call finds what an earlier call of the Context posted.
     after = report["owned_message_delivery_after"]["value"]
     assert after["found"] is True

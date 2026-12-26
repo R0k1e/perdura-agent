@@ -248,6 +248,10 @@ class MessagingOperations(Protocol):
     ) -> SentMessageDelivery:
         """Post one text Message under an identity and state its delivery.
 
+        ``identity`` names one Message per Context and Channel. The same text
+        again sends nothing and answers with that Message's delivery; another
+        text raises ``ValueError``.
+
         ``activation_id`` names the IM activation this Message greets for, so
         that an incoming message finds it.
         """
@@ -362,6 +366,10 @@ class ReleasedOperations(Protocol):
         activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
         """Post one text Message under an identity and state its delivery.
+
+        ``identity`` names one Message per Context and Channel. The same text
+        again sends nothing and answers with that Message's delivery; another
+        text raises ``ValueError``.
 
         ``activation_id`` names the IM activation this Message greets for, so
         that an incoming message finds it.
