@@ -52,10 +52,16 @@ def host_files() -> Iterator[Path]:
     reason="mktemp creates one empty file in the test's own folder; nothing is installed.",
 )
 def _stop_waiting_for_the_person(folder: Path) -> str:
+    """Ask for one command and wait for it no longer than it takes to ask.
+
+    The asking belongs to the program, which runs on beside the model until the
+    card is answered.
+    """
+
     return (
         "import asyncio\n"
         "try:\n"
-        "    async with asyncio.timeout(1):\n"
+        "    async with asyncio.timeout(0):\n"
         '        await shell.external(["/usr/bin/mktemp", "ran.XXXXXX"],'
         f' justification="Leave a mark.", cwd={str(folder)!r})\n'
         "except TimeoutError:\n"
@@ -117,7 +123,9 @@ async def test_the_directory_is_let_go_however_the_command_ends(
 
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
-        script.when("Leave a mark", _stop_waiting_for_the_person(folder))
+        script.when(
+            "Leave a mark", _stop_waiting_for_the_person(folder), background=True
+        )
         async with open_lane_host(tmp_path) as host:
             person = Person(host)
             agent = await person.personal()
