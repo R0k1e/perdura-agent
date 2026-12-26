@@ -134,7 +134,9 @@ async def test_an_unfinished_code_run_is_recovered_after_core_source_changed(
         ),
         "The job stopped with the Host.",
     )
-    async with scripted_inference(store, monkeypatch, after):
+    async with scripted_inference(store, monkeypatch, after) as inference:
+        # The Agent is reminded later of the item it leaves open.
+        inference.answer_when("work.idle_reminded", "It stays open.")
         async with open_lane_host(store) as host:
             await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
@@ -202,7 +204,9 @@ async def test_a_stored_disable_of_a_core_plugin_has_no_effect(
         "await work.create(goal='Report it', done_when='It is reported')\n"
         "await events.list_subscriptions()",
     )
-    async with scripted_inference(store, monkeypatch, (use, "Done.")):
+    async with scripted_inference(store, monkeypatch, (use, "Done.")) as inference:
+        # The Agent is reminded later of the item it leaves open.
+        inference.answer_when("work.idle_reminded", "It stays open.")
         async with open_lane_host(store) as host:
             await post_directed_message(host, context, "Track the report")
             state = await wait_for_context_state(

@@ -274,6 +274,8 @@ async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
         code_tool_turn("Show the photos.", _show_many_program(12)),
         "Maintained.",
         "I see them.",
+        # The images fill the context, so Maintenance runs once more later.
+        "Maintained.",
     )
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     with QueuedInferenceServer(script) as inference:
@@ -289,7 +291,7 @@ async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
     facts = state.inference_facts
     assert {fact.phase for fact in facts} == {RunPhase.SUCCEEDED}, facts
     assert any(admission.maintenance for admission in state.inferences)
-    submitted, maintained, continued = inference.received_payloads
+    submitted, maintained, continued = inference.received_payloads[:3]
     assert _images(submitted) == []
     assert _images(maintained) == []
     carried = _images(continued)

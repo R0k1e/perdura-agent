@@ -496,6 +496,9 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
         inference.answer_when("Remain active until stopped", _computing_child_turn())
         inference.answer_when("Remain active until stopped", "The child computes.")
         inference.answer_when("Remain active until stopped", "The child stopped.")
+        # A child that deletion left goes on being told of its code and its item.
+        inference.answer_when("code_run_settled", "The code ended.")
+        inference.answer_when("work.idle_reminded", "The item stays open.")
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(

@@ -251,6 +251,13 @@ async def test_a_delegation_to_an_unavailable_workspace_stays_listed_with_its_ca
     root = tmp_path / "instance"
     async with scripted_inference(root, monkeypatch, (_DELEGATE,)) as inference:
         inference.answer_when("Summarize the notes", "")
+        # What both Agents are told later of the item that stays open.
+        for notice in (
+            "work.idle_reminded",
+            "work.delegation_owner_stopped",
+            "work.delegation_owner_lost",
+        ):
+            inference.answer_when(notice, "The item stays open.")
         async with open_lane_host(root) as host:
             personal = await personal_context_id(host)
             workspace = await _create_workspace(host)

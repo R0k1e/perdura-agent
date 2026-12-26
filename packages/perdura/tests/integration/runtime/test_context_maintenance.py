@@ -2756,7 +2756,10 @@ async def test_parent_instruction_change_leaves_workspace_code_running(
             ),
             "Continuing the check.",
         ),
-    ):
+    ) as inference:
+        # Both Agents read what they were told while the code goes on.
+        inference.answer_when("instructions_revision", "Understood.")
+        inference.answer_when("Keep going", "Going on.")
         async with open_lane_host(tmp_path) as host:
             parent = ContextId(await personal_context_id(host))
             opened = (

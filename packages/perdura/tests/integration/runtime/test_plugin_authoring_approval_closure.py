@@ -972,7 +972,10 @@ async def _refused_and_cancelled(
             # Served at once; it awaits the answer when the Context is cancelled.
             _authoring_program(),
         ),
-    ):
+    ) as inference:
+        # The second Context is told of its cancelled code and its open item.
+        inference.answer_when("code_run_settled", "The code was cancelled.")
+        inference.answer_when("work.idle_reminded", "The item stays open.")
         async with _open_live_app(store_root, monkeypatch) as (state, base_url):
             async with (
                 Client.connect(base_url, token=state.api_token.read()) as client,

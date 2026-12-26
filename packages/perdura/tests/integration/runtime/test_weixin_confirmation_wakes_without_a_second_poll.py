@@ -950,7 +950,9 @@ async def test_receiver_startup_failure_saves_the_profile_once(
         store_root,
         monkeypatch,
         (_AWAIT_SETTLEMENT_IN_BACKGROUND, _SETUP_WAITS, _WOKE),
-    ):
+    ) as inference:
+        # The end of the code that waited is told apart from what it waited for.
+        inference.answer_when("code_run_settled", "The setup failed.")
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)

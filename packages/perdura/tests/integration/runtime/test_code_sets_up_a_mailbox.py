@@ -85,7 +85,8 @@ async def test_code_sets_up_a_mailbox_and_reads_it(
             code_tool_turn("Read the mailbox.", _READ),
             "One report.",
         )
-        async with scripted_inference(tmp_path, monkeypatch, script):
+        async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+            inference.answer_when("communication.delivery_succeeded", "It was sent.")
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)
                 await mailbox_permission_setup(

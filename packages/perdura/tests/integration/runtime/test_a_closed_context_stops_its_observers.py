@@ -186,7 +186,9 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
     monkeypatch.setattr(ContextHostRuntime, "read", read)
     monkeypatch.setattr(ContextObserverSupervisor, "stop", stop)
     parked = execute_python_turn("Park until close.", PARK_PROGRAM)
-    async with scripted_inference(tmp_path, monkeypatch, (parked,)):
+    async with scripted_inference(tmp_path, monkeypatch, (parked,)) as inference:
+        # The sibling opens with its instructions while the Host still runs.
+        inference.answer_when("Advance residency after release", "Nothing to do.")
         # The observer's stop gives up on the held read at this bound.
         app = create_test_http_app(tmp_path, shutdown_deadline=5.0)
         async with app.router.lifespan_context(app):

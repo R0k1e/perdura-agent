@@ -35,6 +35,8 @@ async def test_a_person_writing_beside_open_work_is_answered_with_both_hints(
         "Noted.",
     )
     async with scripted_inference(store_root, monkeypatch, ()) as inference:
+        # The Agent is reminded later of the letter it leaves open.
+        inference.answer_when("work.idle_reminded", "It stays open.")
         async with open_lane_host(store_root) as host:
             context_id = await permitted_workspace_context(host)
             for response in responses:

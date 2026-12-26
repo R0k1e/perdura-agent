@@ -348,6 +348,7 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             code_tool_turn("Finish beside it.", "42", background=True),
             "Both are running.",
             "Done.",
+            "The session answered.",
         ),
     ) as inference:
         async with open_lane_host(tmp_path) as host:

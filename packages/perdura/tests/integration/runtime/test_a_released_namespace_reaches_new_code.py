@@ -182,6 +182,8 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     turns = (_LISTS_NAMES,) * (2 * len(contexts))
     opened_at = time.time()
     async with scripted_inference(root, monkeypatch, turns) as inference:
+        # An Agent that rests beside open work is reminded of it a little later.
+        inference.answer_when("work.idle_reminded", "The item stays open.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             for context_id in contexts:
@@ -242,7 +244,7 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     assert all(name in asked for name in unkept)
             for context_id in contexts:
                 state = await _state(server, context_id)
-                woken = {
+                answered = [
                     _input_name(state, item)
                     for item in state.inferences
                     if item.lifecycle is not None
@@ -251,5 +253,12 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     and item.continued_from is None
                     # A released Run that went on was open in 0.1.4.
                     and item.origin.run_id is None
-                } - {"the person"}
+                ]
+                woken = set(answered) - {"the person"}
+                asked = (
+                    answered.index("the person") if "the person" in answered else None
+                )
+                if "work.idle_reminded" not in answered[:asked]:
+                    # The Agent rested again after its answer, beside open work.
+                    woken.discard("work.idle_reminded")
                 assert woken <= _RELEASED_WAKES, (context_id, woken)
