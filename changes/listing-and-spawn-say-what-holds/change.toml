@@ -30,11 +30,16 @@ id = "REQ-003"
 outcome = "Two facts stay true: a queued MCP call counts as started only when its session sends it, and a request names a configured MCP server in one place."
 acceptance = ["A test fails when a queued call departs before it is sent.", "A test fails when a request repeats a server."]
 
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Closing an MCP session whose transport failed closes it, and cancels nobody who closes it. Found while the test for REQ-003 was written; the coordinating Agent, not the owner, approved it on 2026-12-26."
+acceptance = ["Whoever closes the session goes on, and the session leaves the held ones.", "The test of a queued call fails when its last assertion does."]
+
 [change.contract.autonomy]
 allowed = ["Choose the wording"]
 requires_confirmation = ["Changing when a command ends"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002", "REQ-003"]
-action = "Write each test first, then repair the listing and the signature."
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+action = "Write each test first, then repair the listing, the signature and the close of a session."
