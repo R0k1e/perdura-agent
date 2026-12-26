@@ -127,7 +127,7 @@ export const zhCNPersonal = {
   applicationChannelUnavailable: "当前工作暂时没有可发送应用请求的默认会话。",
   sendApplicationRequest: "发送请求",
   permissionFilesystemNamespace: { host: "Host 文件", task: "任务文件" },
-  permissionLevels: { none: "不允许", read: "读取", read_write: "读取和修改" },
+  permissionLevels: { none: "禁止", read: "读取", read_write: "读取和修改" },
   permissionLifetimes: { task: "当前任务", continuing: "持续有效" },
   permissionObjectExtent: { exact: "仅此路径", directory: "目录及其内容" },
   permissionNetworkNamespace: { host: "Host 网络", task: "任务网络" },

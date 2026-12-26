@@ -126,7 +126,7 @@ export const personal = {
   searchChannels: "Find a channel",
   loadMoreCodeRuns: "Load more code runs",
   permissionFilesystemNamespace: { host: "Host files", task: "Task files" },
-  permissionLevels: { none: "No access", read: "Read", read_write: "Read and modify" },
+  permissionLevels: { none: "Forbidden", read: "Read", read_write: "Read and modify" },
   permissionLifetimes: { task: "Current task", continuing: "Continuing" },
   permissionObjectExtent: { exact: "Exact path", directory: "Directory and its contents" },
   permissionNetworkNamespace: { host: "Host network", task: "Task network" },
