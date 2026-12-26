@@ -165,3 +165,11 @@ def test_sanitize_diagnostic_text_scales_linearly_on_hostile_inputs(unit: str) -
         f"N={small_seconds * 1000:.2f}ms, 4N={large_seconds * 1000:.2f}ms, "
         f"ratio={ratio:.2f}x"
     )
+
+
+def test_a_credential_inside_a_quoted_command_output_is_masked() -> None:
+    logged = "returncode=1 stdout='auth_token=dummy-token\\n' stderr=''"  # pragma: allowlist secret
+
+    assert sanitize_diagnostic_text(logged) == (
+        "returncode=1 stdout='auth_token=[REDACTED]' stderr=''"
+    )

@@ -22,9 +22,8 @@ _SENSITIVE_AUTHORIZATION = re.compile(
     r"(?i)(authorization\b[ \t]*+[=:][ \t]*+)([^\n'\"},]++)"
 )
 _BEARER_CANDIDATE = re.compile(r"(?i)\b(bearer[ \t]++)([A-Za-z0-9._~+/=:-]{16,})")
-_ASSIGNMENT_CANDIDATE = re.compile(
-    r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]++)([ \t]*+[=:][ \t]*+)(['\"]?)([^\s,'\"&}]++)\3"
-)
+_ASSIGNED_NAME = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]++)[ \t]*+[=:][ \t]*+")
+_ASSIGNED_VALUE = re.compile(r"(['\"]?)([^\s,'\"&}]++)\1")
 
 _HAS_ASCII_DIGIT = re.compile(r"[0-9]")
 _HAS_ASCII_UPPER = re.compile(r"[A-Z]")
@@ -142,13 +141,21 @@ def _redact_bearer(match: re.Match[str]) -> str:
     return f"{prefix}[REDACTED]"
 
 
-def _redact_assignment(match: re.Match[str]) -> str:
-    key, separator, value = match.group(1), match.group(2), match.group(4)
-    if not _is_sensitive_assignment_key(key):
-        return match.group(0)
-    if value.lower() in _NON_SECRET_ASSIGNMENT_VALUES:
-        return match.group(0)
-    return f"{key}{separator}[REDACTED]"
+def _redact_assignments(text: str) -> str:
+    """Mask the value of each credential name, also one inside another value."""
+
+    kept: list[str] = []
+    copied = position = 0
+    while (name := _ASSIGNED_NAME.search(text, position)) is not None:
+        position = name.end()
+        if not _is_sensitive_assignment_key(name.group(1)):
+            continue
+        value = _ASSIGNED_VALUE.match(text, position)
+        if value is None or value.group(2).lower() in _NON_SECRET_ASSIGNMENT_VALUES:
+            continue
+        kept += (text[copied:position], "[REDACTED]")
+        copied = position = value.end()
+    return "".join((*kept, text[copied:]))
 
 
 def sanitize_diagnostic_text(value: str) -> str:
@@ -164,7 +171,7 @@ def sanitize_diagnostic_text(value: str) -> str:
         r"\1[REDACTED]", sanitized_headers
     )
     sanitized_bearer = _BEARER_CANDIDATE.sub(_redact_bearer, sanitized_authorization)
-    return _ASSIGNMENT_CANDIDATE.sub(_redact_assignment, sanitized_bearer)
+    return _redact_assignments(sanitized_bearer)
 
 
 MINIMUM_SUBSTRING_REDACTION_LENGTH = 4

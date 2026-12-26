@@ -2,13 +2,14 @@
 
 Proves the shared byte scanner detects planted keys across raw, URL-encoded,
 base64, JSON-escaped, and zlib-compressed SQLite forms, then opens one served
-Host with real process logging and real tailscale blocked, exercises the main
+Host with real process logging and a scripted Tailscale client, exercises the main
 secret pathways against local fakes, and asserts zero unintended retained bytes.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +36,6 @@ from helpers.queued_inference import (
     execute_python_turn,
     write_scripted_models,
 )
-from helpers.remote_access_stub import FailingLoginProcess, block_real_tailscale
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
 from helpers.secret_resolver import secret_resolver_from_mapping
@@ -75,11 +75,7 @@ from perdura.cli.process_logging import configure_process_logging
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.infra.transport.remote_access.login import (
-    RemoteLoginController,
-    TailscaleAuthenticationObservation,
-    TailscaleAuthenticationState,
-)
+from perdura.infra.transport.remote_access.login import RemoteLoginController
 from perdura.infra.transport.remote_access.tailscale_funnel import (
     TailscaleFunnelController,
     TailscaleFunnelTarget,
@@ -220,6 +216,24 @@ def _write_stdio_mcp_script(path: Path) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def _put_leaking_tailscale_first(
+    bin_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-out Tailscale client whose refusals carry a key."""
+    bin_dir.mkdir()
+    client = bin_dir / "tailscale"
+    client.write_text(
+        '#!/bin/sh\ncase "$1 $2" in\n'
+        """  "status --json") printf '{"BackendState":"NeedsLogin"}' ;;\n"""
+        """  "funnel status") printf '{"Web": {}}' ;;\n"""
+        f'  *) echo "auth_token={_KEYS["remote_tok"]}"\n'
+        f'     echo "Bearer {_KEYS["remote_tok"]} failed" >&2; exit 1 ;;\nesac\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
 async def _setup_context_secrets_and_mcp(
@@ -420,37 +434,15 @@ async def _probe_adapter_and_remote_surfaces(
         )
     )
 
-    # W6 remote-access CLI failures (F5; fake runners only).
-    async def _failing_funnel_cmd(argv: tuple[str, ...]) -> tuple[int, str, str]:
-        if argv == ("tailscale", "funnel", "status", "--json"):
-            return 0, '{"Web": {}}', ""
-        return (
-            1,
-            f"auth_token={_KEYS['remote_tok']}",
-            f"Bearer {_KEYS['remote_tok']} failed",
-        )
-
+    # W6 remote-access CLI failures (F5).
     funnel_state = await TailscaleFunnelController(
-        target=TailscaleFunnelTarget(port=8765), command_runner=_failing_funnel_cmd
+        target=TailscaleFunnelTarget(port=8765)
     ).enable()
     assert funnel_state.failure is not None
     surfaces.append(("remote_funnel_detail", funnel_state.failure.detail or ""))
 
     async with anyio.create_task_group() as tg:
-
-        async def _spawn_login() -> FailingLoginProcess:
-            return FailingLoginProcess(
-                [f"login failed auth_token={_KEYS['remote_tok']}"]
-            )
-
-        async def _needs_login() -> TailscaleAuthenticationObservation:
-            return TailscaleAuthenticationObservation(
-                state=TailscaleAuthenticationState.NEEDS_LOGIN
-            )
-
-        login_state = await RemoteLoginController(
-            task_group=tg, process_factory=_spawn_login, status_reader=_needs_login
-        ).start_login()
+        login_state = await RemoteLoginController(task_group=tg).start_login()
         assert login_state.failure is not None
         surfaces.append(("remote_login_detail", login_state.failure.detail or ""))
     return surfaces
@@ -481,7 +473,7 @@ async def test_keys_stay_out_of_what_is_stored(
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_LOG_LEVEL", "DEBUG")
-    block_real_tailscale(monkeypatch)
+    _put_leaking_tailscale_first(tmp_path / "bin", monkeypatch)
 
     store_root = tmp_path / "instance"
     store_root.mkdir(parents=True, exist_ok=True)
