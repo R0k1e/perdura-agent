@@ -5,20 +5,13 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.event_operations import EventRequest
 from perdura.abi.execution.handle_work import HandleWork
-from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.python_value import (
     PythonValueRef,
 )
 from perdura.abi.execution.run_owned_operations import (
-    EventOperation,
-    InteractionOperation,
-    OperationOperation,
-    PluginOperation,
-    RunOperation,
-    SkillOperation,
-    WorkOperation,
+    HostOperation,
+    HostOperationRequest,
 )
 from perdura.abi.execution.syscall import (
     OperationRecord,
@@ -28,14 +21,9 @@ from perdura.abi.execution.verified_route import (
 )
 from perdura.abi.execution.work_operations import (
     WorkCancelRequest,
-    WorkRequest,
 )
 from perdura.abi.json import (
     JsonObject,
-    JsonValue,
-)
-from perdura.abi.plugin.channel import (
-    ChannelOperation,
 )
 from perdura.abi.plugin.email import EmailOutboundIntent, EmailOutboundQueuedReceipt
 from perdura.abi.plugin.file_shown import FileShowDetection
@@ -83,7 +71,6 @@ from perdura.infra.runtime.execution.call_secrets import CallSecrets
 from perdura.infra.runtime.execution.handle_records import HandleRecords
 from perdura.infra.runtime.execution.host_operations import HostOperations
 from perdura.infra.runtime.execution.im_setup_calls import IMSetupCalls
-from perdura.infra.runtime.execution.operation_reads import OperationReads
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
@@ -170,49 +157,13 @@ class RunOwnedOperations(ReleasedPortMethods):
     ) -> ResolvedSecretArguments | None:
         return await self.secrets.resolve_inputs(tool_name, arguments)
 
-    async def prepare_operation(
+    async def prepare_host_operation(
         self,
-        operation: OperationOperation | RunOperation,
-        arguments: JsonObject,
+        operation: HostOperation,
+        request: HostOperationRequest,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
-        return await OperationReads(self.call).prepare(operation, arguments, ctx)
-
-    async def prepare_work(
-        self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self.host.prepare_work(operation, request, ctx)
-
-    async def prepare_event(
-        self, operation: EventOperation, request: EventRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self.host.prepare_event(operation, request, ctx)
-
-    async def prepare_interaction(
-        self,
-        operation: InteractionOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort:
-        return await self.host.prepare_interaction(operation, arguments, ctx)
-
-    async def prepare_channel(
-        self,
-        operation: ChannelOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort:
-        return await self.host.prepare_channel(operation, arguments, ctx)
-
-    async def prepare_plugin(
-        self, operation: PluginOperation, request: PluginRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        return await self.host.prepare_plugin(operation, request, ctx)
-
-    async def skill(
-        self, operation: SkillOperation, arguments: JsonObject
-    ) -> JsonValue:
-        return await self.host.skill(operation, arguments)
+        return await self.host.prepare(operation, request, ctx)
 
     async def stage_attachments(
         self, files: tuple[str, ...]

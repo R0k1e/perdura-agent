@@ -390,11 +390,14 @@ class RecordedCall:
         )
 
     def context_read_requirement(self) -> PermissionRequirement:
+        return self.context_requirement(PermissionLevel.READ)
+
+    def context_requirement(self, level: PermissionLevel) -> PermissionRequirement:
         return PermissionRequirement(
             object=ContextPermissionObject(
                 instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
             ),
-            level=PermissionLevel.READ,
+            level=level,
         )
 
     async def may_read_context_held(self, reason: str) -> None:

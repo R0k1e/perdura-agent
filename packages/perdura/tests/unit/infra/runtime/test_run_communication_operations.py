@@ -182,7 +182,7 @@ class _Family:
     async def interaction(self, operation, arguments):
         executor = await self.executor(operation, arguments)
         context = _FamilyStep(executor)
-        prepared = await executor.prepare_interaction(operation, arguments, context)
+        prepared = await executor.prepare_host_operation(operation, arguments, context)
         try:
             await context.require_permissions(
                 prepared.requirements,

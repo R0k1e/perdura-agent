@@ -336,7 +336,7 @@ async def test_an_owned_operation_result_remains_readable_by_later_code(
 
 
 async def _reads_the_result(fixture: _Fixture, failed: bool) -> None:
-    prepared = await fixture.executor.prepare_operation(
+    prepared = await fixture.executor.prepare_host_operation(
         OperationOperation.RESULT_READ,
         fixture.context.request.arguments,
         fixture.context,
@@ -369,7 +369,7 @@ async def test_operation_preparation_refuses_another_execution_source(
     async with _opened(tmp_path) as fixture:
         foreign = replace(fixture.context, **{field: value})
         with pytest.raises((ContextAccessDenied, ValueError)):
-            await fixture.executor.prepare_operation(
+            await fixture.executor.prepare_host_operation(
                 OperationOperation.RESULT_READ,
                 fixture.context.request.arguments,
                 foreign,
@@ -395,7 +395,7 @@ async def test_a_foreign_result_requires_complete_recorded_returned_provenance(
         tmp_path, lambda result: _result_request(result, **extra)
     ) as fixture:
         with pytest.raises(ContextAccessDenied):
-            await fixture.executor.prepare_operation(
+            await fixture.executor.prepare_host_operation(
                 OperationOperation.RESULT_READ,
                 fixture.context.request.arguments,
                 fixture.context,
@@ -406,7 +406,7 @@ async def test_a_foreign_result_requires_complete_recorded_returned_provenance(
 @pytest.mark.parametrize("target", ["context", "operation"])
 async def test_current_none_precedes_operation_read_ownership(tmp_path, target):
     async with _opened(tmp_path) as fixture:
-        prepared = await fixture.executor.prepare_operation(
+        prepared = await fixture.executor.prepare_host_operation(
             OperationOperation.RESULT_READ,
             fixture.context.request.arguments,
             fixture.context,

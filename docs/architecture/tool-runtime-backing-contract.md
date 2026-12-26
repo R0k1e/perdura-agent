@@ -76,6 +76,12 @@ record invocation rows. The runtime captures the immutable invocation identity,
 parent, and WorkItem snapshot and passes only the provider's typed syscall
 arguments across the ABI.
 
+The operations the Host carries out itself (Work, events, interactions,
+Channels, Plugins, Skills and reads of recorded code and results) are declared
+through `HostOperationProvider` and prepared by one method,
+`RunOwnedOperationPort.prepare_host_operation`. It matches the recorded call
+before the owner of the operation prepares it.
+
 Every Locator member that is not a chain step, whether reached from a page or a
 nested locator, is backed by one Browser driver operation,
 `browser.locator.<member>`, registered from the generated Locator surface.

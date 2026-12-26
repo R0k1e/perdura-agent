@@ -26,8 +26,10 @@ from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.json import JsonObject
-from perdura.abi.plugin.channel import ChannelOperation
+from perdura.abi.execution.run_owned_operations import (
+    HostOperation,
+    HostOperationRequest,
+)
 from perdura.abi.plugin.gateway import IMIngressMechanism, gateway_profile_id
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -369,15 +371,15 @@ async def test_what_code_sends_together_arrives_in_the_order_of_its_calls(
     """Neither a slower preparation nor a repeated attempt changes the order."""
 
     beside_is_posted = anyio.Event()
-    prepare = RunOwnedOperations.prepare_channel
+    prepare = RunOwnedOperations.prepare_host_operation
 
     async def first_call_slowest(
         self: RunOwnedOperations,
-        operation: ChannelOperation,
-        arguments: JsonObject,
+        operation: HostOperation,
+        arguments: HostOperationRequest,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
-        text = str(arguments.get("text"))
+        text = str(isinstance(arguments, dict) and arguments.get("text"))
         effect = await prepare(self, operation, arguments, ctx)
         if text.startswith("Line "):
             # Another Channel does not wait for these sends.
@@ -391,7 +393,9 @@ async def test_what_code_sends_together_arrives_in_the_order_of_its_calls(
         assert connected["state"] == "completed", connected
         phone.writes("Hello bot")
         await chat.activate("telegram", phone)
-        monkeypatch.setattr(RunOwnedOperations, "prepare_channel", first_call_slowest)
+        monkeypatch.setattr(
+            RunOwnedOperations, "prepare_host_operation", first_call_slowest
+        )
 
         phone.refuse_next_send()
         chat.script.when("Count", _SEND_TOGETHER)
@@ -411,16 +415,16 @@ async def test_what_code_sends_together_arrives_in_the_order_of_its_calls(
 async def test_a_send_that_waits_for_the_person_holds_back_no_later_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    prepare = RunOwnedOperations.prepare_channel
+    prepare = RunOwnedOperations.prepare_host_operation
 
     async def first_needs_the_person(
         self: RunOwnedOperations,
-        operation: ChannelOperation,
-        arguments: JsonObject,
+        operation: HostOperation,
+        arguments: HostOperationRequest,
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
         effect = await prepare(self, operation, arguments, ctx)
-        if arguments.get("text") != "Asks first":
+        if not isinstance(arguments, dict) or arguments.get("text") != "Asks first":
             return effect
         assert isinstance(effect, PreparedEffect)
         outside = ExecutionEnvironmentPermissionObject(
@@ -454,7 +458,7 @@ async def test_a_send_that_waits_for_the_person_holds_back_no_later_one(
         phone.presses(await phone.reads_text("Ready?"), "Yes")
         await chat.person.rests(chat.context)
         monkeypatch.setattr(
-            RunOwnedOperations, "prepare_channel", first_needs_the_person
+            RunOwnedOperations, "prepare_host_operation", first_needs_the_person
         )
         chat.script.when("Send both", _SEND_BOTH)
         phone.writes("Send both")

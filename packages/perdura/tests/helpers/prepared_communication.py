@@ -10,7 +10,7 @@ async def prepared_channel(executor, operation, arguments, *, context=None):
 
     if context is None:
         context = CodeCallProviderContext(executor)
-    prepared = await executor.prepare_channel(
+    prepared = await executor.prepare_host_operation(
         ChannelOperation(operation), arguments, context
     )
     try:

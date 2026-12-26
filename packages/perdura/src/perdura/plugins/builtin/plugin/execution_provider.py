@@ -1,29 +1,22 @@
-"""Plugin lifecycle kernel-call provider over the task-owned capability."""
-
-from __future__ import annotations
+"""Plugin syscalls, prepared and carried out by the Host."""
 
 from collections.abc import Sequence
 
-from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.plugin_operations import validate_plugin_request
 from perdura.abi.execution.run_owned_operations import (
+    HostOperation,
+    HostOperationRequest,
     PluginOperation,
-    require_run_owned_operations,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.host_ports import (
-    KernelMethodBinding,
-    KernelOperationRegistration,
-    KernelPreparationBinding,
-    PreparedEffectPort,
-    kernel_op,
-)
+from perdura.abi.plugin.host_ports import KernelOperationRegistration
 from perdura.plugins.builtin.plugin.plugin_tools import (
     INSTANCE_PLUGIN_TOOL_MODULE,
     PLUGIN_DEV_TOOL_MODULE,
     PLUGIN_TOOL_MODULE,
 )
+from perdura.plugins.tool.host_operation_provider import HostOperationProvider
 
 # A catalog search and a remote install reach a service the runtime does not
 # own. Every other operation reads and writes local package trees, whose length
@@ -35,41 +28,22 @@ _CEILINGS: dict[PluginOperation, SyscallCeiling] = {
 }
 
 
-class PluginExecutionProvider:
+class PluginExecutionProvider(HostOperationProvider):
     @classmethod
     def operation_declarations(cls) -> Sequence[KernelOperationRegistration]:
         return tuple(
-            kernel_op(
-                operation.value,
-                KernelMethodBinding(cls._prepare, operation, owner_type=cls),
-                prepare=KernelPreparationBinding(
-                    KernelMethodBinding(cls._prepare, operation, owner_type=cls),
-                    owner_type=cls,
-                ),
+            cls.declared(
+                operation,
                 module=_module_for(operation),
                 ceiling=_CEILINGS.get(operation, SyscallCeiling.LOCAL),
             )
             for operation in PluginOperation
         )
 
-    def ops(self) -> tuple[KernelOperationRegistration, ...]:
-        return tuple(
-            operation.bind_to(self) for operation in self.operation_declarations()
-        )
-
-    async def shutdown(self) -> None:
-        return None
-
-    async def _prepare(
-        self,
-        operation: PluginOperation,
-        arguments: JsonObject,
-        context: StepKernelCtx,
-    ) -> PreparedEffectPort:
-        request = validate_plugin_request(operation, arguments)
-        return await require_run_owned_operations(context).prepare_plugin(
-            operation, request, context
-        )
+    def request(
+        self, operation: HostOperation, arguments: JsonObject
+    ) -> HostOperationRequest:
+        return validate_plugin_request(PluginOperation(operation), arguments)
 
 
 # The authoring operations are reached under their own module, so a permission

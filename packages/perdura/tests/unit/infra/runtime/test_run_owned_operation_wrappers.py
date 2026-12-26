@@ -119,7 +119,7 @@ async def test_channel_rejects_changed_arguments_before_reading_or_publishing(
     with pytest.raises(ContextAccessDenied):
         await _prepared(
             executor,
-            executor.prepare_channel,
+            executor.prepare_host_operation,
             ChannelOperation.SEND,
             {"channel_id": "one", "text": "changed"},
         )
@@ -179,7 +179,7 @@ async def test_plugin_requires_its_recorded_name_before_delegation(
 ):
     executor = await _call(context, PluginOperation.LIST.value, {})
     with pytest.raises(ContextAccessDenied):
-        await executor.prepare_plugin(
+        await executor.prepare_host_operation(
             PluginOperation.SEARCH,
             PluginExternalSearchRequest(query="different"),
             CodeCallPorts(executor),
@@ -195,7 +195,7 @@ async def test_channel_wrapper_commits_native_origin_and_tracks_actual_message(
     }
     executor = await _call(context, ChannelOperation.SEND.value, arguments)
     result = await _prepared(
-        executor, executor.prepare_channel, ChannelOperation.SEND, arguments
+        executor, executor.prepare_host_operation, ChannelOperation.SEND, arguments
     )
     posted = await context.rows(
         lambda rows: rows.get(MESSAGE, str(result["message_id"]))
@@ -239,7 +239,7 @@ async def test_interaction_wait_releases_admission_and_shields_subscription_clos
     )
     request = await _prepared(
         create,
-        create.prepare_interaction,
+        create.prepare_host_operation,
         InteractionOperation.REQUEST_CONFIRMATION,
         create_arguments,
     )
@@ -251,7 +251,7 @@ async def test_interaction_wait_releases_admission_and_shields_subscription_clos
         group.start_soon(
             _prepared,
             get,
-            get.prepare_interaction,
+            get.prepare_host_operation,
             InteractionOperation.GET,
             get_arguments,
         )

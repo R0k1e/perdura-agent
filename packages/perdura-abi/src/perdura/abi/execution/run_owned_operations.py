@@ -165,6 +165,20 @@ class SkillOperation(StrEnum):
     DEACTIVATE = "skill_deactivate"
 
 
+# What the Host carries out itself, and the request each of these takes.
+type HostOperation = (
+    OperationOperation
+    | RunOperation
+    | WorkOperation
+    | EventOperation
+    | InteractionOperation
+    | ChannelOperation
+    | PluginOperation
+    | SkillOperation
+)
+type HostOperationRequest = JsonObject | WorkRequest | EventRequest | PluginRequest
+
+
 class SearchOperations(Protocol):
     """The service a search of this call uses."""
 
@@ -457,27 +471,14 @@ class RunOwnedOperationPort(ReleasedOperations, Protocol):
         """Every recorded operation of one Tool call of this Run, in order."""
         ...
 
-    async def prepare_operation(
+    async def prepare_host_operation(
         self,
-        operation: OperationOperation | RunOperation,
-        arguments: JsonObject,
+        operation: HostOperation,
+        request: HostOperationRequest,
         ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_work(
-        self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_event(
-        self, operation: EventOperation, request: EventRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_interaction(
-        self,
-        operation: InteractionOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
+    ) -> PreparedEffectPort:
+        """Prepare what this call recorded, for an operation the Host carries out."""
+        ...
 
     async def require_permissions(
         self,
@@ -489,21 +490,6 @@ class RunOwnedOperationPort(ReleasedOperations, Protocol):
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
     ) -> GrantedObject: ...
-
-    async def prepare_channel(
-        self,
-        operation: ChannelOperation,
-        arguments: JsonObject,
-        ctx: StepKernelCtx,
-    ) -> PreparedEffectPort: ...
-
-    async def prepare_plugin(
-        self, operation: PluginOperation, request: PluginRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort: ...
-
-    async def skill(
-        self, operation: SkillOperation, arguments: JsonObject
-    ) -> JsonValue: ...
 
     def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
         """The actual revision of every secret binding this Context holds, by name."""
@@ -573,6 +559,8 @@ def require_run_owned_operations(context: object) -> RunOwnedOperationPort:
 
 __all__ = [
     "EventOperation",
+    "HostOperation",
+    "HostOperationRequest",
     "IMSetupLifecycleSubmission",
     "IMSetupOperations",
     "InteractionOperation",

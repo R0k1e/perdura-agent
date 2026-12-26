@@ -306,7 +306,7 @@ async def test_work_family_requires_its_exact_recorded_call_before_reading(
     request = WorkListRequest(include_terminal=True)
     ctx = SimpleNamespace(instance_id=LOCAL_INSTANCE_ID, run_owned_operations=executor)
     with pytest.raises(ContextAccessDenied):
-        await executor.prepare_work(WorkOperation.LIST, request, ctx)
+        await executor.prepare_host_operation(WorkOperation.LIST, request, ctx)
     call = await context.records_call(
         WorkOperation.LIST.value,
         {"include_terminal": True},
@@ -314,7 +314,7 @@ async def test_work_family_requires_its_exact_recorded_call_before_reading(
     )
     executor = context.executor(call)
     ctx = SimpleNamespace(instance_id=LOCAL_INSTANCE_ID, run_owned_operations=executor)
-    prepared = await executor.prepare_work(WorkOperation.LIST, request, ctx)
+    prepared = await executor.prepare_host_operation(WorkOperation.LIST, request, ctx)
     listed = TypeAdapter(JsonObject).validate_python(await prepared.invoke(ctx))
     items = TypeAdapter(list[JsonObject]).validate_python(listed["items"])
     assert tuple(item["work_item_id"] for item in items) == tuple(

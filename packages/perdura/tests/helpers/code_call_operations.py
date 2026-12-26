@@ -14,7 +14,11 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_owned_operations import OperationOperation, RunOperation
+from perdura.abi.execution.run_owned_operations import (
+    InteractionOperation,
+    OperationOperation,
+    RunOperation,
+)
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -345,7 +349,7 @@ async def call_channel(
     )
     executor = context.executor(call, services=communication_services(context))
     ctx = CodeCallProviderContext(executor)
-    prepared = await executor.prepare_channel(
+    prepared = await executor.prepare_host_operation(
         ChannelOperation(operation), arguments, ctx
     )
     try:
@@ -396,7 +400,9 @@ async def run_interaction(
     """Prepare one interaction of code and run it as the Host does."""
 
     ctx = CodeCallProviderContext(executor)
-    prepared = await executor.prepare_interaction(operation, arguments, ctx)
+    prepared = await executor.prepare_host_operation(
+        InteractionOperation(operation), arguments, ctx
+    )
     try:
         await ctx.require_permissions(
             prepared.requirements,
@@ -416,7 +422,7 @@ async def read_operation(
     """Read a stored record for a call of code, as the Host answers it."""
 
     ctx = CodeCallPorts(executor)
-    prepared = await executor.prepare_operation(operation, arguments, ctx)
+    prepared = await executor.prepare_host_operation(operation, arguments, ctx)
     return await prepared.invoke(ctx)
 
 

@@ -26,12 +26,6 @@ class ContextExecutionMessages(Protocol):
     ) -> PositionedMessage | None: ...
 
 
-class ContextExecutionReceipts(ContextExecutionMessages, Protocol):
-    async def read_command_receipt(
-        self, context_id: ContextId, command_id: CommandId
-    ) -> CommandCommitReceipt | None: ...
-
-
 class ContextExecutionCommands(Protocol):
     async def submit_held(
         self, context_id: ContextId, command: Command, *, deadline: LocalDeadline

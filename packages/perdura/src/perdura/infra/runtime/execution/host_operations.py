@@ -5,12 +5,17 @@ from dataclasses import dataclass
 
 import anyio
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.event_operations import EventRequest
 from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
+    HostOperation,
+    HostOperationRequest,
     InteractionOperation,
+    OperationOperation,
     PluginOperation,
+    RunOperation,
     SkillOperation,
     WorkOperation,
 )
@@ -55,6 +60,7 @@ from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace
 from perdura.infra.runtime.execution.call_conversations import CallConversations
 from perdura.infra.runtime.execution.call_files import CallFiles
 from perdura.infra.runtime.execution.call_secrets import CallSecrets
+from perdura.infra.runtime.execution.operation_reads import OperationReads
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_communication_operations import (
     PreparedCrossContextChannelSend,
@@ -82,34 +88,80 @@ class HostOperations:
     plugin_agent: PluginAgentUseCasesPort
     cancel_delegated: Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]]
 
-    async def prepare_work(
+    async def prepare(
+        self,
+        operation: HostOperation,
+        request: HostOperationRequest,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        """Match the call's record, and let the owner of the operation prepare it."""
+
+        arguments = (
+            request
+            if isinstance(request, dict)
+            else validate_json_object_projection(
+                request.model_dump(mode="json", exclude_unset=True),
+                location="Request of a Host operation",
+            )
+        )
+        if isinstance(operation, OperationOperation | RunOperation):
+            return await OperationReads(self.call).prepare(operation, arguments, ctx)
+        if isinstance(operation, ChannelOperation):
+            return await self._prepare_channel(operation, arguments, ctx)
+        async with self.call.coordinator.hold():
+            state = await self.call.validate(operation.value, arguments)
+            if isinstance(operation, WorkOperation) and isinstance(
+                request, WorkRequest
+            ):
+                return await self._prepare_work_held(operation, request, ctx)
+            if isinstance(operation, EventOperation) and isinstance(
+                request, EventRequest
+            ):
+                return await self._prepare_event_held(state, operation, request, ctx)
+            if isinstance(operation, InteractionOperation):
+                return self._answered(
+                    operation,
+                    await self.conversations.interactions(self.call).prepare(
+                        operation, arguments, ctx
+                    ),
+                )
+        # A Plugin or a Skill is prepared outside the hold.
+        if isinstance(operation, PluginOperation) and isinstance(
+            request, PluginRequest
+        ):
+            return await self.plugin_agent.prepare(
+                operation=operation,
+                request=request,
+                caller=self.call.caller,
+                ctx=ctx,
+                filesystem_projection=self.conversations.filesystem,
+            )
+        if isinstance(operation, SkillOperation):
+            return self._prepare_skill(operation, arguments)
+        raise TypeError(f"{operation.value} does not take a {type(request).__name__}")
+
+    async def _prepare_work_held(
         self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        arguments = validate_json_object_projection(
-            request.model_dump(mode="json", exclude_unset=True),
-            location="Work canonical source proof",
-        )
-        async with self.call.coordinator.hold():
-            await self.call.validate(operation.value, arguments)
-            if operation is WorkOperation.CANCEL and request.context_id not in {
-                None,
-                self.call.context_id,
-            }:
-                return self._prepare_delegated_cancel(request)
-            if isinstance(request, WorkCreateRequest):
-                for ref in request.initial_refs:
-                    if (
-                        await self.call.contexts.get_message(self.call.context_id, ref)
-                        is None
-                    ):
-                        raise PermissionError(
-                            "WorkItem citation does not belong to this Context"
-                        )
-            prepared = await RunWorkOperations(self.call, self.files).prepare(
+        if operation is WorkOperation.CANCEL and request.context_id not in {
+            None,
+            self.call.context_id,
+        }:
+            return self._prepare_delegated_cancel(request)
+        if isinstance(request, WorkCreateRequest):
+            for ref in request.initial_refs:
+                if (
+                    await self.call.contexts.get_message(self.call.context_id, ref)
+                    is None
+                ):
+                    raise PermissionError(
+                        "WorkItem citation does not belong to this Context"
+                    )
+        return self.call.committed_under_hold(
+            await RunWorkOperations(self.call, self.files).prepare(
                 operation, request, ctx
             )
-
-        return self.call.committed_under_hold(prepared)
+        )
 
     def _prepare_delegated_cancel(self, request: WorkRequest) -> PreparedEffectPort:
         """Ask the owner of a WorkItem this Agent delegated to stop it."""
@@ -124,47 +176,39 @@ class HostOperations:
 
         return PreparedEffect(provider_input=request, _execute=execute, requirements=())
 
-    async def prepare_event(
-        self, operation: EventOperation, request: EventRequest, ctx: StepKernelCtx
+    async def _prepare_event_held(
+        self,
+        state: ContextNow,
+        operation: EventOperation,
+        request: EventRequest,
+        ctx: StepKernelCtx,
     ) -> PreparedEffectPort:
-        arguments = validate_json_object_projection(
-            request.model_dump(mode="json", exclude_unset=True),
-            location="Event canonical source proof",
+        await self.call.may_read_context_held(
+            "Read the actual Context event and credential declarations"
         )
-        async with self.call.coordinator.hold():
-            state = await self.call.validate(operation.value, arguments)
-            await self.call.may_read_context_held(
-                "Read the actual Context event and credential declarations"
-            )
-            queries = self.call.configurations
-            configuration = queries.resolve_lineage(
-                await queries.lineage_for_held(state)
-            )
-            bindings = NamedSecretBindings(
-                {
-                    str(item.name): SecretBindingMetadata(
-                        name=item.name,
-                        owner=IMProfileOwner.context(item.origin.context_id),
-                        binding_identity=item.binding.binding_identity,
-                    )
-                    for item in configuration.secrets
-                    if item.binding is not None
-                }
-            )
-            prepared = await self.events.operations(
-                self.call, self.secrets, bindings
-            ).prepare(operation, request, ctx)
-
+        queries = self.call.configurations
+        configuration = queries.resolve_lineage(await queries.lineage_for_held(state))
+        bindings = NamedSecretBindings(
+            {
+                str(item.name): SecretBindingMetadata(
+                    name=item.name,
+                    owner=IMProfileOwner.context(item.origin.context_id),
+                    binding_identity=item.binding.binding_identity,
+                )
+                for item in configuration.secrets
+                if item.binding is not None
+            }
+        )
+        prepared = await self.events.operations(
+            self.call, self.secrets, bindings
+        ).prepare(operation, request, ctx)
         return self.call.committed_under_hold(prepared)
 
-    async def prepare_interaction(
-        self, operation: InteractionOperation, arguments: JsonObject, ctx: StepKernelCtx
+    def _answered(
+        self, operation: InteractionOperation, prepared: PreparedEffectPort
     ) -> PreparedEffectPort:
-        async with self.call.coordinator.hold():
-            await self.call.validate(operation.value, arguments)
-            prepared = await self.conversations.interactions(self.call).prepare(
-                operation, arguments, ctx
-            )
+        """The effect of an interaction; a read that waits gives up the hold."""
+
         value = prepared.provider_input
         if (
             not isinstance(value, PreparedInteractionQuery)
@@ -218,35 +262,31 @@ class HostOperations:
             target_evidence=prepared.target_evidence,
         )
 
-    async def prepare_plugin(
-        self, operation: PluginOperation, request: PluginRequest, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        arguments = validate_json_object_projection(
-            request.model_dump(mode="json", exclude_unset=True),
-            location="Plugin canonical source proof",
-        )
-        async with self.call.coordinator.hold():
-            await self.call.validate(operation.value, arguments)
-        return await self.plugin_agent.prepare(
-            operation=operation,
-            request=request,
-            caller=self.call.caller,
-            ctx=ctx,
-            filesystem_projection=self.conversations.filesystem,
-        )
-
-    async def skill(
+    def _prepare_skill(
         self, operation: SkillOperation, arguments: JsonObject
-    ) -> JsonValue:
-        async with self.call.coordinator.hold():
-            await self.call.validate(operation.value, arguments)
-        return await self.plugin_agent.execute_skill(
-            operation=operation,
-            arguments=arguments,
-            caller=self.call.caller,
+    ) -> PreparedEffectPort:
+        async def execute(
+            _caller: ContextCaller, _execution: StepKernelCtx
+        ) -> JsonValue:
+            async with self.call.coordinator.hold():
+                await self.call.validate(operation.value, arguments)
+            return await self.plugin_agent.execute_skill(
+                operation=operation, arguments=arguments, caller=self.call.caller
+            )
+
+        requirement = self.call.context_requirement(
+            PermissionLevel.READ
+            if operation is SkillOperation.LIST
+            else PermissionLevel.READ_WRITE
+        )
+        return PreparedEffect(
+            provider_input=self.call.caller,
+            _execute=execute,
+            requirements=(requirement,),
+            ownership=(requirement,),
         )
 
-    async def prepare_channel(
+    async def _prepare_channel(
         self,
         operation: ChannelOperation,
         arguments: JsonObject,

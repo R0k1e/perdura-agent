@@ -219,10 +219,8 @@ async def _card_context(runtime, executor):
 
 async def _card_effect(runtime, executor, operation, arguments, *, interaction):
     context = await _card_context(runtime, executor)
-    prepared = await (
-        executor.prepare_interaction(operation, arguments, context)
-        if interaction
-        else executor.prepare_channel(ChannelOperation(operation), arguments, context)
+    prepared = await executor.prepare_host_operation(
+        operation if interaction else ChannelOperation(operation), arguments, context
     )
     try:
         # These cases exercise delivery and replies. Operator grants name only

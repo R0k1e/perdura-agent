@@ -14,18 +14,17 @@ message names the operation and its arguments so the test says which one.
 
 from __future__ import annotations
 
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import (
-    EventOperation,
-    InteractionOperation,
-    PluginOperation,
-    SkillOperation,
-    WorkOperation,
+    HostOperation,
+    HostOperationRequest,
 )
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.email import EmailOutboundIntent, EmailOutboundQueuedReceipt
 from perdura.abi.plugin.file_shown import FileShowDetection
 from perdura.abi.plugin.gateway import IMDiscoveredSession
+from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.observation_shown import ObservationShownFact
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
@@ -97,25 +96,14 @@ class UnexpectedRunOwnedOperations:
     def handle_operation_records(self) -> tuple[OperationRecord, ...]:
         return ()
 
-    async def work(self, operation: WorkOperation, arguments: JsonObject) -> JsonValue:
-        raise AssertionError(f"unexpected Work operation: {operation!r} {arguments!r}")
-
-    async def event(
-        self, operation: EventOperation, arguments: JsonObject
-    ) -> JsonValue:
-        raise AssertionError(f"unexpected Event operation: {operation!r} {arguments!r}")
-
-    async def interaction(
-        self, operation: InteractionOperation, arguments: JsonObject
-    ) -> JsonValue:
-        raise AssertionError(
-            f"unexpected Interaction operation: {operation!r} {arguments!r}"
-        )
-
-    async def channel(self, operation: str, arguments: JsonObject) -> JsonValue:
-        raise AssertionError(
-            f"unexpected Channel operation: {operation!r} {arguments!r}"
-        )
+    async def prepare_host_operation(
+        self,
+        operation: HostOperation,
+        request: HostOperationRequest,
+        ctx: StepKernelCtx,
+    ) -> PreparedEffectPort:
+        del ctx
+        raise AssertionError(f"unexpected Host operation: {operation!r} {request!r}")
 
     async def attach_im_session_for_activation(
         self, arguments: JsonObject, *, session: IMDiscoveredSession
@@ -123,18 +111,6 @@ class UnexpectedRunOwnedOperations:
         raise AssertionError(
             f"unexpected IM activation attachment: {arguments!r} {session!r}"
         )
-
-    async def plugin(
-        self, operation: PluginOperation, arguments: JsonObject
-    ) -> JsonValue:
-        raise AssertionError(
-            f"unexpected Plugin operation: {operation!r} {arguments!r}"
-        )
-
-    async def skill(
-        self, operation: SkillOperation, arguments: JsonObject
-    ) -> JsonValue:
-        raise AssertionError(f"unexpected Skill operation: {operation!r} {arguments!r}")
 
     async def stage_attachments(
         self, files: tuple[str, ...]
