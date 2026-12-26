@@ -305,9 +305,11 @@ async def test_download_goes_on_when_context_instructions_change(
                     ),
                     "Started.",
                 ),
-            ),
+            ) as inference,
             open_lane_host(root) as host,
         ):
+            # An Agent that had ended is told of its new instructions.
+            inference.answer_when("instructions_revision", "The download goes on.")
             context_id = await _create_workspace(
                 host, "Initial workspace instructions.", "dl-goal-ws"
             )

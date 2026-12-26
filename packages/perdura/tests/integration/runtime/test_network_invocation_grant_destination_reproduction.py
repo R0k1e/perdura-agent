@@ -76,11 +76,11 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
         turns = grounded_programs(
             execute_python_turn(
                 "Read the requested target through its actual pending approval.",
-                f"first = web.request('GET', {origin.url('/first')!r})",
+                f"await web.request('GET', {origin.url('/first')!r})",
             ),
             execute_python_turn(
                 "Reuse the allowed target within the same task.",
-                f"await first\nsecond = web.request('GET', {origin.url('/second')!r})",
+                f"second = web.request('GET', {origin.url('/second')!r})",
             ),
             execute_python_turn(
                 "A different target still requires its own answer.",
@@ -97,10 +97,7 @@ async def test_an_approved_network_grant_holds_its_destination_for_later_work(
                 + return_expression("True"),
             ),
         )
-        async with scripted_inference(root, monkeypatch, turns) as inference:
-            # A request can outlive the program that made it; its end is then told.
-            for _ in range(2):
-                inference.answer_when("call_settled", "The request has ended.")
+        async with scripted_inference(root, monkeypatch, turns):
             async with open_lane_host(root) as host:
                 configured = await host.http.patch(
                     "/ui-api/v1/settings/instance",
