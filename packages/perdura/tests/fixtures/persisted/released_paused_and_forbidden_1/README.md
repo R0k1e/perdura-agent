@@ -7,7 +7,7 @@ Contexts.
 | Context | What was done with it |
 | --- | --- |
 | `personal_id` | Holds the eight refusals of credential files it was born with, and one of a folder the person added. |
-| `forbidden_id` | The person stored a rule of level `none` for an object of every kind. |
+| `forbidden_id` | The person stored a rule of level `none` for an object of every kind, and for each runtime resource a person answers for. |
 | `asleep_id` | Its Agent suspended itself for 30 seconds; the person paused the workspace, and the time passed. |
 | `watch_id` | Its Agent waits 30 seconds on one WorkItem and as long for the answer to a card on another; paused before both times passed. |
 | `woken_id` | Its Agent suspended itself for five seconds, was woken and suspended itself again. |
@@ -76,6 +76,15 @@ def _objects(context_id: str) -> dict[str, dict]:
         "service": {"kind": "service", "owner": owner, "service_identity": "ledger", "endpoint_identity": "https://ledger.example.test"},
         "all": {"kind": "all"},
     }
+    # What a person answers on a card of the Agent that asks for it.
+    for kind in (
+        "workspace_folder",
+        "workspace_deletion",
+        "instance_credential_deletion",
+        "instance_plugin_change",
+        "instance_setting_change",
+    ):
+        named[kind] = named["resource"] | {"resource_kind": kind}
     return {name: {"instance_id": "local"} | value for name, value in named.items()}
 
 

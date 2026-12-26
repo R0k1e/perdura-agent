@@ -5,15 +5,15 @@
   "artifacts": [
     {
       "path": "README.md",
-      "sha256": "2a6bad13ac14ef6b1ebc9767bd14489175dec4b7acd327459acad37d181ab3c9"
+      "sha256": "846a3924b22a43c7b2fc262defeb21b33879898c3feabf9731691da725a019e1"
     },
     {
       "path": "identities.json",
-      "sha256": "c77dccc23e88dde7d72357394ae35191d16c4224b05d8b465215c3b893d4f674"
+      "sha256": "89da5ee38927ee8777b17f17dcabb9df9d31725f65fba7802e8ef4c333b4a122"
     },
     {
       "path": "instance.tar.xz",
-      "sha256": "24969354ad09ab9b8ea10f0a025f20dc40baaa1d076cd011b102033daf2c1869"
+      "sha256": "d208dcf453b32c65c54075b0ea6e54b5d63ad856526146851a28dbb34fdd6334"
     }
   ]
 }

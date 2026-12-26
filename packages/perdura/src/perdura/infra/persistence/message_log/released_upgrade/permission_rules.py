@@ -3,9 +3,11 @@
 Released Hosts turned each grant of a file, a network endpoint, a Plugin or a
 command outside the sandbox into an always-allow entry of the Instance at
 their next start. Rules of these kinds decide nothing and are no longer
-stored, so the conversion makes those entries once and drops the rules. A
-rule that decides something stays as it is: also a block on a conversation or
-an MCP server, which a released Host deleted along with a grant it turned.
+stored, so the conversion makes those entries once and drops the rules. So it
+does with a prohibition of a workspace or of the Agent's own running work,
+which never refused anything. Every other rule stays as it is: also a block on
+a conversation or an MCP server, which a released Host deleted along with a
+grant it turned.
 
 The shapes and the protected paths are those the releases wrote and used.
 """
@@ -18,6 +20,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from pathlib import PurePath
 
+from perdura.abi.plugin.permission import PERSON_ANSWERED_RESOURCES
 from pydantic import JsonValue
 
 from .stored_records import released_records
@@ -82,9 +85,15 @@ def always_allow_entries(
 def rule_stays(rule: _Record) -> bool:
     """Whether this rule decides something, and so remains with its Context."""
 
-    kind = _object(rule)["kind"]
+    target = _object(rule)
+    kind = target["kind"]
+    forbids = rule["level"] == "none"
     if kind == "all":
-        return rule["level"] == "none"
+        return forbids
+    if forbids and kind == "runtime_resource":
+        return target["resource_kind"] in PERSON_ANSWERED_RESOURCES
+    if forbids and kind == "context":
+        return False
     return kind not in _DECIDES_NOTHING
 
 

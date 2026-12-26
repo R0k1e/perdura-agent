@@ -18,7 +18,10 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.lived_instance import PackedInstance
 from helpers.queued_inference import scripted_inference
 from perdura.abi.execution.sandbox_policy import path_is_protected
-from perdura.abi.plugin.permission import PermissionObjectKind
+from perdura.abi.plugin.permission import (
+    PERSON_ANSWERED_RESOURCES,
+    PermissionObjectKind,
+)
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
@@ -30,12 +33,14 @@ from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
-# What the sandbox mode and always-allow decide, and never a stored rule.
-_SANDBOX_KINDS = {
+# A prohibition of these never refused anything: the sandbox mode and always-allow
+# decide the first four, and nothing keeps an Agent out of its own workspace.
+_NEVER_REFUSED = {
     "filesystem",
     "network_endpoint",
     "plugin_binding",
     "execution_environment",
+    "context",
 }
 
 _RELEASED = (
@@ -74,7 +79,7 @@ _ENTRIES = [
     },
 ]
 # What the rules of the Context still decide.
-_BLOCKS = [("mcp_server", "tracker"), ("context", "blocked-conversation")]
+_BLOCKS = [("mcp_server", "tracker")]
 
 
 def _released(tmp_path: Path) -> tuple[Path, str]:
@@ -165,9 +170,19 @@ async def test_what_a_person_forbade_stays_forbidden(
     }
     assert {rule["level"] for rules in stored.values() for rule in rules} == {"none"}
     kept = {
-        name: [rule for rule in rules if rule["object"]["kind"] not in _SANDBOX_KINDS]
+        name: [
+            rule
+            for rule in rules
+            if rule["object"]["kind"] not in _NEVER_REFUSED
+            and rule["object"].get("resource_kind") != "job"
+        ]
         for name, rules in stored.items()
     }
+    assert {
+        rule["object"]["resource_kind"]
+        for rule in kept["forbidden_id"]
+        if rule["object"]["kind"] == "runtime_resource"
+    } == PERSON_ANSWERED_RESOURCES
     # The refusals of credential files a Personal was born with go too.
     assert kept["personal_id"] == []
     for _start in range(2):
