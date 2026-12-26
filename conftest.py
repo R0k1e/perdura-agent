@@ -47,6 +47,8 @@ _VALIDATION_SCRIPT_ROOT = _RELEASE_INPUT_AUTHORITY.parent
 if str(_VALIDATION_SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(_VALIDATION_SCRIPT_ROOT))
 
+pytest_plugins = ("waiting_stacks",)
+
 
 def _load_release_input_authority():
     """Load the module that owns when the Dashboard release input is current.
