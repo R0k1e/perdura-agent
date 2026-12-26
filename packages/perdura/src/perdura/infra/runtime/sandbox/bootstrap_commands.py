@@ -55,6 +55,7 @@ from perdura.kernel.execution.handle_registry import (
     load_declared_handle_class,
 )
 from perdura.kernel.execution.namespace_generation import (
+    NOTHING_LOST,
     NamespaceGenerationAvailability,
     NamespaceGenerationPayload,
     NamespacePath,
@@ -249,7 +250,7 @@ def _dispatch_restore_current_task_namespace(
         # nested Handle while it loads, and a nested LOGICAL_VIEW Handle,
         # which Handle recovery drops, loads as `None` at its exact position.
         handles = namespace.build_restored_handles(restore.handles)
-        unreadable: dict[str, str] = {}
+        losses = NOTHING_LOST
         if restore.value_graph is None:
             namespace.restore_durable_items({})
             placed_paths: frozenset[NamespacePath] = frozenset()
@@ -272,25 +273,26 @@ def _dispatch_restore_current_task_namespace(
             )
             namespace.restore_durable_items(restored.items)
             placed_paths = restored.placed_paths
-            unreadable = dict(restored.unreadable)
+            losses = restored.losses
         namespace.install_restored_handles(handles, placed_paths=placed_paths)
         namespace.seed_function_provenance(restore.previous_functions)
-        previous_variables = (
+        namespace.seed_variable_provenance(
             tuple(
                 variable
                 for variable in restore.previous_variables
-                if variable.public_path not in unreadable
+                if variable.public_path not in losses.unreadable
             )
-            if unreadable
-            else restore.previous_variables
         )
-        namespace.seed_variable_provenance(previous_variables)
         write_msg(
             ctx,
             {
                 "type": "restore_current_task_namespace_ok",
                 "_seq": seq_key,
-                "unreadable": unreadable,
+                "unreadable": dict(losses.unreadable),
+                "missing_parts": {
+                    binding: list(names)
+                    for binding, names in losses.missing_parts.items()
+                },
             },
         )
     except Exception as exc:

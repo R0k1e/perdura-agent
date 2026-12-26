@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from types import MappingProxyType
-
 from anyio import to_thread
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleRecovery,
     AgentHandleRecoveryOutcome,
 )
 from perdura.kernel.execution.namespace_generation import (
+    NOTHING_LOST,
     NamespaceGenerationAvailability,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationStore,
     NamespaceLineageEntry,
+    NamespaceRestoreLosses,
 )
 from perdura.primitive.identities import ContextId
 
@@ -41,7 +40,7 @@ def namespace_restore_notes(
     generation: NamespaceGenerationPayload | None,
     handles: tuple[AgentDataPlaneHandleRecovery, ...] = (),
     *,
-    unreadable_values: Mapping[str, str] = MappingProxyType({}),
+    losses: NamespaceRestoreLosses = NOTHING_LOST,
 ) -> tuple[str, ...]:
     """What the first code on a restored namespace is told it does not have.
 
@@ -91,7 +90,7 @@ def namespace_restore_notes(
         for entry in handles
         if entry.outcome is not AgentHandleRecoveryOutcome.RECONCILED
     )
-    if unreadable_values:
+    if losses.unreadable:
         observed_types = {
             variable.public_path: variable.value_type
             for variable in generation.observation.variables
@@ -99,11 +98,17 @@ def namespace_restore_notes(
             function.public_path: "function"
             for function in generation.observation.functions
         }
-        for name in sorted(unreadable_values):
+        for name in sorted(losses.unreadable):
             value_type = observed_types.get(name)
             kind = f" ({value_type})" if value_type else ""
             notes.append(
-                f"{name}{kind}: could not be restored ({unreadable_values[name]}), "
+                f"{name}{kind}: could not be restored ({losses.unreadable[name]}), "
                 "so its name was not restored."
             )
+    for part, names in sorted(losses.missing_parts.items()):
+        saved = f" It was saved in {', '.join(names)}." if names else ""
+        notes.append(
+            f"{part} is not available now.{saved} The names are restored, "
+            f"and using {part} raises an error until it is available again."
+        )
     return tuple(notes)

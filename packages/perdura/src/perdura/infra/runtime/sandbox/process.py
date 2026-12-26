@@ -207,6 +207,7 @@ from perdura.kernel.execution.namespace_generation import (
     HeldNamespaceBuffer,
     NamespaceGraphBuffer,
     NamespacePayloadChecksum,
+    NamespaceRestoreLosses,
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import (
@@ -246,6 +247,7 @@ type _SandboxBootPayload = dict[str, Any]
 
 _OPERATION_RESULT_ADAPTER = TypeAdapter(OperationResult)
 _PYTHON_RESULT_REF_ADAPTER = TypeAdapter(PythonResultRef)
+_RESTORE_LOSSES = TypeAdapter(NamespaceRestoreLosses)
 
 
 def _validate_namespace_observation(
@@ -2443,8 +2445,10 @@ class SandboxProcess:
         # Every byte is hashed and copied once.
         return await to_thread.run_sync(_with_its_buffers, envelope, buffers)
 
-    async def restore_current_task_namespace(self, payload: bytes) -> dict[str, str]:
-        """Restore one namespace generation and return any unreadable variable names."""
+    async def restore_current_task_namespace(
+        self, payload: bytes
+    ) -> NamespaceRestoreLosses:
+        """Restore one namespace generation and say what it lacks."""
 
         if payload == b"":
             raise ValueError(
@@ -2460,14 +2464,9 @@ class SandboxProcess:
             message=msg,
             ok_type="restore_current_task_namespace_ok",
         )
-        raw_unreadable = ok.get("unreadable")
-        if not isinstance(raw_unreadable, dict):
-            return {}
-        return {
-            name: reason
-            for name, reason in raw_unreadable.items()
-            if isinstance(name, str) and isinstance(reason, str)
-        }
+        return _RESTORE_LOSSES.validate_python(
+            {name: ok[name] for name in ("unreadable", "missing_parts")}
+        )
 
     async def observe_data_plane_namespace(
         self,

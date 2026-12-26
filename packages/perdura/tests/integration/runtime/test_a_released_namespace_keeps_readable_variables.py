@@ -4,9 +4,9 @@ The immutable fixture was produced by a real v0.1.4 Host whose Agent bound ten
 ordinary variables alongside Handles and models whose classes are gone on this
 build (alone, inside lists, and inside dicts). Opening the upgraded store on
 this build restores every ordinary variable, preserves containers around dropped
-Handles with ``None`` at the dropped slot, omits variables whose pickled class
-is gone rather than failing the whole namespace, and tells the Agent once what
-each unreadable name was.
+Handles with ``None`` at the dropped slot, keeps the place of an object whose
+class is gone rather than failing the whole namespace, and tells the Agent once
+what each of them was.
 """
 
 from __future__ import annotations
@@ -162,8 +162,8 @@ async def test_a_released_namespace_with_gone_classes_keeps_ordinary_variables_a
                 "v_code_action": True,
                 "v_msg_action": True,
                 "v_spawn_action": True,
-                "v_goal_status": False,
-                "v_handle_not_ready": False,
+                "v_goal_status": True,
+                "v_handle_not_ready": True,
                 "list_with_gone_model": True,
                 "dict_with_gone_model": True,
             }
@@ -187,8 +187,8 @@ async def test_a_released_namespace_with_gone_classes_keeps_ordinary_variables_a
                 ("h_user_reply", "UserChannelReplyHandle"),
                 ("list_with_gone_handle[1]", "UserChannelHandle"),
                 ("dict_with_gone_handle['gone']", "UserChannelReplyHandle"),
-                ("v_goal_status", "ContextGoalStatus"),
-                ("v_handle_not_ready", "HandleNotReady"),
+                ("v_goal_status", "ContextGoalStatus is not available now"),
+                ("v_handle_not_ready", "HandleNotReady is not available now"),
             )
             for name, kind in expected_named_losses:
                 matching = [note for note in notes if name in note and kind in note]

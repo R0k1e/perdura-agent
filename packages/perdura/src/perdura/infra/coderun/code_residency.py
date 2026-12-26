@@ -2179,7 +2179,7 @@ class ContextCodeRuntimeFactory:
                         )
                     ),
                 )
-                unreadable_values = await process.restore_current_task_namespace(
+                losses = await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
                 restore_notes = namespace_restore_notes(
@@ -2187,7 +2187,7 @@ class ContextCodeRuntimeFactory:
                     stored,
                     generation,
                     recovery.report,
-                    unreadable_values=unreadable_values,
+                    losses=losses,
                 )
             user_timezone = configuration.settings.user_timezone
             mcp_ahead = _mcp_to_connect_ahead(runtime, configuration, registry)

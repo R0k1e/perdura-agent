@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import pickle
 from dataclasses import replace
+from fractions import Fraction
+from uuid import UUID
 
 import pytest
 from perdura.abi.plugin.permission import PermissionLevel
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_value_graph import (
+    LoadedValueGraph,
     NameEncodings,
     ValueGraphEncoding,
     complete_value_graph,
     encode_names,
     load_value_graph,
 )
+from pydantic import BaseModel
 
 
 def test_load_value_graph_omits_unreadable_part_and_keeps_other_variables() -> None:
@@ -23,19 +27,19 @@ def test_load_value_graph_omits_unreadable_part_and_keeps_other_variables() -> N
     items: dict[str, object] = {
         "keep_int": 42,
         "keep_str": "still-here",
-        "gone_var": PermissionLevel.READ,
-        "gone_other": HandleIdentityKind.CODE,
+        "gone_var": Fraction(1, 2),
+        "gone_other": UUID(int=1),
     }
     encodings = encode_names(
         items, current_namespace={}, object_limit_bytes=None, record_sharing=True
     )
     broken_first = encodings.encoded["gone_var"].stream.replace(
-        b"PermissionLevel",
-        b"GoneLegacyClass",
+        b"Fraction",
+        b"GoneFrac",
     )
     broken_second = encodings.encoded["gone_other"].stream.replace(
-        b"HandleIdentityKind",
-        b"GoneOtherClassName",
+        b"UUID",
+        b"GONE",
     )
     rewritten_encodings = NameEncodings(
         encoded={
@@ -65,15 +69,15 @@ def test_load_value_graph_omits_unreadable_part_and_keeps_other_variables() -> N
         expected_names=frozenset(items),
     )
     assert loaded.items == {"keep_int": 42, "keep_str": "still-here"}
-    assert set(loaded.unreadable) == {"gone_var", "gone_other"}
+    assert set(loaded.losses.unreadable) == {"gone_var", "gone_other"}
     for name in ("gone_var", "gone_other"):
-        reason = loaded.unreadable[name]
-        assert "GoneLegacyClass" in reason
-        assert "GoneOtherClassName" in reason
+        reason = loaded.losses.unreadable[name]
+        assert "GoneFrac" in reason
+        assert "GONE" in reason
         assert "/Users/" not in reason
 
     # If a part fails and no expected name is missing, the failure still raises.
-    with pytest.raises(AttributeError, match="Gone"):
+    with pytest.raises(AttributeError, match=r"GONE|GoneFrac"):
         load_value_graph(
             dumped.skeleton,
             buffers=[bytearray(buf.view) for buf in dumped.buffers],
@@ -118,8 +122,8 @@ def test_load_value_graph_omits_part_whose_setstate_raises() -> None:
         expected_names=frozenset(items),
     )
     assert loaded.items == {"keep_int": 99}
-    assert set(loaded.unreadable) == {"bad_obj"}
-    assert "broken state for 7" in loaded.unreadable["bad_obj"]
+    assert set(loaded.losses.unreadable) == {"bad_obj"}
+    assert "broken state for 7" in loaded.losses.unreadable["bad_obj"]
 
 
 def test_load_value_graph_refuses_truncated_stream() -> None:
@@ -171,3 +175,42 @@ def test_load_value_graph_refuses_truncated_stream() -> None:
             restored_handles={},
             expected_names=frozenset(items),
         )
+
+
+class _Note(BaseModel):
+    text: str
+    level: PermissionLevel
+
+
+def _without_permission_level(stream: bytes) -> bytes:
+    assert b"PermissionLevel" in stream
+    return stream.replace(b"PermissionLevel", b"GoneLegacyClass")
+
+
+def test_an_object_of_a_gone_class_keeps_its_place_and_is_told_once() -> None:
+    """What holds it goes on, and it is itself again once its class is back."""
+
+    stream = _without_permission_level(
+        dump_namespace({"note": _Note(text="Pay", level=PermissionLevel.READ)})
+    )
+
+    def loaded(data: bytes) -> LoadedValueGraph:
+        return load_value_graph(data, current_namespace={}, restored_handles={})
+
+    first = loaded(stream)
+    note = first.items["note"]
+    assert isinstance(note, _Note)
+    assert note.text == "Pay"
+    assert repr(note.level) == "<GoneLegacyClass, not available now>"
+    with pytest.raises(AttributeError, match="GoneLegacyClass is not available now"):
+        _ = note.level.value
+    assert set(first.losses.missing_parts) == {"GoneLegacyClass"}
+    assert first.losses.unreadable == {}
+
+    saved = dump_namespace(dict(first.items))
+    second = loaded(saved)
+    assert "GoneLegacyClass" in repr(second.items["note"])
+    assert second.losses.missing_parts == {}
+
+    back = loaded(saved.replace(b"GoneLegacyClass", b"PermissionLevel"))
+    assert back.items["note"] == _Note(text="Pay", level=PermissionLevel.READ)

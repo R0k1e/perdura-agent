@@ -46,11 +46,17 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.tool.handle import BaseHandle
 from perdura.kernel.execution.namespace_generation import (
+    KernelBindingPath,
+    MissingKernelBinding,
     NamespaceMemo,
     NamespacePath,
     NamespaceReduction,
+    NamespaceRestoreLosses,
     dump_namespace_into,
     dump_namespace_recording_memo,
+    find_kernel_binding,
+    find_saved_class,
+    resolve_kernel_binding,
 )
 from perdura.primitive.text import clip_cell
 
@@ -97,11 +103,11 @@ class ValueGraphEncoding:
 
 @dataclass(frozen=True, slots=True)
 class LoadedValueGraph:
-    """A decoded value graph, its placed Handle paths, and any unreadable names."""
+    """A decoded value graph, its placed Handle paths, and what it lacks."""
 
     items: dict[str, object]
     placed_paths: frozenset[NamespacePath]
-    unreadable: Mapping[str, str] = MappingProxyType({})
+    losses: NamespaceRestoreLosses
 
 
 _MODULE_PATH_RE = re.compile(r"<module '([^']+)' from '[^']+'>")
@@ -174,6 +180,7 @@ class _ValueGraphUnpickler(pickle.Unpickler):
         self._restored_handles = restored_handles
         self.placed_paths: set[NamespacePath] = set()
         self.part_failures: list[Exception] = []
+        self.missing_parts: dict[str, set[str]] = {}
 
     def find_class(self, module: str, name: str) -> object:
         if module == __name__ and name == _current_task_namespace.__name__:
@@ -182,10 +189,30 @@ class _ValueGraphUnpickler(pickle.Unpickler):
             return self._nested_handle
         if module == __name__ and name == _value_graph_parts.__name__:
             return self._parts
-        return super().find_class(module, name)
+        if (
+            module == resolve_kernel_binding.__module__
+            and name == resolve_kernel_binding.__name__
+        ):
+            return self._kernel_binding
+        try:
+            return super().find_class(module, name)
+        except (AttributeError, ImportError):
+            # A class of a package the Agent installed is its own to restore.
+            if not module.startswith(("perdura.", "_perdura_plugin_")):
+                raise
+            self.missing_parts.setdefault(name, set())
+            return find_saved_class(module, name)
 
     def _namespace_reference(self) -> object:
         return self._current_namespace
+
+    def _kernel_binding(self, path: KernelBindingPath) -> object:
+        """The live binding; one that is missing keeps its place and is noted."""
+
+        binding = find_kernel_binding(path)
+        if isinstance(binding, MissingKernelBinding):
+            self.missing_parts.setdefault(".".join(path), set())
+        return binding
 
     def _nested_handle(self, paths: tuple[NamespacePath, ...]) -> BaseHandle | None:
         """The restored Handle for the first resolved path, else ``None``.
@@ -233,6 +260,10 @@ class _ValueGraphUnpickler(pickle.Unpickler):
                 )
             items.update(loaded)
             self.placed_paths.update(part.placed_paths)
+            for binding in part.missing_parts:
+                self.missing_parts.setdefault(binding, set()).update(
+                    str(name) for name in loaded
+                )
         return items
 
 
@@ -700,7 +731,15 @@ def load_value_graph(
     return LoadedValueGraph(
         items=items,
         placed_paths=frozenset(unpickler.placed_paths),
-        unreadable=MappingProxyType(unreadable),
+        losses=NamespaceRestoreLosses(
+            unreadable=MappingProxyType(unreadable),
+            missing_parts=MappingProxyType(
+                {
+                    binding: tuple(sorted(names))
+                    for binding, names in unpickler.missing_parts.items()
+                }
+            ),
+        ),
     )
 
 
