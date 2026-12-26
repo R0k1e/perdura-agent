@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import anyio
@@ -156,11 +156,12 @@ def _reads(state: ContextView, message_id: str) -> bool:
 async def test_an_ended_inference_that_is_damaged_stops_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warned: list[str], restarted: bool
 ) -> None:
-    with _Holds() as inference, ExitStack() as damage:
+    async with AsyncExitStack() as damage:
+        inference = damage.enter_context(_Holds())
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
 
-        def damaged(key: str) -> None:
-            damage.enter_context(
+        async def damaged(key: str) -> None:
+            await damage.enter_async_context(
                 damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
             )
 
@@ -178,10 +179,10 @@ async def test_an_ended_inference_that_is_damaged_stops_nothing(
             state = await _state(host, workspace, lambda _: True, "the Context")
             key = str(state.inferences[-1].origin.operation_id)
             if not restarted:
-                damaged(key)
+                await damaged(key)
                 await goes_on(host, key)
         if restarted:
-            damaged(key)
+            await damaged(key)
             async with open_served_lane_host(tmp_path) as host:
                 await goes_on(host, key)
 
@@ -195,7 +196,8 @@ async def test_what_a_lost_inference_left_is_answered_once(
     restarted: bool,
     did: str,
 ) -> None:
-    with _Holds() as inference, ExitStack() as damage:
+    async with AsyncExitStack() as damage:
+        inference = damage.enter_context(_Holds())
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
             workspace = await permitted_workspace_context(host)
@@ -243,14 +245,14 @@ async def test_what_a_lost_inference_left_is_answered_once(
             if not restarted:
                 # Nothing is left to commit that would start the next Inference.
                 await _rests(host, workspace)
-                damage.enter_context(
+                await damage.enter_async_context(
                     damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
                 )
                 inference.released.set()
                 await ends(host)
         inference.released.set()
         if restarted:
-            damage.enter_context(
+            await damage.enter_async_context(
                 damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
             )
             async with open_served_lane_host(tmp_path) as host:
@@ -261,7 +263,8 @@ async def test_failed_work_whose_row_is_damaged_is_not_tried_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     refused = ProviderRefusal(400, {"error": {"message": "refused"}})
-    with _Holds() as inference, ExitStack() as damage:
+    async with AsyncExitStack() as damage:
+        inference = damage.enter_context(_Holds())
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
             workspace = await permitted_workspace_context(host)
@@ -270,7 +273,7 @@ async def test_failed_work_whose_row_is_damaged_is_not_tried_again(
             await converse(host, workspace, "Log it")
             state = await _state(host, workspace, lambda _: True, "the Context")
             key = str(state.inferences[-1].origin.operation_id)
-            damage.enter_context(
+            await damage.enter_async_context(
                 damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
             )
             now = await host.http.get(f"/api/v1/contexts/{workspace}/state")
@@ -288,7 +291,8 @@ async def test_failed_work_whose_row_is_damaged_is_not_tried_again(
 async def test_a_paused_inference_whose_row_is_damaged_is_answered_after_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _Holds() as inference, ExitStack() as damage:
+    async with AsyncExitStack() as damage:
+        inference = damage.enter_context(_Holds())
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
 
@@ -314,7 +318,7 @@ async def test_a_paused_inference_whose_row_is_damaged_is_answered_after_resume(
                 host, workspace, lambda state: state.active_inference is None, "a pause"
             )
             key = str(state.inferences[-1].origin.operation_id)
-            damage.enter_context(
+            await damage.enter_async_context(
                 damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
             )
             await controls("resume")
@@ -339,7 +343,8 @@ async def test_code_a_lost_inference_left_running_ends_and_its_end_waits(
 ) -> None:
     """Nobody knows what its request was allowed, so its end starts no work."""
 
-    with _Holds() as inference, ExitStack() as damage:
+    async with AsyncExitStack() as damage:
+        inference = damage.enter_context(_Holds())
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
             workspace = await permitted_workspace_context(host)
@@ -358,7 +363,7 @@ async def test_code_a_lost_inference_left_running_ends_and_its_end_waits(
             assert state.active_inference is not None
             key = str(state.active_inference.origin.operation_id)
             (ran,) = state.code_runs
-            damage.enter_context(
+            await damage.enter_async_context(
                 damaged_rows(tmp_path, workspace, INFERENCE.name, keys=(key,))
             )
             await converse(host, workspace, "Still there?")
