@@ -9,11 +9,12 @@ from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import ToolReturnKind
-from perdura.abi.tool.handle import BaseHandle, HandleTool
+from perdura.abi.tool.handle import BaseHandle, CancellableMixin, HandleTool
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,
+    CancellableProtocol,
     HandleDisclosureTier,
     HandleLifecycleKind,
     HandleMethodExecutorKind,
@@ -26,9 +27,11 @@ from perdura.abi.tool.specification import (
 from perdura.primitive.identities import ContextId
 from pydantic import Field, TypeAdapter
 
+PACKAGE_CANCEL = "runtime.package.cancel"
+
 
 @builtin_handle
-class PackageHandle(AsyncResultMixin, BaseHandle):
+class PackageHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """One package command in this Run's environment."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -38,9 +41,9 @@ class PackageHandle(AsyncResultMixin, BaseHandle):
         handle_type="PackageHandle",
         tier=HandleDisclosureTier.CHAIN,
         description=(
-            "Await a package install, removal or listing: it returns stdout, "
-            "stderr and warning, and raises OperationFailed when the installer "
-            "exited non-zero or could not fetch."
+            "Await or cancel a package install, removal or listing: it returns "
+            "stdout, stderr and warning, and raises OperationFailed when the "
+            "installer exited non-zero or could not fetch."
         ),
         visible_prefix="package",
         resource_type="runtime_package",
@@ -50,6 +53,19 @@ class PackageHandle(AsyncResultMixin, BaseHandle):
             AsyncResultProtocol(
                 gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
+            ),
+            CancellableProtocol(
+                operation=PACKAGE_CANCEL,
+                method=handle_method_contract(
+                    "cancel",
+                    description="Stop this package command before it finishes.",
+                    signature="async def cancel() -> ControlStatusDict",
+                    executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
+                    return_kind=ToolReturnKind.VALUE,
+                    gist=ToolGist.VALUE,
+                    kernel_ops=frozenset({PACKAGE_CANCEL}),
+                    result_authority=MessageAuthority.RUNTIME,
+                ),
             ),
         ),
     )
@@ -140,4 +156,4 @@ class PackagesHandle(BaseHandle):
             return await _start_package_command("remove", spec)
 
 
-__all__ = ["PackageHandle", "PackagesHandle"]
+__all__ = ["PACKAGE_CANCEL", "PackageHandle", "PackagesHandle"]

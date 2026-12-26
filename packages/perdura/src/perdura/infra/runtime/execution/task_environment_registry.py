@@ -102,11 +102,17 @@ class TaskEnvironmentRegistry:
 
     @asynccontextmanager
     async def lease(
-        self, *, environment_root: Path, expected: PythonEnvironmentPermissionObject
+        self,
+        *,
+        environment_root: Path,
+        expected: PythonEnvironmentPermissionObject,
+        changes: bool,
     ) -> AsyncIterator[None]:
         manager = self._manager_for_environment(environment_root)
         async with manager.lease(
-            context_id=expected.context_id, expected_birth=expected.environment_identity
+            context_id=expected.context_id,
+            expected_birth=expected.environment_identity,
+            changes=changes,
         ):
             yield
 

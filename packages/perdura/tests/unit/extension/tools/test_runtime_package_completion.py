@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.context_sandbox_profile import CodeAuthority, compiled_for_code
 from helpers.host_environment import real_host_execution_snapshot
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.task_environment import (
     ManagedEnvironmentOwner,
     empty_managed_environment,
@@ -20,12 +18,17 @@ from helpers.task_environment import (
 )
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.handle_work import (
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
+)
+from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import (
     HostExecutionPolicy,
     HostFilesystemMode,
 )
-from perdura.abi.execution.run_owned_operations import RunOwnedOperationPort
 from perdura.abi.execution.sandbox import sandbox_profile_allows
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.capability import AccessScope
@@ -49,10 +52,6 @@ from perdura.abi.plugin.permission import (
     PythonEnvironmentPermissionObject,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-)
 from perdura.abi.tool.results import ShellResult
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_permission_rules import materialize_permission_rules
@@ -212,12 +211,10 @@ class RecordingPackageCommands:
         *,
         environment: ManagedEnvironmentOwner | None = None,
         preparation: TaskPackagePreparation | None = None,
-        release: asyncio.Event | None = None,
         command_result=None,
     ) -> None:
         self.environment = environment
         self.preparation = preparation
-        self.release = release
         self.command_result = command_result
         self.executed: list[PreparedPackageCommand] = []
 
@@ -252,8 +249,6 @@ class RecordingPackageCommands:
     ) -> ShellResult:
         async def launch(command: PreparedPackageCommand) -> ShellResult:
             self.executed.append(command)
-            if self.release is not None:
-                await self.release.wait()
             if self.command_result is not None:
                 return await self.command_result()
             return ShellResult(stdout="installed", stderr="", exit_code=0)
@@ -261,66 +256,84 @@ class RecordingPackageCommands:
         return await prepared.run(ctx, launch)
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        OperationOutcome.SUCCEEDED,
-        OperationOutcome.FAILED,
-        OperationOutcome.CANCELLED,
-        OperationOutcome.TIMED_OUT,
-    ],
-)
-async def test_package_completion_reports_the_command_outcome(
-    outcome: OperationOutcome,
+@pytest.mark.parametrize("ended", [1, OSError("no process")])
+async def test_a_package_command_states_why_it_failed(
+    ended: int | Exception,
     tmp_path: Path,
     process_registry: ProcessRegistry,
     request: pytest.FixtureRequest,
 ) -> None:
     async def command() -> ShellResult:
-        if outcome is OperationOutcome.CANCELLED:
-            raise asyncio.CancelledError
-        if outcome is OperationOutcome.TIMED_OUT:
-            raise TimeoutError
-        return ShellResult(
-            stdout="output",
-            stderr="",
-            exit_code=0 if outcome is OperationOutcome.SUCCEEDED else 1,
-        )
+        if isinstance(ended, Exception):
+            raise ended
+        return ShellResult(stdout="output", stderr="", exit_code=ended)
 
-    completion = await _completed_command(
+    async with _begun_command(
         command, PackageAction.LIST, tmp_path, process_registry, request
-    )
-    assert completion.status is outcome
+    ) as work:
+        with pytest.raises(HandleWorkFailed) as failed:
+            await work.run()
+    assert failed.value.outcome is OperationOutcome.FAILED
+    assert failed.value.error.code == "runtime_package_failed"
 
 
-async def _completed_install(
-    result: ShellResult, tmp_path, process_registry, request
-) -> object:
-    async def command():
-        return result
+@pytest.mark.parametrize(
+    ("outcome", "code", "stated"),
+    [
+        (
+            OperationOutcome.CANCELLED,
+            "runtime_package_cancelled",
+            "me.packages.install('pypdf') was cancelled.",
+        ),
+        (
+            OperationOutcome.TIMED_OUT,
+            "runtime_package_timed_out",
+            "me.packages.install('pypdf') reached its deadline.",
+        ),
+    ],
+)
+async def test_a_stopped_package_command_is_worded_as_the_agent_called_it(
+    outcome: OperationOutcome,
+    code: str,
+    stated: str,
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    request: pytest.FixtureRequest,
+) -> None:
+    async def command() -> ShellResult:
+        raise TimeoutError
 
-    return await _completed_command(
+    async with _begun_command(
         command, PackageAction.INSTALL, tmp_path, process_registry, request
-    )
+    ) as work:
+        # The runtime reads the limit of the command port as this work's limit.
+        with pytest.raises(TimeoutError):
+            await work.run()
+        assert work.stopped is not None
+        error = work.stopped(outcome)
+    assert (error.code, error.agent_sentence) == (code, stated)
 
 
 async def test_an_installer_that_exits_non_zero_fails_with_its_stderr_tail(
-    tmp_path, process_registry, request
+    tmp_path: Path, process_registry: ProcessRegistry, request: pytest.FixtureRequest
 ) -> None:
     stderr = "\n".join(f"resolving line {index}" for index in range(400))
-    completion = await _completed_install(
-        ShellResult(
-            stdout="", stderr=f"{stderr}\nerror: tls handshake eof", exit_code=2
-        ),
-        tmp_path,
-        process_registry,
-        request,
-    )
 
-    assert isinstance(completion, HandleCompletionWithError)
-    assert completion.status is OperationOutcome.FAILED
-    assert completion.error.code == "runtime_package_failed"
-    details = completion.error.details
+    async def command() -> ShellResult:
+        return ShellResult(
+            stdout="", stderr=f"{stderr}\nerror: tls handshake eof", exit_code=2
+        )
+
+    async with _begun_command(
+        command, PackageAction.INSTALL, tmp_path, process_registry, request
+    ) as work:
+        with pytest.raises(HandleWorkFailed) as failed:
+            await work.run()
+
+    error = failed.value.error
+    assert failed.value.outcome is OperationOutcome.FAILED
+    assert error.code == "runtime_package_failed"
+    details = error.details
     assert (details["action"], details["spec"], details["exit_code"]) == (
         "install",
         "pypdf",
@@ -331,80 +344,32 @@ async def test_an_installer_that_exits_non_zero_fails_with_its_stderr_tail(
     # The tail is the end of the installer's stderr, bounded far below its size.
     assert stderr_tail.endswith("error: tls handshake eof")
     assert len(stderr_tail) < len(stderr) // 10
-    assert stderr_tail in completion.error.agent_sentence
+    assert stderr_tail in error.agent_sentence
 
 
 async def test_a_successful_install_returns_its_output_without_an_exit_code(
-    tmp_path, process_registry, request
-) -> None:
-    completion = await _completed_install(
-        ShellResult(stdout="Installed 1 package", stderr="", exit_code=0),
-        tmp_path,
-        process_registry,
-        request,
-    )
-
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status is OperationOutcome.SUCCEEDED
-    assert set(completion.result.value) == {"stdout", "stderr", "warning"}
-
-
-async def test_package_submission_keeps_exact_context_run_and_native_completion(
     tmp_path: Path, process_registry: ProcessRegistry, request: pytest.FixtureRequest
-):
-    completed = asyncio.Event()
-    release = asyncio.Event()
+) -> None:
+    async def command() -> ShellResult:
+        return ShellResult(stdout="Installed 1 package", stderr="", exit_code=0)
 
-    operations = MagicMock(spec=RunOwnedOperationPort)
-    operations.submit_handle_operation = AsyncMock()
-    operations.complete_handle_operation = AsyncMock(
-        side_effect=lambda completion: completed.set()
-    )
-    context = MagicMock(spec=StepKernelCtx)
-    context.instance_id = InstanceId("package-instance")
-    context.context_id = ContextId("package-owner")
-    context.run_id = RunId("same-run")
-    context.run_owned_operations = operations
-    environment = await empty_managed_environment(
-        root=tmp_path / "environment",
-        context_id=context.context_id,
-        runner=process_registry,
-    )
-    context.environment_root = environment.root
-    context.workdir = tmp_path / "workspace"
-    context.workdir.mkdir()
-    permissions = _Permissions(
-        ContextRecord(
-            context_id=context.context_id,
-            parent_context_id=None,
-            layer=AgentRole.PERSONAL,
-            instructions="Install one package",
-        )
-    )
-    context.live_permissions = ContextLivePermissions(context.context_id, permissions)
-    context.filesystem_ownership = ()
-    context.shared_dir = None
-    context.runtime_root = tmp_path / "runtime"
-    context.runtime_root.mkdir()
-    _file_service(context, permissions, request)
-    command_port = RecordingPackageCommands(
-        environment=environment,
-        preparation=TaskPackagePreparation(environments=environment),
-        release=release,
-    )
-    provider = PackageExecutionProvider(command_port, runtime_distributions=frozenset)
-    await provider.open_context(context.context_id)
-    try:
-        prepared = await next(
-            item
-            for item in provider.ops()
-            if item.name == "runtime.package.install.start"
-        ).prepare({"spec": "example==1"}, context)
+    async with _begun_command(
+        command, PackageAction.INSTALL, tmp_path, process_registry, request
+    ) as work:
+        value = await work.run()
+    assert value == {"stdout": "Installed 1 package", "stderr": "", "warning": None}
+
+
+async def test_preparing_an_install_asks_only_for_its_sources_and_starts_nothing(
+    tmp_path: Path, process_registry: ProcessRegistry, request: pytest.FixtureRequest
+) -> None:
+    async with _prepared_command(
+        None, PackageAction.INSTALL, tmp_path, process_registry, request
+    ) as (prepared, context, commands):
         assert prepared.requirements[0].level is PermissionLevel.READ_WRITE
         target = prepared.requirements[0].object
         assert isinstance(target, PythonEnvironmentPermissionObject)
         assert target.context_id == context.context_id
-        operations.submit_handle_operation.assert_not_awaited()
         decision = await context.live_permissions.resolve(
             prepared.requirements, ownership=prepared.ownership
         )
@@ -414,22 +379,7 @@ async def test_package_submission_keeps_exact_context_run_and_native_completion(
         )
         assert not decision.missing
         assert not decision.denied
-        permissions.grant(prepared.requirements)
-        result = await prepared.invoke(context)
-        submission = operations.submit_handle_operation.call_args.args[0]
-        assert submission.identity.package_id == result["package_id"]
-        assert str(submission.operation_id) == result["operation_id"]
-        release.set()
-        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await completed.wait()
-        completion = operations.complete_handle_operation.call_args.args[0]
-        assert completion.operation_id == submission.operation_id
-        assert completion.identity == submission.identity
-        assert completion.status is OperationOutcome.SUCCEEDED
-        assert command_port.executed == [prepared.provider_input]
-    finally:
-        release.set()
-        await provider.release_context(context.context_id)
+        assert commands.executed == []
 
 
 @pytest.mark.parametrize("owner", ["first", "second"])
@@ -559,20 +509,13 @@ async def test_package_command_uses_the_exact_run_environment_and_owner_pair(
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
-async def _completed_command(command, action, tmp_path, process_registry, request):
-    completed = asyncio.Event()
-    release = asyncio.Event()
-
-    operations = MagicMock(spec=RunOwnedOperationPort)
-    operations.submit_handle_operation = AsyncMock()
-    operations.complete_handle_operation = AsyncMock(
-        side_effect=lambda completion: completed.set()
-    )
+@asynccontextmanager
+async def _prepared_command(command, action, tmp_path, process_registry, request):
     context = MagicMock(spec=StepKernelCtx)
     context.instance_id = InstanceId("package-instance")
     context.context_id = ContextId("package-owner")
     context.run_id = RunId("same-run")
-    context.run_owned_operations = operations
+    context.operation_id = OperationId("package-call")
     environment = await empty_managed_environment(
         root=tmp_path / "environment",
         context_id=context.context_id,
@@ -595,27 +538,36 @@ async def _completed_command(command, action, tmp_path, process_registry, reques
     context.runtime_root = tmp_path / "runtime"
     context.runtime_root.mkdir()
     _file_service(context, permissions, request)
-    command_port = RecordingPackageCommands(
+    commands = RecordingPackageCommands(
         environment=environment,
         preparation=TaskPackagePreparation(environments=environment),
-        release=release,
         command_result=command,
     )
-    provider = PackageExecutionProvider(command_port, runtime_distributions=frozenset)
-    await provider.open_context(context.context_id)
-    release.set()
+    provider = PackageExecutionProvider(commands, runtime_distributions=frozenset)
+    arguments = {} if action is PackageAction.LIST else {"spec": "pypdf"}
+    prepare = next(
+        item.prepare
+        for item in provider.ops()
+        if item.name == f"runtime.package.{action.value}.start"
+    )
+    assert prepare is not None
+    prepared = await prepare(arguments, context)
+    assert isinstance(prepared, PreparedHandleWork)
+    permissions.grant(prepared.requirements)
     try:
-        arguments = {} if action is PackageAction.LIST else {"spec": "pypdf"}
-        prepared = await next(
-            item
-            for item in provider.ops()
-            if item.name == f"runtime.package.{action.value}.start"
-        ).prepare(arguments, context)
-        permissions.grant(prepared.requirements)
-        await prepared.invoke(context)
-        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            await completed.wait()
-        assert command_port.executed == [prepared.provider_input]
-        return operations.complete_handle_operation.call_args.args[0]
+        yield prepared, context, commands
     finally:
-        await provider.shutdown()
+        prepared.close()
+
+
+@asynccontextmanager
+async def _begun_command(command, action, tmp_path, process_registry, request):
+    async with _prepared_command(
+        command, action, tmp_path, process_registry, request
+    ) as (prepared, context, commands):
+        assert prepared.begin is not None
+        work = await prepared.begin(context)
+        assert commands.executed == []
+        assert work.handle == {"package_id": handle_token(context.operation_id)}
+        yield work
+        assert commands.executed in ([], [prepared.provider_input])

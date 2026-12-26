@@ -17,6 +17,8 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from typing import IO, Protocol
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from anyio import CancelScope, Lock, to_thread
 from loguru import logger
@@ -1011,6 +1013,14 @@ async def _remove_tree(path: Path) -> None:
         await to_thread.run_sync(remove_tree, path)
 
 
+def _names_a_lost_file(requirement: str) -> bool:
+    """Whether a frozen requirement points at a local file that is gone."""
+
+    _, _, source = requirement.partition(" @ ")
+    address = urlsplit(source.strip())
+    return address.scheme == "file" and not Path(url2pathname(address.path)).exists()
+
+
 def _publish_text(path: Path, text: str) -> None:
     """Write one small Host-private file durably and replace it atomically."""
 
@@ -1589,16 +1599,37 @@ class TaskEnvironmentManager:
             venv = runtime_environment_root(self._runtime_root)
             if not (venv.exists() or venv.is_symlink()):
                 return False
-            interpreter = find_venv_python(self._runtime_root)
-            installed = (
-                ""
-                if interpreter is None or venv.is_symlink()
-                else await self._freeze(interpreter)
-            )
-            await to_thread.run_sync(_publish_text, self._record_path, installed)
+            if not await self._stopped_change():
+                await self._record()
             self._discard.discard(venv)
             self._birth_path.unlink(missing_ok=True)
             return True
+
+    async def _record(self) -> None:
+        interpreter = find_venv_python(self._runtime_root)
+        installed = (
+            ""
+            if interpreter is None or self.environment_root.is_symlink()
+            else await self._freeze(interpreter)
+        )
+        await to_thread.run_sync(_publish_text, self._record_path, installed)
+
+    async def _stopped_change(self) -> bool:
+        """Whether a package command was stopped after it touched the venv.
+
+        Its record is still there, and a directory changed after the record.
+        """
+
+        def changed() -> bool:
+            if not self._record_path.is_file():
+                return False
+            recorded_at = self._record_path.stat().st_mtime_ns
+            return any(
+                os.stat(folder).st_mtime_ns > recorded_at
+                for folder, _, _ in os.walk(_site_packages_path(self.environment_root))
+            )
+
+        return await to_thread.run_sync(changed)
 
     async def _freeze(self, interpreter: Path) -> str:
         async with self._runtime.hold_build_inputs():
@@ -1606,24 +1637,35 @@ class TaskEnvironmentManager:
                 self._runner,
                 ("uv", "pip", "freeze", "--python", str(interpreter)),
                 env=_uv_environment(self._runtime.uv_cache),
-                location="task_environment.evict",
+                location="task_environment.record",
             )
         if frozen.returncode != 0:
             raise RuntimeError(
-                "task_environment.evict: uv could not list the Context venv; "
+                "task_environment.record: uv could not list the Context venv; "
                 f"returncode={frozen.returncode!r} "
                 f"stderr={stderr_text(frozen.stderr)!r}"
             )
         return frozen.stdout.decode("utf-8")
 
     async def _rebuild(self) -> bool:
-        """Reinstall the recorded distributions; False when they cannot be."""
+        """Reinstall the recorded distributions; False when one could not be.
+
+        One that came from a file which is gone is left out, so the others are
+        still installed.
+        """
 
         record = self._record_path
         try:
-            installed = record.read_text(encoding="utf-8")
+            recorded = record.read_text(encoding="utf-8")
         except FileNotFoundError:
             return False
+        installed = "".join(
+            line
+            for line in recorded.splitlines(keepends=True)
+            if not _names_a_lost_file(line)
+        )
+        if installed != recorded:
+            await to_thread.run_sync(_publish_text, record, installed)
         if installed.strip():
             interpreter = find_venv_python(self._runtime_root)
             if interpreter is None:
@@ -1649,13 +1691,13 @@ class TaskEnvironmentManager:
                 return False
             if rebuilt.returncode != 0:
                 logger.warning(
-                    "[task-environment] evicted environment could not be "
+                    "[task-environment] recorded environment could not be "
                     "rebuilt; returncode={} stderr={}",
                     rebuilt.returncode,
                     stderr_text(rebuilt.stderr),
                 )
                 return False
-        return True
+        return installed == recorded
 
     @property
     def _birth_path(self) -> Path:
@@ -1663,7 +1705,7 @@ class TaskEnvironmentManager:
 
     @property
     def _record_path(self) -> Path:
-        """The durable install record of an evicted venv, beside the birth."""
+        """What a venv that was evicted, or is being changed, held or holds."""
 
         return self._runtime_root.parent / f".{self._runtime_root.name}-installed.txt"
 
@@ -1704,14 +1746,35 @@ class TaskEnvironmentManager:
 
     @asynccontextmanager
     async def lease(
-        self, *, context_id: ContextId, expected_birth: str
+        self, *, context_id: ContextId, expected_birth: str, changes: bool
     ) -> AsyncIterator[TaskEnvironmentBirth]:
-        """Exclude replacement and reclaim while one admitted environment effect runs."""
+        """Exclude replacement and reclaim while one admitted environment effect runs.
+
+        What the venv holds is recorded before an effect that `changes` it. The
+        record goes when the effect ends; one that is stopped leaves it, and
+        the next provision rebuilds the venv from it.
+        """
         async with self._lock:
             birth = self.require_birth(context_id)
             if birth.birth_id != expected_birth:
                 raise PermissionError("The prepared Python environment was replaced")
-            yield birth
+            stopped_before = changes and await self._stopped_change()
+            if changes and not stopped_before:
+                await self._record()
+            try:
+                yield birth
+            except BaseException:
+                with CancelScope(shield=True):
+                    # Stopped before it touched the venv: nothing is due.
+                    if changes and not (stopped_before or await self._stopped_change()):
+                        self._record_path.unlink(missing_ok=True)
+                raise
+            if stopped_before:
+                # The rebuild an earlier effect left due includes this one's change.
+                await self._record()
+                os.utime(_site_packages_path(self.environment_root))
+            elif changes:
+                self._record_path.unlink(missing_ok=True)
             if self.require_birth(context_id) != birth:
                 raise PermissionError("The running Python environment was replaced")
 
@@ -1728,15 +1791,17 @@ class TaskEnvironmentManager:
             == _runtime_python_minor()
             and find_venv_python(self._runtime_root) is not None
             and birth is not None
+            and not await self._stopped_change()
         ):
+            self._record_path.unlink(missing_ok=True)
             return TaskEnvironmentProvision.REUSED
         existed = venv.exists() or venv.is_symlink()
-        evicted = not existed and self._record_path.is_file()
+        recorded = self._record_path.is_file()
         if existed:
             self._discard.discard(venv)
         self._birth_path.unlink(missing_ok=True)
         await self._create_empty_venv(venv, runtime)
-        rebuilt = evicted and await self._rebuild()
+        rebuilt = recorded and await self._rebuild()
         if (
             _venv_python_minor(venv) != _runtime_python_minor()
             or find_venv_python(self._runtime_root) is None
@@ -1768,7 +1833,7 @@ class TaskEnvironmentManager:
             return TaskEnvironmentProvision.REBUILT
         return (
             TaskEnvironmentProvision.REPLACED
-            if existed or evicted
+            if existed or recorded
             else TaskEnvironmentProvision.CREATED
         )
 

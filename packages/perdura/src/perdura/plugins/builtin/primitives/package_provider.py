@@ -1,9 +1,7 @@
-"""One package operation authority, using the host's managed process port."""
+"""The package commands of an Agent's code, each the work of its own call."""
 
 from __future__ import annotations
 
-import asyncio
-import secrets
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -14,22 +12,26 @@ from packaging.utils import (
     canonicalize_name,
     parse_wheel_filename,
 )
-from perdura.abi.execution.agent_failure import exception_text
+from perdura.abi.execution.agent_failure import OperationRefused, exception_text
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.run_owned_operations import (
-    RunOwnedOperationPort,
-    require_run_owned_operations,
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkCancellation,
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
 )
+from perdura.abi.execution.operation_identity import OperationId
+from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.host_ports import (
     KernelMethodBinding,
     KernelOperationRegistration,
@@ -44,24 +46,22 @@ from perdura.abi.plugin.package_runtime import (
     PackageCommandPort,
     PackageListRequest,
     PackageMutationRequest,
-    PreparedPackageCommand,
     PreparedPackageExecution,
 )
+from perdura.abi.plugin.permission import (
+    PermissionLevel,
+    PermissionRequirement,
+    RuntimeResourcePermissionObject,
+)
 from perdura.abi.tool.gist import tail
-from perdura.abi.tool.handle_ready import (
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-    RuntimePackageIdentity,
-)
-from perdura.abi.tool.results import ShellResult
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
-)
-from perdura.primitive.identities import ContextId, OperationId, RunId
+from perdura.plugins.builtin.primitives.package import PACKAGE_CANCEL
+from pydantic import BaseModel, ConfigDict
+
+
+class PreparedPackageCancel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
 
 
 def _named_distribution(spec: str) -> str | None:
@@ -87,21 +87,18 @@ class PackageExecutionProvider:
     ) -> None:
         self._run = run
         self._runtime_distributions = runtime_distributions
-        self._completions = HandleCompletionTasks()
 
-    def _runtime_warning(self, identity: RuntimePackageIdentity) -> str | None:
+    def _runtime_warning(self, action: PackageAction, spec: str | None) -> str | None:
         """Say so when an install names a distribution the sealed runtime holds.
 
         The sandbox loads the runtime's copy first, so the installed version is
         not the one this Context's Python uses.
         """
 
-        if identity.action != PackageAction.INSTALL.value or identity.spec is None:
+        if action is not PackageAction.INSTALL or spec is None:
             return None
-        named = _named_distribution(identity.spec)
-        if named is None:
-            return None
-        if named not in self._runtime_distributions():
+        named = _named_distribution(spec)
+        if named is None or named not in self._runtime_distributions():
             return None
         return (
             f"{named} is part of the Perdura runtime: this Context keeps importing the "
@@ -110,19 +107,28 @@ class PackageExecutionProvider:
 
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
-        return tuple(
+        return (
+            *(
+                kernel_op(
+                    f"runtime.package.{action.value}.start",
+                    KernelMethodBinding(cls._unprepared, action, owner_type=cls),
+                    module="me.packages",
+                    # Bounds what precedes the Handle; the installer has its own time.
+                    ceiling=SyscallCeiling.LOCAL,
+                    prepare=KernelPreparationBinding(
+                        KernelMethodBinding(cls._prepare, action, owner_type=cls),
+                        owner_type=cls,
+                    ),
+                )
+                for action in PackageAction
+            ),
             kernel_op(
-                f"runtime.package.{action.value}.start",
-                KernelMethodBinding(cls._unprepared, action, owner_type=cls),
+                PACKAGE_CANCEL,
+                cls.cancel,
                 module="me.packages",
-                # Returns a Handle; the installer runs in its own task.
                 ceiling=SyscallCeiling.LOCAL,
-                prepare=KernelPreparationBinding(
-                    KernelMethodBinding(cls._prepare, action, owner_type=cls),
-                    owner_type=cls,
-                ),
-            )
-            for action in PackageAction
+                prepare=KernelPreparationBinding(cls._prepare_cancel, owner_type=cls),
+            ),
         )
 
     def ops(self) -> tuple[KernelOperationRegistration, ...]:
@@ -130,14 +136,8 @@ class PackageExecutionProvider:
             operation.bind_to(self) for operation in self.operation_declarations()
         )
 
-    async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
-
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """The provider holds nothing: the runtime owns each running command."""
 
     async def _unprepared(
         self, action: PackageAction, arguments: dict[str, object], ctx: StepKernelCtx
@@ -153,195 +153,148 @@ class PackageExecutionProvider:
             else PackageMutationRequest.model_validate(arguments)
         )
         prepared = await self._run.prepare(action, request, ctx)
-        return PreparedEffect(
+        return PreparedHandleWork(
             provider_input=prepared.command,
-            _execute=partial(self._start, prepared=prepared),
+            begin=partial(self._begin, prepared),
+            # The command port counts it from when the installer may start.
+            kept_timeout_seconds=PACKAGE_COMMAND_TIMEOUT_SECONDS,
             requirements=prepared.requirements,
             ownership=prepared.ownership,
             refusal_aliases=prepared.refusal_aliases,
             target_evidence=prepared.target_evidence,
-            _close=prepared.close,
+            release=prepared.release,
         )
 
-    async def _start(
-        self,
-        command: PreparedPackageCommand,
-        ctx: StepKernelCtx,
-        *,
-        prepared: PreparedPackageExecution,
-    ) -> JsonObject:
-        if command != prepared.command:
-            raise PermissionError("Package execution must use its frozen command")
+    async def _begin(
+        self, prepared: PreparedPackageExecution, ctx: StepKernelCtx
+    ) -> HandleWork:
+        command = prepared.command
         if (command.context_id, command.run_id) != (ctx.context_id, ctx.run_id):
             raise PermissionError(
                 "The prepared package command belongs to another execution"
             )
-        spec = (
-            command.request.spec
-            if isinstance(command.request, PackageMutationRequest)
-            else None
-        )
-        action = command.action
-        package_id = secrets.token_hex(6)
-        operation_id = OperationId(
-            f"handle:runtime-package:{ctx.context_id}:{package_id}"
-        )
-        identity = RuntimePackageIdentity(
-            package_id=package_id, action=action.value, spec=spec
-        )
-        operation = f"runtime.package.{action.value}"
-        operations = require_run_owned_operations(ctx)
-        await operations.submit_handle_operation(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-                timeout_seconds=PACKAGE_COMMAND_TIMEOUT_SECONDS,
-            )
-        )
         prepared.transfer()
-        try:
-            task = asyncio.create_task(
-                self._run(prepared, ctx, operation_id=str(operation_id)),
-                name=f"runtime-package-{package_id}",
+        request = command.request
+        spec = request.spec if isinstance(request, PackageMutationRequest) else None
+        action = command.action
+        called = f"me.packages.{action.value}({'' if spec is None else repr(spec)})"
+        package_id = handle_token(ctx.operation_id)
+
+        def error(
+            outcome: OperationOutcome,
+            category: SyscallErrorCategory,
+            summary: str,
+            **details: JsonValue,
+        ) -> SyscallError:
+            return SyscallError(
+                category=category,
+                code=SyscallErrorCode(f"runtime_package_{outcome.value}"),
+                developer=DeveloperDiagnostic(summary=summary),
+                # The installer's own report, written for the Agent.
+                agent_sentence=summary,
+                details={
+                    "package_id": package_id,
+                    "action": action.value,
+                    "spec": spec,
+                    **details,
+                },
             )
-        except BaseException:
-            prepared.release()
-            raise
-        task.add_done_callback(lambda _finished: prepared.release())
-        context_id = ctx.context_id
-        run_id = ctx.run_id
 
-        async def close() -> None:
-            task.cancel()
-            await asyncio.wait({task})
-
-        self._completions.register_context_work(
-            operation_id, context_id=context_id, run_id=run_id, close=close
-        )
-        task.add_done_callback(
-            lambda finished: self._finished(
-                finished,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-                context_id=context_id,
-                run_id=run_id,
-            )
-        )
-        return {"operation_id": str(operation_id), "package_id": package_id}
-
-    def _finished(
-        self,
-        task: asyncio.Task[ShellResult],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: RuntimePackageIdentity,
-        operation: str,
-        context_id: ContextId,
-        run_id: RunId | None,
-    ) -> None:
-        if not task.cancelled():
-            task.exception()
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete(
-                task,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-            ),
-            context_id=context_id,
-            run_id=run_id,
-            settlement=CompletionSettlement(
-                operations=operations, identity=identity, operation=operation
-            ),
-        )
-
-    async def _complete(
-        self,
-        task: asyncio.Task[ShellResult],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: RuntimePackageIdentity,
-        operation: str,
-    ) -> None:
-        command = _command_name(identity)
-        details: JsonObject = {
-            "package_id": identity.package_id,
-            "action": identity.action,
-            "spec": identity.spec,
-        }
-        try:
-            result = await await_operation_outcome(task)
-        except HandleOperationCancelled:
-            status = OperationOutcome.CANCELLED
-            category = SyscallErrorCategory.EXTERNAL
-            summary = f"{command} was cancelled."
-        except TimeoutError:
-            status = OperationOutcome.TIMED_OUT
-            category = SyscallErrorCategory.TIMEOUT
-            summary = f"{command} reached its deadline."
-        except Exception as failure:
-            status = OperationOutcome.FAILED
-            category = SyscallErrorCategory.EXTERNAL
-            summary = f"{command} failed: {exception_text(failure, named=True)}"
-        else:
-            if result.exit_code == 0:
-                await operations.complete_handle_operation(
-                    HandleCompletionWithResult(
-                        operation_id=operation_id,
-                        identity=identity,
-                        operation=operation,
-                        result=SyscallResult(
-                            value={
-                                "stdout": result.stdout,
-                                "stderr": result.stderr,
-                                "warning": self._runtime_warning(identity),
-                            }
-                        ),
-                    )
+        def stopped(outcome: OperationOutcome) -> SyscallError:
+            if outcome is OperationOutcome.TIMED_OUT:
+                return error(
+                    outcome,
+                    SyscallErrorCategory.TIMEOUT,
+                    f"{called} reached its deadline.",
                 )
-                return
-            # The installer ran and refused: nothing was installed, so the
-            # Operation failed, and the installer's own words say why.
-            status = OperationOutcome.FAILED
-            category = SyscallErrorCategory.EXTERNAL
+            return error(
+                outcome, SyscallErrorCategory.EXTERNAL, f"{called} was cancelled."
+            )
+
+        async def run() -> JsonValue:
+            try:
+                result = await self._run(
+                    prepared, ctx, operation_id=str(ctx.operation_id)
+                )
+            except TimeoutError:
+                raise
+            except Exception as failure:
+                raise HandleWorkFailed(
+                    error(
+                        OperationOutcome.FAILED,
+                        SyscallErrorCategory.EXTERNAL,
+                        f"{called} failed: {exception_text(failure, named=True)}",
+                    )
+                ) from failure
+            if result.exit_code == 0:
+                return {
+                    "stdout": result.stdout,
+                    "stderr": result.stderr,
+                    "warning": self._runtime_warning(action, spec),
+                }
+            # The installer's own words say why it refused.
             stderr_tail = tail(result.stderr.strip())
-            summary = (
-                f"{command} failed: the installer exited with status {result.exit_code}"
-                + (f": {stderr_tail}" if stderr_tail else ".")
+            raise HandleWorkFailed(
+                error(
+                    OperationOutcome.FAILED,
+                    SyscallErrorCategory.EXTERNAL,
+                    f"{called} failed: the installer exited with status "
+                    f"{result.exit_code}"
+                    + (f": {stderr_tail}" if stderr_tail else "."),
+                    exit_code=result.exit_code,
+                    stderr_tail=stderr_tail,
+                )
             )
-            details = {
-                **details,
-                "exit_code": result.exit_code,
-                "stderr_tail": stderr_tail,
-            }
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation=operation,
-                status=status,
-                error=SyscallError(
-                    category=category,
-                    code=SyscallErrorCode(f"runtime_package_{status.value}"),
-                    developer=DeveloperDiagnostic(summary=summary),
-                    # The installer's own report, written for the Agent.
-                    agent_sentence=summary,
-                    details=details,
-                ),
+
+        return HandleWork(handle={"package_id": package_id}, run=run, stopped=stopped)
+
+    async def _prepare_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        operation_id = OperationId(str(arguments.get("operation_id") or ""))
+        if not operation_id:
+            raise OperationRefused(
+                f"{PACKAGE_CANCEL}: it needs the package command to cancel."
             )
+        record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
+        if (
+            record is None
+            or record.request.name
+            not in {f"runtime.package.{action.value}.start" for action in PackageAction}
+            or (record.context_id, record.run_id) != (ctx.context_id, ctx.run_id)
+        ):
+            raise PermissionError("Package operation belongs to another source")
+        requirement = PermissionRequirement(
+            object=RuntimeResourcePermissionObject(
+                instance_id=ctx.instance_id,
+                context_id=ctx.context_id,
+                resource_kind="runtime_package",
+                resource_identity=str(operation_id),
+            ),
+            level=PermissionLevel.READ_WRITE,
         )
 
+        async def execute(
+            command: PreparedPackageCancel, ctx: StepKernelCtx
+        ) -> JsonValue:
+            operations = require_run_owned_operations(ctx)
+            if not isinstance(operations, HandleWorkCancellation):
+                raise TypeError(
+                    "Cancelling a package command requires its running work"
+                )
+            return {
+                "ok": True,
+                "cancelled": await operations.cancel_handle_work(command.operation_id),
+            }
 
-def _command_name(identity: RuntimePackageIdentity) -> str:
-    """The package command as the Agent called it, with its spec."""
+        return PreparedEffect(
+            provider_input=PreparedPackageCancel(operation_id=operation_id),
+            _execute=execute,
+            requirements=(requirement,),
+            ownership=(requirement,),
+        )
 
-    if identity.spec is None:
-        return f"me.packages.{identity.action}()"
-    return f"me.packages.{identity.action}({identity.spec!r})"
+    async def cancel(
+        self, arguments: dict[str, object], ctx: StepKernelCtx
+    ) -> dict[str, object]:
+        raise RuntimeError("Package commands execute only their prepared effect")

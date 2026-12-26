@@ -59,7 +59,11 @@ class PackageEnvironmentSource(Protocol):
         self, *, instance_id: InstanceId, context_id: ContextId, environment_root: Path
     ) -> PythonEnvironmentPermissionObject: ...
     def lease(
-        self, *, environment_root: Path, expected: PythonEnvironmentPermissionObject
+        self,
+        *,
+        environment_root: Path,
+        expected: PythonEnvironmentPermissionObject,
+        changes: bool,
     ) -> AbstractAsyncContextManager[None]: ...
 
 
@@ -295,6 +299,7 @@ class _PreparedPackage:
             async with self.environments.lease(
                 environment_root=self.environment_root,
                 expected=self.command.environment,
+                changes=self.command.action is not PackageAction.LIST,
             ):
                 await self._authorize_current(ctx)
                 command = self.command

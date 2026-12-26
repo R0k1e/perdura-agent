@@ -649,6 +649,16 @@ new birth is a different permission object. Reclaim removes the birth receipt.
 Packages the Agent installed survive reuse of that same birth. The Host does
 not rebuild the environment per execution.
 
+Before its installer starts, an install or a removal writes the same record of
+the environment that eviction writes, and removes it when the installer has
+ended by itself. A record beside a venv at residency start belongs to a command
+that was stopped: by a killed Host, a cancel or its deadline. If a directory of
+the installed packages changed after the record, the venv is replaced and
+reinstalled from it; otherwise the installer had touched nothing and the venv
+stays. A reinstall that was itself killed is done again from the same record.
+A distribution that came from a local file which is gone cannot come back; the
+others still do, and the Agent is told that its environment was replaced.
+
 Python residency captures the shared and working-directory `.env` layers under
 one current lineage admission hold. Host-held descriptors prove the actual
 constructor directories; they do not attest a Task namespace. The Host checks
@@ -670,7 +680,10 @@ requires READ and install and remove READ_WRITE on the calling Context's own
 environment, which the Context owns at both levels: none of them asks, and an
 explicit NONE on it still refuses. Index and remote sources still need their
 Network permission.
-The prepared source lease transfers to the `PackageHandle`. Execution rechecks
+Each command is the Handle work of its own call: one Operation, whose start and
+one end the runtime records. `cancel()` on the `PackageHandle` stops the
+installer. A Host lost while it runs leaves the outcome unknown and runs nothing
+again. The prepared source lease lasts until that work ends. Execution rechecks
 current object permissions, including explicit NONE, and holds the same manager's
 environment lease for the frozen birth. Only after authorization does it snapshot
 local source bytes. Each command runs once through the managed process boundary

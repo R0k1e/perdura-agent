@@ -547,6 +547,8 @@ venv of another minor version is discarded by one rename into the Instance
 cache and replaced by an empty one before Sandbox launch, the replacement is
 stated in the first settlement after it, and packages an earlier CodeRun installed are not
 reconstructed: a restore that needs one reports `RUNTIME_INCOMPATIBLE`. A
+venv that a stopped package command had begun to change is replaced too, and is
+reinstalled from the record of what it held before. A
 reused venv is not proved and no install receipt is read. The sealed runtime
 is proved -- metadata refusals and a real import probe of the bootstrap -- at
 most once per seed identity per Host process, and again only if its seed

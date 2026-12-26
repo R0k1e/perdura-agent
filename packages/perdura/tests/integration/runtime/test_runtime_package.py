@@ -31,7 +31,6 @@ from perdura.abi.plugin.package_runtime import (
     PackageAction,
     PreparedPackageExecution,
 )
-from perdura.abi.tool.handle_ready import RuntimePackageIdentity
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageCommands
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
@@ -106,7 +105,6 @@ class _PackageCrashEvidence(BaseModel):
     context_id: ContextId
     run_id: RunId | None
     operation_id: OperationId
-    identity: RuntimePackageIdentity
 
 
 class _PackageCrashFailure(BaseModel):
@@ -154,14 +152,10 @@ def _package_host_before_acknowledgement(
             )
             operation = snapshot.operation(OperationId(operation_id))
             assert operation.phase is OperationPhase.EXECUTING
-            identity = RuntimePackageIdentity.model_validate(
-                operation.request.arguments["identity"]
-            )
             evidence = _PackageCrashEvidence(
                 context_id=ctx.context_id,
                 run_id=ctx.run_id,
                 operation_id=OperationId(operation_id),
-                identity=identity,
             )
             connection.send_bytes(evidence.model_dump_json().encode("utf-8"))
             await asyncio.Event().wait()
@@ -303,12 +297,7 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
             assert operation.context_id == recovered.record.context_id
             assert operation.run_id == run_id
             assert operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
-            assert (
-                RuntimePackageIdentity.model_validate(
-                    operation.request.arguments["identity"]
-                )
-                == admitted.identity
-            )
+            assert operation.request.name == "runtime.package.install.start"
             assert counter.read_text() == "1"
         assert counter.read_text() == "1"
 

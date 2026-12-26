@@ -154,12 +154,18 @@ class ManagedEnvironmentOwner:
 
     @asynccontextmanager
     async def lease(
-        self, *, environment_root: Path, expected: PythonEnvironmentPermissionObject
+        self,
+        *,
+        environment_root: Path,
+        expected: PythonEnvironmentPermissionObject,
+        changes: bool = False,
     ) -> AsyncIterator[None]:
         if environment_root != self.root:
             raise PermissionError("The fixture owns another environment")
         async with self.manager.lease(
-            context_id=expected.context_id, expected_birth=expected.environment_identity
+            context_id=expected.context_id,
+            expected_birth=expected.environment_identity,
+            changes=changes,
         ):
             yield
 

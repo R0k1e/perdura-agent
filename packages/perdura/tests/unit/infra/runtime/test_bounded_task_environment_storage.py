@@ -2,7 +2,8 @@
 
 These drive the environment manager and the shared cache against tmp_path
 trees with the real uv: an evicted venv keeps a record of what it held and is
-rebuilt from it, and an Instance-owned cache keeps only its bound.
+rebuilt from it, one that a killed install damaged is replaced the same way,
+and an Instance-owned cache keeps only its bound.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import os
 import sys
 import uuid
 import zipfile
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
@@ -92,11 +94,11 @@ class _RenameDiscard:
         tree.rename(self._root / uuid.uuid4().hex)
 
 
-def _manager(tmp_path: Path) -> TaskEnvironmentManager:
+def _manager(tmp_path: Path, runner: _Runner | None = None) -> TaskEnvironmentManager:
     return TaskEnvironmentManager(
         tmp_path / "context" / "environment",
         runtime=_Runtime(tmp_path / "runtime"),
-        runner=_Runner(),
+        runner=_Runner() if runner is None else runner,
         discard=_RenameDiscard(tmp_path / "discarded"),
     )
 
@@ -188,6 +190,21 @@ async def test_an_evicted_environment_is_rebuilt_with_what_it_held(
     )
     assert probe.stdout.strip() == b"7", probe.stderr
 
+    # A package command that was stopped after it removed a file of a
+    # distribution is noticed, and the distribution comes back whole.
+    birth = manager.require_birth(_CONTEXT_ID)
+    with pytest.raises(anyio.EndOfStream):
+        async with manager.lease(
+            context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+        ):
+            (_site(manager) / "evicted_probe.py").unlink()
+            raise anyio.EndOfStream
+    assert (
+        await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REBUILT
+    )
+    assert (_site(manager) / "evicted_probe.py").read_text() == "VALUE = 7\n"
+
     # A record that can no longer be installed brings an empty environment
     # back, and the Agent is told it was replaced.
     assert await manager.evict(_closed) is True
@@ -197,6 +214,219 @@ async def test_an_evicted_environment_is_rebuilt_with_what_it_held(
         is TaskEnvironmentProvision.REPLACED
     )
     assert find_venv_python(manager.runtime_root) is not None
+
+
+_PROBE_FILES = {
+    "evicted_probe.py": "VALUE = 7\n",
+    "evicted_probe-1.0.dist-info/METADATA": (
+        "Metadata-Version: 2.1\nName: evicted-probe\nVersion: 1.0\n"
+    ),
+    "evicted_probe-1.0.dist-info/RECORD": (
+        "evicted_probe.py,,\n"
+        "evicted_probe-1.0.dist-info/METADATA,,\n"
+        "evicted_probe-1.0.dist-info/RECORD,,\n"
+    ),
+}
+
+
+def _site(manager: TaskEnvironmentManager) -> Path:
+    venv = runtime_environment_root(manager.runtime_root)
+    (site,) = venv.glob("lib/python*/site-packages")
+    return site
+
+
+def _write_probe(manager: TaskEnvironmentManager) -> Path:
+    site = _site(manager)
+    for name, content in _PROBE_FILES.items():
+        (site / name).parent.mkdir(exist_ok=True)
+        (site / name).write_text(content)
+    return site
+
+
+class _HostKilled(BaseException):
+    """The Host is gone: nothing after this point runs in it."""
+
+
+class _RecordingInstaller(_Runner):
+    """Creates real empty venvs and answers for the installer without one."""
+
+    def __init__(
+        self, *, killed: bool = False, frozen: str = "evicted-probe==1.0\n"
+    ) -> None:
+        self._frozen = frozen
+        self.manager: TaskEnvironmentManager | None = None
+        self.requested: list[str] = []
+        self._killed = killed
+
+    async def run(
+        self,
+        command: tuple[str, ...],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> ProcessOutput:
+        if command[1] != "pip":
+            return await super().run(command, env=env, timeout=timeout)
+        if command[2] == "freeze":
+            return ProcessOutput(returncode=0, stdout=self._frozen.encode(), stderr=b"")
+        if self._killed:
+            raise _HostKilled
+        assert self.manager is not None
+        self.requested.append(Path(command[-1]).read_text())
+        _write_probe(self.manager)
+        return ProcessOutput(returncode=0, stdout=b"", stderr=b"")
+
+
+def _host(
+    tmp_path: Path, *, killed: bool = False
+) -> tuple[TaskEnvironmentManager, _RecordingInstaller]:
+    """The one manager a Host has of this environment."""
+
+    installer = _RecordingInstaller(killed=killed)
+    installer.manager = _manager(tmp_path, installer)
+    return installer.manager, installer
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("left", "provision"),
+    [
+        ("nothing", TaskEnvironmentProvision.REUSED),
+        ("files without a record", TaskEnvironmentProvision.REBUILT),
+        ("a record without its files", TaskEnvironmentProvision.REBUILT),
+        ("files without their record", TaskEnvironmentProvision.REBUILT),
+    ],
+)
+async def test_what_a_killed_install_left_is_not_used(
+    tmp_path: Path, left: str, provision: TaskEnvironmentProvision
+) -> None:
+    shared = tmp_path / "shared"
+    manager, _ = _host(tmp_path)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    site = _write_probe(manager)
+    # What the Agent wrote itself belongs to no distribution and is no damage.
+    (site / "own_module.py").write_text("OWN = 1\n")
+    effects: dict[str, Callable[[], object]] = {
+        "nothing": lambda: None,
+        "files without a record": lambda: (site / "half.py").write_text("x = 1\n"),
+        "a record without its files": (site / "evicted_probe.py").unlink,
+        "files without their record": (
+            site / "evicted_probe-1.0.dist-info" / "RECORD"
+        ).unlink,
+    }
+    birth = manager.require_birth(_CONTEXT_ID)
+    with pytest.raises(_HostKilled):
+        async with manager.lease(
+            context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+        ):
+            effects[left]()
+            raise _HostKilled
+
+    next_host, installer = _host(tmp_path)
+    assert (
+        await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared) is provision
+    )
+    rebuilt = provision is TaskEnvironmentProvision.REBUILT
+    assert installer.requested == (["evicted-probe==1.0\n"] if rebuilt else [])
+    assert not (site / "half.py").exists()
+    assert (site / "evicted_probe.py").read_text() == "VALUE = 7\n"
+    assert (site / "own_module.py").exists() is not rebuilt
+    assert (
+        await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REUSED
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("host", ["lives", "was killed"])
+async def test_a_command_stopped_before_it_changed_anything_costs_nothing(
+    tmp_path: Path, host: str
+) -> None:
+    shared = tmp_path / "shared"
+    manager, _ = _host(tmp_path)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    site = _write_probe(manager)
+    if host == "lives":
+        birth = manager.require_birth(_CONTEXT_ID)
+        with pytest.raises(TimeoutError):
+            async with manager.lease(
+                context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+            ):
+                raise TimeoutError
+        # The Agent goes on in the same environment and writes into it.
+        (site / "own_module.py").write_text("OWN = 1\n")
+    else:
+        # A killed Host leaves the record it wrote before the installer.
+        root = manager.runtime_root
+        (root.parent / f".{root.name}-installed.txt").write_text("evicted-probe==1.0\n")
+
+    next_host, installer = _host(tmp_path)
+    assert (
+        await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REUSED
+    )
+    assert installer.requested == []
+
+
+@pytest.mark.anyio
+async def test_a_change_that_ended_leaves_nothing_to_look_at(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    manager, _ = _host(tmp_path)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    birth = manager.require_birth(_CONTEXT_ID)
+    async with manager.lease(
+        context_id=_CONTEXT_ID, expected_birth=birth.birth_id, changes=True
+    ):
+        site = _write_probe(manager)
+    (site / "own_module.py").write_text("OWN = 1\n")
+
+    next_host, _ = _host(tmp_path)
+    assert (
+        await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REUSED
+    )
+    assert (site / "own_module.py").exists()
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_a_killed_host_left_is_done_again(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    manager, _ = _host(tmp_path)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    site = _write_probe(manager)
+    assert await manager.evict(_closed) is True
+    rebuilding, _ = _host(tmp_path, killed=True)
+    with pytest.raises(_HostKilled):
+        await rebuilding.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+
+    next_host, installer = _host(tmp_path)
+    assert (
+        await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REBUILT
+    )
+    assert installer.requested == ["evicted-probe==1.0\n"]
+    assert (site / "evicted_probe.py").read_text() == "VALUE = 7\n"
+
+
+@pytest.mark.anyio
+async def test_a_distribution_whose_file_is_gone_does_not_cost_the_others(
+    tmp_path: Path,
+) -> None:
+    kept, gone = tmp_path / "my kept.whl", tmp_path / "gone.whl"
+    kept.touch()
+    others = f"evicted-probe==1.0\nkept @ {kept.as_uri()}\n"
+    shared = tmp_path / "shared"
+    installer = _RecordingInstaller(frozen=f"{others}gone @ {gone.as_uri()}\n")
+    manager = installer.manager = _manager(tmp_path, installer)
+    await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+    assert await manager.evict(_closed) is True
+
+    # The Agent is still told that not everything came back.
+    assert (
+        await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REPLACED
+    )
+    assert installer.requested == [others]
 
 
 def _identity(seed: int) -> TaskEnvironmentSeedIdentity:
