@@ -99,7 +99,7 @@ def _input_fact(
             ),
             data=posted,
         )
-    entry = rows.get(INPUT, str(input_id))
+    entry = rows.sound_row(INPUT, str(input_id))
     if entry is None or entry.ended:
         return None
     return entry.frame.framed_message(definitions)[1]

@@ -6,6 +6,7 @@ from typing import Any
 
 from helpers.context_store import SOURCE
 from helpers.conversation_rows import post
+from helpers.damaged_rows import damaged_store_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -16,7 +17,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
 from perdura.kernel.context.configuration_rows import kept_configuration
-from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.context.rows import CODE_RUN_RECORD, INPUT
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -153,5 +154,26 @@ async def test_a_message_that_got_a_reply_is_handed_on_and_marked(
             for item in named["continue_also"]
         }
         assert marked == {"second": True, "third": False}
+    finally:
+        await context.close()
+
+
+async def test_a_damaged_input_is_handed_on_as_lost(tmp_path: Path) -> None:
+    path = tmp_path / "context.db"
+    context = await open_lived_context(path)
+    try:
+        settled = await _settled_code(context, "r_early")
+        first, second = await context.hears("first"), await context.hears("second")
+        full = await _runs_full(
+            context, await context.answers(first, claims=(settled, second))
+        )
+        goes_on = await context.goes_on(full)
+        with damaged_store_rows(path, INPUT.name, keys=(str(settled),)):
+            named = await _input(context, goes_on)
+        assert named["continue"]["message_id"] == "first"
+        lost, other = named["continue_also"]
+        assert lost["input"]["message_id"] == settled
+        assert "unreadable" in lost["input"]
+        assert other["message_id"] == "second"
     finally:
         await context.close()

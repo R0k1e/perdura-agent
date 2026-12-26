@@ -927,9 +927,19 @@ def _input_item(
     if is_opening_input(rows, input_id):
         # The Context was just opened: its instructions, above, are the input.
         return {"opening": {"message_id": str(input_id)}}
+    try:
+        entry = find_input(rows, input_id)
+    except StoredRowInvalid as damage:
+        # An Inference had taken it, so no other place says that it is lost.
+        return {
+            "input": {
+                "message_id": str(input_id),
+                "unreadable": f"{damage.kind} {damage.key}: its stored row is damaged, "
+                "so what it said is lost; tell whoever waits for it",
+            }
+        }
     if (continued := continued_inference(rows, input_id)) is not None:
         return _continued_input(rows, continued, reader)
-    entry = find_input(rows, input_id)
     if entry is None:
         raise ValueError(f"Inbox input does not exist; message_id={input_id!r}")
     if entry.name == CONTEXT_METADATA_CHANGED:

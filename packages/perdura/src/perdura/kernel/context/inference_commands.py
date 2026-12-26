@@ -109,12 +109,13 @@ from perdura.kernel.context.section_rows import (
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.inbox.claims import (
     end_inputs,
-    find_input,
     goal_revision,
     receive_own_fact,
+    sound_input,
 )
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
 from perdura.primitive.identities import (
@@ -628,14 +629,15 @@ def unfinished_inputs(
     An Inference may claim several inputs, and one that ran full may itself go
     on with the work of another. Each input stays claimed by the Inference that
     took it, so the claims say which. A reply does not take a message out: it
-    may only say that the work has begun.
+    may only say that the work has begun. A damaged one is handed on too: the
+    next Inference reads that it is lost.
     """
 
     left: dict[MessageId, MessageId] = {}
 
     def hand_on(message_id: MessageId) -> None:
         # The work may name a Message by the id it was sent under.
-        held = find_input(rows, message_id)
+        held = sound_input(rows, message_id)
         left.setdefault(message_id if held is None else held.message_id, message_id)
 
     hand_on(continued.input_message_id)
@@ -646,8 +648,11 @@ def unfinished_inputs(
         if holder in seen:
             continue
         seen.add(holder)
-        for entry in sound_inputs(rows, "claimed_by", holder):
-            if entry.name == INFERENCE_CONTEXT_FULL:
+        claimed = RowPage(lookup=("claimed_by", holder))
+        for _number, entry in rows.readable(INPUT, claimed):
+            if isinstance(entry, StoredRowInvalid):
+                hand_on(MessageId(entry.key))
+            elif entry.name == INFERENCE_CONTEXT_FULL:
                 earlier = InferenceContextFull.model_validate(entry.body)
                 hand_on(earlier.input_message_id)
                 holders.append(str(earlier.inference_origin.operation_id))
@@ -663,7 +668,7 @@ def replied_to(rows: RowReader, message_id: MessageId) -> bool:
     """Whether the Agent posted a reply to a message it received."""
 
     own = context_endpoint_id(context_of(rows).context_id)
-    held = find_input(rows, message_id)
+    held = sound_input(rows, message_id)
     names = {message_id}
     if held is not None:
         names |= {held.message_id, held.source_message_id}

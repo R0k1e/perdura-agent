@@ -237,7 +237,9 @@ from, which its lookup still says, and can tell whoever wrote it: nothing else
 reaches a person in a chat app. The attention list shows it, and a Message it
 brought states the row as `unreadable`, so the person sees in the Dashboard's
 conversation that it was not answered. Failed work that answers such an
-input is not tried again. The attention list also shows an open delegation
+input is not tried again. When the row is damaged after an Inference took the
+input beside the one it answers, that Inference goes on and the input says there
+that it is lost. The attention list also shows an open delegation
 whose row is damaged before anything of it has come back.
 
 An Inference whose row is damaged stops nothing either; its lookups still say

@@ -513,7 +513,7 @@ def _input_text(
         return said[0]
     if is_opening_input(rows, input_message_id):
         return context_of(rows).instructions
-    entry = rows.get(INPUT, str(input_message_id))
+    entry = rows.sound_row(INPUT, str(input_message_id))
     if entry is None or not isinstance(entry.body, dict):
         return ""
     for key in ("text", "content"):

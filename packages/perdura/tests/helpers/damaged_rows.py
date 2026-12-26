@@ -82,6 +82,44 @@ async def damaged_as_its_code_is_submitted(
     await anyio.to_thread.run_sync(_restore, store, kept)
 
 
+@asynccontextmanager
+async def damaged_when_it_is_taken(
+    root: Path, context_id: str, kind: str, key: str
+) -> AsyncIterator[None]:
+    """A row is damaged by the next commit that writes it."""
+
+    store = context_store_path(root, ContextId(context_id))
+    kept = await anyio.to_thread.run_sync(_damage_at_the_next_write, store, kind, key)
+    yield
+    await anyio.to_thread.run_sync(_restore, store, kept)
+
+
+_DAMAGE_AT_THE_NEXT_WRITE = (
+    "CREATE TABLE damaged_at_the_next_write (number INTEGER)",
+    """
+    CREATE TRIGGER damage_at_the_next_write AFTER UPDATE ON object
+    WHEN NEW.number IN (SELECT number FROM damaged_at_the_next_write)
+    BEGIN
+        UPDATE object SET body = CAST('{}' AS BLOB) WHERE number = NEW.number;
+    END
+    """,
+)
+
+
+def _damage_at_the_next_write(store: Path, kind: str, key: str) -> _Kept:
+    with _writes(store) as connection:
+        kept = connection.execute(
+            "SELECT body, number FROM object WHERE kind = ? AND key = ?", (kind, key)
+        ).fetchall()
+        assert len(kept) == 1
+        for statement in _DAMAGE_AT_THE_NEXT_WRITE:
+            connection.execute(statement)
+        connection.execute(
+            "INSERT INTO damaged_at_the_next_write VALUES (?)", (kept[0][1],)
+        )
+    return kept
+
+
 _DAMAGE_AT_SUBMISSION = (
     "CREATE TABLE damaged_at_submission (number INTEGER, subscription TEXT)",
     """
@@ -138,8 +176,10 @@ def _damage(store: Path, kind: str, *, keys: Collection[str] | None) -> _Kept:
 
 def _restore(store: Path, kept: _Kept) -> None:
     with _writes(store) as connection:
-        connection.execute("DROP TRIGGER IF EXISTS damage_at_submission")
-        connection.execute("DROP TABLE IF EXISTS damaged_at_submission")
+        for name in ("damage_at_submission", "damage_at_the_next_write"):
+            connection.execute(f"DROP TRIGGER IF EXISTS {name}")
+        for name in ("damaged_at_submission", "damaged_at_the_next_write"):
+            connection.execute(f"DROP TABLE IF EXISTS {name}")
         connection.executemany("UPDATE object SET body = ? WHERE number = ?", kept)
 
 
