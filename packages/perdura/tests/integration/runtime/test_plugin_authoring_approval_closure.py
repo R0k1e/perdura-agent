@@ -23,7 +23,6 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.inference_phases import SETTLED_PHASES
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     ExecutePythonTurn,
     QueuedInferenceServer,
     ScriptedTurn,
@@ -276,7 +275,6 @@ else:
     plugin_path = draft["path"]
     draft_root = Path(plugin_path)
     await show(path=str(draft_root / "plugin.json"))""",
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -353,7 +351,6 @@ finally:
     await session.close()
 report = {{"ui_ports": ui["ports"], "app_link": ui["app_link"]}}
 """,
-    wait=WAIT_FOR_RESULT_SECONDS,
 )
 
 

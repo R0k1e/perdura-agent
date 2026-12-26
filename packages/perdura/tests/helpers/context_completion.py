@@ -12,8 +12,7 @@ test whose last program fails on purpose reads
 
 Code that outlives its window ends after its inference, and its end wakes the
 Agent once more. That later inference runs nothing itself: it reads as the end
-of the code it was told of, so how fast the machine is changes no outcome. Until
-a report ended and the Agent was told, the Run that wrote it is pending.
+of the code it was told of, so how fast the machine is changes no outcome.
 """
 
 from __future__ import annotations
@@ -41,10 +40,7 @@ from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
 from helpers.context_view import ContextView
-from helpers.host_context_observation import (
-    describe_context_progress,
-    report_is_open,
-)
+from helpers.host_context_observation import describe_context_progress
 from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
@@ -194,8 +190,6 @@ def run_outcome(view: ContextView) -> RunOutcome:
         if latest is None or latest.error is None
         else latest.error.developer.summary
     )
-    if status is RunOutcomeStatus.RETURNED and report_is_open(view):
-        status = RunOutcomeStatus.PENDING
     if latest is not None and status is RunOutcomeStatus.RETURNED:
         records = _code_runs_answered_by(view, latest.inference_id)
         failure = _last_program_failure(view, records)

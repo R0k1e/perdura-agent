@@ -7,7 +7,6 @@ any descriptor number.
 
 from __future__ import annotations
 
-import json
 import multiprocessing
 import os
 import resource
@@ -22,7 +21,6 @@ import psutil
 import pytest
 from helpers.context_completion import observe_context_completion
 from helpers.queued_inference import (
-    ExecutePythonTurn,
     execute_python_turn,
     written_report_return,
 )
@@ -36,7 +34,6 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from perdura.abi.context import ContextExecutionStatus
-from perdura.app.code_run_submission import MAX_CODE_WAIT_SECONDS
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextId as SdkContextId
 
@@ -83,14 +80,8 @@ completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """ + written_report_return()
-# A CodeRun still running when the call's window ends wakes the model once more
-# when it settles. The call therefore waits as long as the code tool allows.
-_RUN_SHELL_ACROSS_STEPS = ExecutePythonTurn(
-    "Run one shell command and read it once it has finished.",
-    _ACROSS_STEPS_CODE,
-    raw_arguments=json.dumps(
-        {"code": _ACROSS_STEPS_CODE, "wait": MAX_CODE_WAIT_SECONDS}
-    ),
+_RUN_SHELL_ACROSS_STEPS = execute_python_turn(
+    "Run one shell command and read it once it has finished.", _ACROSS_STEPS_CODE
 )
 _TURNS_PER_CONTEXT = 4
 

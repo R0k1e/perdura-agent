@@ -17,7 +17,6 @@ from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     code_tool_turn,
     execute_python_turn,
     return_expression,
@@ -51,7 +50,6 @@ _POST_A_PART = tuple(
         "import asyncio\n"
         "await asyncio.gather(*(me.dashboard.send(f'log entry {index}') "
         f"for index in range({start}, {start + _PART})))\n" + return_expression(),
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
     for start in range(0, _POSTED, _PART)
 )

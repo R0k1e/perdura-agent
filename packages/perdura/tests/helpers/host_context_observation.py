@@ -185,15 +185,6 @@ async def wait_for_run_phase(
 PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
 
 
-def report_is_open(view: ContextView) -> bool:
-    """Whether a script's report runs on, or its Agent is still told of its end."""
-
-    return view.is_told_of_code() or any(
-        NATIVE_REPORT_RETURN_MARKER in item.canonical_code
-        for item in view.open_code_runs
-    )
-
-
 def parked(view: ContextView) -> bool:
     """Whether an inference ended and nothing runs or waits to run since.
 

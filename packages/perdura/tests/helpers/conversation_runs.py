@@ -20,7 +20,7 @@ from perdura.kernel.context.code_run_state import inference_public_id
 from perdura.primitive.identities import ContextId, InferenceAddress, RunId, StepId
 
 from helpers.context_view import ContextView
-from helpers.host_context_observation import report_is_open, wait_for_context_state
+from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_step_context, read_test_run_steps
 from helpers.http_sdk_lane_app import LaneHost, headers
@@ -122,9 +122,7 @@ async def converse(host: LaneHost, context_id: str, text: str) -> str:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda view: (
-            answered(view, message_id) and not report_is_open(view)
-        ),
+        predicate=lambda view: answered(view, message_id),
         what=f"settlement of the Run admitted by {text!r}",
     )
     run_id = _originated(state, message_id)

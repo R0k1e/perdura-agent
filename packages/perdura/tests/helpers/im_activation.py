@@ -37,10 +37,8 @@ from helpers.builtin_plugins import builtin_plugin_module
 from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     ExecutePythonTurn,
     QueuedInferenceServer,
-    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     return_expression,
@@ -446,15 +444,10 @@ def parked(turn: ExecutePythonTurn) -> ExecutePythonTurn:
     """A turn whose code ends its inference where it used to wait for a wake.
 
     The code's handles stay in the Context's namespace; their end wakes the
-    Agent again, and its next inference answers with the next turn. That turn
-    reads what this code bound, so the call waits until the code has ended.
+    Agent again, and its next inference answers with the next turn.
     """
 
-    return code_tool_turn(
-        turn.summary,
-        turn.code.replace("await suspend()", return_expression()),
-        wait=WAIT_FOR_RESULT_SECONDS,
-    )
+    return turn.replace("await suspend()", return_expression())
 
 
 @asynccontextmanager

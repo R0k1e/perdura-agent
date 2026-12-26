@@ -121,8 +121,8 @@ before review.
 
 ## Tests on a slow machine
 
-A test can pass only because the machine is fast: its code ends inside the
-window of its call, or its Host stops before it asks the Agent once more.
+A test can pass only because the machine is fast: its code has run before the
+test looks, or its Host stops before it asks the Agent once more.
 `run_under_delays.py` runs a list of files with late code (`--late-code`), a Host
 held open before it stops (`--held-host`) or both, and keeps a table that names
 the delays each file met:
@@ -135,10 +135,12 @@ mise exec -- uv run --no-sync python \
 
 Use it on a test whose script holds several turns or that counts requests. The
 scripted server states the longest wait for a program that names none, so the
-next turn finds it ended. A test of the window itself takes
+next turn finds it ended and a report has ended before its Run. A program that
+waits for a person or for the test would hold its call that long: let it run in
+the `background`. A test of the window itself takes
 `code_tool_turn(..., default_window=True)`. A file the table shows without a delay
-was not reached by it: its Host runs in a process of its own, or its script
-states every wait.
+was not reached by it: its Host runs in a process of its own, or its script holds
+no program.
 
 ## Running and keeping checks
 

@@ -1,9 +1,9 @@
 """What a slow machine does to a test, on request.
 
-On a fast machine a program ends inside the window of its call, and a test ends
-before its Host asks the Agent anything more. A slow machine shows both. Each
-delay below brings one of them about on any machine. Both are off unless their
-variable is set, which
+On a fast machine a program starts at once, and a test ends before its Host asks
+the Agent anything more. On a slow machine neither holds. Each delay below
+brings one of them about on any machine. Both are off unless their variable is
+set, which
 `tools/perdura_development/scripts/validation/run_under_delays.py` does for a
 list of test files.
 """
@@ -18,7 +18,7 @@ from typing import Final
 
 from anyio import to_thread
 
-# Seconds by which scripted code outlives the window of its call.
+# Seconds by which scripted code starts late.
 LATE_CODE_VARIABLE: Final = "PERDURA_TEST_LATE_CODE_SECONDS"
 # Seconds a test Host stays open after its test is done with it.
 HELD_HOST_VARIABLE: Final = "PERDURA_TEST_HELD_HOST_SECONDS"
@@ -42,10 +42,11 @@ def _reached(variable: str) -> None:
             reached.write(json.dumps([test.partition("::")[0], variable]) + "\n")
 
 
-def outliving_its_window(code: str, arguments: str | None) -> tuple[str, str | None]:
-    """The code and arguments of a call whose code ends after its window.
+def starting_late(code: str, arguments: str | None) -> tuple[str, str | None]:
+    """The code and arguments of a call whose code starts late.
 
-    A call that states how long it waits keeps that window, and its code.
+    The call keeps the wait it states, so code that is waited for ends inside
+    its window, and code in the background ends later still.
     """
 
     seconds = _seconds(LATE_CODE_VARIABLE)
@@ -56,11 +57,11 @@ def outliving_its_window(code: str, arguments: str | None) -> tuple[str, str | N
     except ValueError:
         # A call that is malformed on purpose.
         return code, arguments
-    if not isinstance(stated, dict) or {"wait", "background"} & stated.keys():
+    if not isinstance(stated, dict):
         return code, arguments
     _reached(LATE_CODE_VARIABLE)
     code = _after(f'await __import__("asyncio").sleep({seconds})', code)
-    return code, json.dumps({**stated, "code": code, "wait": 0})
+    return code, json.dumps({**stated, "code": code})
 
 
 def _after(first: str, code: str) -> str:
@@ -88,5 +89,5 @@ __all__ = [
     "LATE_CODE_VARIABLE",
     "REACHED_VARIABLE",
     "hold_host_before_it_stops",
-    "outliving_its_window",
+    "starting_late",
 ]

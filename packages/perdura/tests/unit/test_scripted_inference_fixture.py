@@ -420,20 +420,8 @@ def test_a_program_is_waited_for_unless_the_script_says_otherwise() -> None:
     )
     assert _stated_wait(code_tool_turn("Bind.", "x = 1", wait=5)) == 5
     assert _stated_wait(code_tool_turn("Bind.", "x = 1", background=True)) == 0
-    # These keep the window of the product.
-    assert _stated_wait(code_tool_turn("Bind.", "x = 1", default_window=True)) is None
-    assert _stated_wait(execute_python_turn("Report.", report)) is None
-
-
-def test_the_late_end_of_a_report_is_counted_only_when_told_again() -> None:
-    report = queued_inference.written_report_return()
-    prompt = (
-        f"[Tail]\n[e_1 code]\nr_report\n{report}\n\n"
-        f"[Input]\n{json.dumps({'code_run_settled': 'r_report'})}"
+    assert _stated_wait(execute_python_turn("Report.", report)) == (
+        WAIT_FOR_RESULT_SECONDS
     )
-    with QueuedInferenceServer(("a second answer",)) as server:
-        assert _post_turn(server.port, prompt)[0] == 200
-        assert (server.request_count, server.unserved_turns) == (0, 1)
-        assert server.received_payloads == []
-        assert _post_turn(server.port, prompt)[0] == 200
-        assert (server.request_count, server.unserved_turns) == (1, 0)
+    # This one keeps the window of the product.
+    assert _stated_wait(code_tool_turn("Bind.", "x = 1", default_window=True)) is None

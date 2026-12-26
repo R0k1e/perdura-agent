@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     code_tool_turn,
     written_report_return,
 )
@@ -181,7 +180,6 @@ def _report_program():
         """report = {"idle": idle, "busy": busy, "distinct": distinct, "streams_started": streams_started}
 """
         + written_report_return(),
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 

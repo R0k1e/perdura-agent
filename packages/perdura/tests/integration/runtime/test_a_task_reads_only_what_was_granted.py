@@ -38,7 +38,6 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     STEP_REPORT_FILE_PREFIX,
-    WAIT_FOR_RESULT_SECONDS,
     ExecutePythonTurn,
     code_tool_turn,
     execute_python_turn,
@@ -173,7 +172,6 @@ for name in {sorted(_SHELL_DECOY_FILES)!r}:
 report["shell_git_name"] = await run(["git", "config", "--global", "user.name"])
 report["shell_uv"] = await run(["uv", "--version"])
 """,
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 
@@ -191,7 +189,6 @@ for tool in {sorted(_TOOLS)!r}:
     report["shell_tools"][tool] = await run([tool])
 """
         + written_report_return(),
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
 
 

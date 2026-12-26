@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
-    WAIT_FOR_RESULT_SECONDS,
     code_tool_turn,
     return_expression,
     scripted_inference,
@@ -69,7 +68,6 @@ async def test_default_runtime_boots_but_all_rw_cannot_open_private_storage(
     finish = code_tool_turn(
         "Return the private-boundary observations already held.",
         return_expression("report"),
-        wait=WAIT_FOR_RESULT_SECONDS,
     )
     async with scripted_inference(store, monkeypatch, (program, finish)):
         async with open_lane_host(store) as host:
