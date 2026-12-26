@@ -207,6 +207,24 @@ class _Chat:
 
         await self.person.until(there, f"the message {text!r}", context=self.context)
 
+    async def read_what_came_first(self) -> None:
+        async def read() -> bool | None:
+            state = await self.person.host.read(
+                read_test_context_state, ContextId(self.context)
+            )
+            waiting = {item.source_message_id for item in state.open_inputs}
+            return (
+                any(
+                    isinstance(message.content, TextMessageContent)
+                    and message.content.text == "Hello bot"
+                    and message.message_id not in waiting
+                    for message in state.messages
+                )
+                or None
+            )
+
+        await self.person.until(read, "the first message read", context=self.context)
+
     async def activate(self, platform: str, phone: Phone) -> None:
         """Let the Agent use the chat that wrote for good, and end that work."""
 
@@ -218,6 +236,9 @@ class _Chat:
             return any(row["text"] == _GREETING for row in phone.received) or None
 
         await self.person.until(greeted, "the greeting", context=self.context)
+        # What the person wrote first arrives after the greeting. Unread, it
+        # would share the next work with the chat.
+        await self.read_what_came_first()
         await self.person.rests(self.context)
 
 
