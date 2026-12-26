@@ -6,10 +6,23 @@ from pathlib import Path
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.code_run_notify import CodeRunNotify
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
-from perdura.kernel.context.rows import INPUT, active_inference
+from perdura.abi.execution.syscall import (
+    OperationAuthorization,
+    OperationAuthorizationState,
+    OperationOutcome,
+    OperationOutcomeCertainty,
+    OperationPhase,
+)
+from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.context_tail import settlement_text
+from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT, INPUT, active_inference
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import OperationId
+from perdura.kernel.syscall.commands import (
+    RECORD_OPERATION,
+    RecordOperation,
+    RecordSyscallAuthorization,
+)
+from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
 pytestmark = pytest.mark.anyio
 
@@ -220,4 +233,76 @@ async def test_a_reader_of_another_call_leaves_the_end(context: LivedContext) ->
     assert await _untaken(context, call) == 1
     assert (await context.call(OperationId(other.operation_id))).phase is (
         OperationPhase.EXECUTING
+    )
+
+
+async def _approved(
+    context: LivedContext, claim: CodeRunClaim
+) -> NativeOperationRecord:
+    """A call of this code that a person allowed and that has not started."""
+
+    call = await context.calls(
+        claim, "email.send", {}, phase=OperationPhase.REQUEST_COMMITTED
+    )
+    card = MessageId(f"card-{claim.code_run_id}")
+    await context.asks(call, card)
+    asked = (await context.call(call.operation_id)).authorization
+    assert asked is not None
+    at = OccurredAt(context.time + 1.0)
+    await context.happens(
+        RECORD_OPERATION,
+        RecordOperation(
+            operation_id=call.operation_id,
+            occurred_at=at,
+            authorization=RecordSyscallAuthorization(
+                operation_id=call.operation_id,
+                authorization=OperationAuthorization(
+                    state=OperationAuthorizationState.GRANTED,
+                    request_message_ids=(card,),
+                    goal_epoch=asked.goal_epoch,
+                ),
+                message_id=MessageId(f"{call.operation_id}:allowed"),
+                occurred_at=at,
+            ),
+        ),
+    )
+    return await context.call(call.operation_id)
+
+
+async def _settlement(context: LivedContext, name: str) -> str:
+    settled = await context.store.read(lambda rows: rows.get(CODE_RUN_SETTLEMENT, name))
+    assert settled is not None
+    return settlement_text(settled)
+
+
+async def test_a_limit_says_beside_each_other_what_ran_and_what_never_started(
+    context: LivedContext,
+) -> None:
+    """One outcome of three calls: of one that ran on after its code, and of two
+    that a person allowed and that never started, after their code and in it.
+    """
+
+    ran = await _left_running(context, "ran")
+    assert ran.certainty is OperationOutcomeCertainty.RUNNING
+    waiting = await context.runs("waiting")
+    never = await _approved(context, waiting)
+    await context.ends(waiting, awaited=False)
+    live = await context.runs("inside")
+    inside = await _approved(context, live)
+    for call in (ran, never, inside):
+        await context.breaks(call, OperationOutcome.TIMED_OUT)
+    await context.ends(live, awaited=False)
+
+    ended = [await context.call(call.operation_id) for call in (ran, never, inside)]
+    assert [call.certainty for call in ended] == [
+        OperationOutcomeCertainty.MAY_HAVE_RUN,
+        OperationOutcomeCertainty.NOT_STARTED,
+        OperationOutcomeCertainty.NOT_STARTED,
+    ]
+    assert [await _untaken(context, call) for call in ended] == [1, 1, 0]
+    assert "shell.spawn: still running under its Handle" in await _settlement(
+        context, "ran"
+    )
+    assert "email.send: timed_out before it started" in await _settlement(
+        context, "inside"
     )

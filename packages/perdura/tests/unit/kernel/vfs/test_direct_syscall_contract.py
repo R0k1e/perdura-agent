@@ -43,6 +43,8 @@ from perdura.abi.execution.sandbox_policy import (
 )
 from perdura.abi.execution.syscall import (
     OperationOutcome,
+    OperationOutcomeCertainty,
+    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallTimedOut,
@@ -50,6 +52,7 @@ from perdura.abi.execution.syscall import (
     SyscallName,
     SyscallRequest,
     SyscallResult,
+    operation_outcome_certainty,
 )
 from perdura.abi.execution.syscall_budget import (
     MIN_SECONDS,
@@ -764,12 +767,19 @@ class _Entry:
 
     def __init__(self) -> None:
         self.handed_over = False
+        self._started = False
 
     async def start(self, work: object) -> None:
         del work
+        self._started = True
 
     async def queue(self, work: object) -> None:
-        raise AssertionError("This work begins at once")
+        del work
+
+    def certainty(self, outcome: OperationOutcome) -> OperationOutcomeCertainty:
+        return operation_outcome_certainty(
+            OperationPhase.SETTLED, outcome, started=self._started
+        )
 
     def hand_over(self, work: object) -> None:
         del work
@@ -846,6 +856,45 @@ class _RecordedContext(_Context):
         return _RecordedOperations(self.policy)
 
 
+async def test_queued_work_that_ran_out_of_time_says_that_it_never_started() -> None:
+    async def queue(ctx: object, depart: object) -> HandleWork:
+        del ctx, depart
+        return HandleWork(handle={}, run=anyio.sleep_forever)
+
+    async def prepare(arguments: JsonObject, ctx: object) -> PreparedHandleWork:
+        return PreparedHandleWork(
+            provider_input=_FrozenArguments(arguments_json="{}"),
+            queue=queue,
+            timeout_seconds=0.02,
+            requirements=(),
+        )
+
+    dispatcher = VFSDispatcher()
+    dispatcher.register_kernel_op(
+        kernel_op(
+            "tool.long",
+            _never,
+            prepare=prepare,
+            ceiling=SyscallCeiling.INLINE,
+        ),
+        owner=_OWNER,
+    )
+    outcome = await DriverCall(dispatcher, _RecordedContext(), _RecordedOnly()).run(
+        SyscallRequest(
+            name=SyscallName("tool.long"),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments={},
+        ),
+        operation_id=OperationId("operation-1"),
+        entry=_Entry(),
+    )
+
+    assert isinstance(outcome, RecordedSyscallTimedOut)
+    assert outcome.error.agent_sentence == (
+        "This work ran out of time after 0.02 seconds, before it started"
+    )
+
+
 @pytest.mark.parametrize(
     "silent", [TimeoutError(), OSError(), asyncio.CancelledError()]
 )
@@ -896,7 +945,9 @@ async def test_work_that_ends_without_a_word_still_ends_with_a_reason(
 
     if isinstance(silent, TimeoutError):
         assert isinstance(outcome, RecordedSyscallTimedOut)
-        assert outcome.error.agent_sentence == "This work ran out of time"
+        assert outcome.error.agent_sentence == (
+            "This work ran out of time; it had started and may have taken effect"
+        )
     else:
         assert isinstance(outcome, RecordedSyscallFailure)
         assert "it did not complete" in outcome.error.agent_sentence

@@ -32,6 +32,7 @@ from perdura.abi.execution.handle_work import HandleWorkTimedOut
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.scope_write import ScopeWriteRefused
 from perdura.abi.execution.syscall import (
+    OperationOutcomeCertainty,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
@@ -682,11 +683,14 @@ def redacted_error(
     )
 
 
+_MAY_HAVE_ACTED = "it had started and may have taken effect"
+
+
 def work_stopped_error(operation_id: OperationId) -> SyscallError:
     return _work_error(
         SyscallErrorCategory.EXTERNAL,
         "handle_work_cancelled",
-        "This work was cancelled",
+        f"This work was cancelled; {_MAY_HAVE_ACTED}",
         operation_id,
     )
 
@@ -722,7 +726,9 @@ def work_timed_out_error(
     return _work_error(
         SyscallErrorCategory.TIMEOUT,
         "handle_work_timed_out",
-        f"This work {expiry}",
+        f"This work {expiry}, before it started"
+        if expiry.certainty is OperationOutcomeCertainty.NOT_STARTED
+        else f"This work {expiry}; {_MAY_HAVE_ACTED}",
         operation_id,
     )
 

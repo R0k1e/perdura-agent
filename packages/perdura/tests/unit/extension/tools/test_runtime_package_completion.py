@@ -282,12 +282,14 @@ async def test_a_package_command_states_why_it_failed(
         (
             OperationOutcome.CANCELLED,
             "runtime_package_cancelled",
-            "me.packages.install('pypdf') was cancelled.",
+            "me.packages.install('pypdf') was cancelled. "
+            "It had started and may have taken effect.",
         ),
         (
             OperationOutcome.TIMED_OUT,
             "runtime_package_timed_out",
-            "me.packages.install('pypdf') reached its deadline.",
+            "me.packages.install('pypdf') reached its deadline. "
+            "It had started and may have taken effect.",
         ),
     ],
 )

@@ -200,15 +200,20 @@ class PackageExecutionProvider:
                 },
             )
 
+        # The command port starts the installer only after the call has started.
+        may_have_acted = "It had started and may have taken effect."
+
         def stopped(outcome: OperationOutcome) -> SyscallError:
             if outcome is OperationOutcome.TIMED_OUT:
                 return error(
                     outcome,
                     SyscallErrorCategory.TIMEOUT,
-                    f"{called} reached its deadline.",
+                    f"{called} reached its deadline. {may_have_acted}",
                 )
             return error(
-                outcome, SyscallErrorCategory.EXTERNAL, f"{called} was cancelled."
+                outcome,
+                SyscallErrorCategory.EXTERNAL,
+                f"{called} was cancelled. {may_have_acted}",
             )
 
         async def run() -> JsonValue:

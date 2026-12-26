@@ -12,7 +12,11 @@ from typing import Protocol, runtime_checkable
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.source_version import SourceRead
-from perdura.abi.execution.syscall import OperationOutcome, SyscallError
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationOutcomeCertainty,
+    SyscallError,
+)
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.host_ports import PermissionTargetEvidence
 from perdura.abi.plugin.permission import (
@@ -135,13 +139,21 @@ class HandleWorkFailed(Exception):
 class HandleWorkTimedOut(Exception):
     """The work passed the time its call allowed, or a limit of its own.
 
-    `seconds` is None for a limit of its own.
+    `seconds` is None for a limit of its own. `certainty` is what the end leaves
+    certain: queued work can run out of time before it starts.
     """
 
-    def __init__(self, seconds: float | None, error: SyscallError | None) -> None:
+    def __init__(
+        self,
+        seconds: float | None,
+        error: SyscallError | None,
+        *,
+        certainty: OperationOutcomeCertainty,
+    ) -> None:
         after = "" if seconds is None else f" after {seconds:g} seconds"
         super().__init__(f"ran out of time{after}")
         self.error = error
+        self.certainty = certainty
 
 
 class EffectEntry(Protocol):
@@ -153,6 +165,10 @@ class EffectEntry(Protocol):
 
     async def queue(self, work: PreparedHandleWork) -> None:
         """Commit in the same hold that the call is admitted and not started."""
+        ...
+
+    def certainty(self, outcome: OperationOutcome) -> OperationOutcomeCertainty:
+        """What this call leaves certain if it ends now with that outcome."""
         ...
 
     def hand_over(self, work: HandleWork) -> None:

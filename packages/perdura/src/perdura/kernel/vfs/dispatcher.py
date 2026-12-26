@@ -22,7 +22,6 @@ from perdura.abi.execution.handle_work import (
 from perdura.abi.execution.run_owned_operations import RunOwnedOperationContext
 from perdura.abi.execution.syscall import (
     OperationOutcome,
-    SyscallError,
     SyscallRequest,
     SyscallResult,
 )
@@ -423,7 +422,7 @@ async def finished_work(
             value = await work.run()
         except TimeoutError as error:
             # A limit inside the work, such as the one of a connection.
-            raise HandleWorkTimedOut(None, _timed_out(work)) from error
+            raise _timed_out(work, None, entry) from error
         if isinstance(value, HandleWorkResult):
             if value.shell_execution is not None:
                 entry.measured(value.shell_execution)
@@ -431,11 +430,18 @@ async def finished_work(
                 entry.read_from(value.sources)
             value = value.value
         return _provider_result(value)
-    raise HandleWorkTimedOut(limit, _timed_out(work))
+    raise _timed_out(work, limit, entry)
 
 
-def _timed_out(work: HandleWork) -> SyscallError | None:
-    return None if work.stopped is None else work.stopped(OperationOutcome.TIMED_OUT)
+def _timed_out(
+    work: HandleWork, seconds: float | None, entry: EffectEntry
+) -> HandleWorkTimedOut:
+    timed_out = OperationOutcome.TIMED_OUT
+    return HandleWorkTimedOut(
+        seconds,
+        None if work.stopped is None else work.stopped(timed_out),
+        certainty=entry.certainty(timed_out),
+    )
 
 
 def _provider_result(value: object) -> SyscallResult:

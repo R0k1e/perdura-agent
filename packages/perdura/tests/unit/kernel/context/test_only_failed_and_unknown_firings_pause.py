@@ -11,6 +11,7 @@ from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.handle_work import HandleWorkTimedOut
 from perdura.abi.execution.syscall import (
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationPhase,
     SyscallResult,
 )
@@ -139,7 +140,14 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
                     "terminal_message_id": MessageId(f"{name}:ended"),
                     "terminal_at": OccurredAt(2.0),
                     "error": work_timed_out_error(
-                        HandleWorkTimedOut(None, None), operation_id=made.operation_id
+                        HandleWorkTimedOut(
+                            None,
+                            None,
+                            certainty=OperationOutcomeCertainty.MAY_HAVE_RUN
+                            if started
+                            else OperationOutcomeCertainty.NOT_STARTED,
+                        ),
+                        operation_id=made.operation_id,
                     ),
                 }
             operation = NativeOperationRecord.model_validate(fields)

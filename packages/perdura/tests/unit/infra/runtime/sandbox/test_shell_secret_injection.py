@@ -52,9 +52,12 @@ from perdura.abi.execution.sandbox_policy import (
 )
 from perdura.abi.execution.syscall import (
     OperationOutcome,
+    OperationOutcomeCertainty,
+    OperationPhase,
     RecordedSyscallSuccess,
     SyscallName,
     SyscallRequest,
+    operation_outcome_certainty,
     recorded_outcome_kind,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
@@ -695,6 +698,11 @@ class _StartedCall:
 
     async def queue(self, work: object) -> None:
         raise AssertionError("A command starts at once")
+
+    def certainty(self, outcome: OperationOutcome) -> OperationOutcomeCertainty:
+        return operation_outcome_certainty(
+            OperationPhase.SETTLED, outcome, started=True
+        )
 
     def hand_over(self, work: object) -> None:
         del work

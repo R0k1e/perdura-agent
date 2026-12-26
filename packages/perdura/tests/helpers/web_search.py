@@ -19,7 +19,13 @@ from perdura.abi.execution.search_admission import (
     SearchAdmission,
     SearchImplementationPin,
 )
-from perdura.abi.execution.syscall import OperationOutcome, SyscallError
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationOutcomeCertainty,
+    OperationPhase,
+    SyscallError,
+    operation_outcome_certainty,
+)
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.ownership import IMProfileOwner, PluginBinding
@@ -213,6 +219,11 @@ class _Unmeasured:
 
     async def queue(self, work: PreparedHandleWork) -> None:
         raise AssertionError("The work has started")
+
+    def certainty(self, outcome: OperationOutcome) -> OperationOutcomeCertainty:
+        return operation_outcome_certainty(
+            OperationPhase.SETTLED, outcome, started=True
+        )
 
     def hand_over(self, work: HandleWork) -> None:
         raise AssertionError("The work was handed over")

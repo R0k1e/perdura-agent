@@ -19,8 +19,10 @@ from perdura.abi.execution.handle_work import (
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationPhase,
     SyscallError,
+    operation_outcome_certainty,
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.results import ShellExecutionInterval
@@ -270,6 +272,11 @@ class _Running:
 
     async def queue(self, work: PreparedHandleWork) -> None:
         await self.row.queue(work)
+
+    def certainty(self, outcome: OperationOutcome) -> OperationOutcomeCertainty:
+        return operation_outcome_certainty(
+            OperationPhase.SETTLED, outcome, started=self.row.started
+        )
 
     def hand_over(self, work: HandleWork) -> None:
         self.work = work

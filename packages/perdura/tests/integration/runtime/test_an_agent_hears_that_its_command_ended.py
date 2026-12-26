@@ -21,6 +21,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Person
 from helpers.process_command_lines import command_line
 from helpers.queued_inference import configure_local_provider
+from perdura.kernel.context.context_tail import settlement_text
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -121,6 +122,40 @@ async def test_the_end_of_a_command_wakes_the_agent_once(
             person.host = host
             await person.rests(agent)
             assert len(_tellings(script)) == 1
+
+
+async def test_a_command_its_limit_ended_after_its_code_is_told_once_as_one_that_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seconds = 5
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(
+            _ASK,
+            "session = await shell.new_session()\n"
+            "job = await session.spawn(['sh', '-c', 'echo begun; sleep 600'], "
+            f"timeout={seconds}).handle()\n",
+        )
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, _ASK)
+            await _is_told(person, script, "begun", f"stopped after {seconds} seconds")
+            await person.rests(agent)
+            view = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(agent)
+            )
+            [settled] = view.code_run_ends
+            assert "shell.session.spawn: still running under its Handle" in (
+                settlement_text(settled)
+            )
+        async with open_lane_host(tmp_path) as host:
+            person.host = host
+            await person.rests(agent)
+        [telling] = _tellings(script)
+        assert '"outcome": "timed_out"' in telling
+        assert '"certainty": "may_have_run"' in telling
+        assert "may or may not have taken effect" in telling
 
 
 async def test_several_ends_are_told_together(
