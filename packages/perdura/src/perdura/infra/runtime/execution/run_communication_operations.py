@@ -86,8 +86,7 @@ from perdura.kernel.communication.channel_rows import (
     operator_channel,
 )
 from perdura.kernel.communication.command_support import (
-    activation_owned_message_command_id,
-    setup_person_greeting_identity,
+    owned_message_command_id,
 )
 from perdura.kernel.communication.endpoint_commands import (
     REGISTER_ENDPOINT,
@@ -706,16 +705,18 @@ class RunCommunicationOperations:
     def _owned_message_command_id(
         self, *, channel_id: ChannelId, identity: str
     ) -> CommandId:
-        """The command identity of the one Message this call owns under a name."""
+        """The command identity of the one Message a Context owns under a name.
 
-        return activation_owned_message_command_id(
-            self.context.context_id, self.source.operation_id, channel_id, identity
-        )
+        It names no call: a later call of the Context derives the same
+        MessageId and finds the Message without the Channel's history.
+        """
+
+        return owned_message_command_id(self.context.context_id, channel_id, identity)
 
     def owned_message_delivery(
         self, *, channel_id: str, identity: str
     ) -> SentMessageDelivery | None:
-        """The provider delivery of the Message this call posted under an identity."""
+        """The provider delivery of the Message posted under an identity."""
 
         self.context.read_at_once(self.context.recorded)
         return self.context.read_at_once(
@@ -737,8 +738,8 @@ class RunCommunicationOperations:
         posted = rows.get(MESSAGE, str(message_id))
         if posted is None:
             return None
-        if posted.code_run_id != self._calling_code(rows) or posted.origin is not None:
-            raise PermissionError("Owned Message belongs to another execution")
+        if posted.sender_endpoint_id != self.sender_endpoint_id:
+            raise PermissionError("Owned Message belongs to another Context")
         self._require_member(rows, channel_id=channel_id)
         return _delivery(
             message_id, sends_of_messages(rows, (message_id,)).get(message_id, ())
@@ -875,7 +876,7 @@ class RunCommunicationOperations:
             member_endpoint_id=self.sender_endpoint_id,
         )
         # A call greets once: a greeting that failed is sent again by a new call.
-        identity = setup_person_greeting_identity(0)
+        identity = f"im-setup-person-verification:{self.context.operation_id}"
         existing = self.owned_message_delivery(
             channel_id=str(channel_id), identity=identity
         )

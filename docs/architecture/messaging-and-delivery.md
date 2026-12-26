@@ -44,10 +44,12 @@ by naming the message it sent. The channel send receipt states its delivery
 fields from that reading, and IM activation states its verification greeting
 from it on every call, so `connected` is that acknowledgement, a greeting on
 its way is `attached_verification_pending`, and an abandoned greeting is its
-recorded cause. A Host provider posts and reads an execution-owned Message through
+recorded cause. A Host provider posts and reads a Message it owns through
 `RunOwnedOperationPort.post_owned_message` and `owned_message_delivery`: the
-MessageId is derived from the owning execution, the Channel and that identity, so the Message is found without reading Channel history.
-Activation owns its greeting this way, one generation per failed send.
+MessageId is derived from the owning Context, the Channel and the identity the
+provider names, so a later call of the Context finds the Message too, without
+reading Channel history. Activation owns its greeting this way: its identity
+names the calling Operation, with one generation per failed send.
 
 Dashboard delivery and an external provider delivery are distinct recipients.
 A dashboard projection does not prove that an IM or email provider accepted the

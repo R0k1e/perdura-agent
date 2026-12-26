@@ -98,7 +98,7 @@ from perdura.primitive.identities import (
 _PLATFORM = "telegram"
 _CHAT = "chat-9"
 _DELIVERY_POLICY = DeliveryPolicy(timeout_seconds=5, max_attempts=1, backoff_seconds=())
-_GREETING_IDENTITY = "im-verification-greeting:0"
+_GREETING_IDENTITY = "im-verification-greeting:native:first:0"
 _IDENTITY = IMAccountPermissionIdentity(
     principal="synthetic-sdk-sender", service="https://synthetic-im.example.test"
 )
@@ -557,6 +557,36 @@ async def test_an_owned_message_is_posted_once_under_its_identity(tmp_path) -> N
         assert second.message_id == first.message_id
         assert len((await runtime.view()).messages) == messages_before + 1
         assert len(await _messages_posted_by_run(runtime, channel_id)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_later_call_finds_the_message_a_provider_owns(tmp_path) -> None:
+    async with _scenario(tmp_path) as runtime:
+        await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
+        first = await _activation_call(runtime, suffix="first")
+        channel_id = (
+            await _activate_main_profile(runtime, call=first)
+        ).delivery.channel_id
+        posted = await _post_owned_message(
+            runtime, call=first, channel_id=channel_id, identity="notice", text="Hello"
+        )
+        await runtime.start_later_code("later")
+        later = await _activation_call(runtime, suffix="second")
+
+        assert (
+            later.owned_message_delivery(channel_id=channel_id, identity="notice")
+            == posted
+        )
+        again = await _post_owned_message(
+            runtime, call=later, channel_id=channel_id, identity="notice", text="Hello"
+        )
+        assert again == posted
+        # What the call itself owns is its own: a new activation greets anew.
+        before = await _messages_posted_by_run(runtime, channel_id)
+        await _activate_main_profile(runtime, call=later)
+        assert len(await _messages_posted_by_run(runtime, channel_id)) == (
+            len(before) + 1
+        )
 
 
 @pytest.mark.anyio

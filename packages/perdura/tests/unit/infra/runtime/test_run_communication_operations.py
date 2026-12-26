@@ -45,7 +45,7 @@ from perdura.kernel.communication.channel_commands import (
     RemoveChannelMember,
 )
 from perdura.kernel.communication.command_support import (
-    activation_owned_message_command_id,
+    owned_message_command_id,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
@@ -62,7 +62,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    OperationId,
 )
 
 
@@ -276,13 +275,13 @@ class SessionAdmission:
         )
 
 
-def test_owned_message_identity_includes_context_call_and_channel() -> None:
-    a, call, channel = ContextId("a"), OperationId("o"), ChannelId("c")
+def test_owned_message_identity_includes_context_channel_and_name() -> None:
+    a, channel = ContextId("a"), ChannelId("c")
     identities = {
-        activation_owned_message_command_id(a, call, channel, "i"),
-        activation_owned_message_command_id(ContextId("b"), call, channel, "i"),
-        activation_owned_message_command_id(a, OperationId("p"), channel, "i"),
-        activation_owned_message_command_id(a, call, ChannelId("d"), "i"),
+        owned_message_command_id(a, channel, "i"),
+        owned_message_command_id(ContextId("b"), channel, "i"),
+        owned_message_command_id(a, channel, "j"),
+        owned_message_command_id(a, ChannelId("d"), "i"),
     }
     assert len(identities) == 4
 

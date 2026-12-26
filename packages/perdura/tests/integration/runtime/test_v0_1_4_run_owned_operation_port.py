@@ -660,14 +660,11 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
     }
     assert report["post_owned_message"]["value"]["has_message_id"] is True
     assert report["post_owned_message"]["value"]["state"] in ("pending", "delivered")
-    # B4 boundary: cross-call owned_message_delivery relied on retired RunId;
-    # on CodeRuns the delivery identity is scoped to one operation_id, so a
-    # later tool call sees None rather than an earlier call's delivery.
-    assert report["owned_message_delivery_after"]["value"] == {
-        "method": "owned_message_delivery",
-        "found": False,
-        "state": None,
-    }
+    # A later call finds what an earlier call of the Context posted.
+    after = report["owned_message_delivery_after"]["value"]
+    assert after["found"] is True
+    # The send may still be on its way when the next method asks.
+    assert after["state"] in ("pending", "delivered")
     assert report["submit_outbound_email"]["value"] == {
         "method": "submit_outbound_email",
         "status": "queued",

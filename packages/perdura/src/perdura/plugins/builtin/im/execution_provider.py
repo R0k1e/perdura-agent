@@ -687,7 +687,7 @@ async def _attach_and_greet(
         abandoned: SentMessageDelivery | None = None
         greeting = run_operations.messaging.owned_message_delivery(
             channel_id=channel_id,
-            identity=_verification_greeting_identity(generation),
+            identity=_verification_greeting_identity(ctx, generation),
         )
         while (
             greeting is not None
@@ -698,13 +698,13 @@ async def _attach_and_greet(
             generation += 1
             greeting = run_operations.messaging.owned_message_delivery(
                 channel_id=channel_id,
-                identity=_verification_greeting_identity(generation),
+                identity=_verification_greeting_identity(ctx, generation),
             )
         replaced = abandoned if greeting is None else None
         if greeting is None:
             greeting = await run_operations.messaging.post_owned_message(
                 channel_id=channel_id,
-                identity=_verification_greeting_identity(generation),
+                identity=_verification_greeting_identity(ctx, generation),
                 text=greeting_text,
                 account=account,
                 activation_id=activation_id,
@@ -955,16 +955,16 @@ def _activation_verification_failed(
     ).model_dump(mode="json")
 
 
-def _verification_greeting_identity(generation: int) -> str:
-    """The identity of one activation greeting of a Context in a session Channel.
+def _verification_greeting_identity(ctx: StepKernelCtx, generation: int) -> str:
+    """The identity of the greeting one call posts in a session Channel.
 
     Activation owns its greeting by this name instead of looking for it in the
     Channel's history, so no traffic in the Channel and no run that withholds
-    history makes a later call post a second one. A generation is used up only
+    history makes the call, made again, post a second one. A generation is used up only
     by an abandoned delivery; the next one names its replacement.
     """
 
-    return f"im-verification-greeting:{generation}"
+    return f"im-verification-greeting:{ctx.operation_id}:{generation}"
 
 
 __all__ = [
