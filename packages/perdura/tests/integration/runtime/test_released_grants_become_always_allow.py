@@ -9,18 +9,34 @@ from __future__ import annotations
 
 import json
 import shutil
-from pathlib import Path
+import sqlite3
+from contextlib import closing
+from pathlib import Path, PurePath
 
 import pytest
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.lived_instance import PackedInstance
 from helpers.queued_inference import scripted_inference
+from perdura.abi.execution.sandbox_policy import path_is_protected
+from perdura.abi.plugin.permission import PermissionObjectKind
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
+from perdura.infra.persistence.message_log.released_upgrade.permission_rules import (
+    released_permission_rules,
+)
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
+
+# What the sandbox mode and always-allow decide, and never a stored rule.
+_SANDBOX_KINDS = {
+    "filesystem",
+    "network_endpoint",
+    "plugin_binding",
+    "execution_environment",
+}
 
 _RELEASED = (
     Path(__file__).parents[2] / "fixtures/persisted/released_grants_1/grants_and_blocks"
@@ -131,3 +147,53 @@ async def test_an_entry_the_person_removed_stays_removed(
                 allowed, _kept = await _read(host, str(identities["archived_id"]))
             assert isinstance(allowed, list)
             assert [entry["target"] for entry in allowed] == ["mail-tools"]
+
+
+async def test_what_a_person_forbade_stays_forbidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store holds a rule of level `none` for an object of every kind."""
+
+    released = PackedInstance("released_paused_and_forbidden_1", tmp_path, monkeypatch)
+    stored = {}
+    for name in ("forbidden_id", "personal_id"):
+        store = context_store_path(released.root, ContextId(released.ids[name]))
+        with closing(sqlite3.connect(store)) as connection:
+            stored[name] = released_permission_rules(connection)
+    assert {rule["object"]["kind"] for rule in stored["forbidden_id"]} == {
+        kind.value for kind in PermissionObjectKind
+    }
+    assert {rule["level"] for rules in stored.values() for rule in rules} == {"none"}
+    kept = {
+        name: [rule for rule in rules if rule["object"]["kind"] not in _SANDBOX_KINDS]
+        for name, rules in stored.items()
+    }
+    # The refusals of credential files a Personal was born with go too.
+    assert kept["personal_id"] == []
+    for _start in range(2):
+        async with released.opened() as host:
+            for name, rules in kept.items():
+                answer = await host.http.get(
+                    f"/ui-api/v1/contexts/{released.ids[name]}/permissions"
+                )
+                assert answer.status_code == 200, answer.text
+                assert answer.json()["local_permissions"]["rules"] == rules
+
+
+def test_the_protected_paths_hold_every_refusal_a_personal_was_born_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released = PackedInstance("released_paused_and_forbidden_1", tmp_path, monkeypatch)
+    store = context_store_path(released.root, ContextId(released.ids["personal_id"]))
+    with closing(sqlite3.connect(store)) as connection:
+        born = [
+            PurePath(str(rule["object"]["path"]))
+            for rule in released_permission_rules(connection)
+            if ":file-refusal:" in str(rule["id"])
+        ]
+    assert len(born) == 8
+    # The home the store was captured with.
+    home = PurePath("/perdura-fixture-home")
+    assert all(
+        path_is_protected(path, home=home, instance_private_root=None) for path in born
+    )

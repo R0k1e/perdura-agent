@@ -2,23 +2,27 @@
 
 A released Agent could wait on a WorkItem with a time limit, and suspend itself
 for some seconds. Each stored a deadline the Host fired, after a restart too.
-Neither call exists any more, so a deadline still pending becomes a timer with
-one firing, registered for the same time:
+Neither call exists any more, so a deadline whose end the Agent has not seen
+becomes a timer with one firing, registered for the same time:
 
 - its function wakes the model with one sentence that says what was waited for;
 - where the release would have woken nobody, the function ends quietly: the
   WorkItem ended, or the Agent took a turn after it suspended itself;
 - a deadline already past when the store is upgraded has fired, and its function
-  is run once, at the start.
+  is run once, at the start;
+- so has one that fired in the release while no Step began after it, as in a
+  paused workspace: its notice goes with the wait, and the Agent never read it.
 
-A deadline that fired or was cancelled is not carried, nor one of a closed
-Context, of a wait that is over, or of a suspend something else ended before.
+A deadline whose firing a later Step could read, or that was cancelled, is not
+carried, nor one of a closed Context, of a wait that is over, or of a suspend
+something else ended before.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from hashlib import sha256
 from time import time
 
@@ -64,6 +68,7 @@ from ..retired_partitions import RetiredPartition
 from .retired import append_retired
 from .retired_work import append_settlements
 from .stored_records import (
+    ReleasedRecord,
     released_owner,
     released_partitions,
     released_records,
@@ -102,7 +107,6 @@ class _Deadline(_Shape):
 
 class _Wait(_Shape):
     registration_id: str
-    run_id: str
 
 
 class _Item(_Shape):
@@ -142,12 +146,14 @@ def _action(schedule_id: str, body: str) -> EventFunctionAction:
     return EventFunctionAction(name=name, code=f"async def {name}(event):\n{body}")
 
 
-def _work_wake(deadline: _Deadline, target: _WorkTarget, item: _Item) -> _Wake | None:
+def _waits_on(target: _WorkTarget, item: _Item) -> bool:
     """The release fired it while the WorkItem still held this wait."""
 
     wait = item.active_wait
-    if wait is None or wait.registration_id != target.registration_id:
-        return None
+    return wait is not None and wait.registration_id == target.registration_id
+
+
+def _work_wake(deadline: _Deadline, item: _Item, run_id: str) -> _Wake:
     goal = clip_cell(" ".join(item.goal.split()), _GOAL_CHARS)
     reason = (
         "The time you set for waiting on the WorkItem "
@@ -157,7 +163,7 @@ def _work_wake(deadline: _Deadline, target: _WorkTarget, item: _Item) -> _Wake |
     return _Wake(
         schedule_id=deadline.schedule_id,
         due_at=OccurredAt(deadline.due_at),
-        run_id=RunId(wait.run_id),
+        run_id=RunId(run_id),
         name=f"Wait on: {goal}"[:SUBSCRIPTION_NAME_MAX_CHARS].rstrip(),
         action=_action(
             deadline.schedule_id,
@@ -167,18 +173,17 @@ def _work_wake(deadline: _Deadline, target: _WorkTarget, item: _Item) -> _Wake |
     )
 
 
-def _suspend_wake(
-    deadline: _Deadline, target: _SuspendTarget, latest: _Run | None
-) -> _Wake | None:
+def _still_suspended(target: _SuspendTarget, latest: _Run) -> bool:
     """The release fired it while the Run still waited where it suspended."""
 
-    if (
-        latest is None
-        or latest.invocation.run_id != target.run_id
-        or latest.phase != "waiting"
-        or latest.step_ids[-1:] != (target.step_id,)
-    ):
-        return None
+    return (
+        latest.invocation.run_id == target.run_id
+        and latest.phase == "waiting"
+        and latest.step_ids[-1:] == (target.step_id,)
+    )
+
+
+def _suspend_wake(deadline: _Deadline, target: _SuspendTarget) -> _Wake:
     reason = (
         f"You suspended yourself for {target.timeout_seconds:g} seconds, "
         "and that time is over."
@@ -208,34 +213,44 @@ def _suspend_wake(
 def _wakes(connection: sqlite3.Connection) -> list[_Wake]:
     held = released_partitions(connection)
 
-    def bodies(partition: RetiredPartition) -> list[str]:
-        if partition not in held:
-            return []
-        return [record.body for record in released_records(connection, partition)]
+    def records(partition: RetiredPartition) -> Iterator[ReleasedRecord]:
+        return (
+            released_records(connection, partition) if partition in held else iter(())
+        )
 
-    deadlines = [
-        _Deadline.model_validate_json(body)
-        for body in bodies(RetiredPartition.SCHEDULE)
-        if (kept := _Purpose.model_validate_json(body)).phase == "pending"
-        and kept.purpose in {"work_deadline", "suspend_deadline"}
-    ]
+    (last_step,) = connection.execute(
+        "SELECT coalesce(max(seq), 0) FROM message_log WHERE name = 'step.started'"
+    ).fetchone()
+    # Each deadline to look at, and whether it fired with no Step to read it.
+    deadlines: list[tuple[_Deadline, bool]] = []
+    for record in records(RetiredPartition.SCHEDULE):
+        kept = _Purpose.model_validate_json(record.body)
+        unread = kept.phase == "fired" and record.changed > last_step
+        if kept.purpose in {"work_deadline", "suspend_deadline"} and (
+            unread or kept.phase == "pending"
+        ):
+            deadlines.append((_Deadline.model_validate_json(record.body), unread))
     if not deadlines or any(
-        _Metadata.model_validate_json(body).lifecycle != "open"
-        for body in bodies(RetiredPartition.METADATA)
+        _Metadata.model_validate_json(record.body).lifecycle != "open"
+        for record in records(RetiredPartition.METADATA)
     ):
         return []
     items = {
-        item.work_item_id: item
-        for item in map(_Item.model_validate_json, bodies(RetiredPartition.WORK_ITEM))
+        record.key: _Item.model_validate_json(record.body)
+        for record in records(RetiredPartition.WORK_ITEM)
     }
-    runs = [_Run.model_validate_json(body) for body in bodies(RetiredPartition.RUN)]
-    found = [
-        _work_wake(deadline, target, items[target.work_item_id])
-        if isinstance(target := deadline.target, _WorkTarget)
-        else _suspend_wake(deadline, target, runs[-1] if runs else None)
-        for deadline in deadlines
-    ]
-    return [wake for wake in found if wake is not None]
+    # Only a Run could set a deadline.
+    *_, newest = records(RetiredPartition.RUN)
+    latest = _Run.model_validate_json(newest.body)
+    wakes: list[_Wake] = []
+    for deadline, unread in deadlines:
+        if isinstance(target := deadline.target, _WorkTarget):
+            item = items[target.work_item_id]
+            if unread or _waits_on(target, item):
+                wakes.append(_work_wake(deadline, item, latest.invocation.run_id))
+        elif unread or _still_suspended(target, latest):
+            wakes.append(_suspend_wake(deadline, target))
+    return wakes
 
 
 def carry_timed_waits(connection: sqlite3.Connection) -> None:

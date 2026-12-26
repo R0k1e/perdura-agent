@@ -2,7 +2,8 @@
 
 The lived Instance holds both ways it could ask: a workspace whose Agent
 suspended itself for five days, and one whose Agent waits ten days on a
-WorkItem.
+WorkItem. A second store holds the same waits of two paused workspaces, whose
+times passed before the Agents could take a turn.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from helpers.conversation_runs import converse
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.lived_instance import LivedInstance
+from helpers.http_sdk_lane_app import LaneHost, headers
+from helpers.lived_instance import LivedInstance, PackedInstance
 from helpers.queued_inference import (
     ProviderRequest,
     ScriptedTurn,
@@ -194,3 +196,77 @@ async def test_a_wait_on_a_work_item_ends_at_its_time(
     )
     assert (kept.phase.value == "active") is not ended
     assert _told(after, _WAIT_OVER) == (0 if ended else 1)
+
+
+@pytest.fixture
+async def paused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PackedInstance:
+    return PackedInstance("released_paused_and_forbidden_1", tmp_path, monkeypatch)
+
+
+async def _resume(host: LaneHost, context_id: str) -> None:
+    runtime = host_server_state(host.app).services.runtime
+    held = await view_context(runtime, ContextId(context_id))
+    answer = await host.http.post(
+        f"/ui-api/v1/contexts/{context_id}:resume",
+        json={"expected_revision": held.record.control_revision},
+        headers=headers(f"resume-{context_id[:6]}", f"resume-{context_id[:6]}"),
+    )
+    assert answer.status_code == 200, answer.text
+
+
+@pytest.mark.parametrize(
+    ("name", "sentences"),
+    [
+        (
+            "asleep_id",
+            ("You suspended yourself for 30 seconds, and that time is over.",),
+        ),
+        (
+            "watch_id",
+            (
+                f'{_WAIT_OVER} "Wait for the parcel"',
+                f'{_WAIT_OVER} "Wait for the answer"',
+            ),
+        ),
+    ],
+    ids=["suspend", "work-items"],
+)
+async def test_a_time_that_passed_while_paused_wakes_once_after_the_resume(
+    paused: PackedInstance,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    sentences: tuple[str, ...],
+) -> None:
+    context_id = ContextId(paused.ids[name])
+    with DelegatedWorkInference(*["Seen."] * 30, tasks={}) as inference:
+        await configure_local_provider(paused.root, inference.port, monkeypatch)
+        async with paused.opened() as host:
+            server = host_server_state(host.app)
+            held = await view_context(server.services.runtime, context_id)
+            await _resume(host, paused.ids[name])
+            woken = await wait_for_context_state(
+                server,
+                context_id=context_id,
+                predicate=lambda state: parked(state)
+                and len(state.inferences) > len(held.inferences)
+                and all(_told(state, sentence) for sentence in sentences),
+                what="the Agent to hear that its time passed",
+            )
+        async with paused.opened() as host:
+            server = host_server_state(host.app)
+            again = await wait_for_context_state(
+                server, context_id=context_id, predicate=parked, what="a quiet start"
+            )
+    assert [_told(woken, sentence) for sentence in sentences] == [1] * len(sentences)
+    assert [_told(again, sentence) for sentence in sentences] == [1] * len(sentences)
+
+
+async def test_a_time_the_agent_has_read_wakes_nobody_again(
+    paused: PackedInstance,
+) -> None:
+    async with paused.opened() as host:
+        woken = await view_context(
+            host_server_state(host.app).services.runtime,
+            ContextId(paused.ids["woken_id"]),
+        )
+    assert _waits(woken, "End of a timed suspend") == []
