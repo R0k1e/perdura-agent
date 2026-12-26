@@ -174,7 +174,7 @@ async def test_email_handle_list_uses_folder_parameter(monkeypatch) -> None:
                 "rfc_message_id": "<alert@example.com>",
                 "folder": "Alerts",
                 "subject": "Alert",
-                "from": [{"address": "ops@example.com", "name": "Ops"}],
+                "sender": {"address": "ops@example.com", "name": "Ops"},
                 "to": [],
                 "cc": [],
                 "received_at": "2026-05-10T00:00:00+00:00",
@@ -202,6 +202,7 @@ async def test_email_handle_list_uses_folder_parameter(monkeypatch) -> None:
     assert first_message.imap_uid == "42"
     assert first_message.owner_context_id == "context-email-1"
     assert first_message.folder == "Alerts"
+    assert first_message.sender == {"address": "ops@example.com", "name": "Ops"}
 
 
 @pytest.mark.asyncio
@@ -424,7 +425,7 @@ def _listed_message(number: int) -> dict[str, object]:
         "rfc_message_id": f"<message-{number}@example.com>",
         "folder": "Alerts",
         "subject": f"Alert {number}",
-        "from": {"address": "ops@example.com", "name": "Ops"},
+        "sender": {"address": "ops@example.com", "name": "Ops"},
         "to": [],
         "cc": [],
         "received_at": "2026-05-10T00:00:00+00:00",
