@@ -23,6 +23,7 @@ goes on where the last one stopped.
 from __future__ import annotations
 
 import errno
+import fcntl
 import filecmp
 import os
 import shutil
@@ -82,6 +83,7 @@ from perdura.primitive.durable_io import (
     ensure_directory,
     publish_staged,
     sync_directory,
+    sync_path,
     write_bytes,
 )
 from perdura.primitive.identities import LogPosition
@@ -294,6 +296,7 @@ def _publish_backup(
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             _link(path, target)
+            sync_path(target)
         except (FileNotFoundError, PermissionError) as error:
             logger.warning(
                 "upgrade_backup: a file could not be read and is not backed up; "
@@ -321,13 +324,41 @@ def _publish_backup(
     )
     for directory, _names, _files in os.walk(staging, topdown=False):
         sync_directory(Path(directory))
+    sync_to_drive(staging)
     discard_upgrade_backup(root)
     publish_staged(
         staging, instance_upgrade_backup_root(root), mode=PublicationMode.REPLACE
     )
     # The person went on instead of finishing a return whose stores were back.
     _journal_path(root).unlink(missing_ok=True)
+    sync_directory(instance_superseded_root(root))
+    # The conversion begins next: a power loss may not keep it and lose this.
+    sync_to_drive(instance_superseded_root(root))
     return manifest
+
+
+def sync_to_drive(directory: Path) -> None:
+    """Return once the drive holds everything synchronized so far.
+
+    On macOS `fsync` hands bytes to the cache of the drive, which may write
+    them in another order; this empties that cache, for all files at once.
+    """
+
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        full = getattr(fcntl, "F_FULLFSYNC", None)
+        if full is None:
+            os.fsync(descriptor)
+            return
+        try:
+            fcntl.fcntl(descriptor, full)
+        except OSError as error:
+            if error.errno not in {errno.ENOTSUP, errno.EINVAL, errno.ENOTTY}:
+                raise
+            # A volume without this request, such as a network share.
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _is_readable(store: Path) -> bool:
@@ -615,7 +646,9 @@ def restore_upgrade_backup(instance_root: Path) -> UpgradeRestore:
             )
             _write_journal(instance_root, restore)
         if not restore.stores_restored:
+            sync_to_drive(instance_superseded_root(instance_root))
             _restore_stores(instance_root, restore)
+            sync_to_drive(instance_root)
             restore = restore.model_copy(update={"stores_restored": True})
             _write_journal(instance_root, restore)
         discard_upgrade_backup(instance_root)
@@ -633,6 +666,8 @@ def _restore_stores(root: Path, restore: UpgradeRestore) -> None:
     # Last, so that the older version refuses an Instance half way back.
     own = instance_message_log_path(root).relative_to(root)
     for store in sorted(restore.backup.stores, key=lambda store: store == own):
+        if store == own:
+            sync_to_drive(root)
         _restore_store(root, aside, store)
 
 
@@ -716,11 +751,14 @@ def _restore_files(root: Path, aside: Path) -> None:
                 if not kept.exists():
                     ensure_directory(kept.parent)
                     _link(target, kept)
+                    sync_path(kept)
+                    sync_directory(kept.parent)
             if target.exists() and os.path.samefile(saved, target):
                 # Renaming one name of a file onto another leaves both.
                 saved.unlink()
             else:
                 os.replace(saved, target)
+            sync_directory(target.parent)
 
 
 def retained_upgrade_data(instance_root: Path) -> RetainedUpgradeData:
@@ -791,5 +829,6 @@ __all__ = [
     "restore_upgrade_backup",
     "retained_upgrade_data",
     "set_aside_root",
+    "sync_to_drive",
     "unannounced_backup",
 ]

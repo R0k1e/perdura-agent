@@ -527,6 +527,50 @@ async def test_going_back_is_finished_after_a_kill_at_any_step(
     assert refused > len(stores)
 
 
+async def test_the_drive_holds_each_step_before_the_next_depends_on_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test can cut the power; the order of the barriers is what protects."""
+
+    root = _released(tmp_path / "instance")
+    own = root / _INSTANCE_STORE
+    done: list[str] = []
+    sync = upgrade_backup.sync_to_drive
+    publish_backup = upgrade_backup.publish_staged
+    publish_store = publication.publish_staged
+    replace = os.replace
+
+    def synced(directory: Path) -> None:
+        sync(directory)
+        done.append("drive")
+
+    def published(source: Path, target: Path, **options: object) -> None:
+        publish_backup(source, target, **options)
+        done.append("backup")
+
+    def converted(source: Path, target: Path, **options: object) -> None:
+        publish_store(source, target, **options)
+        done.append("converted")
+
+    def moved(source: Path, target: Path) -> None:
+        replace(source, target)
+        if Path(target).name == "domain.db":
+            done.append("instance back" if Path(target) == own else "context back")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upgrade_backup, "sync_to_drive", synced)
+        patch.setattr(upgrade_backup, "publish_staged", published)
+        patch.setattr(publication, "publish_staged", converted)
+        await _start(root)
+        assert done[:4] == ["drive", "backup", "drive", "converted"]
+
+        done.clear()
+        patch.setattr(os, "replace", moved)
+        restore_upgrade_backup(root)
+    contexts = ["context back"] * (len(_stores(root)) - 1)
+    assert done == ["drive", *contexts, "drive", "instance back", "drive"]
+
+
 async def test_a_host_that_holds_the_instance_is_not_taken_back(
     tmp_path: Path,
 ) -> None:
