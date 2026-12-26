@@ -23,8 +23,9 @@ from perdura.kernel.communication.pending_requests import (
     unanswered_requests,
 )
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.events.firing_rows import waiting_firings
+from perdura.kernel.context.events.firing_rows import a_firing_waits, waiting_firings
 from perdura.kernel.context.events.models import HeldSubscription
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -182,11 +183,16 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
 
 
 def _unfinished(rows: RowReader, kind: StoredKind[BaseModel]) -> bool:
-    """Whether a kind has a row without its end. A damaged row counts too."""
+    """Whether a kind has a row without its end.
+
+    A damaged row counts too, but for a firing that will never run.
+    """
 
     if (lookup := UNFINISHED_ROWS.get(kind.name)) is None:
         return bool(rows.page(kind, RowPage(limit=1)))
-    return rows.count(kind, *lookup) > 0
+    return rows.count(kind, *lookup) > 0 and (
+        kind.name != EVENT_OCCURRENCE.name or a_firing_waits(rows)
+    )
 
 
 def awaits_nothing(
@@ -196,14 +202,9 @@ def awaits_nothing(
 
     No code, call, timer or trigger of its own is open, no work it delegated,
     and no card of it waits for the person. `waits_for` says of an open trigger
-    whether it counts; every one does without it.
+    whether it counts; every one does without it. A damaged one brings nothing.
     """
 
-    passed_over = {
-        str(record.subscription.subscription_id)
-        for record in rows.where(SUBSCRIPTION, *UNFINISHED_ROWS[SUBSCRIPTION.name])
-        if waits_for is not None and not waits_for(record.subscription)
-    }
     return not (
         has_open_code(rows)
         or next(waiting_firings(rows), None) is not None
@@ -212,8 +213,8 @@ def awaits_nothing(
             for kind in (OPERATION, DELEGATION)
         )
         or any(
-            str(record.subscription.subscription_id) not in passed_over
-            for record in rows.where(SUBSCRIPTION, *UNFINISHED_ROWS[SUBSCRIPTION.name])
+            waits_for is None or waits_for(record.subscription)
+            for record in sound_subscriptions(rows)
         )
         or unanswered_requests(rows)
     )
@@ -229,7 +230,7 @@ def person_waits(rows: RowReader) -> bool:
     context = context_of(rows)
     return bool(
         context.paused
-        or rows.page(SUBSCRIPTION, RowPage(lookup=("paused", "1"), limit=1))
+        or rows.count(SUBSCRIPTION, "paused", "1")
         or failed_inference(rows) is not None
         or any(
             isinstance(card.content, InteractionRequestContent)

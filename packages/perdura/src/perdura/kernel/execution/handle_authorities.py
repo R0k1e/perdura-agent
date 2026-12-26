@@ -31,6 +31,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.events.registration import subscription_handle_row
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.observation_rows import (
     ContextObservationMessages,
     context_read_observation,
@@ -41,7 +42,6 @@ from perdura.kernel.context.rows import (
     CHANNEL,
     MESSAGE,
     OPERATION,
-    SUBSCRIPTION,
     WORK_ITEM,
 )
 from perdura.kernel.context.work.projection import work_item_handle_data
@@ -349,7 +349,7 @@ def observe_event_subscription_handle(
 ) -> DurableControlObservation | None:
     """Read one EventSubscriptionHandle's current state from Context rows."""
 
-    found = rows.get(SUBSCRIPTION, subscription_id)
+    found = readable_subscription(rows, subscription_id)
     if found is None:
         return None
     return DurableControlObservation(

@@ -14,6 +14,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.firing_rows import last_judged_firing
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.released_commands import last_command_error
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.rows import (
     EVENT_OCCURRENCE,
     SUBSCRIPTION,
@@ -37,7 +38,7 @@ def next_agent_timer_fire_at(rows: RowReader) -> OccurredAt | None:
     return min(
         (
             record.due_at
-            for record in rows.where(SUBSCRIPTION, "live", "1")
+            for record in sound_subscriptions(rows)
             if record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.due_at is not None
         ),
@@ -87,7 +88,7 @@ def occurrences(
 
     if (
         subscription_id is not None
-        and rows.get(SUBSCRIPTION, str(subscription_id)) is None
+        and rows.number(SUBSCRIPTION, str(subscription_id)) is None
     ):
         # An absent subscription is the caller's error, not an empty result.
         raise KeyError(

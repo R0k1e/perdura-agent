@@ -65,6 +65,7 @@ from perdura.sdk._generated.models import (
     ResourceUploadResponse,
     RevokeTaskPermissionRequest,
     TaskPermissionRevokeReceipt,
+    UnreadableContextEventListResponse,
     UnreadableRecord,
     WorkItemDelegated,
     WorkItemDelegateRequest,
@@ -747,6 +748,16 @@ class GeneratedPublicTransport:
             operations.LIST_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_GET,
             path_parameters=_context_path(context_id),
             decode=TypeAdapter(ContextEventListResponse).validate_json,
+            call_options=call_options,
+        )
+
+    async def unreadable_events(
+        self, context_id: ContextId, *, call_options: ClientCallOptions
+    ) -> Result[UnreadableContextEventListResponse, RemoteFailure]:
+        return await self._request(
+            operations.UNREADABLE_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_UNREADABLE_GET,
+            path_parameters=_context_path(context_id),
+            decode=TypeAdapter(UnreadableContextEventListResponse).validate_json,
             call_options=call_options,
         )
 

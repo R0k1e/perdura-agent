@@ -56,6 +56,7 @@ from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
     ContextRuntimeUnavailableError,
 )
+from perdura.app.event_pause import tell_damage
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -112,7 +113,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceExecution,
     InferencePhase,
-    UnreadableRow,
     code_run_id_of,
     ended_without_result,
     event_code_command_id,
@@ -125,7 +125,6 @@ from perdura.kernel.context.events.registration import (
     cancelled_commands_program,
     canonical_action_program,
     readable_action,
-    unreadable_row_program,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.flag_rows import (
@@ -1197,14 +1196,14 @@ class ContextLanes:
         for fire, record in firings:
             subscription = record.subscription
             if isinstance(fire, StoredRowInvalid):
-                await self._pause_unreadable(subscription, fire, position, goal)
+                await self._pause_unreadable(subscription, fire, position)
                 return True
             if fire.action not in head_calls:
                 action = await self._read(
                     partial(readable_action, action_id=fire.action)
                 )
                 if isinstance(action, StoredRowInvalid):
-                    await self._pause_unreadable(subscription, action, position, goal)
+                    await self._pause_unreadable(subscription, action, position)
                     return True
                 head_calls[fire.action] = (
                     None
@@ -1254,50 +1253,24 @@ class ContextLanes:
         subscription: HeldSubscription,
         damage: StoredRowInvalid,
         position: LogPosition,
-        goal: int,
     ) -> None:
         """Pause a subscription that needs a damaged row, and tell its Agent.
 
-        The code says it, and fails, as the last failure of any paused
-        subscription does. The position makes the pause after a resume another
-        one.
+        The position makes the pause after a resume another one.
         """
 
-        command_id = CommandId(
-            derive_intent_digest(
-                "event.record-unreadable",
-                str(subscription.subscription_id),
-                damage.kind,
-                damage.key,
-                str(position),
+        command = await self._read(
+            lambda rows: tell_damage(
+                rows,
+                subscription.subscription_id,
+                subscription.name,
+                damage,
+                at=self._clock(),
+                source=_SOURCE,
+                episode=str(position),
             )
         )
-        code_run_id = code_run_id_of(command_id)
-        message_id = derive_message_id(CommandId(str(code_run_id)), 0)
-        await self._submit_retry(
-            Command(
-                command_id=command_id,
-                name=SUBMIT_CODE_RUN,
-                data=SubmitCodeRun(
-                    message_id=message_id,
-                    occurred_at=self._clock(),
-                    source=_SOURCE,
-                    submission=CodeRunSubmission(
-                        code_run_id=code_run_id,
-                        context_id=self.context_id,
-                        canonical_code=unreadable_row_program(damage),
-                        inputs=CodeRuntimePreparation(
-                            args=PythonValueGraph(payload=dump_namespace({}))
-                        ),
-                        goal_revision=goal,
-                        title=subscription.name,
-                        subscription_id=subscription.subscription_id,
-                        unreadable=UnreadableRow(kind=damage.kind, key=damage.key),
-                    ),
-                ),
-            ),
-            required_message_id=message_id,
-        )
+        await self._submit_retry(command)
 
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         """Claim every submitted CodeRun and run it beside the others.

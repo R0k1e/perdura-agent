@@ -12,6 +12,7 @@ from perdura.sdk._generated.models import (
     EventActivityListResponse,
     EventCancellation,
     EventScheduleListResponse,
+    UnreadableContextEventListResponse,
 )
 from perdura.sdk._generated.transport import GeneratedPublicTransport
 from perdura.sdk._options import keyed_options, stamped_options
@@ -30,6 +31,15 @@ class EventAPI:
         self, context_id: ContextId
     ) -> Result[ContextEventListResponse, RemoteFailure]:
         return await self._backend.list_events(
+            context_id, call_options=stamped_options(self._options)
+        )
+
+    async def list_unreadable_events(
+        self, context_id: ContextId
+    ) -> Result[UnreadableContextEventListResponse, RemoteFailure]:
+        """The subscriptions `list_events` leaves out: their stored row is damaged."""
+
+        return await self._backend.unreadable_events(
             context_id, call_options=stamped_options(self._options)
         )
 

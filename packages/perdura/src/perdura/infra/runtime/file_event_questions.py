@@ -20,6 +20,11 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionStatus,
 )
 from perdura.kernel.context.events.occurrences import EventOccurrence, file_lookup
+from perdura.kernel.context.events.subscription_reads import (
+    LIVE_SUBSCRIPTIONS,
+    sound_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
@@ -74,8 +79,9 @@ def watched_root(record: EventSubscriptionRecord) -> RootKey | None:
 def file_events(rows: ContextRows) -> FileEvents:
     placed = tuple(
         (place, record)
-        for place, record in rows.page(SUBSCRIPTION, RowPage(lookup=("live", "1")))
-        if watched_root(record) is not None
+        for place, record in rows.readable(SUBSCRIPTION, LIVE_SUBSCRIPTIONS)
+        if isinstance(record, EventSubscriptionRecord)
+        and watched_root(record) is not None
     )
     return FileEvents(
         now=context_now(rows),
@@ -114,7 +120,7 @@ def active_watches(
     now = context_now(rows)
     active: list[ActiveWatch] = []
     for record in records:
-        held = rows.get(SUBSCRIPTION, str(record.subscription.subscription_id))
+        held = sound_subscription(rows, record.subscription.subscription_id)
         if (
             held is not None
             and held.status is EventSubscriptionStatus.ACTIVE
@@ -131,7 +137,7 @@ def webhook_subscriptions(rows: RowReader) -> frozenset[tuple[str, SubscriptionI
 
     return frozenset(
         (source.endpoint_id, record.subscription.subscription_id)
-        for record in rows.where(SUBSCRIPTION, "live", "1")
+        for record in sound_subscriptions(rows)
         if isinstance(source := record.subscription.source, WebhookEventSource)
     )
 

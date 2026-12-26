@@ -9,8 +9,8 @@ from perdura.abi.plugin.events import (
     RecurringTimerEventSource,
 )
 from perdura.kernel.context.events.commands import next_recurring_due, within_max_fires
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -60,9 +60,7 @@ async def build_context_event_schedule(
     No future occurrence is recorded.
     """
     schedule_range = EventScheduleRange(since=since, until=until)
-    records = await access.read(
-        context_id, lambda rows: tuple(rows.where(SUBSCRIPTION, "live", "1"))
-    )
+    records = await access.read(context_id, sound_subscriptions)
     occurrences: list[EventScheduleOccurrenceRecord] = []
     for record in records:
         subscription, source = record.subscription, record.subscription.source

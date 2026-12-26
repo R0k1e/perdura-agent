@@ -903,6 +903,7 @@ export const fixtureApi: ApiClient = {
     triggerEvents = triggerEvents.map((event, position) => position === index ? resumed : event);
     data = valid("EventResumption", EventResumption, { status: "active", context_id: id, event_id: eventId });
   }
+  else if (path.endsWith("/events/unreadable")) data = [];
   else if (path.endsWith("/events")) data = fixtureMode === "trigger-presentation" && id === "supplier" ? valid("ContextEventListResponse", ContextEventListResponse, triggerEvents) : [];
   else if (context && path.endsWith("/contexts/" + id)) { if (init?.method === "PATCH") { const patch = z.object({ title: z.string().optional(), instructions: z.string().optional() }).parse(body);if (patch.title !== undefined) context.title = patch.title;if (patch.instructions !== undefined) context.instructions = patch.instructions;context.revision++; }data = context; }
   else { console.error("Fixture route is not implemented", init?.method ?? "GET", path);return Response.json({ detail: "Fixture route is not implemented: " + path }, { status: 501 }); }

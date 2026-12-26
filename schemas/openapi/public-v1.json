@@ -6210,6 +6210,33 @@
         "title": "TimerEverySource",
         "type": "object"
       },
+      "UnreadableContextEvent": {
+        "additionalProperties": false,
+        "description": "A subscription whose own stored row is damaged.\n\nIt fires nothing and cannot be resumed; cancelling it removes it.",
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadableRecord"
+          }
+        },
+        "required": [
+          "event_id",
+          "unreadable"
+        ],
+        "title": "UnreadableContextEvent",
+        "type": "object"
+      },
+      "UnreadableContextEventListResponse": {
+        "items": {
+          "$ref": "#/components/schemas/UnreadableContextEvent"
+        },
+        "title": "UnreadableContextEventListResponse",
+        "type": "array"
+      },
       "UnreadableRecord": {
         "description": "The kind and the key of a stored row that does not read.",
         "properties": {
@@ -9286,6 +9313,136 @@
           }
         },
         "summary": "Event Schedule"
+      }
+    },
+    "/api/v1/contexts/{context_id}/events/unreadable": {
+      "get": {
+        "description": "The subscriptions the list leaves out: their own stored row is damaged.",
+        "operationId": "unreadable_events_api_v1_contexts__context_id__events_unreadable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadableContextEventListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Unreadable Events"
       }
     },
     "/api/v1/contexts/{context_id}/events/{event_id}/cancel": {

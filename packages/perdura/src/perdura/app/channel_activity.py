@@ -29,6 +29,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
 )
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
@@ -36,7 +37,6 @@ from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
     OPERATION,
-    SUBSCRIPTION,
 )
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.messaging.message_log import StoredRowInvalid
@@ -265,7 +265,7 @@ def _subscription_channel(
 
     if subscription_id in cache:
         return cache[subscription_id]
-    subscription = rows.get(SUBSCRIPTION, str(subscription_id))
+    subscription = sound_subscription(rows, subscription_id)
     source = None if subscription is None else subscription.subscription.source
     result = (
         ChannelId(source.channel)

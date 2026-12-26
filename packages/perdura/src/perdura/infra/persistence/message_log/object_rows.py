@@ -466,8 +466,12 @@ class CommandRows(SQLiteRows):
     def delete(self, kind: str, key: str) -> None:
         if (kind, key) in self._waiting:
             self.write()
-        if self.get(kind, key) is None:
-            raise ValueError(f"No row to delete; kind={kind!r} key={key!r}")
+        try:
+            if self.get(kind, key) is None:
+                raise ValueError(f"No row to delete; kind={kind!r} key={key!r}")
+        except StoredRowInvalid:
+            # A damaged row is deleted like any other, and not read again.
+            self._read[kind, key] = None
         self._waiting[kind, key] = None
 
     def _write_kind(self, kind: str) -> None:

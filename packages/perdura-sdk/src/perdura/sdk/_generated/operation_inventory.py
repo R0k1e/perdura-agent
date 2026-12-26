@@ -199,6 +199,12 @@ RESOURCE_API_V1_CONTEXTS_CONTEXT_ID_RESOURCES_RESOURCE_ID_GET = PublicOperation(
     path="/api/v1/contexts/{context_id}/resources/{resource_id}",
 )
 
+UNREADABLE_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_UNREADABLE_GET = PublicOperation(
+    operation_id="unreadable_events_api_v1_contexts__context_id__events_unreadable_get",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/events/unreadable",
+)
+
 UPLOAD_API_V1_CONTEXTS_CONTEXT_ID_UPLOAD_POST = PublicOperation(
     operation_id="upload_api_v1_contexts__context_id__upload_post",
     method=HttpMethod.POST,
@@ -253,4 +259,4 @@ WORKSPACES_RESTORE = PublicOperation(
     path="/api/v1/workspaces/{workspace_id}:restore",
 )
 
-PUBLIC_OPERATION_COUNT = 39
+PUBLIC_OPERATION_COUNT = 40

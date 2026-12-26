@@ -11,6 +11,7 @@ from perdura.contracts.public.events.views import (
     ContextEventListResponse,
     EventActivityListResponse,
     EventScheduleListResponse,
+    UnreadableContextEventListResponse,
 )
 from perdura.primitive.identities import ContextId, MessageId
 
@@ -29,6 +30,21 @@ async def list_events(
         request, services.events.list_events(call, ContextId(context_id))
     )
     return ContextEventListResponse.model_validate(
+        [row.model_dump(mode="python") for row in rows]
+    )
+
+
+@router.get("/unreadable", response_model=UnreadableContextEventListResponse)
+async def unreadable_events(
+    request: Request, context_id: str, services: ApplicationServicesDep
+) -> UnreadableContextEventListResponse:
+    """The subscriptions the list leaves out: their own stored row is damaged."""
+
+    call = request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC)
+    rows = await invoke_application(
+        request, services.events.list_unreadable_events(call, ContextId(context_id))
+    )
+    return UnreadableContextEventListResponse.model_validate(
         [row.model_dump(mode="python") for row in rows]
     )
 

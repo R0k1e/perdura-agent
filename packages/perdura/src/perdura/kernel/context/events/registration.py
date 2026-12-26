@@ -11,6 +11,7 @@ from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSourceKind,
     EventSubscription,
+    EventSubscriptionStatus,
     RuntimeEventSourceSpec,
     SubscriptionId,
 )
@@ -20,9 +21,10 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     HeldSubscription,
 )
-from perdura.kernel.context.rows import EVENT_ACTION, SUBSCRIPTION
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
+from perdura.kernel.context.rows import EVENT_ACTION, EVENT_OCCURRENCE, SUBSCRIPTION
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 
 # The one source Personal watches: the messages it receives. Timer, file,
 # webhook and WorkItem sources are continuing work, which belongs to a
@@ -93,10 +95,22 @@ def _row(
 
 
 def subscription_handle_row(
-    rows: RowReader, record: EventSubscriptionRecord
+    rows: RowReader, record: EventSubscriptionRecord | StoredRowInvalid
 ) -> JsonObject:
-    """The current state of the retained subscription, through its owning snapshot."""
+    """The current state of the retained subscription, through its owning snapshot.
 
+    One whose own row is damaged fires nothing, so it reads as paused, and its
+    Handle can only end it.
+    """
+
+    if isinstance(record, StoredRowInvalid):
+        return {
+            "subscription_id": record.key,
+            "source": None,
+            "action": None,
+            "status": EventSubscriptionStatus.PAUSED.value,
+            "fire_count": rows.count(EVENT_OCCURRENCE, "subscription", record.key),
+        }
     action = readable_action(rows, record.subscription.action)
     return {
         **_row(
@@ -157,6 +171,14 @@ def canonical_action_program(action: EventFunctionAction) -> str:
 def unreadable_row_program(damage: StoredRowInvalid) -> str:
     """Code that says why a subscription paused: it cannot read a row it needs."""
 
+    if damage.kind == SUBSCRIPTION.name:
+        said = (
+            f"This subscription is stored damaged and fires nothing: {damage}. "
+            "What it watched and ran is not known any more, so it cannot be "
+            f"resumed. me.get({damage.key!r}).unsubscribe() removes it; then "
+            "subscribe again."
+        )
+        return f"raise RuntimeError({said!r})\n"
     what = (
         "its function"
         if damage.kind == EVENT_ACTION.name
@@ -177,7 +199,7 @@ def cancelled_commands_program(
 
     cancelled = tuple(
         (record.subscription.subscription_id, action.code)
-        for record in rows.all(SUBSCRIPTION)
+        for record in sound_subscriptions(rows, RowPage())
         if record.cancelled
         and isinstance(
             action := readable_action(rows, record.subscription.action),

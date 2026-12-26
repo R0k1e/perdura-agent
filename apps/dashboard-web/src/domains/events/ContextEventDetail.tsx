@@ -1,13 +1,8 @@
 import { Cluster, Grid } from "@/primitives/StyleUtilities";
 import { useState, type ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
-import { cancelEventUiApiV1ContextsContextIdEventsEventIdCancelPost } from "@/generated/ui/client";
 import type { ContextEventOutput } from "@/generated/ui/schemas";
-import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
-import { requireApiClient } from "@/infra/platform/apiClient";
-import { queryKeys } from "@/infra/query/keys";
 import { t } from "@/infra/i18n/t";
 import { FailureNote } from "@/infra/platform/failurePresentation";
 import { Button } from "@/primitives/Button";
@@ -19,6 +14,7 @@ import { EventRecentRuns } from "./EventRecentRuns";
 import { ContextQueryView, SourceUnavailable } from "@/domains/personal/ContextQueryView";
 import { useContextEvents, useContextEventActivity } from "./eventsQueries";
 import { EventFireRow } from "./EventFireRow";
+import { useCancelSubscription } from "./useCancelSubscription";
 import { useResumeSubscription } from "./useResumeSubscription";
 import { actionBody, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
 
@@ -43,16 +39,11 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
   headerActions?: ReactNode;
 }) {
   const { api } = useConnectionApi(target.connectionId);
-  const client = useQueryClient();
   const events = useContextEvents(api, target);
   const activity = useContextEventActivity(api, target, eventId, { enabled: activityId !== null });
   const [confirming, setConfirming] = useState(false);
   const resume = useResumeSubscription(api, target, eventId);
-  const cancel = useMutation({ mutationFn: async () => {
-    await cancelEventUiApiV1ContextsContextIdEventsEventIdCancelPost(target.contextId, eventId, mutationRequestOptions(createMutationIntent({ contextId: target.contextId, eventId })), requireApiClient(api, "Cancel Context event").fetch);
-    await Promise.all([client.invalidateQueries({ queryKey: queryKeys.contextEvents(target.connectionId, target.contextId) }), client.invalidateQueries({ queryKey: queryKeys.contextProgress(target.connectionId, target.contextId) })]);
-    setConfirming(false);
-  }, onError: () => setConfirming(false) });
+  const cancel = useCancelSubscription(api, target, eventId, () => setConfirming(false));
   if (confirming) return <ConfirmDialog open title={t("events.row.cancelConfirmPrompt")} detail={t("events.cancel.confirmConsequence")} confirmLabel={t("events.row.confirmCancel")} working={cancel.isPending} onCancel={() => setConfirming(false)} onConfirm={() => cancel.mutate()} />;
   const current = events.data?.find((rule) => rule.event_id === eventId);
   return <AppDialog open className="personal-event-dialog" headerActions={headerActions} onClose={onClose} title={current === undefined ? t("personal.historyEvents") : triggerTitle(current)} heightTier="document" peek>

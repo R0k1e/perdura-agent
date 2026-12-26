@@ -114,12 +114,16 @@ from perdura.kernel.context.events.registration import (
     subscription_list_row,
     subscription_row,
 )
+from perdura.kernel.context.events.subscription_reads import (
+    damaged_subscriptions,
+    readable_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.flag_rows import code_run_flags
 from perdura.kernel.context.permissions import registration_allow_once
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
-    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
     context_record,
@@ -145,8 +149,12 @@ from perdura.kernel.messaging.idempotency import (
     derive_secret_binding_id,
     stored_message_id,
 )
-from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandCommitReceipt,
+    StoredRowInvalid,
+)
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -338,9 +346,13 @@ class RunEventOperations:
         elif isinstance(request, EventCancelRequest):
             subscription_id = request.subscription_id
             owned = self._owned_subscription(subscription_id)
-            if owned.subscription.origin is EventSubscriptionOrigin.RUNTIME:
+            damaged = isinstance(owned, StoredRowInvalid)
+            if (
+                not damaged
+                and owned.subscription.origin is EventSubscriptionOrigin.RUNTIME
+            ):
                 raise RuntimeSubscriptionNotCancellable(subscription_id)
-            if owned.status not in {
+            if not damaged and owned.status not in {
                 EventSubscriptionStatus.ACTIVE,
                 EventSubscriptionStatus.PAUSED,
             }:
@@ -353,7 +365,7 @@ class RunEventOperations:
                 )
         elif isinstance(request, EventResumeRequest):
             subscription_id = request.subscription_id
-            owned = self._owned_subscription(subscription_id)
+            owned = self._sound_subscription(subscription_id)
             if owned.status is not EventSubscriptionStatus.PAUSED:
                 raise OperationRefused(
                     "Only a paused subscription resumes, and this one is not "
@@ -432,7 +444,7 @@ class RunEventOperations:
                 command = _holding_allow_once(command, command.data)
             await self.context.submit(command)
             if isinstance(prepared.command.data, ResumeEventSubscription):
-                resumed = self._owned_subscription(prepared.subscription_id)
+                resumed = self._sound_subscription(prepared.subscription_id)
                 return {
                     "subscription_id": str(prepared.subscription_id),
                     "status": resumed.status.value,
@@ -493,7 +505,7 @@ class RunEventOperations:
             subscription_id = SubscriptionId(
                 _required_text(arguments, "subscription_id")
             )
-            self._owned_subscription(subscription_id)
+            self._sound_subscription(subscription_id)
             return resume_subscription_command(command_id, subscription_id, occurred_at)
         else:
             raise ValueError(f"Unsupported Event operation: {operation.value!r}")
@@ -516,28 +528,53 @@ class RunEventOperations:
 
     def _subscription(
         self, subscription_id: SubscriptionId
-    ) -> EventSubscriptionRecord | None:
+    ) -> EventSubscriptionRecord | StoredRowInvalid | None:
         return self.context.read_at_once(
-            lambda rows: rows.get(SUBSCRIPTION, str(subscription_id))
+            lambda rows: readable_subscription(rows, subscription_id)
         )
 
     def _owned_subscription(
         self, subscription_id: SubscriptionId
-    ) -> EventSubscriptionRecord:
+    ) -> EventSubscriptionRecord | StoredRowInvalid:
         record = self._subscription(subscription_id)
-        if (
-            record is None
-            or record.subscription.owner_context_id != self.context.context_id
+        if record is None or (
+            not isinstance(record, StoredRowInvalid)
+            and record.subscription.owner_context_id != self.context.context_id
         ):
             raise EventSubscriptionNotOwned(subscription_id)
+        return record
+
+    def _sound_subscription(
+        self, subscription_id: SubscriptionId
+    ) -> EventSubscriptionRecord:
+        """The subscription of a call that needs what its row says."""
+
+        record = self._owned_subscription(subscription_id)
+        if isinstance(record, StoredRowInvalid):
+            raise OperationRefused(
+                "This subscription is stored damaged, so it cannot be resumed. "
+                "unsubscribe() removes it; then subscribe again.",
+                details={
+                    "subscription_id": str(subscription_id),
+                    "unreadable": str(record),
+                },
+            )
         return record
 
     def _list_events(self) -> list[JsonValue]:
         return self.context.read_at_once(
             lambda rows: [
-                subscription_list_row(rows, record)
-                for record in rows.all(SUBSCRIPTION)
-                if record.subscription.owner_context_id == self.context.context_id
+                *(
+                    subscription_list_row(rows, record)
+                    for record in sound_subscriptions(rows, RowPage())
+                    if record.subscription.owner_context_id == self.context.context_id
+                ),
+                *(
+                    dict[str, JsonValue](
+                        subscription_id=damage.key, unreadable=str(damage)
+                    )
+                    for damage in damaged_subscriptions(rows)
+                ),
             ]
         )
 
@@ -957,9 +994,7 @@ class RunWebhookOperations:
     def _active_subscriptions(self, endpoint_id: str) -> tuple[str, ...]:
         return tuple(
             str(record.subscription.subscription_id)
-            for record in self.context.read_at_once(
-                lambda rows: rows.where(SUBSCRIPTION, "live", "1")
-            )
+            for record in self.context.read_at_once(sound_subscriptions)
             if record.subscription.owner_context_id == self.context.context_id
             and isinstance(record.subscription.source, WebhookEventSource)
             and record.subscription.source.endpoint_id == endpoint_id

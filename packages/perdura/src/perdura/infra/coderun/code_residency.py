@@ -223,6 +223,7 @@ from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
 )
 from perdura.kernel.context.events.registration import subscription_handle_row
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.flag_rows import code_call_flags, submitted_flags
@@ -244,7 +245,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     NAMESPACE,
     OPERATION,
-    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
 )
@@ -294,6 +294,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.generation_recovery import (
@@ -536,10 +537,10 @@ def _own_object(rows: RowReader, object_id: str) -> ResolvedObject | Delegation 
                 ),
             },
         )
-    subscription = rows.get(SUBSCRIPTION, object_id)
-    if (
-        subscription is not None
-        and subscription.subscription.owner_context_id == context_id
+    subscription = readable_subscription(rows, object_id)
+    if subscription is not None and (
+        isinstance(subscription, StoredRowInvalid)
+        or subscription.subscription.owner_context_id == context_id
     ):
         return ResolvedObject(
             handle_type="EventSubscriptionHandle",

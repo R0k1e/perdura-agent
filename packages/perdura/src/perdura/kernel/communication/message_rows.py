@@ -62,12 +62,12 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.message_entry import message_reference
 from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.rows import (
     MESSAGE,
     RESOURCE,
-    SUBSCRIPTION,
     WORK_ITEM,
     ContextTransaction,
 )
@@ -320,7 +320,7 @@ def require_post_source(tx: ContextTransaction, data: PostCommunicationMessage) 
         and sender.context_id == context.context_id
     )
     if content.subscription_id is not None:
-        subscription = tx.get(SUBSCRIPTION, str(content.subscription_id))
+        subscription = sound_subscription(tx, content.subscription_id)
         if not own or subscription is None or subscription.cancelled:
             raise ContextCommandRefused(
                 "A subscription's approval requires its active subscription"

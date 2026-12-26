@@ -211,6 +211,18 @@ def test_an_equal_row_writes_nothing_and_a_deleted_row_leaves_no_lookup() -> Non
 
     rows.delete(task, None)
     assert rows.get(_TASK, "one") is None
+
+    # A damaged row, which has no object to name it by, is deleted by its key.
+    rows.put(task)
+    connection.execute("UPDATE object SET body = X'7b7d'")
+    with pytest.raises(StoredRowInvalid):
+        rows.get(_TASK, "one")
+    rows.discard(_TASK, "one")
+    assert rows.get(_TASK, "one") is None
+    assert rows.count(_TASK, "owner", "me") == 0
+    rows.put(task)
+    assert rows.get(_TASK, "one") == task
+    rows.delete(task, None)
     assert connection.execute("SELECT * FROM object_lookup").fetchall() == []
 
 

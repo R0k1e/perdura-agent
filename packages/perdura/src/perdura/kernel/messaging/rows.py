@@ -405,6 +405,12 @@ class Transaction(RowReader):
             self._store.delete(kind.name, key)
             self.changes[kind.name, key] = None
 
+    def discard(self, kind: StoredKind[BaseModel], *key: str) -> None:
+        """Delete a row that may be damaged, which `delete` cannot name."""
+
+        self._store.delete(kind.name, row_key(*key))
+        self.changes[kind.name, row_key(*key)] = None
+
     @property
     def position(self) -> LogPosition:
         """The position of the last fact, those of this Command included."""

@@ -224,6 +224,10 @@ def test_public_collection_responses_use_named_component_schemas() -> None:
         "/api/v1/contexts/{context_id}/channels": ("get", "ChannelListResponse"),
         "/api/v1/contexts/{context_id}/files/tree": ("get", "FilesystemTreeView"),
         "/api/v1/contexts/{context_id}/events": ("get", "ContextEventListResponse"),
+        "/api/v1/contexts/{context_id}/events/unreadable": (
+            "get",
+            "UnreadableContextEventListResponse",
+        ),
         "/api/v1/contexts/{context_id}/events/activity": (
             "get",
             "EventActivityListResponse",

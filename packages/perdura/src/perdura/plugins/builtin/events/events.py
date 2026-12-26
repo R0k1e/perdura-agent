@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import ClassVar, Literal
 
+from perdura.abi.context_observation import UnreadableSubscription
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.current_context import get_sandbox_ctx_optional
 from perdura.abi.execution.done_when import CelCondition
@@ -107,6 +108,13 @@ class EventSubscriptionView(BaseModel):
     unreadable: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+# One whose own row is damaged has nothing else to show, as damaged code in
+# me.history() has not.
+_LISTED: TypeAdapter[EventSubscriptionView | UnreadableSubscription] = TypeAdapter(
+    EventSubscriptionView | UnreadableSubscription
+)
+
+
 class SubscriptionResumedView(BaseModel):
     """What a resume left: the subscription fires again, or has nothing left."""
 
@@ -183,7 +191,8 @@ class EventSubscriptionHandle(BaseHandle):
     subscription_id: str = Field(frozen=True)
     status: str = "active"
     fire_count: int = 0
-    source: RuntimeEventSourceSpec
+    # None when the subscription is stored damaged: it can only be ended.
+    source: RuntimeEventSourceSpec | None = None
     action: EventFunctionAction | None = None
     notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
 
@@ -282,7 +291,8 @@ class ListSubscriptionsTool(Tool):
         ),
         description=(
             "List this Context's subscriptions as rows; "
-            "me.get(row['subscription_id']) returns a row's Handle."
+            "me.get(row['subscription_id']) returns a row's Handle. A row with "
+            "only subscription_id and unreadable is stored damaged."
         ),
         signature=("await events.list_subscriptions() -> list[EventSubscriptionDict]"),
         # CAT-002: events and its sub-modules are a name-only catalog entry,
@@ -302,8 +312,7 @@ class ListSubscriptionsTool(Tool):
         if not isinstance(result, list):
             raise TypeError("events.list_subscriptions expected a list result")
         return [
-            EventSubscriptionView.model_validate(item).model_dump(mode="json")
-            for item in result
+            _LISTED.validate_python(item).model_dump(mode="json") for item in result
         ]
 
 

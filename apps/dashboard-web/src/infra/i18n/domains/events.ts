@@ -1,7 +1,7 @@
 // UI copy for the events domain. Keep keys grouped by component/section; values are
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
 export const events = {
-  triggers: {createdByAgent: "To add a rule, tell Perdura, for example “remind me every day at 8.”", details: "Details", emptyTitle: "No automatic runs yet", emptyBody: "Tell Perdura in the conversation, for example “remind me every day at 8”, and the rule appears here."},
+  triggers: {unreadable: "Damaged trigger", unreadableBody: "Its stored record cannot be read ({record}). It does not run and cannot be resumed. Remove it, then ask Perdura to set it up again.", remove: "Remove", removePrompt: "Remove this damaged trigger?", removeConsequence: "It will be deleted. The records of its earlier runs are kept.", createdByAgent: "To add a rule, tell Perdura, for example “remind me every day at 8.”", details: "Details", emptyTitle: "No automatic runs yet", emptyBody: "Tell Perdura in the conversation, for example “remind me every day at 8”, and the rule appears here."},
   row: {
     cancelConfirmPrompt: "Stop this trigger?",
     confirmCancel: "Stop trigger",

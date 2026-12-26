@@ -390,6 +390,14 @@ more. The Command compares the function it was given with the one the occurrence
 names now, and refuses when the subscription changed, paused or ended since the
 read.
 
+A subscription whose own row is stored damaged fires nothing and stops no other.
+Every reader of several passes over it. The schedule executor tells the Agent of
+it by the same kind of failing CodeRun, once for each damage also over restarts,
+because the identity of that Command comes from the row and its damage. A paused
+Context hears of it at its resume. Such a subscription cannot be resumed, since
+nothing says any more what it watched. A cancel deletes its row and commits
+`event.subscription_cancelled`; then the Agent subscribes again.
+
 One occurrence can wait while an
 action CodeRun runs. The Context's CodeRun records keep each action
 settlement.
@@ -418,7 +426,9 @@ views consumed by the remote SDK. They are not execution events or persistence
 records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
 `last_fired_at`, fire count, `notify`, any pause reason, and `unreadable`, the
-damaged record of its function. An activity whose occurrence is damaged has the
+damaged record of its function. A subscription whose own row is damaged has none
+of these values, so the list leaves it out and `GET …/events/unreadable` names it
+with its damaged record; the Dashboard shows it as a line that can only be removed. An activity whose occurrence is damaged has the
 kind `unreadable` and keeps its place among the others. The name is
 presentation metadata on the
 subscription. Every value is read from the subscription's row, so the list costs the same however often a subscription fired. An unnamed subscription leaves it unset; the Dashboard then

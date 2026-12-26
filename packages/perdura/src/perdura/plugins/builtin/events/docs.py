@@ -242,7 +242,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "fire_count": "Firings so far.",
                 "origin": "'agent' for one an execution of this Context registered, which any execution here may cancel; 'runtime' for the runtime's own instruction watch, active only while its execution is live and not cancellable by an Agent.",
                 "name": "The short label given to events.subscribe, or None.",
-                "unreadable": "Present only when the stored action function is damaged: which record, and why. action is None then.",
+                "unreadable": "Present only when a stored record is damaged: which one, and why. For the action function action is None. When the subscription itself is damaged its row has only this and subscription_id: it fires nothing and cannot be resumed; unsubscribe() removes it, then subscribe again.",
             },
             type_text={
                 "subscription_id": "str",

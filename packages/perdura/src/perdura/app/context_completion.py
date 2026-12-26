@@ -48,10 +48,10 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.transform import project_agent_interaction_request
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
 from perdura.kernel.context.events.models import HeldSubscription
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.idle_rows import awaits_nothing
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
-    SUBSCRIPTION,
     active_inference,
     context_of,
     last_ended_turn,
@@ -99,7 +99,7 @@ def _remaining(rows: RowReader) -> tuple[ContextRemainingTrigger, ...]:
     personal = context_of(rows).layer is AgentRole.PERSONAL
     return tuple(
         ContextRemainingTrigger(kind=trigger.source.kind, name=trigger.name)
-        for record in rows.where(SUBSCRIPTION, "live", "1")
+        for record in sound_subscriptions(rows)
         if (trigger := record.subscription).origin is EventSubscriptionOrigin.AGENT
         and (personal or not _ends_by_itself(trigger.source))
     )

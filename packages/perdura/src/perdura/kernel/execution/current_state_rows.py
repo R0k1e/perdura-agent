@@ -15,15 +15,12 @@ from collections.abc import Callable
 from enum import StrEnum, unique
 
 from perdura.abi.context_observation import (
-    ContextSubscriptionObservation,
     subscription_line,
 )
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
     SubscriptionHoldReason,
-    SubscriptionId,
 )
 from perdura.kernel.communication.card_queries import approval_still_applies
 from perdura.kernel.communication.message_rows import response_to
@@ -40,8 +37,13 @@ from perdura.kernel.context.context_sections import (
     StateOverride,
 )
 from perdura.kernel.context.entry_text import entry_showing, read_whole
+from perdura.kernel.context.events.subscription_reads import (
+    LIVE_SUBSCRIPTIONS,
+    PAUSED_SUBSCRIPTIONS,
+    stopped_by_damage,
+)
 from perdura.kernel.context.flag_rows import refusing_damage
-from perdura.kernel.context.observation_rows import active_agent_subscriptions
+from perdura.kernel.context.observation_rows import agent_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
@@ -51,7 +53,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     NAMESPACE,
     NAMESPACE_VIEW,
-    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
 )
@@ -92,6 +93,7 @@ VARIABLE_KIND = "variable"
 FUNCTION_KIND = "function"
 HANDLE_KIND = "handle"
 WORKSPACE_KIND = "workspace"
+SUBSCRIPTION_KIND = "subscription"
 WORKSPACE_FILES_KIND = "workspace_files"
 ROUTED_KIND = "routed"
 WORKSPACE_ENTRY_PREFIX = "workspace:"
@@ -399,6 +401,8 @@ def _pause_status_text(reason: SubscriptionHoldReason | None) -> str:
         cause = "paused: consecutive failures"
     elif reason is SubscriptionHoldReason.OUTCOME_UNKNOWN:
         cause = "paused: unknown outcome"
+    elif reason is SubscriptionHoldReason.RECORD_UNREADABLE:
+        cause = "paused: a stored record it needs is damaged, repair it first"
     elif reason is not None:
         cause = f"paused: {reason.value}"
     else:
@@ -409,57 +413,26 @@ def _pause_status_text(reason: SubscriptionHoldReason | None) -> str:
 def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Bounded active and paused Agent subscriptions, read from Context rows."""
 
-    candidates: list[ContextEntry] = []
-    seen: set[SubscriptionId] = set()
-    for record in reading.rows.where(SUBSCRIPTION, "paused", "1"):
-        subscription = record.subscription
-        if (
-            subscription.origin is not EventSubscriptionOrigin.AGENT
-            or subscription.subscription_id in seen
-        ):
-            continue
-        seen.add(subscription.subscription_id)
-        paused_row = ContextSubscriptionObservation(
-            subscription_id=subscription.subscription_id,
-            source=subscription.source,
-            action=subscription.action,
-            notify=subscription.notify,
-            origin=subscription.origin,
-            fire_count=record.fire_count,
-            name=subscription.name,
-            next_fire_at=None,
-        )
-        summary = clip_cell(
-            subscription_line(paused_row, timezone_name=reading.timezone_name),
-            _SUBSCRIPTION_LINE_CHARS,
-            at_word=True,
-        )
-        candidates.append(
-            _entry(
-                f"sub:{subscription.subscription_id}",
-                SUBSCRIPTION_KIND,
-                f"{subscription.subscription_id} "
-                f"[{_pause_status_text(record.hold)}] {summary}",
-                (str(subscription.subscription_id),),
+    candidates = [
+        _entry(
+            f"sub:{shown.subscription_id}",
+            SUBSCRIPTION_KIND,
+            f"{shown.subscription_id} "
+            + (
+                f"[{_pause_status_text(record.hold)}] "
+                if page is PAUSED_SUBSCRIPTIONS
+                else ""
             )
+            + clip_cell(
+                subscription_line(shown, timezone_name=reading.timezone_name),
+                _SUBSCRIPTION_LINE_CHARS,
+                at_word=True,
+            ),
+            (str(shown.subscription_id),),
         )
-    for row in active_agent_subscriptions(reading.rows):
-        if row.subscription_id in seen:
-            continue
-        seen.add(row.subscription_id)
-        summary = clip_cell(
-            subscription_line(row, timezone_name=reading.timezone_name),
-            _SUBSCRIPTION_LINE_CHARS,
-            at_word=True,
-        )
-        candidates.append(
-            _entry(
-                f"sub:{row.subscription_id}",
-                SUBSCRIPTION_KIND,
-                f"{row.subscription_id} {summary}",
-                (str(row.subscription_id),),
-            )
-        )
+        for page in (PAUSED_SUBSCRIPTIONS, LIVE_SUBSCRIPTIONS)
+        for record, shown in agent_subscriptions(reading.rows, page)
+    ]
     entries: list[ContextEntry] = []
     used = 0
     for index, entry in enumerate(candidates):
@@ -561,6 +534,21 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 
 def _one_line(text: str, limit: int) -> str:
     return " ".join(text.split())[:limit]
+
+
+def damaged_subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Each subscription that fires nothing because its own row is damaged."""
+
+    return tuple(
+        _entry(
+            f"subscription:unreadable:{damage.key}",
+            SUBSCRIPTION_KIND,
+            f"subscription {damage.key} cannot be read: its stored row is damaged. "
+            "It fires nothing and cannot be resumed; "
+            f"me.get({damage.key!r}).unsubscribe() removes it, then subscribe again",
+        )
+        for damage in stopped_by_damage(reading.rows)
+    )
 
 
 def workspace_entry_id(context_id: ContextId) -> str:
@@ -707,6 +695,7 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     card_entries,
     subscription_entries,
     namespace_entries,
+    damaged_subscription_entries,
     workspace_directory_entries,
     initial_workspace_entries,
     routed_since_entries,

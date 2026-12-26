@@ -1,4 +1,4 @@
-"""A trigger whose function or waiting firing is stored damaged stops only itself.
+"""A trigger that is stored damaged, or needs a damaged row, stops only itself.
 
 Three triggers fire once each; one row of the first is damaged. What the Host
 does with them is tested in `test_a_damaged_trigger_pauses_only_itself`.
@@ -7,6 +7,7 @@ does with them is tested in `test_a_damaged_trigger_pauses_only_itself`.
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -32,6 +33,7 @@ from perdura.abi.plugin.events import (
     WebhookEventSource,
     WebhookEventValue,
 )
+from perdura.app.application_boundary import ConflictBoundaryError, MutationCallContext
 from perdura.app.event_use_cases import EventUseCases
 from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
 from perdura.kernel.context.code_run_definitions import SUBMIT_CODE_RUN, SubmitCodeRun
@@ -40,6 +42,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     UnreadableRow,
 )
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.firing_rows import (
     WaitingFiring,
     startable_firings,
@@ -51,11 +54,18 @@ from perdura.kernel.context.events.occurrences import (
     EventOccurrence,
 )
 from perdura.kernel.context.events.registration import subscription_list_row
+from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.rows import EVENT_ACTION, EVENT_OCCURRENCE, SUBSCRIPTION
+from perdura.kernel.execution.current_state_rows import (
+    StateReading,
+    current_state_entries,
+)
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
+from returns.result import Failure
 
 pytestmark = pytest.mark.anyio
 
@@ -326,3 +336,98 @@ async def test_every_list_shows_the_others_and_marks_the_damaged_one(
         observed = await store.read(active_agent_subscriptions)
         assert [row.action is None for row in observed] == [True, False, False]
         assert _FUNCTION in str(observed[0].unreadable)
+
+
+async def test_a_damaged_subscription_stops_only_itself(
+    store: ContextStore, tmp_path: Path
+) -> None:
+    context = StoredContext(store, commands=EVENT_COMMANDS, time=40.0)
+    events = EventUseCases(context, public_base_url="http://localhost")
+    call = cast("Any", None)
+
+    def request(key: str) -> MutationCallContext:
+        return cast(
+            "MutationCallContext", SimpleNamespace(call=None, idempotency_key=key)
+        )
+
+    def fired(rows: RowReader) -> int:
+        return rows.count(EVENT_OCCURRENCE, "subscription", str(_DAMAGED))
+
+    with _damage(tmp_path, SUBSCRIPTION.name, str(_DAMAGED)):
+        waiting = [one.firing for one in await _startable(store)]
+        assert [
+            one.subscription_id for one in waiting if isinstance(one, EventOccurrence)
+        ] == _SOUND
+        assert len(waiting) == len(_SOUND)
+        observed = await store.read(active_agent_subscriptions)
+        assert [row.subscription_id for row in observed] == _SOUND
+        listed = (await events.list_events(call, CONTEXT)).unwrap()
+        assert [row.event_id for row in listed] == _SOUND
+        [marked] = (await events.list_unreadable_events(call, CONTEXT)).unwrap()
+        assert marked.event_id == _DAMAGED
+        assert (marked.unreadable.kind, marked.unreadable.key) == (
+            SUBSCRIPTION.name,
+            str(_DAMAGED),
+        )
+        activity = (await events.list_event_activity(call, CONTEXT)).unwrap()
+        assert [row.event_id for row in activity] == [*reversed(_SOUND), _DAMAGED]
+        shown = await store.read(lambda rows: current_state_entries(StateReading(rows)))
+        assert [entry.id for entry in shown if str(_DAMAGED) in entry.text] == [
+            f"subscription:unreadable:{_DAMAGED}"
+        ]
+
+        # A firing, a resume and a new function refuse without a change.
+        before = await store.read(fired)
+        with pytest.raises(ContextCommandRefused):
+            await _fire(store, "first", "first-again")
+        with pytest.raises(ContextCommandRefused):
+            await _resume(store)
+        refused = await events.resume_event(request("resume"), CONTEXT, _DAMAGED)
+        assert isinstance(refused.failure(), ConflictBoundaryError)
+        assert await store.read(fired) == before
+        await _fire(store, "second", "second-again")
+
+        # The person removes it, and the same request answers the same again.
+        for _attempt in range(2):
+            ended = await events.cancel_event(request("end"), CONTEXT, _DAMAGED)
+            assert ended.unwrap().event_id == _DAMAGED
+        other = await events.cancel_event(
+            request("end"), CONTEXT, SubscriptionId("absent")
+        )
+        assert isinstance(other, Failure)
+        assert (await events.list_unreadable_events(call, CONTEXT)).unwrap() == []
+        # Nothing of it waits any more, and it can be registered once more.
+        assert len(await _startable(store)) == 3
+        source = WebhookEventSource(endpoint_id="hook")
+        await register(store, "first-again", source, action=_ACTION["first"])
+        listed = (await events.list_events(call, CONTEXT)).unwrap()
+        assert [row.event_id for row in listed] == [*_SOUND, "first-again"]
+
+
+async def test_a_damaged_firing_keeps_its_context_only_while_it_may_run(
+    store: ContextStore, tmp_path: Path
+) -> None:
+    async def change(name: str, **fields: object) -> None:
+        record = await store.read(
+            lambda rows: subscription_row(rows, SubscriptionId(name))
+        )
+        await store.step(lambda tx: tx.put(record.model_copy(update=fields)))
+
+    async def work() -> str | None:
+        return await store.read(lambda rows: work_at_hand(rows, lambda _entry: False))
+
+    for name in _SOUND:
+        firing = await store.read(
+            lambda rows, name=name: rows.get(EVENT_OCCURRENCE, f"{name}-fired")
+        )
+        assert firing is not None
+        await store.step(
+            lambda tx, firing=firing: tx.put(firing.model_copy(update={"waits": False}))
+        )
+        await change(name, cancelled=True)
+    with _damage(tmp_path, EVENT_OCCURRENCE.name, str(_FIRED)):
+        # It may be repaired, and a resume of its trigger then runs it.
+        await change(_DAMAGED, hold=SubscriptionHoldReason.RECORD_UNREADABLE)
+        assert await work() == EVENT_OCCURRENCE.name
+        await change(_DAMAGED, cancelled=True)
+        assert await work() is None

@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import Awaitable, Callable, Set
+from contextlib import ExitStack, suppress
+from functools import partial
 from time import time as wall_clock_time
 from typing import Protocol
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, Tracer
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     FireEventTimer,
+    SubscriptionId,
 )
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -21,18 +24,28 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticSeverity,
 )
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.event_pause import tell_damage
 from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
+from perdura.kernel.context.code_run_state import code_run_id_of
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.commands import (
     RECORD_MISSED_EVENT_TIMER,
     RecordMissedEventTimer,
 )
+from perdura.kernel.context.events.firing_rows import event_source
 from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.rows import SUBSCRIPTION
+from perdura.kernel.context.events.subscription_reads import (
+    sound_subscriptions,
+    stopped_by_damage,
+)
+from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.messaging.idempotency import (
+    derive_intent_digest,
+    derive_message_id,
+)
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 # Same instrumentation scope name `perdura.infra.telemetry.otel.get_tracer()` uses:
@@ -118,8 +131,20 @@ class DurableScheduleExecutor:
         # correlated to the exact attempt that produced it.
         reconcile_span: Span | None = None
         fired: CommandId | None = None
+        told: set[CommandId] = set()
         while True:
-            nearest = await self._runtime.read(context_id, _nearest_timer)
+            nearest, untold = await self._runtime.read(
+                context_id,
+                partial(_timers, at=self._runtime.command_time(), told=told),
+            )
+            if untold is not None:
+                told.add(untold.command_id)
+                # The change that refuses it brings the next look.
+                with suppress(ContextCommandRefused):
+                    await self._runtime.submit(
+                        context_id, untold, deadline=self._runtime.new_deadline()
+                    )
+                continue
             now = self._runtime.command_time()
             if nearest is None or nearest[0] > now:
                 idle_due = (
@@ -224,19 +249,54 @@ def _span_trace_id(span: Span) -> str | None:
     return format(trace_id, "032x") if trace_id else None
 
 
-def _nearest_timer(
-    rows: RowReader,
-) -> tuple[OccurredAt, EventSubscriptionRecord] | None:
-    """The timer that fires next; of two at one time, always the same one."""
+def _timers(
+    rows: ContextRows, *, at: OccurredAt, told: Set[CommandId]
+) -> tuple[tuple[OccurredAt, EventSubscriptionRecord] | None, Command | None]:
+    """The timer that fires next, and what tells of a damaged subscription.
+
+    Of two timers at one time it is always the same one. A subscription that is
+    stored damaged is told of here, where every live one is read.
+    """
 
     waiting = [
         (due, record)
-        for record in rows.where(SUBSCRIPTION, "live", "1")
+        for record in sound_subscriptions(rows)
         if (due := record.waits_until) is not None
     ]
-    if not waiting:
+    nearest = min(
+        waiting, key=lambda timer: (timer[0], timer[1].schedule_id), default=None
+    )
+    return nearest, _untold_damage(rows, at, told)
+
+
+def _untold_damage(
+    rows: ContextRows, at: OccurredAt, told: Set[CommandId]
+) -> Command | None:
+    """What tells of the next damaged subscription its Agent has not heard of.
+
+    One that is asked for in `told` is not asked for again, refused or not. A
+    paused Context hears of it when it is resumed.
+    """
+
+    if rows.context.paused or rows.context.lifecycle is not ContextLifecycle.OPEN:
         return None
-    return min(waiting, key=lambda timer: (timer[0], timer[1].schedule_id))
+    for damage in stopped_by_damage(rows):
+        command = tell_damage(
+            rows,
+            SubscriptionId(damage.key),
+            None,
+            damage,
+            at=at,
+            source=event_source(),
+            episode=str(damage),
+        )
+        if (
+            command.command_id not in told
+            and rows.number(CODE_RUN_RECORD, str(code_run_id_of(command.command_id)))
+            is None
+        ):
+            return command
+    return None
 
 
 __all__ = [

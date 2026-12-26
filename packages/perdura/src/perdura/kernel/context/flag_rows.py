@@ -61,6 +61,10 @@ from perdura.kernel.context.events.commands import RecordMissedEventTimer
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.models import EventFired, EventTimerMissed
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
+from perdura.kernel.context.events.subscription_reads import (
+    sound_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.received_message import (
@@ -77,7 +81,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     SETTINGS,
-    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
     latest,
@@ -156,7 +159,9 @@ def arriving_flags(
         case RecordExternalEventFire():
             sources = _arriving_event(rows, arriving.subscription_id)
         case FireEventTimer() | RecordMissedEventTimer():
-            waiting = rows.where(SUBSCRIPTION, "schedule", str(arriving.schedule_id))
+            waiting = sound_subscriptions(
+                rows, RowPage(lookup=("schedule", str(arriving.schedule_id)))
+            )
             sources = (
                 _arriving_event(rows, waiting[0].subscription.subscription_id)
                 if waiting
@@ -215,7 +220,7 @@ def _arriving_delegation(rows: RowReader, data: ReceiveDelegation) -> _Sources:
 def _arriving_event(
     rows: RowReader, subscription_id: SubscriptionId
 ) -> _Sources | None:
-    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    record = sound_subscription(rows, subscription_id)
     if (
         record is None
         or record.status is not EventSubscriptionStatus.ACTIVE
@@ -505,7 +510,7 @@ def _call(rows: RowReader, operation: NativeOperationRecord | None) -> _Sources:
 def _subscription(rows: RowReader, subscription_id: SubscriptionId) -> _Sources:
     """The flags the subscription recorded, else those of what registered it."""
 
-    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    record = sound_subscription(rows, subscription_id)
     if record is None:
         return ()
     subscription = record.subscription

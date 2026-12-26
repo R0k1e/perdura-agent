@@ -98,6 +98,7 @@ from perdura.kernel.context.delegation_records import (
     Delegation,
     DelegationOutcome,
 )
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow
@@ -116,7 +117,6 @@ from perdura.kernel.context.rows import (
     DELEGATION,
     INPUT,
     MESSAGE,
-    SUBSCRIPTION,
     WORK_ITEM,
 )
 from perdura.kernel.context.work.end_rows import next_end, read_end
@@ -373,7 +373,9 @@ def _messages_for_subscriptions(
     context_id = rows.context.context_id
     subscriptions = [
         (record.subscription.subscription_id, source)
-        for record in rows.where(SUBSCRIPTION, "source", EventSourceKind.MESSAGE.value)
+        for record in sound_subscriptions(
+            rows, RowPage(lookup=("source", EventSourceKind.MESSAGE.value))
+        )
         if isinstance(source := record.subscription.source, MessageEventSource)
         and record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT

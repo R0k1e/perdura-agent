@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 0d50be8f14532e1b37a72c623996ef1b84b528114bde4079c21dab5ce9fe931e
+# Public OpenAPI SHA256: 0980f640980af63b655eb062afd3aa646a2705a48534367370834667b8132462
 from __future__ import annotations
 
 import re
@@ -65,6 +65,7 @@ from perdura.sdk._generated.models import (
     ResourceUploadResponse,
     RevokeTaskPermissionRequest,
     TaskPermissionRevokeReceipt,
+    UnreadableContextEventListResponse,
     UnreadableRecord,
     WorkItemDelegated,
     WorkItemDelegateRequest,
@@ -747,6 +748,16 @@ class GeneratedPublicTransport:
             operations.LIST_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_GET,
             path_parameters=_context_path(context_id),
             decode=TypeAdapter(ContextEventListResponse).validate_json,
+            call_options=call_options,
+        )
+
+    async def unreadable_events(
+        self, context_id: ContextId, *, call_options: ClientCallOptions
+    ) -> Result[UnreadableContextEventListResponse, RemoteFailure]:
+        return await self._request(
+            operations.UNREADABLE_EVENTS_API_V1_CONTEXTS_CONTEXT_ID_EVENTS_UNREADABLE_GET,
+            path_parameters=_context_path(context_id),
+            decode=TypeAdapter(UnreadableContextEventListResponse).validate_json,
             call_options=call_options,
         )
 

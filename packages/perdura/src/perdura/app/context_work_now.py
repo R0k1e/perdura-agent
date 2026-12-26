@@ -20,13 +20,13 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import waits_only_for_reply
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
     OPERATION,
-    SUBSCRIPTION,
     TURN,
     active_inference,
 )
@@ -127,7 +127,7 @@ def triggers(rows: RowReader) -> tuple[DashboardContextContinuationView, ...]:
             next_fire_at=record.waits_until,
         )
         for record in sorted(
-            rows.where(SUBSCRIPTION, "live", "1"),
+            sound_subscriptions(rows),
             key=lambda record: str(record.subscription.subscription_id),
         )
     )

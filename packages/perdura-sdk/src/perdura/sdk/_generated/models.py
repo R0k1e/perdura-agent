@@ -2678,6 +2678,32 @@ class TaskPermissionRevokeReceipt(BaseModel):
     revoked: Annotated[bool, Field(title="Revoked")]
 
 
+class UnreadableContextEvent(BaseModel):
+    """
+    A subscription whose own stored row is damaged.
+
+    It fires nothing and cannot be resumed; cancelling it removes it.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    event_id: Annotated[str, Field(min_length=1, title="Event Id")]
+    unreadable: UnreadableRecord
+
+
+class UnreadableContextEventListResponse(RootModel[list[UnreadableContextEvent]]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[
+        list[UnreadableContextEvent], Field(title="UnreadableContextEventListResponse")
+    ]
+
+
 class WebhookEndpointPermissionObject(BaseModel):
     model_config = ConfigDict(
         defer_build=True,

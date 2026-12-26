@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.damaged_rows import damaged_store_rows
 from helpers.lived_context import open_lived_context
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
@@ -17,8 +18,10 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
 )
 from perdura.kernel.context.events.firing_rows import hold_subscription
+from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
+    current_state_entries,
     subscription_entries,
 )
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -163,3 +166,36 @@ async def test_subscription_with_50000_char_code_action_prints_only_short_summar
     assert len(entries[0].text) < 400
     assert "huge-action" in entries[0].text
     assert "a" * 50 not in entries[0].text
+
+
+@pytest.mark.anyio
+async def test_a_damaged_paused_subscription_leaves_the_others_shown(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "context.db"
+    context = await open_lived_context(path)
+    code = "async def run_job(event):\n    pass\n"
+    try:
+        for name in ("event:o_lost", "event:o_kept"):
+            await context.happens(
+                REGISTER_EVENT_SUBSCRIPTION,
+                _register(context.store.context_id, name, code=code),
+            )
+            await context.store.step(
+                lambda tx, name=name: hold_subscription(
+                    tx,
+                    SubscriptionId(name),
+                    reason=SubscriptionHoldReason.RECORD_UNREADABLE,
+                )
+            )
+        with damaged_store_rows(path, SUBSCRIPTION.name, keys=("event:o_lost",)):
+            entries = await context.store.read(
+                lambda rows: current_state_entries(StateReading(rows))
+            )
+    finally:
+        await context.close()
+
+    by_id = {entry.id: entry.text for entry in entries if "event:o_" in entry.text}
+    assert set(by_id) == {"sub:event:o_kept", "subscription:unreadable:event:o_lost"}
+    assert "damaged" in by_id["sub:event:o_kept"]
+    assert "resume()" in by_id["sub:event:o_kept"]

@@ -73,6 +73,11 @@ from perdura.kernel.context.events.occurrences import (
     EventOccurrence,
     SourceRefusal,
 )
+from perdura.kernel.context.events.subscription_reads import (
+    readable_subscription,
+    sound_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.routing import (
     CLAIM_MESSAGE_FOR_SUBSCRIPTION,
     ClaimMessageForSubscription,
@@ -127,11 +132,17 @@ def event_source(
 def subscription_row(
     rows: RowReader, subscription_id: SubscriptionId
 ) -> EventSubscriptionRecord:
-    record = rows.get(SUBSCRIPTION, str(subscription_id))
+    """The subscription a Command acts on; a damaged one refuses the Command."""
+
+    record = readable_subscription(rows, subscription_id)
     if record is None:
         raise KeyError(
             f"Event subscription does not exist; subscription_id={subscription_id!r}"
         )
+    if isinstance(record, StoredRowInvalid):
+        raise ContextCommandRefused(
+            f"The subscription is stored damaged: {record}"
+        ) from record
     return record
 
 
@@ -140,10 +151,15 @@ def due_timer(
 ) -> tuple[EventSubscriptionRecord, TimerEventSource, OccurredAt]:
     """The subscription that waits for this occurrence, and its time, now past."""
 
-    waiting = rows.where(SUBSCRIPTION, "schedule", str(schedule_id))
+    schedule = RowPage(lookup=("schedule", str(schedule_id)))
+    waiting = rows.readable(SUBSCRIPTION, schedule)
     if not waiting:
         raise ValueError(f"{needs} a timer that waits for it")
-    (record,) = waiting
+    ((_number, record),) = waiting
+    if isinstance(record, StoredRowInvalid):
+        raise ContextCommandRefused(
+            f"The timer is stored damaged: {record}"
+        ) from record
     source, due = record.subscription.source, record.waits_until
     if not isinstance(source, TimerEventSource) or due is None:
         raise ValueError(f"{needs} a timer subscription")
@@ -340,7 +356,9 @@ def fire_for_work(tx: ContextTransaction, value: WorkItemEventValue) -> None:
     """Fire each subscription to a WorkItem that just ended, once."""
 
     records = sorted(
-        tx.where(SUBSCRIPTION, "source", EventSourceKind.WORK_ITEM.value),
+        sound_subscriptions(
+            tx, RowPage(lookup=("source", EventSourceKind.WORK_ITEM.value))
+        ),
         key=lambda record: str(record.subscription.subscription_id),
     )
     for record in records:
@@ -383,12 +401,13 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     """The firings whose code still has to start, in the order they fired.
 
     A paused subscription keeps its firings until it is resumed, and they are
-    passed over. So is one that no longer runs for its subscription: it was
-    damaged when that ended or got another function.
+    passed over. So are those of a damaged subscription, and one that no longer
+    runs for its subscription: it was damaged when that ended or got another
+    function.
     """
 
     owner = context_of(rows).context_id
-    records: dict[SubscriptionId, EventSubscriptionRecord] = {}
+    records: dict[SubscriptionId, EventSubscriptionRecord | None] = {}
     after = None
     while page := rows.readable(
         EVENT_OCCURRENCE,
@@ -402,11 +421,30 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
             else:
                 identity = firing.subscription_id
                 if identity not in records:
-                    records[identity] = subscription_row(rows, identity)
+                    records[identity] = sound_subscription(rows, identity)
                 record = records[identity]
                 runs = firing.runs_for(record, owner=owner)
             if record is not None and runs and record.hold is None:
                 yield WaitingFiring(firing, record)
+
+
+def a_firing_waits(rows: RowReader) -> bool:
+    """Whether a firing may still run, of a paused subscription too.
+
+    A damaged one of a subscription that ended never does.
+    """
+
+    after = None
+    while page := rows.readable(
+        EVENT_OCCURRENCE, _WAITING._replace(after=after, limit=1)
+    ):
+        ((after, firing),) = page
+        if isinstance(firing, EventOccurrence):
+            return True
+        owner = subscription_of_damaged(rows, after)
+        if owner is not None and not owner.cancelled:
+            return True
+    return False
 
 
 def subscription_of_damaged(
@@ -415,7 +453,7 @@ def subscription_of_damaged(
     """The subscription of a damaged firing, which only its lookup still names."""
 
     owner = rows.found_by(EVENT_OCCURRENCE, number, "subscription")
-    return None if owner is None else rows.get(SUBSCRIPTION, owner)
+    return None if owner is None else sound_subscription(rows, owner)
 
 
 def startable_firings(rows: RowReader, *, limit: int) -> tuple[WaitingFiring, ...]:
@@ -442,7 +480,8 @@ def take_pending_firing(
             and firing.claimed_message_id == submission.claimed_message_id
             and firing.action == submission.event_action
             and not tx.context.paused
-            and subscription_row(tx, firing.subscription_id).hold is None
+            and (record := sound_subscription(tx, firing.subscription_id)) is not None
+            and record.hold is None
         ):
             tx.put(firing.model_copy(update={"waits": False}))
             return firing.message_id
@@ -456,16 +495,22 @@ def pause_unreadable(
 ) -> None:
     """Pause a subscription that needs a damaged row; its firings keep waiting.
 
-    Refused when the subscription changed since the row was read.
+    One whose own row is damaged is stopped by that alone, and this code only
+    tells its Agent. Refused when the subscription changed since the row was read.
     """
 
     record = (
         None
         if submission.subscription_id is None
-        else tx.get(SUBSCRIPTION, str(submission.subscription_id))
+        else readable_subscription(tx, submission.subscription_id)
     )
+    if isinstance(record, StoredRowInvalid):
+        if tx.context.paused or row.kind != SUBSCRIPTION.name:
+            raise EventFiringDispatchRefused("The subscription is stored damaged")
+        return
     if (
         record is None
+        or row.kind == SUBSCRIPTION.name
         or record.cancelled
         or record.hold is not None
         or tx.context.paused
@@ -491,14 +536,18 @@ def hand_over_firings(
 def drop_unowned_firings(tx: ContextTransaction) -> None:
     """Let no firing wait whose subscription ended or has another function now.
 
-    A held subscription keeps its firings for when it is resumed. A damaged one
-    stays as it is, and one of a cancelled subscription is passed over.
+    A held subscription keeps its firings for when it is resumed, and one that is
+    stored damaged for when it is repaired. A damaged firing stays as it is, and
+    one of a cancelled subscription is passed over.
     """
 
     owner = tx.context.context_id
     for _number, firing in tx.readable(EVENT_OCCURRENCE, _WAITING):
-        if isinstance(firing, EventOccurrence) and not firing.runs_for(
-            tx.get(SUBSCRIPTION, str(firing.subscription_id)), owner=owner
+        if not isinstance(firing, EventOccurrence):
+            continue
+        record = readable_subscription(tx, firing.subscription_id)
+        if not isinstance(record, StoredRowInvalid) and not firing.runs_for(
+            record, owner=owner
         ):
             tx.put(firing.model_copy(update={"waits": False}))
 
@@ -550,9 +599,9 @@ def ran_beside_a_pause(
     pause begins after it and counts.
     """
 
-    if (record := rows.get(SUBSCRIPTION, str(subscription_id))) is None:
+    if (record := readable_subscription(rows, subscription_id)) is None:
         return False
-    if record.hold is not None:
+    if isinstance(record, StoredRowInvalid) or record.hold is not None:
         # An upgraded store holds its settlements before its open CodeRuns.
         return True
     began = rows.number(CODE_RUN, str(code_run_id))
@@ -577,7 +626,7 @@ def hold_subscription(
     An unknown effect replaces failures as the reason: a person checks it first.
     """
 
-    record = tx.get(SUBSCRIPTION, str(subscription_id))
+    record = sound_subscription(tx, subscription_id)
     if (
         record is None
         or record.cancelled
@@ -629,6 +678,7 @@ FIRING_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
 __all__ = [
     "FIRING_COMMANDS",
     "WaitingFiring",
+    "a_firing_waits",
     "drop_unowned_firings",
     "due_timer",
     "event_source",

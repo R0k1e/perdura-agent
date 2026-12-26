@@ -45,6 +45,7 @@ from perdura.contracts.public.events.views import (
     EventSourceSpecView,
     EventUnreadableView,
     EventWakeExecutionView,
+    UnreadableContextEvent,
     WebhookEventSourceView,
 )
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOutcome
@@ -52,11 +53,8 @@ from perdura.kernel.context.events.commands import (
     cancel_subscription_command,
     resume_subscription_command,
 )
-from perdura.kernel.context.events.firing_rows import (
-    subscription_of_damaged,
-    subscription_row,
-)
 from perdura.kernel.context.events.models import (
+    EventSubscriptionCancelled,
     EventSubscriptionRecord,
     EventSubscriptionResumed,
 )
@@ -72,13 +70,19 @@ from perdura.kernel.context.events.schedule_projections import (
     build_context_event_schedule,
 )
 from perdura.kernel.context.events.source_failure import SourceKind
+from perdura.kernel.context.events.subscription_reads import (
+    damaged_subscriptions,
+    readable_subscription,
+    sound_subscriptions,
+)
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
-    SUBSCRIPTION,
+    EVENT_OCCURRENCE,
     UNAVAILABLE_SOURCE,
+    context_of,
 )
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.command import Command
@@ -92,7 +96,7 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
     StoredRowInvalid,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -168,7 +172,7 @@ def _context_events(rows: ContextRows, public_base_url: str) -> list[ContextEven
         rows.get(UNAVAILABLE_SOURCE, SourceKind.FILE_EVENTS.value) is not None
     )
     events: list[ContextEvent] = []
-    for record in rows.all(SUBSCRIPTION):
+    for record in sound_subscriptions(rows, RowPage()):
         subscription, status = record.subscription, record.status
         identity, source = subscription.subscription_id, subscription.source
         active = status is EventSubscriptionStatus.ACTIVE
@@ -263,10 +267,14 @@ def _event_activity(
 ) -> EventActivityView:
     if isinstance(occurrence, StoredRowInvalid):
         number = occurrence.number
-        fired = None if number is None else subscription_of_damaged(rows, number)
+        fired = (
+            None
+            if number is None
+            else rows.found_by(EVENT_OCCURRENCE, number, "subscription")
+        )
         return EventUnreadableView(
             activity_id=MessageId(occurrence.key),
-            event_id=None if fired is None else fired.subscription.subscription_id,
+            event_id=None if fired is None else SubscriptionId(fired),
             unreadable=UnreadableRecord(kind=occurrence.kind, key=occurrence.key),
         )
     if (refused := occurrence.refused) is not None:
@@ -290,11 +298,9 @@ def _event_activity(
             )
         execution, outcome = ran
     elif occurrence.action is None:
-        record = subscription_row(rows, occurrence.subscription_id)
+        # A subscription is stored in the Context that owns it.
         execution, outcome = (
-            EventWakeExecutionView(
-                owner_context_id=record.subscription.owner_context_id
-            ),
+            EventWakeExecutionView(owner_context_id=context_of(rows).context_id),
             None,
         )
     else:
@@ -330,6 +336,20 @@ def _event_schedule_occurrence(
     )
 
 
+def _not_resumable(
+    event_id: SubscriptionId, damage: StoredRowInvalid
+) -> ConflictBoundaryError:
+    return ConflictBoundaryError(
+        problem=BoundaryProblem(
+            message=(
+                "This subscription is stored damaged, so it cannot be resumed. "
+                "Cancel it and let the Agent subscribe again."
+            ),
+            detail={"event_id": str(event_id), "unreadable": str(damage)},
+        )
+    )
+
+
 class EventUseCases:
     def __init__(self, runtime: ContextEventRuntime, *, public_base_url: str) -> None:
         self._runtime = runtime
@@ -345,6 +365,26 @@ class EventUseCases:
                 call,
                 context_id,
                 lambda rows: _context_events(rows, self._public_base_url),
+            )
+
+        return await boundary_result(read)
+
+    async def list_unreadable_events(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> Result[list[UnreadableContextEvent], BoundaryError]:
+        """The subscriptions `list_events` cannot show: their own row is damaged."""
+
+        async def read() -> list[UnreadableContextEvent]:
+            return await self._runtime.read(
+                call,
+                context_id,
+                lambda rows: [
+                    UnreadableContextEvent(
+                        event_id=SubscriptionId(damage.key),
+                        unreadable=UnreadableRecord(kind=damage.kind, key=damage.key),
+                    )
+                    for damage in damaged_subscriptions(rows)
+                ],
             )
 
         return await boundary_result(read)
@@ -411,13 +451,16 @@ class EventUseCases:
         call: BoundaryCallContext,
         context_id: ContextId,
         event_id: SubscriptionId,
-    ) -> EventSubscriptionRecord:
+    ) -> EventSubscriptionRecord | StoredRowInvalid:
         record = await self._runtime.read(
-            call, context_id, lambda rows: rows.get(SUBSCRIPTION, str(event_id))
+            call, context_id, lambda rows: readable_subscription(rows, event_id)
         )
         if record is None:
             raise KeyError(f"Event {event_id!r} is not in Context {context_id!r}")
-        if record.subscription.owner_context_id != context_id:
+        if (
+            not isinstance(record, StoredRowInvalid)
+            and record.subscription.owner_context_id != context_id
+        ):
             raise ValueError("Event subscription belongs to another Context")
         return record
 
@@ -429,11 +472,21 @@ class EventUseCases:
     ) -> Result[EventCancellation, BoundaryError]:
         async def commit() -> EventCancellation:
             async with self._runtime.hold():
-                record = await self._owned(call.call, context_id, event_id)
-                if not record.cancelled:
-                    command_id = derive_ingress_command_id(
-                        call.idempotency_key, CANCEL_EVENT_SUBSCRIPTION
-                    )
+                command_id = derive_ingress_command_id(
+                    call.idempotency_key, CANCEL_EVENT_SUBSCRIPTION
+                )
+                try:
+                    record = await self._owned(call.call, context_id, event_id)
+                except KeyError:
+                    # A damaged one is gone once it was cancelled.
+                    if not await self._cancelled_by(
+                        call.call, context_id, command_id, event_id
+                    ):
+                        raise
+                    record = None
+                if record is not None and (
+                    isinstance(record, StoredRowInvalid) or not record.cancelled
+                ):
                     await self._runtime.submit(
                         call,
                         context_id,
@@ -448,6 +501,30 @@ class EventUseCases:
                 )
 
         return await boundary_result(commit)
+
+    async def _cancelled_by(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        command_id: CommandId,
+        event_id: SubscriptionId,
+    ) -> bool:
+        """Whether this request already ended this subscription."""
+
+        prior = await self._runtime.read_command_receipt(call, context_id, command_id)
+        message_id = (
+            None
+            if prior is None
+            else stored_message_id(command_id, prior.receipt.message_ids)
+        )
+        if message_id is None:
+            return False
+        positioned = await self._runtime.get_message(context_id, message_id)
+        fact = None if positioned is None else positioned[2].data
+        return (
+            isinstance(fact, EventSubscriptionCancelled)
+            and fact.subscription_id == event_id
+        )
 
     async def resume_event(
         self,
@@ -465,6 +542,8 @@ class EventUseCases:
         async def commit() -> Result[EventResumption, BoundaryError]:
             async with self._runtime.hold():
                 record = await self._owned(call.call, context_id, event_id)
+                if isinstance(record, StoredRowInvalid):
+                    return Failure(_not_resumable(event_id, record))
                 command_id = derive_ingress_command_id(
                     call.idempotency_key, RESUME_EVENT_SUBSCRIPTION
                 )
@@ -499,6 +578,8 @@ class EventUseCases:
                     ),
                 )
                 resumed = await self._owned(call.call, context_id, event_id)
+                if isinstance(resumed, StoredRowInvalid):
+                    return Failure(_not_resumable(event_id, resumed))
                 return Success(
                     EventResumption(
                         status=resumed.status,

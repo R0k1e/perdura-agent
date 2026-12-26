@@ -10,12 +10,12 @@ Context that a person answers. An Agent with no open work waits for nothing.
 from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.kernel.communication.channel_rows import channel_members
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     INFERENCE,
     MESSAGE,
     OPERATION,
-    SUBSCRIPTION,
     WORK_ITEM,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkWaitKind
@@ -48,7 +48,7 @@ def rests_on_events(rows: RowReader) -> bool:
 
     return any(
         record.subscription.origin is EventSubscriptionOrigin.AGENT
-        for record in rows.where(SUBSCRIPTION, "live", "1")
+        for record in sound_subscriptions(rows)
     )
 
 

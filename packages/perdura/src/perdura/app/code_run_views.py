@@ -49,6 +49,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -57,7 +58,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     NAMESPACE_VIEW,
     OPERATION,
-    SUBSCRIPTION,
     WORK_ITEM,
     addressed_inference,
 )
@@ -119,7 +119,7 @@ def _code_run_wake_kind(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunW
         subscription = (
             None
             if fact.subscription_id is None
-            else rows.get(SUBSCRIPTION, str(fact.subscription_id))
+            else sound_subscription(rows, fact.subscription_id)
         )
         if (
             subscription is not None
@@ -316,7 +316,7 @@ def _handle_since(
     if item.handle_type == EVENT_SUBSCRIPTION_HANDLE_TYPE:
         raw_sub = identity.get("subscription_id")
         if isinstance(raw_sub, str) and raw_sub:
-            subscription = rows.get(SUBSCRIPTION, raw_sub)
+            subscription = sound_subscription(rows, raw_sub)
             return None if subscription is None else subscription.registered_at
         return None
     if item.handle_type in _MESSAGE_HANDLE_TYPES:

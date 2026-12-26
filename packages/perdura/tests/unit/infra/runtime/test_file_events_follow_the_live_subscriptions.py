@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
 from helpers.conversation_rows import code_claim
+from helpers.damaged_rows import damaged_store_rows
 from perdura.abi.execution.filesystem_identity import (
     FilesystemIdentity,
     FilesystemNamespace,
@@ -37,6 +38,7 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     HeldSubscription,
 )
+from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -103,6 +105,16 @@ async def test_only_active_file_subscriptions_are_watched(tmp_path: Path) -> Non
         second,
     )
     assert await _names(store) == ["first", "second"]
+    for harmed in ("first", "hook", "timer"):
+        with damaged_store_rows(
+            tmp_path / "domain.db", SUBSCRIPTION.name, keys=(harmed,)
+        ):
+            assert await _names(store) == [
+                name for name in ("first", "second") if name != harmed
+            ]
+            assert ("deploys", "hook") in (
+                await store.read(webhook_subscriptions)
+            ) or harmed == "hook"
     assert await store.read(webhook_subscriptions) == {("deploys", "hook")}
     await store.step(lambda tx: tx.put(first.model_copy(update={"cancelled": True})))
     assert await _names(store) == ["second"]

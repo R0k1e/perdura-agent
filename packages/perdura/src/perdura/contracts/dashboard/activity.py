@@ -429,7 +429,8 @@ class DashboardWorkActivityEventFired(_ActivityItem):
         DashboardWorkActivityCategory.PROGRESS
     )
     event_id: SubscriptionId
-    source_kind: EventSourceKind
+    # None when neither the occurrence nor its subscription reads.
+    source_kind: EventSourceKind | None
     source: DashboardWorkActivityEventSource = None
     action_kind: EventExecutionKind
     detail: DashboardWorkActivityEventDetail
@@ -443,7 +444,8 @@ class DashboardWorkActivityEventSourceRejected(_ActivityItem):
         DashboardWorkActivityCategory.PROGRESS
     )
     event_id: SubscriptionId
-    source_kind: EventSourceKind
+    # None when neither the occurrence nor its subscription reads.
+    source_kind: EventSourceKind | None
     source: DashboardWorkActivityEventSource = None
     detail: DashboardWorkActivityEventDetail
 

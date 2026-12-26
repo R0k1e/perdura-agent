@@ -2,7 +2,7 @@ import type { CatalogShape } from "@/infra/i18n/catalog";
 import { events } from "@/infra/i18n/domains/events";
 
 export const zhCNEvents = {
-  triggers: {createdByAgent: "想加规则，直接在对话里告诉它，比如“每天 8 点提醒我”。", details: "详情", emptyTitle: "还没有自动运行", emptyBody: "在对话里告诉 Perdura，比如“每天 8 点提醒我”，规则就会出现在这里。"},
+  triggers: {unreadable: "已损坏的触发器", unreadableBody: "它的存储记录无法读取（{record}）。它不会运行，也无法恢复。请移除后让 Perdura 重新设置。", remove: "移除", removePrompt: "移除这个已损坏的触发器？", removeConsequence: "它会被删除，以前的运行记录会保留。", createdByAgent: "想加规则，直接在对话里告诉它，比如“每天 8 点提醒我”。", details: "详情", emptyTitle: "还没有自动运行", emptyBody: "在对话里告诉 Perdura，比如“每天 8 点提醒我”，规则就会出现在这里。"},
   "row": {
     "cancelConfirmPrompt": "停止此触发器？",
     "confirmCancel": "停止触发器",

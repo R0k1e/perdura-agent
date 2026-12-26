@@ -67,12 +67,14 @@ from perdura.kernel.context.events.source_failure import (
     UnavailableSource,
     decide_record_source_failure,
 )
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.rows import (
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
     ContextTransaction,
 )
 from perdura.kernel.inbox.claims import receive_own_fact
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import (
     CommandName,
@@ -120,7 +122,7 @@ def register_subscription(
     subscription_id, source = subscription.subscription_id, subscription.source
     if subscription.owner_context_id != context.context_id:
         raise ValueError("Event subscription belongs to another Context")
-    if tx.get(SUBSCRIPTION, str(subscription_id)) is not None:
+    if tx.number(SUBSCRIPTION, str(subscription_id)) is not None:
         raise ValueError(
             "event registration requires a unique subscription id; "
             f"subscription_id={subscription_id!r}"
@@ -207,15 +209,22 @@ def update_subscription(tx: ContextTransaction, data: UpdateEventSubscription) -
 
 
 def cancel_subscription(tx: ContextTransaction, data: CancelEventSubscription) -> None:
-    """End a subscription and its firings not yet run."""
+    """End a subscription and its firings not yet run.
 
-    record = subscription_row(tx, data.subscription_id)
-    if record.cancelled:
-        raise ValueError(
-            "event_commands.decide_cancel_event_subscription: subscription "
-            f"was already cancelled; subscription_id={data.subscription_id!r}"
-        )
-    tx.put(record.model_copy(update={"cancelled": True}))
+    Nothing of a damaged row can be kept, so it goes. What the subscription was,
+    the fact of its registration still says.
+    """
+
+    if isinstance(readable_subscription(tx, data.subscription_id), StoredRowInvalid):
+        tx.discard(SUBSCRIPTION, str(data.subscription_id))
+    else:
+        record = subscription_row(tx, data.subscription_id)
+        if record.cancelled:
+            raise ValueError(
+                "event_commands.decide_cancel_event_subscription: subscription "
+                f"was already cancelled; subscription_id={data.subscription_id!r}"
+            )
+        tx.put(record.model_copy(update={"cancelled": True}))
     _state(
         tx,
         data.event_message_id,

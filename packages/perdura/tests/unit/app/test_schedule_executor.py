@@ -9,6 +9,7 @@ from typing import cast
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.damaged_rows import damaged_store_rows
 from helpers.event_rows import (
     EVENT_COMMANDS,
     register,
@@ -39,6 +40,8 @@ from perdura.app.schedule_executor import (
     MISSED_FIRING_GRACE_SECONDS,
     DurableScheduleExecutor,
 )
+from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
+from perdura.kernel.context.code_run_definitions import SUBMIT_CODE_RUN
 from perdura.kernel.context.events.commands import RECORD_MISSED_EVENT_TIMER
 from perdura.kernel.context.rows import SUBSCRIPTION
 from perdura.kernel.messaging.command import Command
@@ -193,6 +196,48 @@ async def test_a_replacement_that_can_never_fire_waits_for_nothing(
 
     assert await executor.reconcile(CONTEXT) is None
     assert len(context.submitted) == 1
+    await store.log.close()
+
+
+async def test_a_damaged_subscription_is_told_once_and_stops_no_timer(
+    tmp_path: Path,
+) -> None:
+    store = await open_context_store(tmp_path / "domain.db")
+    for name in ("timer", "harmed", "also-harmed"):
+        await register(store, name, TimerEverySource(seconds=5.0), at=0.0)
+    commands = {**EVENT_COMMANDS, **CODE_RUN_COMMANDS}
+
+    async def paused(value: bool) -> None:
+        await store.step(
+            lambda tx: tx.put(tx.context.model_copy(update={"paused": value}))
+        )
+
+    async def told(at: float) -> list[str]:
+        """Which rows a Host started then names, after it looked twice."""
+
+        context = StoredContext(store, commands=commands, time=1.0)
+        executor = DurableScheduleExecutor(runtime=context)
+        context.time = at
+        for _look in range(2):
+            await executor.reconcile(CONTEXT)
+        named = [
+            command.data.submission.unreadable.key
+            for command in context.submitted
+            if command.name == SUBMIT_CODE_RUN
+        ]
+        names = [command.name for command in context.submitted]
+        assert names.count(FIRE_EVENT_TIMER) == 1
+        return named
+
+    with damaged_store_rows(
+        tmp_path / "domain.db", SUBSCRIPTION.name, keys=("harmed", "also-harmed")
+    ):
+        # A paused Context runs no code; its Agent hears of it at the resume.
+        await paused(True)
+        assert await told(at=5.0) == []
+        await paused(False)
+        assert sorted(await told(at=10.0)) == ["also-harmed", "harmed"]
+        assert await told(at=15.0) == []
     await store.log.close()
 
 

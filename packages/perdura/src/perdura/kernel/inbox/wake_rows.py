@@ -36,6 +36,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceRestored,
     SourceUnavailable,
 )
+from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
@@ -47,7 +48,6 @@ from perdura.kernel.context.rows import (
     MEMBERSHIP,
     MESSAGE,
     OPERATION,
-    SUBSCRIPTION,
     WORK_ITEM,
     context_of,
 )
@@ -176,7 +176,7 @@ def _watches_the_source(
     own = context_of(rows).context_id
     return any(
         _depends_on(rows, record.subscription.source, source)
-        for record in rows.where(SUBSCRIPTION, "live", "1")
+        for record in sound_subscriptions(rows)
         if record.subscription.origin is EventSubscriptionOrigin.AGENT
         and record.subscription.owner_context_id == own
     )

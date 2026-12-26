@@ -59,6 +59,14 @@ class ContextSubscriptionObservation(DeferredBoundaryModel):
     unreadable: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class UnreadableSubscription(DeferredBoundaryModel):
+    """A subscription whose own stored row is damaged, and why. It fires nothing."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    subscription_id: SubscriptionId
+    unreadable: str
+
+
 class ContextResultObservation(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     ref: ResultVersionRef | ResultRef
@@ -80,6 +88,9 @@ class ContextReadObservation(DeferredBoundaryModel):
     plan: tuple[ContextWorkObservation, ...]
     active_subscriptions: tuple[ContextSubscriptionObservation, ...]
     latest_result: ContextResultObservation | None
+    unreadable_subscriptions: tuple[UnreadableSubscription, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def _fired(count: int, limit: int | None) -> str:

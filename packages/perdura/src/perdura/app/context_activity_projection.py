@@ -185,7 +185,7 @@ class ActivityFactReads(Protocol):
 
     async def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
-    ) -> EventSourceKind: ...
+    ) -> EventSourceKind | None: ...
 
     async def event_source(
         self, event_id: SubscriptionId

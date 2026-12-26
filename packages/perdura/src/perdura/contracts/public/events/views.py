@@ -115,6 +115,18 @@ class ContextEvent(BaseModel, frozen=True):
     unreadable: UnreadableRecord | None = None
 
 
+class UnreadableContextEvent(BaseModel, frozen=True):
+    """A subscription whose own stored row is damaged.
+
+    It fires nothing and cannot be resumed; cancelling it removes it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: SubscriptionId
+    unreadable: UnreadableRecord
+
+
 class EventScheduleOccurrenceView(BaseModel, frozen=True):
     """One future timer occurrence projected from the current Context schedule."""
 
@@ -184,6 +196,10 @@ class ContextEventListResponse(RootModel[tuple[ContextEvent, ...]]):
     model_config = ConfigDict(frozen=True)
 
 
+class UnreadableContextEventListResponse(RootModel[tuple[UnreadableContextEvent, ...]]):
+    model_config = ConfigDict(frozen=True)
+
+
 class EventActivityListResponse(RootModel[tuple[EventActivityView, ...]]):
     model_config = ConfigDict(frozen=True)
 
@@ -208,5 +224,7 @@ __all__ = (
     "EventSourceSpecView",
     "EventUnreadableView",
     "EventWakeExecutionView",
+    "UnreadableContextEvent",
+    "UnreadableContextEventListResponse",
     "WebhookEventSourceView",
 )

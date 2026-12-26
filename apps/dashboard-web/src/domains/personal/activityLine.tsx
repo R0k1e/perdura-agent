@@ -128,7 +128,8 @@ function responseLine(item: Extract<ActivityItem, { kind: "interaction_response"
   }
 }
 
-function eventSubject(source: EventFact["source"], kind: EventSourceKind): { lead: string; subject: string } {
+function eventSubject(source: EventFact["source"], kind: EventSourceKind | null): { lead: string; subject?: string } {
+  if (kind === null) return { lead: t("personal.activityLine.eventUnknown") };
   if (source == null) return { lead: t("personal.activityLine.eventFrom"), subject: sourceKindLabel(kind) };
   return "paths" in source
     ? { lead: t("personal.activityLine.eventFile"), subject: fileNames(source) }

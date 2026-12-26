@@ -28,6 +28,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.authorization import is_domain_authorization
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permission_match import (
     object_covers,
@@ -39,7 +40,6 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     PERMISSION_RULE,
-    SUBSCRIPTION,
     WORKSPACE_GRANTS,
 )
 from perdura.kernel.messaging.rows import RowReader
@@ -360,7 +360,7 @@ def _lasting_refusal(
     if content.run_id is not None:
         return "Approval belongs to a task that is no longer current"
     if content.subscription_id is not None:
-        subscription = rows.get(SUBSCRIPTION, str(content.subscription_id))
+        subscription = sound_subscription(rows, content.subscription_id)
         if not is_open or subscription is None or subscription.cancelled:
             return "Approval belongs to a subscription that is no longer active"
         return None

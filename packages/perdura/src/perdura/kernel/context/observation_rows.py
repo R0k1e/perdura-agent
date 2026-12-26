@@ -15,17 +15,24 @@ from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
     ContextWorkObservation,
+    UnreadableSubscription,
 )
-from perdura.abi.plugin.events import EventSubscriptionOrigin
+from perdura.abi.plugin.events import EventSubscriptionOrigin, SubscriptionId
 from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.registration import readable_action
+from perdura.kernel.context.events.subscription_reads import (
+    LIVE_SUBSCRIPTIONS,
+    sound_subscriptions,
+    stopped_by_damage,
+)
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import SUBSCRIPTION, WORK_ITEM
+from perdura.kernel.context.rows import WORK_ITEM
 from perdura.kernel.context.work.records import WorkResultHead
 from perdura.kernel.context.work.result_rows import current_results
 from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.messaging.message_log import PositionedMessage, StoredRowInvalid
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -83,6 +90,13 @@ def context_read_observation(rows: ContextRows) -> ObservedContext:
                 for item in rows.all(WORK_ITEM)
             ),
             active_subscriptions=active_agent_subscriptions(rows),
+            unreadable_subscriptions=tuple(
+                UnreadableSubscription(
+                    subscription_id=SubscriptionId(damage.key), unreadable=str(damage)
+                )
+                for damage in stopped_by_damage(rows)
+            )
+            or None,
             latest_result=latest,
         ),
         recorded,
@@ -140,26 +154,33 @@ def active_agent_subscriptions(
 ) -> tuple[ContextSubscriptionObservation, ...]:
     """The Agent's own subscriptions that still fire, with their next time."""
 
+    return tuple(shown for _record, shown in agent_subscriptions(rows))
+
+
+def agent_subscriptions(
+    rows: RowReader, page: RowPage = LIVE_SUBSCRIPTIONS
+) -> tuple[tuple[EventSubscriptionRecord, ContextSubscriptionObservation], ...]:
+    """The Agent's own subscriptions of a lookup that read, as it is shown them."""
+
     observed = []
-    for record in rows.where(SUBSCRIPTION, "live", "1"):
+    for record in sound_subscriptions(rows, page):
         subscription = record.subscription
         if subscription.origin is not EventSubscriptionOrigin.AGENT:
             continue
         action = readable_action(rows, subscription.action)
         damaged = isinstance(action, StoredRowInvalid)
-        observed.append(
-            ContextSubscriptionObservation(
-                subscription_id=subscription.subscription_id,
-                source=subscription.source,
-                action=None if damaged else action,
-                unreadable=str(action) if damaged else None,
-                notify=subscription.notify,
-                origin=subscription.origin,
-                fire_count=record.fire_count,
-                name=subscription.name,
-                next_fire_at=record.waits_until,
-            )
+        shown = ContextSubscriptionObservation(
+            subscription_id=subscription.subscription_id,
+            source=subscription.source,
+            action=None if damaged else action,
+            unreadable=str(action) if damaged else None,
+            notify=subscription.notify,
+            origin=subscription.origin,
+            fire_count=record.fire_count,
+            name=subscription.name,
+            next_fire_at=record.waits_until,
         )
+        observed.append((record, shown))
     return tuple(observed)
 
 
@@ -167,6 +188,7 @@ __all__ = [
     "ContextObservationMessages",
     "ObservedContext",
     "active_agent_subscriptions",
+    "agent_subscriptions",
     "context_read_observation",
     "with_recorded_result",
 ]

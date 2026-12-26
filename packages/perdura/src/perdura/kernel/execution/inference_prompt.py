@@ -61,6 +61,7 @@ from perdura.kernel.context.delegation import (
     DelegationSettled,
     WorkIdleReminded,
 )
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.inference_commands import (
     continued_inference,
     replied_to,
@@ -78,7 +79,6 @@ from perdura.kernel.context.rows import (
     INPUT,
     MESSAGE,
     OPERATION,
-    SUBSCRIPTION,
     TURN,
     WORK_ITEM,
     context_of,
@@ -115,6 +115,7 @@ from perdura.kernel.inbox.said_rows import (
     inference_reply_input,
     what_input_says,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
@@ -1021,7 +1022,7 @@ def _subscription_pause(
     firing = (
         None
         if record is None or record.subscription_id is None
-        else rows.get(SUBSCRIPTION, str(record.subscription_id))
+        else readable_subscription(rows, record.subscription_id)
     )
     if not settlement.progress_limited or firing is None:
         return {}
@@ -1029,8 +1030,14 @@ def _subscription_pause(
     damaged = None if submission is None else submission.unreadable
     return {
         "subscription_paused": {
-            "subscription_id": str(firing.subscription.subscription_id),
-            "name": firing.subscription.name,
+            **(
+                {"subscription_id": firing.key, "name": None}
+                if isinstance(firing, StoredRowInvalid)
+                else {
+                    "subscription_id": str(firing.subscription.subscription_id),
+                    "name": firing.subscription.name,
+                }
+            ),
             "failures_in_a_row": None
             if settlement.progress is None
             else settlement.progress.streak,

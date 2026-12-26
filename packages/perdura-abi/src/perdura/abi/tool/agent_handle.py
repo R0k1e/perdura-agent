@@ -9,6 +9,7 @@ from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
     ContextWorkObservation,
+    UnreadableSubscription,
 )
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import (
@@ -172,6 +173,7 @@ class AgentHandle(BaseHandle):
     paused: bool = False
     plan: tuple[ContextWorkObservation, ...] = ()
     active_subscriptions: tuple[ContextSubscriptionObservation, ...] = ()
+    unreadable_subscriptions: tuple[UnreadableSubscription, ...] | None = None
     latest_result: ContextResultObservation | None = None
     # Whether its owner serves now. An unavailable Agent states the cause a
     # call through this Handle would be refused with.
@@ -221,6 +223,11 @@ class AgentHandle(BaseHandle):
                     ),
                     HandleScalarProjection(
                         select=HandleProjectionSelect.PRESENT,
+                        display_key="unreadable_subscriptions",
+                        type_text="list[dict[str, str]]",
+                    ),
+                    HandleScalarProjection(
+                        select=HandleProjectionSelect.PRESENT,
                         display_key="latest_result",
                         type_text="ContextResultObservationDict | None",
                     ),
@@ -251,6 +258,10 @@ class AgentHandle(BaseHandle):
                 ("paused", "Whether input waits for resume."),
                 ("plan", "Recorded Work progress."),
                 ("active_subscriptions", "Active wake-ups and their next fire."),
+                (
+                    "unreadable_subscriptions",
+                    "Subscriptions stored damaged, each {subscription_id, unreadable}: they fire nothing. Absent when there is none.",
+                ),
                 ("latest_result", "Latest recorded deliverable."),
                 (
                     "availability",
