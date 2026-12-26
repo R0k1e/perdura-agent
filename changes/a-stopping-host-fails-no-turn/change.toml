@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-stopping-host-fails-no-turn"
+
+[change.source]
+kind = "human_direction"
+summary = "An ordinary stop of the Host closes what a turn still being prepared needs. The turn is then recorded as failed, the next Host takes it for finished, and the person's message is never answered."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The owner authorized the stability work on state and recovery this repair belongs to. On 2026-12-26 the coordinating Agent, not the owner, asked for this repair at the one place that records how a turn ended. The design is the implementer's and was not put before the owner."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A turn that fails after the stop of its Host began is taken up by the next Host."
+acceptance = ["The message of the person is answered after the restart, whichever resource the stop took from the preparation of the turn.", "The place that records how a turn ended decides it by the stop, not by the error or the resource.", "No failed turn is recorded for it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A turn that failed before the stop began stays failed."
+acceptance = ["The next Host starts no turn for it."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Code that cannot start because its Host stops is told to the Agent as stopped by the Host."
+acceptance = ["It holds for the sandbox and for the permissions the start of the code reads."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and modules"]
+requires_confirmation = ["Any repair of stores in which a turn was already recorded as failed by a stop", "Any change of the stored form", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Leave a turn queued when it fails after the stop began, and hold the preparation of turns and code at each resource while the Host stops."
