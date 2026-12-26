@@ -53,7 +53,6 @@ async def test_weixin_cursor_publication_failure_reaches_events_and_closes_clien
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cursor = tmp_path / "getupdates_buf.txt"
-    cursor.mkdir()
     api_client = httpx.AsyncClient(
         transport=httpx.MockTransport(
             lambda _request: httpx.Response(
@@ -67,6 +66,8 @@ async def test_weixin_cursor_publication_failure_reaches_events_and_closes_clien
     )
     adapter = _adapter(monkeypatch, tmp_path, api_client, cdn_client)
     await adapter.connect()
+    # Only the publication fails: a cursor that cannot be read stops the connect.
+    cursor.mkdir()
     stream = adapter.events()
     try:
         async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
