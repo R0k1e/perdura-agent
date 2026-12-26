@@ -2,7 +2,6 @@
 
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
-    ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
     FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
@@ -15,6 +14,7 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
     PluginBindingPermissionObject,
 )
+from perdura.kernel.context.authorization import runs_the_agent
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import CommandId, ContextId
 
@@ -44,14 +44,10 @@ def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
                 f"A rule cannot block or allow {named}. "
                 f"Set the sandbox mode, or remove {entry} from always-allow."
             )
-        if (
-            isinstance(item.object, ContextPermissionObject)
-            and item.level is PermissionLevel.NONE
-        ):
+        if item.level is PermissionLevel.NONE and runs_the_agent(item.object):
             return (
-                "A rule cannot forbid a workspace: its own Agent works there. "
-                "Pause or close the workspace instead. Such a rule stored by an "
-                "earlier version has no effect; leave it out."
+                "A rule cannot forbid a workspace or an Agent's running work: "
+                "the Agent itself runs on them. Pause or close the workspace instead."
             )
         if (
             isinstance(item.object, AllPermissionObjects)

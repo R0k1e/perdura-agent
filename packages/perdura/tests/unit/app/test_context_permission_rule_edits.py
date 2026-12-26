@@ -18,9 +18,11 @@ from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionConfiguration,
     PermissionLevel,
+    PermissionObject,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
+    RuntimeResourcePermissionObject,
 )
 from perdura.app.application_boundary import (
     BoundarySourcePlane,
@@ -355,8 +357,21 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
     } == {own_rule.id, parent_continuing.id}
 
 
-async def test_a_rule_that_forbids_a_workspace_is_refused_with_the_reason(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "target",
+    [
+        ContextPermissionObject(instance_id=InstanceId("instance"), context_id=LEAF),
+        RuntimeResourcePermissionObject(
+            instance_id=InstanceId("instance"),
+            context_id=LEAF,
+            resource_kind="operation",
+            resource_identity="open",
+        ),
+    ],
+    ids=["workspace", "running-work"],
+)
+async def test_a_rule_that_forbids_what_the_agent_runs_on_is_refused(
+    target: PermissionObject, tmp_path: Path
 ) -> None:
     service, runtime = _service(tmp_path)
     revision = runtime.states[LEAF].record.revision
@@ -366,9 +381,7 @@ async def test_a_rule_that_forbids_a_workspace_is_refused_with_the_reason(
         _request(
             revision,
             ObjectPermissionRuleDraft(
-                object=ContextPermissionObject(
-                    instance_id=InstanceId("instance"), context_id=LEAF
-                ),
+                object=target,
                 level=PermissionLevel.NONE,
                 lifetime=PermissionRuleLifetime.CONTINUING,
             ),

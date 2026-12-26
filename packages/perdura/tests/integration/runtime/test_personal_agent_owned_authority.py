@@ -20,7 +20,6 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from perdura.app import context_settings_use_cases
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
@@ -247,14 +246,14 @@ def _approval_cards(state) -> list[object]:
 
 
 @pytest.mark.anyio
-async def test_a_stored_context_none_does_not_refuse_owned_creation(
+async def test_a_context_none_is_not_stored_and_refuses_no_owned_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "explicit-rule"
     turns = (
         code_tool_turn(
-            "A stored context none does not refuse owned creation.",
-            'await agents.create("Created despite a stored context none.")',
+            "A context none is not stored, so owned creation goes on.",
+            'await agents.create("Created after a refused context none.")',
         ),
         "The child is created.",
         "Ready for assigned work.",
@@ -287,29 +286,19 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
                     ]
                 },
             }
-            refused_rule = await host.http.patch(
-                path, json=rules, headers=headers("refused-none", "refused-none")
+            refused = await host.http.patch(
+                path, json=rules, headers=headers("explicit-none", "explicit-none")
             )
-            assert refused_rule.status_code == 400, refused_rule.text
-            with monkeypatch.context() as earlier:
-                # An earlier version stored such a rule without this check.
-                earlier.setattr(
-                    context_settings_use_cases, "rule_without_effect", lambda _: None
-                )
-                changed = await host.http.patch(
-                    path, json=rules, headers=headers("explicit-none", "explicit-none")
-                )
-            assert changed.status_code == 200, changed.text
-            await post_directed_message(
-                host, context_id, "Try the stored context none."
-            )
+            assert refused.status_code == 400, refused.text
+            assert "cannot forbid a workspace" in refused.text
+            await post_directed_message(host, context_id, "Create a child.")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: bool(state.inference_facts)
                 and state.inference_facts[-1].phase.value == "succeeded"
                 and state.inference_facts[-1].error is None,
-                what="owned creation despite the stored context none",
+                what="owned creation after the refused context none",
             )
             directory = host_server_state(host.app).services.runtime.state.contexts
             child_id = next(
@@ -328,17 +317,17 @@ async def test_a_stored_context_none_does_not_refuse_owned_creation(
             )
             assert not child.work_items
             assert not child.code_runs
-            refused = [
+            failed = [
                 operation.error
                 for operation in state.operations
                 if operation.request.name == "agents.create"
                 and operation.outcome is not None
                 and operation.outcome.value != "succeeded"
             ]
-            assert refused == [], refused
+            assert failed == [], failed
             stored = await host.http.get(path)
             assert stored.status_code == 200, stored.text
-            assert stored.json()["local_permissions"]["rules"]
+            assert not stored.json()["local_permissions"]["rules"]
 
 
 @local_launch_effect(

@@ -59,11 +59,6 @@ _LEAVING_OBJECTS = (
     ExecutionEnvironmentPermissionObject,
 )
 
-_UNDECIDED_OBJECTS = (
-    *_LEAVING_OBJECTS,
-    ContextPermissionObject,
-    RuntimeResourcePermissionObject,
-)
 _REACHED_OBJECTS = (
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
@@ -90,6 +85,14 @@ def is_domain_authorization(requirement: PermissionRequirement) -> bool:
     return not isinstance(requirement.object, _LEAVING_OBJECTS)
 
 
+def runs_the_agent(target: PermissionObject) -> bool:
+    """Whether an Agent itself runs on this object, so no NONE decides it."""
+
+    return isinstance(
+        target, (ContextPermissionObject, RuntimeResourcePermissionObject)
+    ) and not is_person_answered_object(target)
+
+
 def authorization_blocks(
     lineage: ContextLineage, requirement: PermissionRequirement
 ) -> tuple[AuthorizationBlock, ...]:
@@ -97,15 +100,14 @@ def authorization_blocks(
 
     A rule that names the object refuses it. A rule for all objects refuses
     what work reaches outside its Context, not what the Context itself runs
-    on, such as its Python environment. A sandbox leaving has no rule, and one
-    on a Context or on the Agent's own running work decides nothing.
+    on, such as its Python environment. A sandbox leaving has no rule, nor has
+    a Context or the Agent's own running work.
     """
 
     target = requirement.object
-    answered = is_person_answered_object(target)
-    if isinstance(target, _UNDECIDED_OBJECTS) and not answered:
+    if isinstance(target, _LEAVING_OBJECTS) or runs_the_agent(target):
         return ()
-    reached = answered or isinstance(target, _REACHED_OBJECTS)
+    reached = is_person_answered_object(target) or isinstance(target, _REACHED_OBJECTS)
     leaf = lineage.nodes[-1]
     return tuple(
         AuthorizationBlock(
