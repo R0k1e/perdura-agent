@@ -24111,7 +24111,7 @@
       },
       "RemoteAccessReason": {
         "additionalProperties": false,
-        "description": "Why remote access sits in its current phase.\n\n``kind`` is the enumerable conclusion every surface renders in its own\nlanguage. ``detail`` is machine-produced evidence, so it is carried and\ndisplayed exactly as the external tool emitted it.",
+        "description": "Why remote access sits in its current phase.\n\n``kind`` is the enumerable conclusion every surface renders in its own\nlanguage. ``detail`` is machine-produced evidence, so it is carried and\ndisplayed as the external tool emitted it, but for the credentials in it.",
         "properties": {
           "detail": {
             "anyOf": [
