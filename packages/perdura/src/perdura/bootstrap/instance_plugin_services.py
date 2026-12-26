@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.app.config.derive import project_inference_config
-from perdura.app.context_actor_access import ContextActorAccess
+from perdura.app.context_actor_access import (
+    ContextActorAccess,
+    ContextChangeSubscription,
+)
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_host.runtime_config_binding import (
@@ -83,6 +86,7 @@ async def compose_instance_plugin_services(
     *,
     context_configurations: Callable[[], ContextRuntimeQueries],
     contexts: Callable[[], ContextActorAccess],
+    subscribe_changes: Callable[[], ContextChangeSubscription],
 ) -> InstancePluginServices:
     host_cli = host.plugin_context_factory.shell_runtime.host_cli_executor
     if host_cli is None:
@@ -138,8 +142,12 @@ async def compose_instance_plugin_services(
         unusable=_installed_browser_failure,
         restart_host=host.restart_for_dependencies,
         contexts=contexts,
+        subscribe_changes=subscribe_changes,
+        instance_state=lambda: runtime.state,
+        registry=host.registry,
         personal_context=lambda: runtime.state.contexts.personal_context_id,
         clock=runtime.command_time,
+        auto_install=host.auto_install_dependencies,
     )
     plugins = PluginUseCases(
         host.registry,

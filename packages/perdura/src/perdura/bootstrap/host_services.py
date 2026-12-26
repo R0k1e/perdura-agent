@@ -87,6 +87,9 @@ class HostServices:
     shutdown_clock: SharedStopClock
     # Stops this Host so a new one loads the dependencies just installed.
     restart_for_dependencies: Callable[[str], None]
+    # Normal Host starts install missing dependencies the Instance uses once;
+    # update open-checks (`--check-and-stop`) stay read-only for packages.
+    auto_install_dependencies: bool
 
     @property
     def instance_root(self) -> Path:

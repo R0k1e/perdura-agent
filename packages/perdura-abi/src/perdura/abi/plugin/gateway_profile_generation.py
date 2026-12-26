@@ -26,6 +26,11 @@ class GatewayProfileFailureStage(StrEnum):
     DISCONNECT = "disconnect"
 
 
+class GatewayProfileFailureKind(StrEnum):
+    OTHER = "other"
+    MISSING_DEPENDENCY = "missing_dependency"
+
+
 class GatewayProfileRuntimeFailure(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -34,6 +39,7 @@ class GatewayProfileRuntimeFailure(BaseModel):
     connection_name: str
     generation_id: RuntimeGenerationId
     stage: GatewayProfileFailureStage
+    kind: GatewayProfileFailureKind = GatewayProfileFailureKind.OTHER
     error_type: str
     error_message: str
 
@@ -65,6 +71,7 @@ class GatewayProfileRuntimeStopped(BaseModel):
 
 
 __all__ = [
+    "GatewayProfileFailureKind",
     "GatewayProfileFailureStage",
     "GatewayProfileRuntimeFailure",
     "GatewayProfileRuntimeReady",

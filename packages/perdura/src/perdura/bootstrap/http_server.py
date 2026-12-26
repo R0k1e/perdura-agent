@@ -117,6 +117,7 @@ async def open_host_server_state(
     task_session_network_route_resolver: SessionNetworkRouteResolver = (
         no_session_network_routes
     ),
+    auto_install_dependencies: bool = True,
 ) -> AsyncGenerator[HostServerState]:
     """Acquire the resident services and remote-access resources atomically."""
 
@@ -173,6 +174,7 @@ async def open_host_server_state(
                 shutdown_deadline=shutdown_deadline,
                 shutdown_clock=shutdown_clock,
                 backend_server_state=backend_server_state,
+                auto_install_dependencies=auto_install_dependencies,
             ) as opened:
                 http_ready = active_startup().start(RuntimeStartupPhaseName.HTTP_READY)
                 try:
@@ -478,6 +480,7 @@ async def serve_bound_sockets(
                         shutdown_deadline=shutdown_deadline,
                         dashboard_port=dashboard_port,
                         shutdown_clock=shutdown_clock,
+                        auto_install_dependencies=not check_and_stop,
                     ),
                     after_open=None if open_check is None else open_check.run,
                     on_ready=on_ready,

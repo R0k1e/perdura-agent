@@ -50,7 +50,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="ea4500c9527268d12323ae8b062102ae3f0e60e4dd9e0b5cdfd3599fca4d21e6"
     ),
     "gateway_runtime_failure": PersistedStructure(
-        digest="eaf1e82214ce97501fdb9f924416dba7ba7f825a76ef675c67d353c6639c22a5"
+        digest="ee69f55b5876d0e476df5928f015642d92837289b583d71f874d8d4597dc2230"
     ),
     "gateway_runtime_ready": PersistedStructure(
         digest="343382297c512f8a9e4e278daf5551ebc5857b72fc6f9f9b83afa3181889c925"
@@ -173,7 +173,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="2ba973ac769d010ebeff1befcca26975fcf9f1ad1b0b12b1bfb187cbddbe10ff"
     ),
     MessageName("runtime.gateway_connection.failed"): PersistedStructure(
-        digest="1d5a6baf125798bc8d896db4bd1c426c0fb135112acd8f66881fef3d11f1fa83"
+        digest="5137843fa656f378ce389cde7d6f09bcf752bc2c738604894c4110436e19c0a9"
     ),
     MessageName("runtime.gateway_connection.ready"): PersistedStructure(
         digest="e2953710a9a52e182b9d56b59336048cad39fa5eaff1658078abc492c8bec5c0"

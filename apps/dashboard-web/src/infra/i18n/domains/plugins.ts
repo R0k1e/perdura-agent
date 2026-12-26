@@ -231,11 +231,11 @@ export const plugins = {
   dependencies: {
     title: "Dependencies",
     missing: "This plugin needs {requirements}, which is not installed.",
-    restarts: "Perdura downloads it and then restarts itself. Running code is interrupted. After the restart the Agent is told what stopped and decides how to go on.",
+    restarts: "Perdura downloads it and restarts when running code has ended. Code still running after 10 minutes is interrupted, and the Agent is told what stopped.",
     install: "Install",
     installing: "Downloading and installing packages…",
     provisioning: "Downloading the browser…",
-    restarting: "Installed. Perdura is restarting…",
+    restarting: "Installed. Restarting Perdura when running code has ended (after 10 minutes at the latest)…",
     installed: "{requirements} is installed. The plugin is ready to use.",
     failed: "{requirements} could not be installed.",
     retry: "Try again",

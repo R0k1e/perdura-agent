@@ -14,18 +14,38 @@ import os
 import shutil
 import sqlite3
 import sys
-from importlib.metadata import PackageNotFoundError, distributions, version
 from multiprocessing.connection import Connection
 from pathlib import Path
 
 import aiosqlite
 import anyio
-import httpx
 import pytest
-from fastapi import FastAPI
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
-from helpers.host_state import host_server_state
-from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_app import create_test_http_app
+from helpers.plugin_dependency_install import (
+    RELEASED_V014 as _RELEASED_V014,
+)
+from helpers.plugin_dependency_install import (
+    ask_dependency as _asked,
+)
+from helpers.plugin_dependency_install import (
+    dependency_client as _client,
+)
+from helpers.plugin_dependency_install import (
+    offline_uv_installer as _offline,
+)
+from helpers.plugin_dependency_install import (
+    personal_install_rows as _personal_install_rows,
+)
+from helpers.plugin_dependency_install import (
+    plugin_manifest as _manifest,
+)
+from helpers.plugin_dependency_install import (
+    wait_until,
+)
+from helpers.plugin_dependency_install import (
+    wait_until_install_settled as _ended,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
 from perdura.abi.execution.syscall import (
@@ -33,12 +53,8 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
 )
-from perdura.abi.plugin.manifest import PluginManifest
 from perdura.bootstrap.application_host import ShutdownClock
-from perdura.contracts.dashboard.plugins import (
-    DashboardPluginDependencyView,
-    PluginDependencyState,
-)
+from perdura.contracts.dashboard.plugins import PluginDependencyState
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
     instance_plugin_python_root,
@@ -46,139 +62,13 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.dependency_installation import PLUGIN_DEPENDENCIES_INSTALL
-from perdura.infra.runtime.builtin_plugin_packages import (
-    shipped_builtin_plugin_packages,
-)
-from perdura.kernel.context.rows import CODE_RUN_CLAIM, CODE_RUN_SETTLEMENT, OPERATION
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
-_RELEASED_V014 = (
-    Path(__file__).parents[2]
-    / "fixtures/persisted/released_step_work_1/three_steps/instance"
-)
-
-_UV = """#!{python}
-import os, re, sys, time
-from pathlib import Path
-if "--target" not in sys.argv:
-    os.execv({uv!r}, [{uv!r}, *sys.argv[1:]])
-here = Path(__file__).parent
-with (here / "runs").open("a") as runs:
-    runs.write("x")
-if (here / "offline").exists():
-    sys.exit("error: the package index cannot be reached")
-root = Path(sys.argv[sys.argv.index("--target") + 1])
-name, version = re.match(r"([\\w-]+)[^\\d]*([\\d.]+)", sys.argv[-1]).groups()
-(root / "half.py").write_text("")
-if (here / "held").exists():
-    (here / "waiting").touch()
-    while (here / "held").exists():
-        time.sleep(0.02)
-(root / "half.py").rename(root / "whole.py")
-(root / f"{{name.replace('-', '_')}}.py").write_text("")
-info = root / f"{{name.replace('-', '_')}}-{{version}}.dist-info"
-info.mkdir()
-(info / "METADATA").write_text(
-    f"Metadata-Version: 2.1\\nName: {{name}}\\nVersion: {{version}}\\n"
-)
-"""
-
-
-def _manifest(name: str) -> PluginManifest:
-    return next(
-        package.manifest
-        for package in shipped_builtin_plugin_packages()
-        if package.manifest.name == name
-    )
-
-
-def _offline(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Put the installer on PATH and let only what it installed be there."""
-
-    tools = root.parent / "tools"
-    if not tools.exists():
-        tools.mkdir()
-        uv = tools / "uv"
-        uv.write_text(_UV.format(python=sys.executable, uv=shutil.which("uv")))
-        uv.chmod(0o755)
-        (tools / "runs").touch()
-    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
-    monkeypatch.setattr(sys, "path", list(sys.path))
-
-    def installed(package: str) -> str:
-        if package not in {"lark-oapi", "playwright"}:
-            return version(package)
-        site = str(instance_plugin_python_root(root))
-        for found in distributions(name=package, path=[site]):
-            return found.version
-        raise PackageNotFoundError(package)
-
-    monkeypatch.setattr(
-        "perdura.infra.plugin.validation_rules.distribution_version", installed
-    )
-    return tools
-
-
-def _client(app: FastAPI) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        base_url="http://perdura.test",
-        transport=httpx.ASGITransport(app=app),
-        headers={"Authorization": f"Bearer {http_app_token(app)}"},
-    )
-
-
-async def _asked(
-    client: httpx.AsyncClient, plugin: str = "feishu", action: str = ""
-) -> DashboardPluginDependencyView:
-    path = f"/ui-api/v1/plugins/{plugin}/{_manifest(plugin).version}/dependencies"
-    response = (
-        await client.post(
-            f"{path}/{action}", headers={"Idempotency-Key": os.urandom(8).hex()}
-        )
-        if action
-        else await client.get(path)
-    )
-    assert response.status_code == 200, response.text
-    return DashboardPluginDependencyView.model_validate_json(response.content)
-
-
-async def _ended(client: httpx.AsyncClient) -> DashboardPluginDependencyView:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            view = await _asked(client)
-            if view.state is not PluginDependencyState.INSTALLING:
-                return view
-            await anyio.sleep(0.02)
-
 
 async def _waits(tools: Path) -> None:
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while not (tools / "waiting").exists():
-            await anyio.sleep(0.02)
-
-
-async def _personal_install_rows(
-    app: FastAPI, client: httpx.AsyncClient
-) -> tuple[tuple[NativeOperationRecord, ...], int, int]:
-    contexts = host_server_state(app).services.runtime.contexts
-    personal = await client.get("/ui-api/v1/personal-context")
-    context_id = ContextId(personal.json()["context_id"])
-    return await contexts.read(
-        context_id,
-        lambda rows: (
-            tuple(
-                operation
-                for operation in rows.all(OPERATION)
-                if operation.request.name == PLUGIN_DEPENDENCIES_INSTALL
-            ),
-            len(rows.all(CODE_RUN_CLAIM)),
-            len(rows.all(CODE_RUN_SETTLEMENT)),
-        ),
-    )
+    await wait_until(lambda: (tools / "waiting").exists())
 
 
 async def test_a_failed_installation_names_its_cause_and_a_retry_installs(

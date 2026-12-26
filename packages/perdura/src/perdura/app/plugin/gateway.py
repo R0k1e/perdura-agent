@@ -12,6 +12,7 @@ from perdura.abi.plugin.gateway import (
     gateway_profile_id,
     im_profile_status,
 )
+from perdura.abi.plugin.gateway_profile_generation import GatewayProfileFailureKind
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -226,6 +227,13 @@ def gateway_connection_view(
         configured=profile.configured,
     )
     if failure is not None:
+        guide = (
+            f"Install the {profile.platform} plugin dependencies from the Plugin "
+            f"page or with `perdura plugin-deps install {profile.platform}`, "
+            "then restart the Host."
+            if failure.kind is GatewayProfileFailureKind.MISSING_DEPENDENCY
+            else "Reconnect this profile after correcting the reported cause."
+        )
         return DashboardIMConnectionView(
             connection_id=profile_id,
             platform=profile.platform,
@@ -237,7 +245,7 @@ def gateway_connection_view(
             failure_stage=failure.stage.value,
             last_error_type=failure.error_type,
             last_error=failure.error_message,
-            guide="Reconnect this profile after correcting the reported cause.",
+            guide=guide,
             expires_at="",
         )
     return DashboardIMConnectionView(

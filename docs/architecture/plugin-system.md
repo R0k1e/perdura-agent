@@ -1009,18 +1009,35 @@ installer's own message, and a failed installation can be started again. The
 Host runs one installation at a time, joins a repeated request to the one
 underway and refuses another Plugin's, naming the one it waits for. After the
 packages are in place it checks that the Plugin can use them, the browser by
-launching it, and then restarts itself with the reason
-`plugin_dependencies_installed`. An installation that changes nothing usable
-fails instead. Each installation is one Operation of the Personal Context, asked
-of the Host itself. It alone states whether an installation runs and why the
-last one failed, and a person can cancel it; only the stage is kept in memory.
+launching it, waits until no open Context has running code or an active
+Inference (for at most 10 minutes, after which it logs which Contexts are still
+running and restarts so the Agent is told what stopped), and then restarts
+itself with the reason `plugin_dependencies_installed`. An installation that
+changes nothing usable fails instead. Each installation is one Operation of the
+Personal Context, asked of the Host itself, recording the requested
+requirements. It alone states whether an installation runs and why the last one
+failed, and a person can cancel it; only the stage is kept in memory.
+At normal Host start (excluding `--check-and-stop`), when an optional dependency
+that the Instance factually uses is missing — a configured, enabled, unretired
+IM account for a gateway Plugin, or saved browser configuration, a granted
+browser permission or recorded browser calls for `tool-browser` — the Host
+checks the latest installation record for that Plugin first: a `cancelled`
+attempt for the same requirements is not retried automatically; a `succeeded`
+attempt for the same requirements whose packages are still missing emits one
+warning and does not restart-loop; a `failed` or `outcome_unknown` attempt, or
+an attempt whose recorded requirements differ (including older records without
+requirements), gets one attempt per Host start. Usage is decided only at Host
+start (a person who configures an IM account later on a running Host without
+the SDK sees the missing-dependency guide in Connections and installs from the
+Plugin page), and a damaged row in one Context never stops the search or Host
+start.
 The installer, also the one of `perdura plugin-deps install`, works on a copy of
 the installed packages under the Instance cache that replaces them once it is
 whole, and one lock of the operating system admits one installer in an Instance.
 So a Host that dies midway leaves the packages as they were and an Operation
 whose outcome is unknown, removes any replaced directory on the next start, and
-nothing installs again by itself. Registration import closures of these Plugins
-never import the SDK at module level.
+re-tries once automatically only when the Instance uses that Plugin. Registration
+import closures of these Plugins never import the SDK at module level.
 
 ## Authority a package contributes, and configuration that carries it
 

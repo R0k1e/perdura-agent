@@ -201,11 +201,11 @@ export const zhCNPlugins = {
   dependencies: {
     title: "依赖",
     missing: "这个插件需要 {requirements}，目前还没有安装。",
-    restarts: "Perdura 会下载它，然后自动重启。正在运行的代码会中断；重启后会告诉 Agent 哪些代码停了，由它决定怎么继续。",
+    restarts: "Perdura 会下载它，并在正在运行的代码结束后重启。10 分钟后仍在运行的代码会被中断，并告知 Agent 哪些代码停了。",
     install: "安装",
     installing: "正在下载并安装依赖包…",
     provisioning: "正在下载浏览器…",
-    restarting: "已安装，Perdura 正在重启…",
+    restarting: "已安装。将在正在运行的代码结束后重启 Perdura（最多等待 10 分钟）…",
     installed: "{requirements} 已安装，插件可以使用了。",
     failed: "{requirements} 安装失败。",
     retry: "重试",

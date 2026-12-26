@@ -55,6 +55,10 @@ async function press(label: string): Promise<void> {
 
 it("installs with one action and reports the plugin ready after the Host restarts", async () => {
   await shows(t("plugins.dependencies.missing", { requirements: "lark-oapi>=1.3.0" }));
+  await shows("10 minutes");
+  await shows("interrupted");
+  await shows(t("plugins.dependencies.restarts"));
+  expect(container.textContent).not.toContain("perdura plugin-deps");
   await press(t("plugins.dependencies.install"));
   await shows(t("plugins.dependencies.installing"));
   host = { state: "restarting" };

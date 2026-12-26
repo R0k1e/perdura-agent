@@ -29,7 +29,6 @@ from perdura.abi.plugin.gateway import (
     GatewaySession,
     GatewaySessionId,
     GatewaySessionLifecyclePort,
-    GatewaySpecSource,
     IMAccountIdentityAdapter,
     IMAccountPermissionIdentity,
     IMAdapter,
@@ -52,6 +51,7 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_catalog import build_restored_im_adapter
 from perdura.abi.plugin.gateway_profile_generation import (
+    GatewayProfileFailureKind,
     GatewayProfileFailureStage,
     GatewayProfileRuntimeFailure,
     GatewayProfileRuntimeReady,
@@ -67,6 +67,7 @@ from perdura.abi.plugin.im_presence import (
     InboundActivityAdapter,
 )
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMPluginProfileConfig
+from perdura.abi.plugin.implementation import PluginImplementationLoadError
 from perdura.abi.plugin.interaction import (
     ApprovalInteraction,
     ApprovalKind,
@@ -84,6 +85,7 @@ from perdura.app.prepared_communication_targets import (
     approval_review_notice,
 )
 from perdura.app.provider_request import SendAttempt
+from perdura.infra.plugin.validation_rules import check_python_dependencies
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
     transient_connection_failure,
@@ -125,6 +127,10 @@ class IMAdapterConfigPort(Protocol):
 
 class IMAccountCannotConnect(ValueError):
     """An account is recorded, but only a person's change can connect it."""
+
+
+class IMAccountLacksDependencies(RuntimeError):
+    """The Plugin of an account needs packages that are not installed."""
 
 
 class IMIngressPort(Protocol):
@@ -283,21 +289,30 @@ class _ProfileLifecycle:
 
 @dataclass(frozen=True)
 class RestoredIMAdapterBuilder(IMAdapterBuilder):
-    registry: GatewaySpecSource
+    registry: PluginRegistry
     config: IMAdapterConfigPort
     ingress_queues: IngressQueuesConfig
     public_base_url: str
 
     def build(self, profile: GatewayProfile) -> IMAdapter:
-        return build_restored_im_adapter(
-            self.registry,
-            profile.platform,
-            self.config.restored_config(profile),
-            secret_resolver=self.config.secret_resolver,
-            ingress_queues=self.ingress_queues,
-            public_base_url=self.public_base_url,
-            connection_name=profile.connection_name,
-        )
+        try:
+            return build_restored_im_adapter(
+                self.registry,
+                profile.platform,
+                self.config.restored_config(profile),
+                secret_resolver=self.config.secret_resolver,
+                ingress_queues=self.ingress_queues,
+                public_base_url=self.public_base_url,
+                connection_name=profile.connection_name,
+            )
+        except (ImportError, PluginImplementationLoadError) as error:
+            if any(
+                check_python_dependencies(package.manifest)
+                for package in self.registry.list_plugin_packages()
+                if package.manifest.name == profile.platform
+            ):
+                raise IMAccountLacksDependencies(str(error)) from error
+            raise
 
     def refusal(self, profile: GatewayProfile) -> str | None:
         """It has no configuration, or a stored rule forbids it."""
@@ -387,6 +402,9 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._retries: dict[GatewayProfileId, SourceRetries] = {}
         # The accounts a person disconnected, with the settings each had.
         self._disconnected: dict[GatewayProfileId, object] = {}
+        # Accounts whose optional SDK was absent in this Host process; only a
+        # restarted Host loads newly installed Plugin dependencies.
+        self._missing_dependency: set[GatewayProfileId] = set()
         self._profile_locks: dict[tuple[str, str], anyio.Lock] = {}
         self._closing = False
         self._task_group_manager = anyio.create_task_group()
@@ -464,6 +482,7 @@ class IMAdapterRuntime(IMTransportControlPort):
 
         self._stop_reconnect(profile.profile_id)
         self._retries.pop(profile.profile_id, None)
+        self._missing_dependency.discard(profile.profile_id)
         async with self._profile_lock(profile.platform, profile.connection_name):
             self._disconnected.pop(profile.profile_id, None)
             await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
@@ -478,6 +497,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         account that was disconnected stays so while its settings are the same.
         """
 
+        if profile.profile_id in self._missing_dependency:
+            return
         pending = self._reconnects.get(profile.profile_id)
         if pending is not None:
             if pending.settings == self._saved_settings(profile):
@@ -497,6 +518,18 @@ class IMAdapterRuntime(IMTransportControlPort):
                 GatewayProfileRuntimeStatus.FAILED
             ):
                 raise
+            if isinstance(error, IMAccountLacksDependencies):
+                self._missing_dependency.add(profile.profile_id)
+                logger.warning(
+                    "[gateway-runtime] account not restored because an optional "
+                    "dependency is missing; platform={!r} profile={!r} "
+                    "exception_type={!r} detail={}",
+                    profile.platform,
+                    profile.connection_name,
+                    type(error).__qualname__,
+                    error,
+                )
+                return
             logger.warning(
                 "[gateway-runtime] account not restored; reconnecting in the "
                 "background platform={!r} profile={!r} exception_type={!r}",
@@ -1327,6 +1360,11 @@ class IMAdapterRuntime(IMTransportControlPort):
             connection_name=profile.connection_name,
             generation_id=generation_id,
             stage=stage,
+            kind=(
+                GatewayProfileFailureKind.MISSING_DEPENDENCY
+                if isinstance(error, IMAccountLacksDependencies)
+                else GatewayProfileFailureKind.OTHER
+            ),
             error_type=type(error).__qualname__,
             error_message=sanitize_diagnostic_text(str(error)),
         )

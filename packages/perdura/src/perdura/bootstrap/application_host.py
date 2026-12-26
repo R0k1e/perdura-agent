@@ -495,6 +495,7 @@ class _HostOpening:
     plugin_package_roots: PluginPackageRootStore | None
     app_shell_invocation: RunAppShellInvocation | None
     network_routes: SessionNetworkRouteResolver
+    auto_install_dependencies: bool
 
 
 @dataclass(frozen=True)
@@ -594,6 +595,7 @@ class DefaultApplicationServicesFactory:
         shutdown_deadline: float,
         shutdown_clock: ShutdownClock | None = None,
         backend_server_state: BackendServerState,
+        auto_install_dependencies: bool = True,
     ) -> AbstractAsyncContextManager[OpenedHttpApplication]:
         return _open_composed_application(
             _HostOpening(
@@ -607,6 +609,7 @@ class DefaultApplicationServicesFactory:
                 plugin_package_roots=self._plugin_package_roots,
                 app_shell_invocation=self._app_shell_invocation,
                 network_routes=self._task_session_network_route_resolver,
+                auto_install_dependencies=auto_install_dependencies,
             )
         )
 
@@ -970,6 +973,7 @@ async def _open_host(
             restart_for_dependencies=partial(
                 clock.stop_to_restart, HostRestartReason.PLUGIN_DEPENDENCIES_INSTALLED
             ),
+            auto_install_dependencies=opening.auto_install_dependencies,
         )
         async with (
             _open_validated_instance_lifecycle(
@@ -1254,6 +1258,7 @@ async def _open_live_host(
         runtime,
         context_configurations=lambda: context.configurations,
         contexts=lambda: context.actors,
+        subscribe_changes=lambda: context.actors.subscribe_changes(),
     )
     async with _open_context_services(host, runtime, instance) as context:
         plugin_agent = PluginAgentUseCases(
