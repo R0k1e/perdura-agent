@@ -41,6 +41,10 @@ from perdura.infra.transport.remote_access.backend_state import (
     RemoteAccessBackendServerState,
 )
 from perdura.infra.transport.remote_access.login import build_remote_access_runtime
+from perdura.infra.transport.remote_access.tailscale_funnel import (
+    TailscaleFunnelController,
+    TailscaleFunnelTarget,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -380,3 +384,25 @@ async def test_an_approval_opens_nothing_for_a_host_that_was_killed(
         client.release("enable")
         await _until(lambda: _commands_of(client) == [])
         assert not client.public
+
+
+async def test_a_host_sends_every_command_to_the_runner_it_was_given(
+    client: Client, tmp_path: Path
+) -> None:
+    sent: list[tuple[str, ...]] = []
+
+    async def runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        sent.append(argv)
+        return 0, "{}", ""
+
+    controller = TailscaleFunnelController(
+        target=TailscaleFunnelTarget(port=8765), command_runner=runner
+    )
+    async with ProcessBroker.running() as broker:
+        await controller.take_over(
+            tmp_path / "remote-access.json", ProcessRegistry(broker)
+        )
+        await controller.enable()
+
+    assert ("tailscale", "funnel", "--yes") in [argv[:3] for argv in sent]
+    assert not client.file("enable_tried").exists()

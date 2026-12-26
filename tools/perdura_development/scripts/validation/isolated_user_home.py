@@ -29,6 +29,9 @@ linking a run's shared Task environment build to it, reads its location from
 the account's home directory through `developer_uv_cache`, never from the
 environment.
 
+The operator's Tailscale is out of reach as well: it would open this computer
+to the internet (`installed_tailscale`).
+
 The root conftest is the one caller, at import, so a session fixture and the
 first test already see the isolated home.
 """
@@ -45,6 +48,7 @@ import tempfile
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
 
+from installed_tailscale import put_refusal_before_installed_tailscale
 from perdura.plugins.builtin.claude_code_provider.credentials import (
     CLAUDE_CODE_OAUTH_TOKEN_ENV_VAR,
 )
@@ -182,6 +186,7 @@ def isolate_test_process_home(environment: MutableMapping[str, str]) -> Path:
     for name in (*_LOGIN_CREDENTIAL_NAMES, UV_CACHE_DIR_ENV):
         environment.pop(name, None)
     environment[KEYRING_BACKEND_ENV] = FAILING_KEYRING_BACKEND
+    put_refusal_before_installed_tailscale(environment, home / "refused-commands")
     return home
 
 

@@ -261,7 +261,7 @@ class TailscaleFunnelController:
         self,
         *,
         target: TailscaleFunnelTarget,
-        command_runner: TailscaleCommandRunner = run_tailscale_command,
+        command_runner: TailscaleCommandRunner | None = None,
         origin_probe: FunnelOriginProbe = probe_funnel_origin,
     ) -> None:
         self._target = target
@@ -271,9 +271,10 @@ class TailscaleFunnelController:
         self._closing_asked = anyio.Event()
         self._record_path: Path | None = None
         self._opening: ProcessIdentity | None = None
-        self._opening_runner = command_runner
+        self._given_runner = command_runner
+        self._command_runner = command_runner or run_tailscale_command
+        self._opening_runner = self._command_runner
         self._was_open = False
-        self._command_runner = command_runner
         self._origin_probe = origin_probe
         self._state = TailscaleFunnelState()
         self._lifecycle = TailscaleFunnelLifecycle()
@@ -324,9 +325,12 @@ class TailscaleFunnelController:
         """
 
         self._record_path = path
-        self._opening_runner = partial(
-            run_owned_tailscale_command, registry=registry, running=self._note_opening
-        )
+        if self._given_runner is None:
+            self._opening_runner = partial(
+                run_owned_tailscale_command,
+                registry=registry,
+                running=self._note_opening,
+            )
         try:
             record = RemoteAccessRecord.model_validate_json(path.read_bytes())
         except FileNotFoundError:

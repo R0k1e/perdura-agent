@@ -82,6 +82,10 @@ _release_input = _load_release_input_authority()
 # Before any fixture runs: this process and every child it launches use a home
 # of their own, so no test can read the developer's logins or Keychain.
 importlib.import_module("isolated_user_home").isolate_test_process_home(os.environ)
+# Nor can one start the installed Tailscale, whatever path names it.
+importlib.import_module("installed_tailscale").refuse_to_start_installed_tailscale(
+    os.environ
+)
 # The gate's prebuild links the same run root, so both use one authority.
 _schedule_weights = importlib.import_module("schedule_weights")
 _SCHEDULE_WEIGHTS_INI = "schedule_weights"
