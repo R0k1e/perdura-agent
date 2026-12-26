@@ -23,6 +23,7 @@ from perdura.abi.plugin.provider_finish_reason import normalize_finish_reason
 from perdura.abi.plugin.upstream_error import (
     UPSTREAM_ERROR_KEY,
     error_body,
+    masked_text,
     upstream_error_text,
 )
 from perdura.plugins.builtin.litellm.endpoint import RequestLeavesConfiguration
@@ -320,7 +321,7 @@ def provider_error_from_exception(
         # error instead of an HTTP status.
         root = _root_cause(unanswered)
         context["cause_type"] = type(root).__name__
-        context["details"] = str(root) or type(root).__name__
+        context["details"] = masked_text(str(root), credentials) or type(root).__name__
     elif isinstance(status_code, int) and not isinstance(status_code, bool):
         # Only an answer the upstream sent is its own words; a timeout or a
         # transport failure has none.
@@ -335,7 +336,7 @@ def provider_error_from_exception(
     return ProviderError(
         category=PROVIDER_ERROR_CATEGORY[code],
         code=code,
-        summary=str(error) or error_name,
+        summary=masked_text(str(error), credentials) or error_name,
         location=location,
         context=context,
         provider_called=not isinstance(error, RequestLeavesConfiguration)

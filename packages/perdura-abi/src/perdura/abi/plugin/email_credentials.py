@@ -1,5 +1,6 @@
 """Freeze Email credential classification before privately resolving values."""
 
+from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -200,6 +201,24 @@ def resolve_email_credential(
     return resolver.resolve_persisted_secret_arg(OpaqueSecretRef(name=binding.name))
 
 
+def _wire_credential_encodings(username: str, password: str) -> tuple[str, ...]:
+    """Return SMTP/IMAP SASL and Basic wire base64 encodings carrying credentials."""
+    encoded: list[str] = []
+    if password:
+        encoded.append(b64encode(password.encode("utf-8")).decode("ascii"))
+    if username and password:
+        encoded.append(
+            b64encode(f"\x00{username}\x00{password}".encode()).decode("ascii")
+        )
+        encoded.append(
+            b64encode(f"{username}\x00{username}\x00{password}".encode()).decode(
+                "ascii"
+            )
+        )
+        encoded.append(b64encode(f"{username}:{password}".encode()).decode("ascii"))
+    return tuple(encoded)
+
+
 def resolve_email_credentials(
     credentials: EmailCredentials,
     resolver: SecretResolverPort,
@@ -207,5 +226,10 @@ def resolve_email_credentials(
     username = resolve_email_credential(credentials.username, resolver)
     password = resolve_email_credential(credentials.password, resolver)
     return ResolvedEmailCredentials(
-        username, password, secret_mask((username, password))
+        username,
+        password,
+        secret_mask(
+            (username, password),
+            derived=_wire_credential_encodings(username, password),
+        ),
     )

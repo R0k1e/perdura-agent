@@ -8,17 +8,24 @@ from perdura.primitive.json import JsonValue
 from perdura.primitive.secret_input import secret_input_covers
 
 _SENSITIVE_QUERY = re.compile(
-    r"(?i)([?&](?:access_key|api[_-]?key|ticket|token|signature|secret|code)=)"
+    r"(?i)([?&](?:[a-z0-9_-]*?(?:access[_-]?key|api[_-]?key|encrypt[_-]?key|"
+    r"secret|token|password|signature|ticket)|code)=)"
     r"[^&\s]+"
 )
+_SENSITIVE_TELEGRAM_BOT_URL = re.compile(r"(?i)(/(?:file/)?bot)[^/\s'\"?]+(/)")
+_SENSITIVE_URL_USERINFO = re.compile(
+    r"(?i)(https?://|imaps?://|smtps?://)([^/\s:@'\"<>]+:)[^/\s@'\"<>]+(@)"
+)
+_SENSITIVE_BEARER = re.compile(r"(?i)\b(bearer\s+)[^\s,'\"&}\])>]+")
 _SENSITIVE_HEADER = re.compile(
     r"(?im)^((?:authorization|cookie|set-cookie|sec-websocket-key|"
     r"x[-_]?(?:signature|token|api[-_]?key))\s*:\s*).+$"
 )
 _SENSITIVE_AUTHORIZATION = re.compile(r"(?i)(authorization\b\s*[=:]\s*)[^\n'\"},]+")
 _SENSITIVE_ASSIGNMENT = re.compile(
-    r"(?i)(\b(?:authorization|cookie|access_key|api[_-]?key|ticket|token|"
-    r"signature|secret|password|qr(?:_code|_content)?)\b\s*[=:]\s*)"
+    r"(?i)(\b(?:authorization|cookie|ticket|signature|qr(?:_code|_content)?|"
+    r"[a-z0-9_-]*?(?:access[_-]?key|api[_-]?key|encrypt[_-]?key|"
+    r"secret|token|password))\b\s*[=:]\s*)"
     r"(['\"]?)[^\s,'\"&}]+\2"
 )
 REDACTION_PLACEHOLDER = "<secret:agent-input>"
@@ -26,11 +33,18 @@ REDACTION_PLACEHOLDER = "<secret:agent-input>"
 
 def sanitize_diagnostic_text(value: str) -> str:
     sanitized_query = _SENSITIVE_QUERY.sub(r"\1[REDACTED]", value)
-    sanitized_headers = _SENSITIVE_HEADER.sub(r"\1[REDACTED]", sanitized_query)
+    sanitized_telegram = _SENSITIVE_TELEGRAM_BOT_URL.sub(
+        r"\1[REDACTED]\2", sanitized_query
+    )
+    sanitized_userinfo = _SENSITIVE_URL_USERINFO.sub(
+        r"\1\2[REDACTED]\3", sanitized_telegram
+    )
+    sanitized_headers = _SENSITIVE_HEADER.sub(r"\1[REDACTED]", sanitized_userinfo)
     sanitized_authorization = _SENSITIVE_AUTHORIZATION.sub(
         r"\1[REDACTED]", sanitized_headers
     )
-    return _SENSITIVE_ASSIGNMENT.sub(r"\1[REDACTED]", sanitized_authorization)
+    sanitized_bearer = _SENSITIVE_BEARER.sub(r"\1[REDACTED]", sanitized_authorization)
+    return _SENSITIVE_ASSIGNMENT.sub(r"\1[REDACTED]", sanitized_bearer)
 
 
 MINIMUM_SUBSTRING_REDACTION_LENGTH = 4

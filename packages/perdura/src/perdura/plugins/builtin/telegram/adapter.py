@@ -57,6 +57,7 @@ from perdura.abi.plugin.interaction import (
     FormInteraction,
     Interaction,
 )
+from perdura.abi.plugin.security import SecretMask, secret_mask
 from perdura.plugins.builtin.telegram.permission_identity import (
     TELEGRAM_SERVICE_ORIGIN,
 )
@@ -212,6 +213,7 @@ async def verify_telegram_connectivity(
         return Failure(
             "[telegram.verify_connectivity] bot token missing from setup fields"
         )
+    mask = secret_mask((token,))
     url = _BASE_URL.format(token=token, method="getMe")
     try:
         async with host_configured_client(egress, TELEGRAM_SERVICE_ORIGIN) as client:
@@ -220,12 +222,12 @@ async def verify_telegram_connectivity(
     except httpx.HTTPError as exc:
         return Failure(
             f"[telegram.verify_connectivity] getMe transport error: "
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}: {mask.text(str(exc))}"
         )
     if not payload.get("ok"):
         return Failure(
             "[telegram.verify_connectivity] getMe rejected the token: "
-            f"{payload.get('description') or payload}"
+            f"{mask.text(str(payload.get('description') or payload))}"
         )
     me = _str_dict(payload.get("result"))
     try:
@@ -570,6 +572,45 @@ class TelegramAdapter:
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
+def _sanitize_httpx_request(request: httpx.Request, mask: SecretMask) -> httpx.Request:
+    return httpx.Request(request.method, mask.text(str(request.url)))
+
+
+def _masked_cause(exc: BaseException, mask: SecretMask) -> BaseException | None:
+    cause = exc.__cause__
+    if cause is None:
+        return None
+    if isinstance(cause, httpx.HTTPError):
+        return _mask_httpx_error(cause, mask)
+    if mask.text(str(cause)) == str(cause):
+        return cause
+    return RuntimeError(mask.text(str(cause)))
+
+
+def _mask_httpx_error(exc: httpx.HTTPError, mask: SecretMask) -> httpx.HTTPError:
+    """Return an httpx error of matching category without carrying the bot token."""
+    message = mask.text(str(exc))
+    try:
+        sanitized_request: httpx.Request | None = _sanitize_httpx_request(
+            exc.request, mask
+        )
+    except RuntimeError:
+        sanitized_request = None
+    if isinstance(exc, httpx.HTTPStatusError):
+        req = sanitized_request or httpx.Request("GET", "https://api.telegram.org")
+        return httpx.HTTPStatusError(
+            message,
+            request=req,
+            response=httpx.Response(
+                status_code=exc.response.status_code,
+                request=req,
+            ),
+        )
+    if isinstance(exc, httpx.RequestError):
+        return type(exc)(message, request=sanitized_request)
+    return httpx.HTTPError(message)
+
+
 async def _telegram_call(
     client: httpx.AsyncClient,
     token: str,
@@ -581,21 +622,28 @@ async def _telegram_call(
     files: Mapping[str, _TelegramUploadPart] | None = None,
 ) -> object:
     """Decode the provider acknowledgement once for polling, media and sends."""
+    mask = secret_mask((token,))
     writes_a_body = json is not None or data is not None or files is not None
-    response = await client.request(
-        "POST" if writes_a_body else "GET",
-        _BASE_URL.format(token=token, method=method),
-        params=dict(params) if params is not None else None,
-        json=json,
-        data=dict(data) if data is not None else None,
-        files=dict(files) if files is not None else None,
-    )
+    try:
+        response = await client.request(
+            "POST" if writes_a_body else "GET",
+            _BASE_URL.format(token=token, method=method),
+            params=dict(params) if params is not None else None,
+            json=json,
+            data=dict(data) if data is not None else None,
+            files=dict(files) if files is not None else None,
+        )
+    except httpx.HTTPError as exc:
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     try:
         response_data = _dict_object(response.json(), context=method)
     except ValueError:
         # A proxy/server refusal need not carry a Telegram JSON envelope.
         if response.status_code == 429 or response.status_code >= 500:
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
         raise
     if response_data.get("ok") is not True:
         code = response_data.get("error_code", response.status_code)
@@ -614,7 +662,10 @@ async def _telegram_call(
             ProviderDeliveryFailure(
                 category=category,
                 possibly_delivered=False,
-                detail=f"Telegram {method} rejected: code={code} description={response_data.get('description')!r}",
+                detail=mask.text(
+                    f"Telegram {method} rejected: code={code} "
+                    f"description={response_data.get('description')!r}"
+                ),
                 retry_after_seconds=(
                     float(retry_after)
                     if isinstance(retry_after, int | float)
@@ -624,7 +675,10 @@ async def _telegram_call(
                 ),
             )
         )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     return response_data["result"]
 
 
@@ -683,11 +737,15 @@ async def _download_telegram_reference(
         raise InboundItemWithoutContent(
             f"Telegram getFile omitted file_path for {reference.file_id!r}"
         )
-    payload = await read_bounded_media(
-        client,
-        _FILE_URL.format(token=token, file_path=file_path),
-        budget=budget,
-    )
+    try:
+        payload = await read_bounded_media(
+            client,
+            _FILE_URL.format(token=token, file_path=file_path),
+            budget=budget,
+        )
+    except httpx.HTTPError as exc:
+        mask = secret_mask((token,))
+        raise _mask_httpx_error(exc, mask) from _masked_cause(exc, mask)
     return frame_inbound_attachment(
         payload,
         name=reference.name or file_path.rsplit("/", maxsplit=1)[-1],

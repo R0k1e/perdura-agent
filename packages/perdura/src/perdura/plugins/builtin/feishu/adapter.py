@@ -110,6 +110,7 @@ from perdura.abi.plugin.interaction import (
     FormInteraction,
     Interaction,
 )
+from perdura.abi.plugin.security import SecretMask, secret_mask
 from perdura.plugins.builtin.feishu.permission_identity import (
     feishu_permission_identity,
 )
@@ -293,9 +294,12 @@ def _verify_feishu_blocking(
         token_request
     )  # Type-boundary rationale: lark SDK sync; category 3
     if not token_response.success():
+        mask = secret_mask((app_secret,))
         return Failure(
-            "[feishu.verify_connectivity] tenant_access_token exchange failed "
-            f"code={token_response.code} msg={token_response.msg}"
+            mask.text(
+                "[feishu.verify_connectivity] tenant_access_token exchange failed "
+                f"code={token_response.code} msg={token_response.msg}"
+            )
         )
     # Scope bonus: listing chats proves the im:chat scope is granted. An empty
     # list still counts as connected — a fresh bot is in no chats yet.
@@ -399,6 +403,9 @@ class FeiShuAdapter:
         self._app_secret = resolved_app_secret
         self._encrypt_key = encrypt_key
         self._verification_token = verification_token
+        self._secret_mask: SecretMask = secret_mask(
+            (resolved_app_secret, encrypt_key, verification_token)
+        )
         self._platform = platform
         self._connection_name = connection_name
         self._queue: asyncio.Queue[IMEvent] = asyncio.Queue()
@@ -488,7 +495,10 @@ class FeiShuAdapter:
         try:
             identity = await fetch_bot_identity(config)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            logger.warning(f"[feishu] bot identity unresolved; error={error!r}")
+            logger.warning(
+                f"[feishu] bot identity unresolved; "
+                f"error={self._secret_mask.text(repr(error))}"
+            )
             return ""
         if identity is None:
             logger.warning("[feishu] bot identity unresolved; provider returned none")
@@ -711,8 +721,10 @@ class FeiShuAdapter:
             response = await anyio.to_thread.run_sync(client.im.v1.file.create, request)
         if not response.success():
             raise RuntimeError(
-                f"[feishu] {msg_type} upload failed file_name={attachment.name!r} "
-                f"code={response.code} msg={response.msg}"
+                self._secret_mask.text(
+                    f"[feishu] {msg_type} upload failed file_name={attachment.name!r} "
+                    f"code={response.code} msg={response.msg}"
+                )
             )
         key = f"{msg_type}_key"
         return msg_type, {key: str(getattr(response.data, key, "") or "")}
@@ -755,7 +767,9 @@ class FeiShuAdapter:
             raise ProviderDeliveryError(
                 ProviderDeliveryFailure(
                     category=DeliveryErrorCategory.PROVIDER_REJECTION,
-                    detail=f"Feishu rejected send: code={response.code} msg={response.msg}",
+                    detail=self._secret_mask.text(
+                        f"Feishu rejected send: code={response.code} msg={response.msg}"
+                    ),
                     possibly_delivered=False,
                 )
             )
@@ -866,14 +880,15 @@ class FeiShuAdapter:
                         RuntimeError("[feishu] websocket task cancelled"), connection
                     )
             except Exception as exc:
-                logger.opt(exception=exc).critical(
+                logger.critical(
                     "[feishu] websocket thread failed platform={!r} profile={!r} "
-                    "thread={!r} readiness={!r} exception_type={!r}",
+                    "thread={!r} readiness={!r} exception_type={!r} detail={!r}",
                     self._platform,
                     self._connection_name,
                     threading.current_thread().name,
                     connection.ready_once,
                     type(exc).__qualname__,
+                    self._secret_mask.text(str(exc)),
                 )
                 self._publish_thread_failure(exc, connection)
             finally:
@@ -958,7 +973,10 @@ class FeiShuAdapter:
         connection.host_loop.call_soon_threadsafe(publish)
 
     def _startup_failure(self, exc: Exception) -> FeiShuWebSocketStartupFailure:
-        message = f"[feishu] websocket startup failed: {type(exc).__name__}: {exc}"
+        masked_exc = self._secret_mask.text(str(exc))
+        message = (
+            f"[feishu] websocket startup failed: {type(exc).__name__}: {masked_exc}"
+        )
         failure = FeiShuWebSocketStartupFailure(
             message,
             guide=(
@@ -971,7 +989,7 @@ class FeiShuAdapter:
                 ProviderDeliveryFailure(
                     category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
                     possibly_delivered=False,
-                    detail=str(exc),
+                    detail=masked_exc,
                 )
             )
             if isinstance(exc, ServerException)
@@ -1110,7 +1128,8 @@ class FeiShuAdapter:
             logger.warning(
                 "[feishu] conversation identity lookup failed; "
                 f"chat_id={event.chat_id!r} chat_type={event.chat_type.value!r} "
-                f"error_type={type(error).__name__!r} error={error!r}"
+                f"error_type={type(error).__name__!r} "
+                f"error={self._secret_mask.text(repr(error))}"
             )
         return event.model_copy(
             update={name: value for name, value in updates.items() if value}
@@ -1125,7 +1144,8 @@ class FeiShuAdapter:
             return response.data
         logger.debug(
             f"[feishu] {type(request).__name__} refused "
-            f"code={getattr(response, 'code', None)} msg={getattr(response, 'msg', None)}"
+            f"code={getattr(response, 'code', None)} "
+            f"msg={self._secret_mask.text(str(getattr(response, 'msg', None)))}"
         )
         return None
 

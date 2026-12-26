@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -28,6 +29,14 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _EXPECTED_AUTH_REJECTIONS = frozenset({401, 403})
+_PAIRING_PATH_PATTERN = re.compile(
+    r"^(/ui-api/v1/(?:auth|backend)/pairing/)([^/]+)(/.*)?$"
+)
+
+
+def _access_log_path(path: str) -> str:
+    """Redact bearer-equivalent pairing handles from HTTP access log paths."""
+    return _PAIRING_PATH_PATTERN.sub(r"\1[redacted]\3", path)
 
 
 def _access_log_level(status_code: int | None, *, raised: bool) -> str:
@@ -239,7 +248,7 @@ class RequestIdMiddleware:
                     _access_log_level(status_code, raised=raised),
                     "http.access method={} path={} status={} duration_ms={} client={}",
                     request.method,
-                    request.url.path,
+                    _access_log_path(request.url.path),
                     status_code if status_code is not None else "-",
                     f"{(time.perf_counter() - started_at) * 1000.0:.1f}",
                     client,
