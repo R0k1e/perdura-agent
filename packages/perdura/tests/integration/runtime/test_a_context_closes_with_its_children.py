@@ -655,7 +655,9 @@ async def test_cancelled_delete_retry_joins_the_owner_log_close(
 async def test_delete_preserves_the_store_after_owner_log_close_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
 ) -> None:
-    store_root = tmp_path / "instance"
+    # A process remembers a close that failed by its path, and the next case may be
+    # given the same temporary directory.
+    store_root = tmp_path / f"instance-{failure.__name__}"
     original_close = aiosqlite.Connection.close
     failed_connections: list[aiosqlite.Connection] = []
     async with scripted_inference(store_root, monkeypatch, ()):
