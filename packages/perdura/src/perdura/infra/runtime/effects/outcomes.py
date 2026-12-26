@@ -86,6 +86,7 @@ from perdura.infra.runtime.source_reconciliation import SourceRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.syscall.commands import CALL_TAKEN_BACK
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 from perdura.primitive.identities import OperationId
 from perdura.primitive.text_redaction import (
@@ -688,6 +689,15 @@ def work_stopped_error(operation_id: OperationId) -> SyscallError:
         SyscallErrorCategory.EXTERNAL,
         "handle_work_cancelled",
         "This work was cancelled",
+        operation_id,
+    )
+
+
+def call_taken_back_error(operation_id: OperationId) -> SyscallError:
+    return _work_error(
+        SyscallErrorCategory.EXTERNAL,
+        CALL_TAKEN_BACK,
+        "This call was cancelled before a person decided on it",
         operation_id,
     )
 

@@ -393,10 +393,13 @@ class RunningEffects:
             raise
 
     async def cancel(self, operation_id: OperationId) -> bool:
-        """End handed-over work as cancelled; False when it had ended."""
+        """End handed-over work, or a call that has not started, as cancelled.
+
+        False when it had ended, or runs without a Handle.
+        """
 
         running = self._running.get(operation_id)
-        if running is None or running.work is None:
+        if running is None or (running.work is None and running.row.started):
             return False
         running.cancelled_by_agent = True
         await self._stop(running)

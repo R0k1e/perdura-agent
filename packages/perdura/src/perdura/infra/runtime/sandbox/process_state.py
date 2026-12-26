@@ -34,6 +34,7 @@ from perdura.abi.execution.source_version import (
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.tool.effect import ToolEffect
+from perdura.abi.tool.submitted_handle import Submission
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelWriter
 from perdura.infra.runtime.sandbox.syscall_bus import (
@@ -256,6 +257,8 @@ class SandboxSubprocessResources:
 
     channel_writer: SandboxChannelWriter | None = None
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    # The submissions behind the calls in flight, told when one asks a person.
+    asking_submissions: dict[str, Submission] = field(default_factory=dict)
     # The Python value attached to an answered call, until the call imports it.
     arrived_values: dict[str, bytes] = field(default_factory=dict)
     # The owner of every running CodeRun, created on the first CodeRun.

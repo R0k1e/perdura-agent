@@ -76,6 +76,13 @@ from perdura.primitive.identities import (
     ContextId,
     OperationId,
 )
+from pydantic import BaseModel, ConfigDict
+
+
+class _TakeBack(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
 
 
 @dataclass(frozen=True)
@@ -87,6 +94,7 @@ class HostOperations:
     events: EventServices
     plugin_agent: PluginAgentUseCasesPort
     cancel_delegated: Callable[[WorkCancelRequest, OperationId], Awaitable[JsonObject]]
+    take_back: Callable[[OperationId], Awaitable[bool]]
 
     async def prepare(
         self,
@@ -104,6 +112,8 @@ class HostOperations:
                 location="Request of a Host operation",
             )
         )
+        if operation is OperationOperation.CANCEL:
+            return await self._prepare_take_back(arguments)
         if isinstance(operation, OperationOperation | RunOperation):
             return await OperationReads(self.call).prepare(operation, arguments, ctx)
         if isinstance(operation, ChannelOperation):
@@ -139,6 +149,23 @@ class HostOperations:
         if isinstance(operation, SkillOperation):
             return self._prepare_skill(operation, arguments)
         raise TypeError(f"{operation.value} does not take a {type(request).__name__}")
+
+    async def _prepare_take_back(self, arguments: JsonObject) -> PreparedEffectPort:
+        """End a call that waits for a person; its approval then starts nothing."""
+
+        async with self.call.coordinator.hold():
+            await self.call.validate(OperationOperation.CANCEL.value, arguments)
+        own = self.call.context_requirement(PermissionLevel.READ_WRITE)
+
+        async def execute(asked: _TakeBack, _ctx: StepKernelCtx) -> JsonValue:
+            return {"cancelled": await self.take_back(asked.operation_id)}
+
+        return PreparedEffect(
+            provider_input=_TakeBack.model_validate(arguments),
+            _execute=execute,
+            requirements=(own,),
+            ownership=(own,),
+        )
 
     async def _prepare_work_held(
         self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx

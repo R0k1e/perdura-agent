@@ -8,7 +8,7 @@ Operation is untouched, and a later read can still return its result.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -52,6 +52,33 @@ def bound_wait_abandonment() -> anyio.Event | None:
     return _abandoned.get()
 
 
+SYSCALL_WAITS_FOR_APPROVAL = "syscall_waits_for_approval"
+"""The message that tells the sandbox: a person decides on this call now."""
+
+_person_asked: ContextVar[tuple[str, Callable[[], None]] | None] = ContextVar(
+    "perdura_syscall_person_asked", default=None
+)
+
+
+@contextmanager
+def bind_person_asked(tell: Callable[[], None], operation_id: str) -> Iterator[None]:
+    """Let the call *operation_id*, handled in this scope, tell that it asked."""
+
+    token = _person_asked.set((operation_id, tell))
+    try:
+        yield
+    finally:
+        _person_asked.reset(token)
+
+
+def tell_person_asked(operation_id: str) -> None:
+    """Tell the code of this call that it now waits for a person's approval."""
+
+    bound = _person_asked.get()
+    if bound is not None and bound[0] == operation_id:
+        bound[1]()
+
+
 _code_ended: ContextVar[tuple[str, anyio.Event] | None] = ContextVar(
     "perdura_syscall_code_ended", default=None
 )
@@ -88,10 +115,13 @@ def bound_code_end(operation_id: str) -> anyio.Event | None:
 
 __all__ = [
     "AUTHORIZATION_WAIT_LEFT_OPEN",
+    "SYSCALL_WAITS_FOR_APPROVAL",
     "SYSCALL_WAIT_ABANDONED",
     "WAIT_ONLY_SYSCALLS",
     "bind_code_end",
+    "bind_person_asked",
     "bind_wait_abandonment",
     "bound_code_end",
     "bound_wait_abandonment",
+    "tell_person_asked",
 ]

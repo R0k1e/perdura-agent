@@ -2,6 +2,10 @@
 
 import math
 
+from perdura.abi.execution.syscall import (
+    OperationAuthorizationState,
+    OperationPhase,
+)
 from perdura.abi.notice.agent_context import AgentDataPlaneHandleOperation
 from perdura.primitive.identities import OccurredAt
 
@@ -24,4 +28,9 @@ def operation_handle_state(
             else max(1, round(record.limit_seconds))
         ),
         read=read,
+        waits_for_approval=(
+            record.phase is OperationPhase.REQUEST_COMMITTED
+            and record.authorization is not None
+            and record.authorization.state is OperationAuthorizationState.AWAITING
+        ),
     )

@@ -61,6 +61,7 @@ from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
+    CALL_TAKEN_BACK,
     RECORD_OPERATION,
     OperationEnd,
     RecordOperation,
@@ -107,12 +108,14 @@ def _reports_by_itself(rows: RowReader, operation: NativeOperationRecord) -> boo
     """Whether the end of a call is news, because its code no longer awaits it.
 
     A call that ends because a person cancelled the Context's work tells
-    nobody: it must not start work.
+    nobody: it must not start work. Nor does one the Agent took back itself.
     """
 
     origin = operation.origin
-    if not isinstance(origin, CodeRunOperationOrigin) or not outlived_its_code(
-        rows, operation
+    if (
+        not isinstance(origin, CodeRunOperationOrigin)
+        or not outlived_its_code(rows, operation)
+        or (operation.error is not None and operation.error.code == CALL_TAKEN_BACK)
     ):
         return False
     ended = settlement_of(rows, str(origin.claim_message_id))

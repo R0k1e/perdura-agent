@@ -271,6 +271,13 @@ class OperationReads:
             raise ContextAccessDenied(
                 "Operation result is outside the exact returned Handle owner"
             )
+        if (
+            prepared.operation is OperationOperation.STATE_READ
+            and record.authorization is not None
+            and isinstance(record.origin, CodeRunOperationOrigin)
+        ):
+            # A call a person was asked about gives its Handle only later.
+            return record
         await self._require_result_handle_availability_held(state, record, source)
         return record
 

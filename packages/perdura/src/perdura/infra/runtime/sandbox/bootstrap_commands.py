@@ -14,6 +14,7 @@ from perdura.abi.execution.current_context import (
     set_sandbox_ctx as bind_sandbox_context,
 )
 from perdura.abi.execution.sandbox import ISandboxCtx, ToolRuntime
+from perdura.abi.execution.syscall_wait import SYSCALL_WAITS_FOR_APPROVAL
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
@@ -652,6 +653,18 @@ def _handle_syscall_result(
     fut.set_result(msg)
 
 
+def _handle_syscall_waits_for_approval(
+    msg: Mapping[str, object],
+    ctx: SandboxProcessContext,
+    _ns: TaskExecutionNamespace,
+    _loop: asyncio.AbstractEventLoop,
+) -> None:
+    operation_id = str(msg.get("operation_id", ""))
+    submission = ctx.asking_submissions.get(operation_id)
+    if submission is not None:
+        submission.asks_a_person(operation_id)
+
+
 # Every command a Host sends, by its message type.
 _COMMANDS: dict[
     str,
@@ -668,6 +681,7 @@ _COMMANDS: dict[
     CODE_RUN_START: _schedule_code_run,
     CODE_RUN_CANCEL: cancel_code_run,
     "syscall_result": _handle_syscall_result,
+    SYSCALL_WAITS_FOR_APPROVAL: _handle_syscall_waits_for_approval,
     "dump_current_task_namespace": _dispatch_dump_current_task_namespace,
     "restore_current_task_namespace": _dispatch_restore_current_task_namespace,
     "observe_data_plane_namespace": _dispatch_observe_data_plane_namespace,

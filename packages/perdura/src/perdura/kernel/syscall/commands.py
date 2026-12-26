@@ -10,6 +10,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationRecord,
     SyscallError,
+    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
@@ -41,6 +42,9 @@ from pydantic import (
 )
 
 RECORD_OPERATION = CommandName("operation.record")
+
+# The Agent ended this call itself, so its end is no news to it.
+CALL_TAKEN_BACK = SyscallErrorCode("call_taken_back")
 
 
 class RecordSyscallRequest(BaseModel):

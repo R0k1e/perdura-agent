@@ -27,7 +27,7 @@ from perdura.abi.execution.syscall import (
     SyscallName,
     SyscallResult,
 )
-from perdura.abi.execution.syscall_wait import bound_code_end
+from perdura.abi.execution.syscall_wait import bound_code_end, tell_person_asked
 from perdura.abi.execution.verified_route import (
     GrantedObject,
 )
@@ -668,17 +668,18 @@ class RecordedCall:
             request_message_ids=message_ids,
             goal_epoch=current_epoch,
         )
-        if target is None:
-            return
-        noted_ids, goal_epoch = target
-        await note_authorization(
-            self.submit,
-            operation=operation,
-            state=state,
-            request_message_ids=noted_ids,
-            goal_epoch=goal_epoch,
-            occurred_at=self.clock(),
-        )
+        if target is not None:
+            noted_ids, goal_epoch = target
+            await note_authorization(
+                self.submit,
+                operation=operation,
+                state=state,
+                request_message_ids=noted_ids,
+                goal_epoch=goal_epoch,
+                occurred_at=self.clock(),
+            )
+        if state is OperationAuthorizationState.AWAITING:
+            tell_person_asked(self.operation_id)
 
     def code_author(self) -> str:
         claim, record = self.read_at_once(

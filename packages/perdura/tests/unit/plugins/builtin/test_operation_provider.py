@@ -10,6 +10,7 @@ from helpers.code_call_operations import (
     CodeCallPorts,
     loaded_code_operations,
     open_code_call_context,
+    read_operation,
     records_shell_handle,
 )
 from helpers.recorded_call_operations import with_call
@@ -36,6 +37,8 @@ from perdura.primitive.identities import (
     LogPosition,
     OperationId,
 )
+
+_READS = (OperationOperation.RESULT_READ, OperationOperation.STATE_READ)
 
 
 @pytest.fixture
@@ -129,9 +132,7 @@ async def _deny_read(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
-)
+@pytest.mark.parametrize("operation", [RunOperation.CANONICAL_CODE, *_READS])
 async def test_loaded_primitives_read_the_exact_recorded_value(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
@@ -142,9 +143,7 @@ async def test_loaded_primitives_read_the_exact_recorded_value(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
-)
+@pytest.mark.parametrize("operation", [RunOperation.CANONICAL_CODE, *_READS])
 async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
@@ -156,9 +155,7 @@ async def test_a_stored_none_does_not_stop_an_in_sandbox_read(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "operation", [RunOperation.CANONICAL_CODE, *OperationOperation]
-)
+@pytest.mark.parametrize("operation", [RunOperation.CANONICAL_CODE, *_READS])
 async def test_a_prepared_read_rechecks_current_none_before_returning_the_value(
     code: CodeCallContext, operation: RunOperation | OperationOperation
 ) -> None:
@@ -173,6 +170,29 @@ async def test_a_prepared_read_rechecks_current_none_before_returning_the_value(
         assert await prepared.invoke(context) == expected
     finally:
         prepared.close()
+
+
+@pytest.mark.anyio
+async def test_a_call_that_ended_is_not_taken_back_and_an_unknown_one_is_refused(
+    code: CodeCallContext,
+) -> None:
+    _, _, configurations = loaded_code_operations(code)
+    await _read_case(code, configurations, OperationOperation.STATE_READ)
+    cancel = OperationOperation.CANCEL
+    for name, taken in (("target", False), ("nobody", None)):
+        call = await code.records_call(
+            cancel.value,
+            {"operation_id": name},
+            phase=OperationPhase.EXECUTING,
+        )
+        executor = code.executor(call, services={"configurations": configurations})
+        if taken is None:
+            with pytest.raises(ContextAccessDenied, match="made no such call"):
+                await read_operation(executor, cancel, {"operation_id": name})
+        else:
+            assert await read_operation(executor, cancel, {"operation_id": name}) == {
+                "cancelled": taken
+            }
 
 
 class _Waiting:
@@ -224,7 +244,7 @@ async def test_a_waiting_result_rechecks_none_and_closes_its_subscription(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("provenance", ["partial", "forged"])
-@pytest.mark.parametrize("operation", list(OperationOperation))
+@pytest.mark.parametrize("operation", _READS)
 async def test_foreign_result_arguments_do_not_establish_returned_handle_ownership(
     code: CodeCallContext, provenance: str, operation: OperationOperation
 ) -> None:

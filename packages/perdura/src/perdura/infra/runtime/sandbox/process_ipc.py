@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,8 +46,10 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_wait import (
     AUTHORIZATION_WAIT_LEFT_OPEN,
     SYSCALL_WAIT_ABANDONED,
+    SYSCALL_WAITS_FOR_APPROVAL,
     WAIT_ONLY_SYSCALLS,
     bind_code_end,
+    bind_person_asked,
     bind_wait_abandonment,
 )
 from perdura.abi.json import JsonValue
@@ -685,6 +688,10 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                         nullcontext()
                         if code_end is None
                         else bind_code_end(code_end, str(request.operation_id)),
+                        bind_person_asked(
+                            partial(_tell_waits_for_approval, proc, request),
+                            str(request.operation_id),
+                        ),
                     ):
                         await _record_carried_facts(
                             proc._on_syscall, request, resolved_writes, source_reads
@@ -792,6 +799,22 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         proc._abandoned_waits.pop(str(request.operation_id), None)
 
 
+def _tell_waits_for_approval(
+    proc: SandboxProcess, request: SandboxSyscallRequest
+) -> None:
+    """Tell the code that a person decides on this call: it may take it back."""
+
+    message = {
+        "type": SYSCALL_WAITS_FOR_APPROVAL,
+        "operation_id": str(request.operation_id),
+    }
+    _track_syscall_task(
+        proc,
+        asyncio.create_task(send(proc, message)),
+        f"syscall_waits_for_approval operation_id={request.operation_id!r}",
+    )
+
+
 def _authorization_still_open(request: SandboxSyscallRequest) -> SyscallError:
     """What code that is ending reads of a call that goes on waiting without it."""
 
@@ -803,7 +826,7 @@ def _authorization_still_open(request: SandboxSyscallRequest) -> SyscallError:
         ),
         agent_sentence=stated_text_sentence(
             None,
-            "its code ended before a decision, and an approval still continues it",
+            "its code ended before a person decided; its state says what became of it",
             FailureClause.DID_NOT_COMPLETE,
             subject="This call",
         ),
@@ -838,7 +861,9 @@ def _syscall_boundary_error(
 
 async def send(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     channel = proc._channel
-    if msg.get("type") == "syscall_result" and (proc._closing or channel is None):
+    if msg.get("type") in {"syscall_result", SYSCALL_WAITS_FOR_APPROVAL} and (
+        proc._closing or channel is None
+    ):
         logger.debug(
             "[sandbox.syscall] dropping late result during close | task_id={} | operation_id={}",
             proc._runtime_identity,

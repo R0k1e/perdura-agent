@@ -3,7 +3,12 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from perdura.abi.execution.syscall import OperationPhase, OperationRecord
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+    OperationRecord,
+)
 from perdura.abi.tool.handle_ready import (
     HandleCompletion,
     HandleCompletionWithError,
@@ -12,12 +17,14 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
 )
+from perdura.infra.runtime.effects.outcomes import call_taken_back_error
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.context.rows import (
     OPERATION,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_identity import handle_public_identity
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
@@ -204,6 +211,36 @@ class HandleRecords:
         """End running Handle work of this Context; its driver checked the call."""
 
         return await self.cancel_work(operation_id)
+
+    async def take_back(self, operation_id: OperationId) -> bool:
+        """End a call of code before a person decided on it, whoever waits for it."""
+
+        def open_call(rows: RowReader) -> NativeOperationRecord | None:
+            record = rows.get(OPERATION, str(operation_id))
+            if (
+                record is None
+                or record.context_id != self.call.context_id
+                or not isinstance(record.origin, CodeRunOperationOrigin)
+            ):
+                raise ContextAccessDenied("This Agent made no such call")
+            return None if record.phase is OperationPhase.SETTLED else record
+
+        if await self.call.read(open_call) is None:
+            return False
+        if await self.cancel_work(operation_id):
+            return True
+        async with self.call.coordinator.hold():
+            waiting = await self.call.read(open_call)
+            if waiting is None or waiting.phase is not OperationPhase.REQUEST_COMMITTED:
+                return False
+            await self._end(
+                operation_id,
+                OperationEnd(
+                    outcome=OperationOutcome.CANCELLED,
+                    error=call_taken_back_error(operation_id),
+                ),
+            )
+        return True
 
     def record(self, operation_id: OperationId) -> OperationRecord | None:
         record = self.call.read_at_once(

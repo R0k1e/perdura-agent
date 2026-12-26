@@ -257,12 +257,13 @@ def run_owned_operations(
     """The complete operations of a call, every part on the same call."""
 
     secrets = CallSecrets(call, events.instance_state, secret_backend)
+    handles = HandleRecords(call, cancel_handle_work)
     return RunOwnedOperations(
         call=call,
         conversations=conversations,
         files=files,
         secrets=secrets,
-        handles=HandleRecords(call, cancel_handle_work),
+        handles=handles,
         host=HostOperations(
             call,
             files,
@@ -271,6 +272,7 @@ def run_owned_operations(
             events,
             plugin_agent,
             cancel_delegated,
+            handles.take_back,
         ),
         search=SearchSelection(call, secrets, events.instance_state),
         transfers=WebTransfers(call, conversations.filesystem, events.instance_state),

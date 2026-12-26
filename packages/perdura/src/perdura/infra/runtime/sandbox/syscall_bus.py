@@ -79,6 +79,7 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
+from perdura.abi.tool.submitted_handle import current_submission
 from perdura.infra.runtime.sandbox.sandbox_channel import (
     MESSAGE_TEXT_LIMIT_BYTES,
     ChannelMessage,
@@ -343,6 +344,8 @@ async def _do_syscall(
     tool_frame = ctx.current_tool()
     # Before the request leaves: its answer must find it.
     ctx.pending_syscalls[str(operation_id)] = fut
+    if (submission := current_submission()) is not None:
+        ctx.asking_submissions[str(operation_id)] = submission
     try:
         write_msg(
             ctx,
@@ -364,6 +367,7 @@ async def _do_syscall(
         )
     except BaseException:
         ctx.pending_syscalls.pop(str(operation_id), None)
+        ctx.asking_submissions.pop(str(operation_id), None)
         raise
 
     # The reply is awaited as long as the call runs: a call bounds itself
@@ -397,6 +401,7 @@ async def _do_syscall(
         return result
     finally:
         ctx.pending_syscalls.pop(str(operation_id), None)
+        ctx.asking_submissions.pop(str(operation_id), None)
 
 
 async def send_tool_outcome_report(

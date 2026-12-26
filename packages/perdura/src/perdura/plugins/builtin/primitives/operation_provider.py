@@ -1,4 +1,4 @@
-"""Reads of recorded code and of the result behind a Handle."""
+"""Reads of recorded code and of an Operation, and the end of a waiting one."""
 
 from collections.abc import Sequence
 
@@ -20,4 +20,5 @@ class OperationExecutionProvider(HostOperationProvider):
             # says; `await handle` says until it ends.
             cls.declared(OperationOperation.RESULT_READ, ceiling=SyscallCeiling.STEP),
             cls.declared(OperationOperation.STATE_READ),
+            cls.declared(OperationOperation.CANCEL),
         )

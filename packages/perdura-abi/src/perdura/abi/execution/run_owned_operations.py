@@ -90,6 +90,7 @@ class RunOperation(StrEnum):
 class OperationOperation(StrEnum):
     RESULT_READ = "operation.result.read"
     STATE_READ = "operation.state.read"
+    CANCEL = "operation.cancel"
 
 
 class WorkOperation(StrEnum):

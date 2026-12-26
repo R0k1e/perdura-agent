@@ -238,6 +238,7 @@ class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
     the ending once it ended. ``deadline_seconds`` is the budget the request
     declared, absent when it declared none. ``read`` is whether the observing
     Task has a recorded read of the result that returned the ending.
+    ``waits_for_approval`` is said only while a person has not decided.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -246,6 +247,7 @@ class AgentDataPlaneHandleOperation(DeferredBoundaryModel):
     elapsed_seconds: int = Field(ge=0)
     deadline_seconds: int | None = Field(default=None, gt=0)
     read: bool = False
+    waits_for_approval: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AgentDataPlaneHandleObservation(DeferredBoundaryModel):

@@ -383,7 +383,9 @@ returns its Handle. Awaiting the Handle at once returns its terminal value or
 raises; keeping it unawaited lets the work run while the code continues, and a
 Handle stored in a top-level name can be awaited by another CodeRun of the
 same Agent. Cancelling the awaiting coroutine or an `asyncio.timeout` expiry
-stops only the wait; `await handle.cancel()` stops the work. After a process
+stops only the wait; `await handle.cancel()` stops the work. A call that waits
+for a person's approval has no Handle yet, and its `state` and `cancel` answer
+by its Operation without waiting for the decision. After a process
 rebuild, a Handle restored from the namespace snapshot is rebound by id and
 awaits as before; an object already ended returns its terminal value at once.
 Runtime and provider concurrency keep their existing coroutine-local
