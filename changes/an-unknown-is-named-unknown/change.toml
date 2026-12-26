@@ -12,7 +12,7 @@ recorded_at = 2026-12-26
 statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolidation of the core. The repository owner has not confirmed this record separately."
 
 [change.contract]
-approved_base = "28782d18aabbb44935564e22fe5be5045646e5e1" # pragma: allowlist secret
+approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
 version = 1
 
 [[change.contract.requirements]]
