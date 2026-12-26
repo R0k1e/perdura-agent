@@ -1,0 +1,103 @@
+{
+  "contract_owner": "message_log_generation",
+  "fixture_version": 1,
+  "producer_commit": "b3077220f66d1c591f11afe37a3d3dac3a27e76a",
+  "artifacts": [
+    {
+      "path": "README.md",
+      "sha256": "8ec853abb195270453f11829ecb7b62bedc1dd2d45f13482228775bc46a8e4c2"
+    },
+    {
+      "path": "deleted_workspace/identities.json",
+      "sha256": "59568b991bbf8a2c1bfbd275b196a3a3b168646265b34bc22b6ec6eed64fd75d"
+    },
+    {
+      "path": "deleted_workspace/instance/_instance/db/domain.db",
+      "sha256": "1343a57407ec16383b9cc70c2a24d225c6395234a5454d18fc5461c180778df5"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/61e0fc6c8c1048a9fdce5676d3238865cf161a99618cd1f5db912673f8dcacff/domain.db",
+      "sha256": "d2b0e51fdb12db99a3c68bb8c59d015f593ba772769ed79ac50c36df2979aa90"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/domain.db",
+      "sha256": "c9d5b9bc190f7e1e108a65d91ac487f143df04c78358e082a3b8e515519a7fbb"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/namespace/83a8c8fc17c9f7f5cd3dffb96baee9e3979ccf95d18c92182b751713d489014b/handles.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/namespace/83a8c8fc17c9f7f5cd3dffb96baee9e3979ccf95d18c92182b751713d489014b/manifest.json",
+      "sha256": "c6260f333c0c639d23fa96626f29b88eb44886e1c7791a391206dd66ced4a970"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/namespace/83a8c8fc17c9f7f5cd3dffb96baee9e3979ccf95d18c92182b751713d489014b/observation.json",
+      "sha256": "e2c23ecafbbc38d0bed568101cb0e23aa5cba36112e08d28eb55f07ba6456477"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/namespace/83a8c8fc17c9f7f5cd3dffb96baee9e3979ccf95d18c92182b751713d489014b/value-graph.cloudpickle",
+      "sha256": "2546c2db046b4ba51e28fa9148acb9c9af6591fff3d2be309592aa375efc42f7"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/python-values/bc1af2201289b4ec60d1e14268052478ac7affba3a974721bea7eb6adbdc0b53/manifest.json",
+      "sha256": "29f5d5337e33b30a133db979c5a2c8872738d95c421db4e8b3cbb5cf7904101c"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/python-values/bc1af2201289b4ec60d1e14268052478ac7affba3a974721bea7eb6adbdc0b53/value-graph.cloudpickle",
+      "sha256": "bfce13fc2f13ad950016bb48ccbbbd04ce13be07c748476dde1f940fcdfa0d52"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/resources/sha256/6e/6e16deaf96f58f53455c867b8011a1bf53aa54602eee68f4cae01f7b94210d81",
+      "sha256": "6e16deaf96f58f53455c867b8011a1bf53aa54602eee68f4cae01f7b94210d81"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/84d4765a73526206c74c4fb5608b970761c2789d17e6feb519f1bad8c64dc668/shared/skills/plugin/plugin-authoring/references/ui-design.md",
+      "sha256": "9b75dd10285a608f4a226d4a0f506a1efb235032241c1f07f5b2929259a88f9e"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/domain.db",
+      "sha256": "669a0ac66e3a29c1e12695d558cc00951479eb46744ec569c93bd2d5a0b7cbe8"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/namespace/081db9d1e33497a0c32bef3eeace54718b1a71dc3c665f7e5ced10020a2da260/handles.jsonl",
+      "sha256": "f5679d5bf93d605cccd138660415a1eed67bfcebffb011fc67ba1c3ed8fa3adc"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/namespace/081db9d1e33497a0c32bef3eeace54718b1a71dc3c665f7e5ced10020a2da260/manifest.json",
+      "sha256": "3199cf2e97b65174521fb6941e43299ef5a69362fda6f0470f9e3af3b8aef51d"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/namespace/081db9d1e33497a0c32bef3eeace54718b1a71dc3c665f7e5ced10020a2da260/observation.json",
+      "sha256": "4a15f39e2e5cc12cf6b156754aae12b12376a61859c6c0f7dd3480c4e439f011"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/namespace/081db9d1e33497a0c32bef3eeace54718b1a71dc3c665f7e5ced10020a2da260/value-graph.cloudpickle",
+      "sha256": "2546c2db046b4ba51e28fa9148acb9c9af6591fff3d2be309592aa375efc42f7"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/python-values/33f8dff40a812c5962b5e81124864a158217eb3be43745600c89289e0f86e109/manifest.json",
+      "sha256": "b5f3fe5c1f7f587a0c74b409fa0387b4fd48e6297d5a5a3a34eb801145c6d879"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/python-values/33f8dff40a812c5962b5e81124864a158217eb3be43745600c89289e0f86e109/value-graph.cloudpickle",
+      "sha256": "bfce13fc2f13ad950016bb48ccbbbd04ce13be07c748476dde1f940fcdfa0d52"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/python-values/5aaceebb424d27a175230a4b45e4d8f6dc6db9ea677ceebb36bf7ebc2e1371ef/manifest.json",
+      "sha256": "5e8d049d105cfedf29492e5c5e778fa9e72a7effdda7c150fa16719b5638c360"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/python-values/5aaceebb424d27a175230a4b45e4d8f6dc6db9ea677ceebb36bf7ebc2e1371ef/value-graph.cloudpickle",
+      "sha256": "6c09635decb8153d3c12e3782a69fd2eb097426f912547d351a8647b27d5580a"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/resources/sha256/14/14c867fcae1cad99855be5425ad8659323fbaa0110c7f0c2f102e59a67146dd6",
+      "sha256": "14c867fcae1cad99855be5425ad8659323fbaa0110c7f0c2f102e59a67146dd6"
+    },
+    {
+      "path": "deleted_workspace/instance/contexts/dd3a0ebe4ef5279189a3dbaa950ef050e40b6d54f837c2b358d1fdd919841cf8/shared/skills/plugin/plugin-authoring/references/ui-design.md",
+      "sha256": "9b75dd10285a608f4a226d4a0f506a1efb235032241c1f07f5b2929259a88f9e"
+    }
+  ]
+}

@@ -494,6 +494,7 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "packages/perdura/tests/fixtures/persisted/context_messages_1/**",
                 "packages/perdura/tests/fixtures/persisted/released_step_work_1/**",
                 "packages/perdura/tests/fixtures/persisted/released_grants_1/**",
+                "packages/perdura/tests/fixtures/persisted/released_deleted_workspace_1/**",
             ),
             fixture_versions=(1,),
             schemas=(

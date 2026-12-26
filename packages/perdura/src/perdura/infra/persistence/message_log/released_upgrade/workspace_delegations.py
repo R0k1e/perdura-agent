@@ -70,6 +70,7 @@ from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.work.delegation_rows import received_work
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -138,7 +139,11 @@ class _Intent(_Shape):
     goal_signature: _Signature | None = None
 
 
-class _DirectoryEntry(_Shape):
+class _DirectoryRecord(_Shape):
+    phase: ContextProvisioningPhase
+
+
+class _DirectoryEntry(_DirectoryRecord):
     intent: _Intent
 
 
@@ -512,7 +517,11 @@ def _child_hand_off(
 
 
 def _directory(instance: Path) -> tuple[_Intent, ...]:
-    """The creation intents of the Instance directory, in its order."""
+    """The creation intents of the Instance directory, in its order.
+
+    A deleted Context keeps its identities there and no intent: its store is
+    gone, so it takes part in no hand-off.
+    """
 
     with closing(
         sqlite3.connect(f"{instance.resolve().as_uri()}?mode=ro", uri=True)
@@ -528,7 +537,12 @@ def _directory(instance: Path) -> tuple[_Intent, ...]:
                 )
             ]
         )
-    return tuple(_DirectoryEntry.model_validate_json(body).intent for body in bodies)
+    return tuple(
+        _DirectoryEntry.model_validate_json(body).intent
+        for body in bodies
+        if _DirectoryRecord.model_validate_json(body).phase
+        is not ContextProvisioningPhase.DELETED
+    )
 
 
 def _records(connection: sqlite3.Connection, partition: str):
