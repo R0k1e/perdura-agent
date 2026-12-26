@@ -33,6 +33,7 @@ from perdura.contracts.dashboard.inferences import (
     DashboardInferenceSummaryView,
 )
 from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
     ChannelId,
@@ -285,6 +286,7 @@ class DashboardWorkspaceResultListView(_ContextView):
     observed_at: OccurredAt
     sources: tuple[DashboardWorkspaceResultSourceView, ...]
     items: tuple[DashboardContextResultView, ...]
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
 
 class DashboardContextResultDetailView(_ContextView):

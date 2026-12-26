@@ -25,7 +25,7 @@ export function rangeSince(range: Range, now: number = Date.now()): number | nul
 }
 
 /** Live hints update only the head; frozen older pages keep their original cursor. */
-function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorOutput, Page extends { items: Item[]; next_cursor?: Cursor | null }>(key: QueryKey, firstSince: () => number | null, enabled: boolean, read: (cursor: Cursor | null, since: number | null, signal: AbortSignal) => Promise<Page>) {
+function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorOutput, Page extends { items: Item[]; next_cursor?: Cursor | null; unavailable?: readonly { context_id: string }[] }>(key: QueryKey, firstSince: () => number | null, enabled: boolean, read: (cursor: Cursor | null, since: number | null, signal: AbortSignal) => Promise<Page>) {
   const client = useQueryClient();
   type Snapshot = Page & { since: number | null };
   const headKey = [...key, "head"];
@@ -50,14 +50,15 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
       const items = pages.flatMap((entry) => entry.items);
       const known = new Set(items.map(activityIdentity));
       const displaced = previous.items.filter((item) => !known.has(activityIdentity(item)));
-      if (displaced.length > 0) client.setQueryData<Snapshot[]>(archiveKey, (retained = []) => [{ ...previous, items: displaced }, ...retained]);
+      if (displaced.length > 0) client.setQueryData<Snapshot[]>(archiveKey, (retained = []) => [{ ...previous, items: displaced, unavailable: [] }, ...retained]);
       return { ...newest, items, since };
     },
     enabled,
   });
   type PageParam = { cursor: Cursor | null };
   const history = useInfiniteQuery<Snapshot, Error, InfiniteData<Snapshot, PageParam>, QueryKey, PageParam>({
-    queryKey: [...key, "older"],
+    // Older pages leave out what could not open; they are read again once that changes.
+    queryKey: [...key, "older", ...(head.data?.unavailable ?? []).map(item => item.context_id)],
     staleTime: "static", refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
     initialPageParam: { cursor: null },
     queryFn: async ({ signal, pageParam }): Promise<Snapshot> => {

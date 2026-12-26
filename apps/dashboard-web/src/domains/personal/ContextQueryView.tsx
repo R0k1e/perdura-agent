@@ -103,7 +103,7 @@ export function AvailabilityNotice({ connectionId, sources = [], failures = [], 
   const disconnected = failures.find(read => read.failure instanceof ConnectionError);
   return <Grid as="aside" columns="implicit" gap="tight-normal" className="perdura-text-supporting availability-notice" role="status">
     <Row wrap="wrap" className="availability-notice-copy"><p>{disconnected === undefined ? t("personal.briefing.coverageNotice") : failureStatement(disconnected.failure, true)}</p><p className="availability-notice-sources">{[...groups.values()].flatMap(group => group.contextId === null || group.owner !== null ? [] : [group.title]).join(" · ")}</p>
-      {[...groups.values()].flatMap(group => group.contextId === null || group.owner === null ? [] : [<ContextUnavailableCause key={group.contextId} connectionId={connectionId} contextId={group.contextId} owner={group.owner} />])}</Row>
+      {[...groups.values()].flatMap(group => group.contextId === null || group.owner === null ? [] : [<ContextUnavailableCause key={group.contextId} connectionId={connectionId} contextId={group.contextId} owner={group.owner} observedTitle={group.title} />])}</Row>
     {retry.length === 0 ? null : <Button variant="link" size="sm" disabled={failures.some(read => read.retrying)} onClick={() => retry.forEach(retryRead => retryRead())}>{t("personal.retry")}</Button>}
     {groups.size === 0 ? null : <DisclosurePanel className="availability-notice-details failure-note__details" summary={t("failure.diagnosticDetails")}>
       {[...groups].map(([key, group]) => <section className="availability-source" key={key}><h3>{group.title}</h3>

@@ -26,6 +26,7 @@ from perdura.contracts.dashboard.code_runs import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
 from perdura.contracts.messaging.channels import UnreadableRecord
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -594,6 +595,8 @@ class DashboardGlobalActivityPage(_ActivityView):
     )
     items: tuple[DashboardWorkActivityItem, ...]
     next_cursor: DashboardGlobalActivityCursor | None = None
+    # This page holds nothing these recorded, also when a cursor froze them.
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
     @model_validator(mode="after")
     def validate_frozen_page(self) -> Self:

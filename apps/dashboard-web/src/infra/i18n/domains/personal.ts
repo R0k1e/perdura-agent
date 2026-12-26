@@ -2,6 +2,7 @@ export const personal = {
   unavailableCause: {
     packageMissing: "{workspace} cannot open: its plugin packages are missing ({plugins}).",
     openPlugins: "Open Plugins",
+    beingCreated: "{workspace} is still being created.",
     parent: "{workspace} cannot open because {parent} is unavailable.",
     openParent: "Open {parent}",
     ownerFailed: {

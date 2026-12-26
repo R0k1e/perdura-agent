@@ -6,7 +6,6 @@ from perdura.api.http.deps import ApplicationServicesDep, PublicMutationContextD
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleReading
-from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.contracts.public.workspace_lifecycle import (
     PublicDamagedWorkspaceDeleteRequest,
     PublicDamagedWorkspaceDeletionView,
@@ -92,10 +91,7 @@ async def list_workspaces(
         return PublicWorkspaceListView(items=items)
     return PublicWorkspaceListView(
         items=items,
-        unavailable=tuple(
-            PublicUnavailableContext.model_validate(item, from_attributes=True)
-            for item in reading.unavailable
-        ),
+        unavailable=reading.unavailable,
     )
 
 

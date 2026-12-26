@@ -4,6 +4,7 @@ export const zhCNPersonal = {
   unavailableCause: {
     packageMissing: "{workspace}无法打开：缺少插件包（{plugins}）。",
     openPlugins: "打开插件",
+    beingCreated: "{workspace}还在创建中。",
     parent: "{workspace}无法打开，因为{parent}不可用。",
     openParent: "打开{parent}",
     ownerFailed: {

@@ -10,7 +10,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -27,11 +26,13 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
+from perdura.app.unavailable_contexts import StoredTitleReads, unavailable_context
 from perdura.app.workspace_restore import WorkspaceRestore, WorkspaceRestorePorts
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     encode_message_log_cursor,
 )
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.kernel.context.lifecycle_commands import (
     OPERATOR_LIFECYCLE_COMPONENT,
     REOPEN_CONTEXT,
@@ -43,7 +44,6 @@ from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
-    ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.command import Command
@@ -61,7 +61,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from returns.result import Failure, Result
 
 
-class ContextLifecycleRuntime(Protocol):
+class ContextLifecycleRuntime(StoredTitleReads, Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
     async def now(
         self, call_context: BoundaryCallContext, context_id: ContextId
@@ -69,9 +69,6 @@ class ContextLifecycleRuntime(Protocol):
     async def snapshot_directory(
         self, call_context: BoundaryCallContext
     ) -> ContextDirectory: ...
-    async def stored_title(
-        self, call: BoundaryCallContext, context_id: ContextId
-    ) -> str | None: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def lineage_for_held(self, state: ContextNow) -> ContextLineage: ...
     async def read_command_receipt(
@@ -133,26 +130,11 @@ class WorkspaceListItem(BaseModel):
     cursor: MessageLogCursor
 
 
-class UnavailableListItem(BaseModel):
-    """A Context a list names beside its items because it cannot open."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    parent_context_id: ContextId | None
-    layer: AgentRole
-    title: str | None
-    unavailable_context_id: ContextId
-    cause: ContextUnavailableCause | None
-    failure: ContextOwnerFailure | None
-    plugins: tuple[str, ...]
-
-
 class WorkspaceListReading(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     items: tuple[WorkspaceListItem, ...]
-    unavailable: tuple[UnavailableListItem, ...] = ()
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
 
 class ContextListItem(BaseModel):
@@ -170,7 +152,7 @@ class ContextListReading(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     items: tuple[ContextListItem, ...]
-    unavailable: tuple[UnavailableListItem, ...] = ()
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
 
 def context_layer(directory: ContextDirectory, context_id: ContextId) -> AgentRole:
@@ -229,7 +211,7 @@ class ContextLifecycleUseCases:
         async def list_items() -> WorkspaceListReading:
             directory = await self._runtime.snapshot_directory(call)
             items: list[WorkspaceListItem] = []
-            unavailable: list[UnavailableListItem] = []
+            unavailable: list[PublicUnavailableContext] = []
             for entry in directory.entries:
                 if (
                     entry.phase is not ContextProvisioningPhase.READY
@@ -239,7 +221,9 @@ class ContextLifecycleUseCases:
                 try:
                     state = await self._snapshot(call, entry.intent.context_id)
                 except ContextRuntimeUnavailableError as error:
-                    unavailable.append(await self._unavailable(call, entry, error))
+                    unavailable.append(
+                        await unavailable_context(self._runtime, call, entry, error)
+                    )
                     continue
                 reading = _lifecycle_reading(state)
                 items.append(
@@ -264,14 +248,16 @@ class ContextLifecycleUseCases:
         async def list_items() -> ContextListReading:
             directory = await self._runtime.snapshot_directory(call)
             items: list[ContextListItem] = []
-            unavailable: list[UnavailableListItem] = []
+            unavailable: list[PublicUnavailableContext] = []
             for entry in directory.entries:
                 if entry.phase is not ContextProvisioningPhase.READY:
                     continue
                 try:
                     state = await self._snapshot(call, entry.intent.context_id)
                 except ContextRuntimeUnavailableError as error:
-                    unavailable.append(await self._unavailable(call, entry, error))
+                    unavailable.append(
+                        await unavailable_context(self._runtime, call, entry, error)
+                    )
                     continue
                 items.append(
                     ContextListItem(
@@ -288,27 +274,6 @@ class ContextLifecycleUseCases:
             )
 
         return await boundary_result(list_items)
-
-    async def _unavailable(
-        self,
-        call: BoundaryCallContext,
-        entry: ContextDirectoryEntry,
-        error: ContextRuntimeUnavailableError,
-    ) -> UnavailableListItem:
-        intent = entry.intent
-        cause, failure, plugins = error.seen_from(intent.context_id)
-        title = await self._runtime.stored_title(call, intent.context_id)
-        return UnavailableListItem(
-            context_id=intent.context_id,
-            parent_context_id=intent.parent_context_id,
-            layer=intent.layer,
-            # Its own record may be unreadable; then the name it was created with.
-            title=title or intent.title,
-            unavailable_context_id=error.context_id,
-            cause=cause,
-            failure=failure,
-            plugins=plugins,
-        )
 
     async def request_close(
         self,

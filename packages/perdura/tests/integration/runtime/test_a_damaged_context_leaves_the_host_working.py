@@ -249,6 +249,33 @@ async def test_a_damaged_workspace_stops_alone_with_its_cause(
                     "unavailable_context_id": workspace,
                 }
                 assert named["title"]
+            # The Dashboard's lists name it in the same words.
+            activity = await host.http.post("/ui-api/v1/activity/query", json={})
+            assert activity.status_code == 200, activity.text
+            assert activity.json()["unavailable"] == [named]
+            assert personal in {
+                item["context_id"] for item in activity.json()["sources"]
+            }
+            assert workspace not in {
+                item["context_id"] for item in activity.json()["items"]
+            }
+            targets = await host.http.get(
+                f"/ui-api/v1/contexts/{personal}/permissions/objects"
+            )
+            assert targets.status_code == 200, targets.text
+            assert targets.json()["unavailable"] == [named]
+            # It can still be named by a rule: nothing about it was taken back.
+            assert workspace in {
+                item.get("context_id")
+                for item in targets.json()["objects"]
+                if item["kind"] == "context"
+            }
+            results = await host.http.get(
+                f"/ui-api/v1/contexts/{workspace}/workspace-results"
+            )
+            assert results.status_code == 200, results.text
+            assert results.json()["items"] == []
+            assert results.json()["unavailable"] == [named]
             # One failure, however often the Context is asked for.
             assert [fault.context_id for fault in owner_faults] == [workspace]
         assert _stored(root, workspace) == before

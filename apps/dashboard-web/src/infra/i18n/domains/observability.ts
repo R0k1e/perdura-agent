@@ -106,6 +106,7 @@ export const observability = {
       definition_pin_unavailable: "A plugin this workspace uses is not installed.",
       parent_unavailable: "The workspace it belongs to cannot open.",
       owner_failed: "Its runtime failed to start.",
+      being_created: "It is still being created.",
     },
   },
   runtime: {

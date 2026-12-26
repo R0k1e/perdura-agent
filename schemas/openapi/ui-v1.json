@@ -3547,7 +3547,8 @@
         "enum": [
           "definition_pin_unavailable",
           "parent_unavailable",
-          "owner_failed"
+          "owner_failed",
+          "being_created"
         ],
         "title": "ContextUnavailableCause",
         "type": "string"
@@ -8080,6 +8081,14 @@
             },
             "title": "Sources",
             "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
+            "type": "array"
           }
         },
         "required": [
@@ -11275,6 +11284,14 @@
             "minimum": 0.0,
             "title": "Revision",
             "type": "integer"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
+            "type": "array"
           }
         },
         "required": [
@@ -16468,6 +16485,14 @@
               "$ref": "#/components/schemas/DashboardWorkspaceResultSourceView"
             },
             "title": "Sources",
+            "type": "array"
+          },
+          "unavailable": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublicUnavailableContext"
+            },
+            "title": "Unavailable",
             "type": "array"
           },
           "workspace_context_id": {
@@ -23796,6 +23821,87 @@
           "message"
         ],
         "title": "ProviderTestResponse",
+        "type": "object"
+      },
+      "PublicUnavailableContext": {
+        "additionalProperties": false,
+        "description": "A Context a list leaves out of its items because it cannot open.",
+        "properties": {
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextUnavailableCause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextOwnerFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole"
+          },
+          "parent_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Id"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "unavailable_context_id": {
+            "minLength": 1,
+            "title": "Unavailable Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "parent_context_id",
+          "layer",
+          "title",
+          "unavailable_context_id",
+          "cause",
+          "failure",
+          "plugins"
+        ],
+        "title": "PublicUnavailableContext",
         "type": "object"
       },
       "PublishContextExportRequest": {

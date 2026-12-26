@@ -2812,7 +2812,8 @@
         "enum": [
           "definition_pin_unavailable",
           "parent_unavailable",
-          "owner_failed"
+          "owner_failed",
+          "being_created"
         ],
         "title": "ContextUnavailableCause",
         "type": "string"

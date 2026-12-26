@@ -24,6 +24,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
@@ -33,6 +34,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
 )
 from perdura.app.context_activity_queries import ContextActivityQueries
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityCodeRun,
     DashboardWorkActivityCreationEvidence,
@@ -174,6 +176,8 @@ class IndexedFacts:
         self.denied = False
         self.foreign_owner = False
         self.bad_page: tuple[PositionedMessage, ...] | None = None
+        self.closed: ContextRuntimeUnavailableError | None = None
+        self.closed_records: ContextRuntimeUnavailableError | None = None
         self.exact_override: PositionedMessage | None = None
 
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
@@ -188,6 +192,8 @@ class IndexedFacts:
         self.read_count += 1
         if self.denied:
             raise PermissionError("Read denied")
+        if self.closed is not None:
+            raise self.closed
         held = HeldContext(
             ContextRecord(
                 context_id=ContextId("foreign") if self.foreign_owner else context_id,
@@ -235,6 +241,8 @@ class IndexedFacts:
         limit: int,
     ) -> tuple[PositionedMessage, ...]:
         self.page_sizes.append(limit)
+        if self.closed_records is not None:
+            raise self.closed_records
         if self.bad_page is not None:
             return self.bad_page
         candidates = [
@@ -642,6 +650,11 @@ class GlobalFacts:
     ) -> AnswerT:
         return await self.ports[context_id].read(call, context_id, question)
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return None
+
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
@@ -709,6 +722,57 @@ async def test_global_equal_time_order_and_high_waters_survive_new_appends() -> 
     ]
     fresh = await query.global_page(CALL, limit=1)
     assert fresh.items[0].source_seq == 4
+
+
+def _damaged(owner: str) -> ContextRuntimeUnavailableError:
+    return ContextRuntimeUnavailableError(
+        ContextId(owner),
+        cause=ContextUnavailableCause.OWNER_FAILED,
+        failure=ContextOwnerFailure.STORE_FAILED,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("found", ["closed", "closed_records"])
+async def test_global_activity_shows_the_others_and_names_one_that_cannot_open(
+    found: str,
+) -> None:
+    port = GlobalFacts()
+    setattr(port.ports[ContextId("work-a")], found, _damaged("work-a"))
+
+    page = await ContextActivityQueries(port).global_page(CALL, limit=10)
+
+    assert [(row.context_id, row.source_seq) for row in page.items] == [
+        (ContextId("work-b"), index) for index in (3, 2, 1)
+    ]
+    (named,) = page.unavailable
+    assert (named.context_id, named.title) == ("work-a", "work-a")
+    assert named.failure is ContextOwnerFailure.STORE_FAILED
+
+
+@pytest.mark.anyio
+async def test_global_continuation_goes_on_past_an_owner_that_closed() -> None:
+    port = GlobalFacts()
+    query = ContextActivityQueries(port)
+    first = await query.global_page(CALL, limit=1)
+    assert first.unavailable == ()
+    assert first.next_cursor is not None
+    port.ports[ContextId("work-a")].closed = _damaged("work-a")
+
+    second = await query.global_page(CALL, cursor=first.next_cursor, limit=1)
+
+    assert [row.source_seq for row in second.items] == [2]
+    assert [item.context_id for item in second.unavailable] == ["work-a"]
+    assert second.sources == first.sources
+    assert second.next_cursor is not None
+    # Open again, it is in the pages that follow.
+    port.ports[ContextId("work-a")].closed = None
+    rest = await query.global_page(CALL, cursor=second.next_cursor, limit=10)
+    assert rest.unavailable == ()
+    assert [(row.context_id, row.source_seq) for row in rest.items] == [
+        (ContextId("work-b"), 1),
+        *((ContextId("work-a"), index) for index in (3, 2, 1)),
+    ]
 
 
 @pytest.mark.anyio

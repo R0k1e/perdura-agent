@@ -15,6 +15,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
+    context_store_path,
     context_workspace_root,
 )
 from perdura.primitive.identities import ContextId
@@ -228,3 +229,29 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                 f"/ui-api/v1/contexts/{personal_id}/workspace-results"
             )
             assert personal.status_code == 400, personal.text
+
+        # One damaged Agent leaves the results of the others, also when asked for
+        # through its own identity.
+        context_store_path(store_root, ContextId(descendant_id)).write_bytes(b"")
+        async with open_lane_host(store_root) as host:
+            response = await host.http.get(
+                f"/ui-api/v1/contexts/{descendant_id}/workspace-results"
+            )
+            assert response.status_code == 200, response.text
+            rolled_up = response.json()
+            assert [item["title"] for item in rolled_up["items"]] == [
+                "Workspace result"
+            ]
+            assert {item["context_id"] for item in rolled_up["sources"]} == {
+                workspace_id,
+                child_id,
+            }
+            (named,) = rolled_up["unavailable"]
+            assert (named["context_id"], named["parent_context_id"]) == (
+                descendant_id,
+                child_id,
+            )
+            assert (named["cause"], named["failure"]) == (
+                "owner_failed",
+                "store_failed",
+            )

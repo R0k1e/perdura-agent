@@ -394,6 +394,8 @@ class ContextUnavailableCause(StrEnum):
     # The Context's parent cannot open, so its lineage cannot be resolved.
     PARENT_UNAVAILABLE = "parent_unavailable"
     OWNER_FAILED = "owner_failed"
+    # Its creation is recorded and not finished; nothing failed.
+    BEING_CREATED = "being_created"
 
 
 @unique

@@ -32,6 +32,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
@@ -1199,6 +1200,80 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
     assert row.title is None
     assert row.instructions is None
     assert row.revision is None
+
+
+@pytest.mark.anyio
+async def test_workspace_results_name_a_child_still_being_created():
+    """A Host killed while an Agent created a child leaves that child an intent."""
+
+    workspace, child = ContextId("workspace"), ContextId("child")
+
+    class Family(ReadPort):
+        async def directory(self, call):
+            personal = (await super().directory(call)).entries[0]
+
+            def below(owner, parent, layer, **phase):
+                return personal.model_copy(
+                    update={
+                        "intent": personal.intent.model_copy(
+                            update={
+                                "context_id": owner,
+                                "parent_context_id": parent,
+                                "layer": layer,
+                                "operation_id": OperationId(f"create-{owner}"),
+                                "title": f"The {owner}",
+                            }
+                        ),
+                        "provisioning_message_id": MessageId(f"provision-{owner}"),
+                        **phase,
+                    }
+                )
+
+            return ContextDirectory(
+                personal_context_id=self.owner,
+                entries=(
+                    personal,
+                    below(workspace, self.owner, AgentRole.WORKSPACE),
+                    below(
+                        child,
+                        workspace,
+                        AgentRole.CHILD,
+                        phase=ContextProvisioningPhase.INTENT,
+                        opened_message_id=None,
+                    ),
+                ),
+            )
+
+        def rows(self, tx):
+            tx.put(
+                _delivering("report", ("workspace-result", 3)).model_copy(
+                    update={"context_id": workspace}
+                ),
+                _result_body(),
+            )
+
+        async def message(self, call, context_id, message_id):
+            return _completion("report", "workspace-result", message_id, 3)
+
+        def held(self, context_id):
+            if context_id == child:
+                raise ContextRuntimeUnavailableError(context_id)
+            return super().held(context_id)
+
+    port = Family()
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10))
+
+    for asked in (workspace, child):
+        view = await queries.workspace_results(call(), asked)
+        assert [item.result_id for item in view.items] == ["workspace-result"]
+        assert [source.context_id for source in view.sources] == [workspace]
+        (named,) = view.unavailable
+        assert (named.context_id, named.unavailable_context_id) == (child, child)
+        assert (named.title, named.cause, named.failure) == (
+            "The child",
+            ContextUnavailableCause.BEING_CREATED,
+            None,
+        )
 
 
 async def test_attention_describes_an_approval_with_the_reasons_it_gives():

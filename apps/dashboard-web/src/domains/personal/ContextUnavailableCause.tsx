@@ -6,7 +6,7 @@ import { t } from "@/infra/i18n/t";
 import { Button } from "@/primitives/Button";
 import { useContextTitle } from "./contextQueries";
 
-const cause = z.enum(["definition_pin_unavailable", "parent_unavailable", "owner_failed"]);
+const cause = z.enum(["definition_pin_unavailable", "parent_unavailable", "owner_failed", "being_created"]);
 export type ContextUnavailableCauseKind = z.infer<typeof cause>;
 const ownerFailure = z.enum(["records_invalid", "store_failed", "store_not_opened", "open_files_exhausted", "memory_exhausted", "disk_full", "other"]);
 export type ContextOwnerFailureKind = z.infer<typeof ownerFailure>;
@@ -47,6 +47,7 @@ export function ContextUnavailableCause({ connectionId, contextId, owner, observ
     return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t("personal.unavailableCause.packageMissing", { workspace, plugins })}
       {owner.plugins[0] === undefined ? null : <Button variant="link" size="sm" onClick={() => openPlugin(owner.plugins[0]!)}>{t("personal.unavailableCause.openPlugins")}</Button>}</Cluster>;
   }
+  if (owner.cause === "being_created") return <p className="context-unavailable-cause">{t("personal.unavailableCause.beingCreated", { workspace })}</p>;
   return <Cluster as="p" align="baseline" gap="normal" className="context-unavailable-cause">{t(`personal.unavailableCause.ownerFailed.${owner.failure ?? "other"}`, { workspace })}
     <span>{t(owner.failure !== null && triedAgain.has(owner.failure) ? "personal.unavailableCause.triedAgain" : "personal.unavailableCause.restart")}</span></Cluster>;
 }

@@ -6,6 +6,7 @@ from perdura.abi.plugin.permission import (
     PermissionObject,
     PermissionRulesDraft,
 )
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -35,6 +36,9 @@ class DashboardPermissionObjectCatalogView(BaseModel):
     context_id: ContextId
     revision: int = Field(ge=0)
     objects: tuple[PermissionObject, ...]
+    # Each is still in `objects`; its channels and Plugins are not known now, and
+    # no permission that names one of them was taken back.
+    unavailable: tuple[PublicUnavailableContext, ...] = ()
 
 
 class ContextPermissionsPatchRequest(BaseModel):

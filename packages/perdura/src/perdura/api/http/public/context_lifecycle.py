@@ -17,7 +17,6 @@ from perdura.contracts.public.context_creation import (
 from perdura.contracts.public.context_list import (
     PublicContextListItem,
     PublicContextListView,
-    PublicUnavailableContext,
 )
 from perdura.contracts.public.context_metadata import (
     ContextMetadataPatchRequest,
@@ -65,10 +64,7 @@ async def list_contexts(
         return PublicContextListView(items=items)
     return PublicContextListView(
         items=items,
-        unavailable=tuple(
-            PublicUnavailableContext.model_validate(item, from_attributes=True)
-            for item in reading.unavailable
-        ),
+        unavailable=reading.unavailable,
     )
 
 

@@ -40,6 +40,7 @@ from perdura.app.config.scoped_settings_document import (
     build_context_settings_document,
     context_settings_intent,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_permission_rules import (
     materialize_permission_rules,
     rule_can_name,
@@ -57,6 +58,7 @@ from perdura.app.task_permissions import (
     read_task_permissions,
     revoke_context_task_permission,
 )
+from perdura.app.unavailable_contexts import unavailable_context
 from perdura.contracts.config.sections.secrets import SecretLocatorView
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -72,6 +74,7 @@ from perdura.contracts.dashboard.scopes import (
     ConfigValueSource,
     DashboardScopedSettingsDocumentView,
 )
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -589,21 +592,28 @@ class ContextSettingsUseCases:
                         for permission in content.request.permissions
                         for requirement in permission.requirements
                     )
+            unavailable: list[PublicUnavailableContext] = []
             directory = await self._runtime.snapshot_directory(call)
             for entry in directory.entries:
                 if entry.phase is not ContextProvisioningPhase.READY:
                     continue
                 target_id = entry.intent.context_id
-                target = (
-                    known
-                    if target_id == context_id
-                    else await self._runtime.read(call, target_id, _known_objects)
-                )
                 objects.append(
                     ContextPermissionObject(
                         instance_id=LOCAL_INSTANCE_ID, context_id=target_id
                     )
                 )
+                try:
+                    target, resolved = (
+                        (known, configuration)
+                        if target_id == context_id
+                        else await self._target(call, target_id)
+                    )
+                except ContextRuntimeUnavailableError as error:
+                    unavailable.append(
+                        await unavailable_context(self._runtime, call, entry, error)
+                    )
+                    continue
                 objects.extend(
                     ChannelPermissionObject(
                         instance_id=LOCAL_INSTANCE_ID,
@@ -611,11 +621,6 @@ class ContextSettingsUseCases:
                         channel_id=channel_id,
                     )
                     for channel_id in target.open_channels
-                )
-                resolved = (
-                    configuration
-                    if target_id == context_id
-                    else await self._runtime.read_configuration(target.now)
                 )
                 objects.extend(
                     PluginBindingPermissionObject(
@@ -635,9 +640,16 @@ class ContextSettingsUseCases:
                 context_id=context_id,
                 revision=state.record.revision,
                 objects=tuple(unique.values()),
+                unavailable=tuple(unavailable),
             )
 
         return await boundary_result(operation)
+
+    async def _target(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[_KnownObjects, ResolvedContext]:
+        known = await self._runtime.read(call, context_id, _known_objects)
+        return known, await self._runtime.read_configuration(known.now)
 
     async def patch_permissions(
         self,

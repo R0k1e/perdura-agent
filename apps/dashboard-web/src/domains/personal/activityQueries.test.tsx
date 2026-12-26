@@ -104,3 +104,36 @@ it("reads the global activity of picked dates with both bounds", async () => {
     expect([bodies[0]?.since, bodies[0]?.until, bodies[0]?.filter]).toEqual([window.since, window.until, "all"]);
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
 });
+
+it("reads the older pages again once a workspace that could not open does", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { useGlobalActivity } = await import("./activityQueries");
+  const damaged = { context_id: "finance", parent_context_id: "personal", layer: "workspace", title: "Finance app", unavailable_context_id: "finance", cause: "owner_failed", failure: "store_not_opened", plugins: [] };
+  let unavailable = [damaged];
+  const older: boolean[] = [];
+  const sources = [{ context_id: "owner", high_water: 9 }];
+  const cursor = { projection_version: 4, filter: "all", since: null, until: null, workspace_id: null, sources, before: { recorded_at: 5, context_id: "owner", source_seq: 5, source_subposition: null } };
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_input, init) => {
+    const first = JSON.parse(String(init?.body)).cursor === null;
+    if (!first) older.push(unavailable.length > 0);
+    return Response.json({ filter: "all", sources, items: [], next_cursor: first ? cursor : null, ordering: "recorded_time_desc", projection_version: 4, unavailable });
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reader: { current: ReturnType<typeof useGlobalActivity> | null } = { current: null };
+  function Reader() { reader.current = useGlobalActivity(createApiClient("https://owner.example"), "remote", { filter: "all", range: "all", dates: null }); return null; }
+  const root = createRoot(document.createElement("div"));
+  const readOlder = async () => {
+    await vi.waitFor(async () => { await act(async () => {}); expect(reader.current?.hasNextPage).toBe(true); }, untilObserved);
+    await act(async () => { await reader.current?.fetchNextPage(); });
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>));
+    await readOlder();
+    unavailable = [];
+    await act(async () => { await reader.current?.refetch(); });
+    await readOlder();
+    expect(older).toEqual([true, false]);
+    expect(reader.current?.data?.pages.flatMap(page => page.unavailable ?? [])).toEqual([]);
+  } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
+});

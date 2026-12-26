@@ -760,6 +760,7 @@ class ContextUnavailableCause(StrEnum):
     DEFINITION_PIN_UNAVAILABLE = "definition_pin_unavailable"
     PARENT_UNAVAILABLE = "parent_unavailable"
     OWNER_FAILED = "owner_failed"
+    BEING_CREATED = "being_created"
 
 
 class DataPlaneContentRoot(StrEnum):

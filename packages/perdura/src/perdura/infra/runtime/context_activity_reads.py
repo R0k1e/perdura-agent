@@ -38,6 +38,11 @@ class LocalContextActivityReads:
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory:
         return await self._reads.directory(call)
 
+    async def stored_title(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> str | None:
+        return await self._reads.stored_title(call, context_id)
+
     async def read[AnswerT](
         self,
         call: BoundaryCallContext,

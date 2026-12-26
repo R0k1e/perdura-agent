@@ -103,6 +103,7 @@ export const zhCNObservability = {
       definition_pin_unavailable: "这个工作区用到的插件没有安装。",
       parent_unavailable: "它所属的工作区无法打开。",
       owner_failed: "它的运行时没能启动。",
+      being_created: "它还在创建中。",
     },
   },
   runtime: {

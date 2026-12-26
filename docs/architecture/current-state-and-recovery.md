@@ -176,6 +176,8 @@ The refusal detail names the Context whose owner cannot open, which for a lineag
 read is the ancestor. The Dashboard directory
 and the attention query report such a Context, and a Context waiting on an
 unavailable ancestor as `parent_unavailable`, instead of failing their reads.
+The results of a workspace name an Agent whose creation is not finished as
+`being_created`.
 When Personal is the unavailable one, the Host still starts and Instance
 settings work; its workspaces stay readable, and new work in them is refused
 with Personal's cause while the declarations they inherit from it cannot be read.

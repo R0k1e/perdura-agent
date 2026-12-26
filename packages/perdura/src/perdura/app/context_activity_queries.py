@@ -40,6 +40,8 @@ from perdura.app.context_activity_projection import (
     activity_work_message_names,
     project_activity_fact,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.unavailable_contexts import StoredTitleReads, unavailable_context
 from perdura.contracts.dashboard.activity import (
     DashboardActivityPosition,
     DashboardActivitySource,
@@ -137,7 +139,7 @@ from perdura.primitive.identities import (
 )
 
 
-class ContextActivityReadPort(Protocol):
+class ContextActivityReadPort(StoredTitleReads, Protocol):
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
 
     async def read[AnswerT](
@@ -182,6 +184,7 @@ class _MergedPage:
     items: tuple[DashboardWorkActivityItem, ...]
     before: DashboardActivityPosition | None
     more: bool
+    lost: dict[ContextId, ContextRuntimeUnavailableError]
 
 
 class ContextActivityQueries:
@@ -284,7 +287,7 @@ class ContextActivityQueries:
             if creation is not None
             else DashboardWorkActivityCreationEvidence.UNAVAILABLE
         )
-        merged = _MergedPage((), None, False)
+        merged = _MergedPage((), None, False, {})
         if (
             continuation is None
             or continuation.phase is not ActivityCursorPhase.CREATION
@@ -312,6 +315,8 @@ class ContextActivityQueries:
                 since=since,
                 until=until,
             )
+            if context_id in merged.lost:
+                raise merged.lost[context_id]
         items = list(merged.items)
         has_anchor = (
             shows_creation
@@ -374,11 +379,12 @@ class ContextActivityQueries:
         _validate_query(filter, limit, None, None)
         validate_activity_time_bounds(since, until)
         directory = await self._port.directory(call)
-        eligible = {
-            entry.intent.context_id
+        entries = {
+            entry.intent.context_id: entry
             for entry in directory.entries
             if entry.phase is ContextProvisioningPhase.READY
         }
+        eligible = set(entries)
         if workspace_id is not None:
             eligible.intersection_update(
                 (workspace_id, *directory.descendant_context_ids(workspace_id))
@@ -406,8 +412,20 @@ class ContextActivityQueries:
             if cursor is None
             else {source.context_id: source.high_water for source in cursor.sources}
         )
+        lost: dict[ContextId, ContextRuntimeUnavailableError] = {}
         for owner in requested:
-            position = (await self._owner(call, owner)).position
+            try:
+                position = (await self._owner(call, owner)).position
+            except ContextRuntimeUnavailableError as error:
+                lost[owner] = error
+                if cursor is not None:
+                    # The vector stays as frozen: it may open for a later page.
+                    sources.append(
+                        DashboardActivitySource(
+                            context_id=owner, high_water=frozen[owner]
+                        )
+                    )
+                continue
             high_water = int(position) if cursor is None else frozen[owner]
             if high_water > position:
                 raise ValueError(
@@ -419,7 +437,7 @@ class ContextActivityQueries:
         source_vector = tuple(sources)
         merged = await self._merge(
             call,
-            source_vector,
+            tuple(source for source in sources if source.context_id not in lost),
             filter=filter,
             before=None if cursor is None else cursor.before,
             work_item_id=None,
@@ -430,6 +448,7 @@ class ContextActivityQueries:
             since=since,
             until=until,
         )
+        lost.update(merged.lost)
         next_cursor = None
         if merged.more:
             if merged.before is None:
@@ -447,6 +466,12 @@ class ContextActivityQueries:
             sources=source_vector,
             items=merged.items,
             next_cursor=next_cursor,
+            unavailable=tuple(
+                [
+                    await unavailable_context(self._port, call, entries[owner], error)
+                    for owner, error in lost.items()
+                ]
+            ),
         )
 
     async def _merge(
@@ -464,16 +489,21 @@ class ContextActivityQueries:
         until: float | None,
     ) -> _MergedPage:
         candidates: list[tuple[DashboardActivityPosition, PositionedMessage]] = []
+        lost: dict[ContextId, ContextRuntimeUnavailableError] = {}
         for source in sources:
-            streams = await self._candidate_streams(
-                call,
-                source,
-                filter,
-                before,
-                include_creation=source.context_id in creation_owners,
-                since=since,
-                until=until,
-            )
+            try:
+                streams = await self._candidate_streams(
+                    call,
+                    source,
+                    filter,
+                    before,
+                    include_creation=source.context_id in creation_owners,
+                    since=since,
+                    until=until,
+                )
+            except ContextRuntimeUnavailableError as error:
+                lost[source.context_id] = error
+                continue
             for stream in streams:
                 for position, schema, message in stream:
                     key = DashboardActivityPosition(
@@ -507,6 +537,8 @@ class ContextActivityQueries:
             owner = key.context_id
             consumed += 1
             await checkpoint()
+            if owner in lost:
+                continue
             try:
                 projected = await project_activity_fact(
                     positioned,
@@ -514,6 +546,9 @@ class ContextActivityQueries:
                     high_water=high_waters[owner],
                     facts=facts[owner],
                 )
+            except ContextRuntimeUnavailableError as error:
+                lost[owner] = error
+                continue
             except ValueError as error:
                 raise RuntimeError(
                     "Stored activity fact or association is invalid"
@@ -528,7 +563,7 @@ class ContextActivityQueries:
                         update={"source_subposition": key.source_subposition}
                     )
                 )
-        return _MergedPage(tuple(items), last, consumed < len(remaining))
+        return _MergedPage(tuple(items), last, consumed < len(remaining), lost)
 
     async def _candidate_streams(
         self,

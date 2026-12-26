@@ -12,6 +12,7 @@ vi.mock("./activityQueries", async (original) => ({ ...await original<typeof imp
 vi.mock("./contextQueries", () => ({ useContextRunsQuery: hooks.inferences, useContextProgressQuery: () => ({ data: undefined }), useContextDirectoryQuery: () => ({ data: undefined }), usePersonalContextQuery: () => ({ data: undefined }), useContextTitle: () => (_connectionId: string, _contextId: string, observed?: string | null) => observed ?? "Work source" }));
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { t } from "@/infra/i18n/t";
+import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
 import { flushSync } from "react-dom";
 import { GlobalActivityRecords, WorkActivityRecords } from "./WorkActivityRecords";
 import { expectSharedSpan } from "@/__tests__/sharedDuration";
@@ -222,6 +223,16 @@ it.each(["workspace", "global", "summary"])("states an empty %s feed with nothin
   else await act(async () => root.render(<QueryClientProvider client={queryClient}><GlobalActivityRecords groupByOwner={scope === "summary"} selection={{ filter: scope === "summary" ? "work" : "all", range: "all", workItemId: null, eventId: null, global: true }} onSelection={vi.fn()} onNavigate={vi.fn()} /></QueryClientProvider>));
   expect(container.querySelectorAll(".surface-empty-state")).toHaveLength(1);
   expect(container.querySelector(".surface-empty-state__action")).toBeNull();
+});
+
+it.each(["global", "summary"])("shows what the others recorded in the %s feed and names a workspace that cannot open", async (scope) => {
+  const activity = query([result("notes", 10 * DAY + 40)]);
+  const damaged = { context_id: "finance", parent_context_id: "personal", layer: "workspace", title: "Finance app", unavailable_context_id: "finance", cause: "owner_failed", failure: "store_failed", plugins: [] };
+  hooks.activity.mockReturnValue({ ...activity, data: { pages: [{ ...activity.data.pages[0], unavailable: [damaged] }, { ...activity.data.pages[0], unavailable: [damaged] }] } });
+  await act(async () => root.render(<QueryClientProvider client={queryClient}><WorkspaceShellStoreProvider><GlobalActivityRecords groupByOwner={scope === "summary"} selection={{ filter: scope === "summary" ? "work" : "all", range: "all", workItemId: null, eventId: null, global: true }} onSelection={vi.fn()} onNavigate={vi.fn()} /></WorkspaceShellStoreProvider></QueryClientProvider>));
+  expect(container.querySelectorAll(".context-unavailable-cause")).toHaveLength(1);
+  expect(container.querySelector(".context-unavailable-cause")?.textContent).toContain(t("personal.unavailableCause.ownerFailed.store_failed", { workspace: "Finance app" }));
+  expect(container.querySelectorAll('[data-kind="result_submission"]')).toHaveLength(1);
 });
 
 it("retains execution-only records and their exhausted marker", async () => {

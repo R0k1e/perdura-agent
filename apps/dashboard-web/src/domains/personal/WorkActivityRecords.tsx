@@ -25,7 +25,7 @@ import { isConversationReply, type RunReturn } from "./recentActivity";
 import { useContextActivity, useGlobalActivity } from "./activityQueries";
 import { BriefingCalendar, briefingDate } from "./BriefingCalendar";
 import { useContextDirectoryQuery, useContextRunsQuery, usePersonalContextQuery } from "./contextQueries";
-import { RetryableFailure, SourceUnavailable } from "./ContextQueryView";
+import { AvailabilityNotice, RetryableFailure, SourceUnavailable } from "./ContextQueryView";
 import { ANSWER_INTENTS, isLiveRun, runTone } from "./pageStatus";
 import { codeRunStatusLabel } from "@/domains/workbench/format";
 import { hint } from "@/primitives/tooltip";
@@ -416,7 +416,8 @@ export function GlobalActivityRecords({ selection, onSelection, onNavigate, grou
   const { api, connectionId } = useConnectionApi(connection ?? null);
   const query = useGlobalActivity(api, connectionId, selection, workspaceId);
   const labels = useContextTitleLabels(api, connectionId);
+  const unavailable = (query.data?.pages ?? []).flatMap(page => page.unavailable ?? []).map(item => ({ context_id: item.context_id, title: item.title, unavailable_reason: null, unavailable_context_id: item.unavailable_context_id, unavailable_cause: item.cause, unavailable_failure: item.failure, unavailable_plugins: item.plugins }));
   const filtered = selection.range !== "all" || selection.dates != null || !groupByOwner && selection.filter !== "all";
   const clear = () => { const next = { ...selection, range: "all" as const, dates: null, recordKey: undefined, filter: groupByOwner ? selection.filter : "all" as const }; query.resetSelection(next); onSelection(next); };
-  return <div className="records"><HistoryFilters types={groupByOwner ? [] : GLOBAL_TYPE_FILTERS} selection={selection} onChange={(next) => { query.resetSelection(next); onSelection(next); }} />{api === null || connectionId === null ? <SourceUnavailable /> : <ActivityContent query={query} groupByOwner={groupByOwner} readingKey={historyReadingKey(connectionId, workspaceId ?? null, selection)} recordKey={selection.recordKey} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={labels} empty={{ body: t("personal.records.emptyGlobalBody"), onClearFilters: filtered ? clear : null }} />}</div>;
+  return <div className="records"><HistoryFilters types={groupByOwner ? [] : GLOBAL_TYPE_FILTERS} selection={selection} onChange={(next) => { query.resetSelection(next); onSelection(next); }} />{api === null || connectionId === null ? <SourceUnavailable /> : <><AvailabilityNotice connectionId={connectionId} sources={unavailable} /><ActivityContent query={query} groupByOwner={groupByOwner} readingKey={historyReadingKey(connectionId, workspaceId ?? null, selection)} recordKey={selection.recordKey} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={labels} empty={{ body: t("personal.records.emptyGlobalBody"), onClearFilters: filtered ? clear : null }} /></>}</div>;
 }

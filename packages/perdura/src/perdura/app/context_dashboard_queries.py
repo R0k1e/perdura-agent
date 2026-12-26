@@ -75,6 +75,10 @@ from perdura.app.receipt_rows import (
     summary,
 )
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
+from perdura.app.unavailable_contexts import (
+    context_being_created,
+    unavailable_context,
+)
 from perdura.app.work_item_views import work_item_detail
 from perdura.contracts.dashboard.activity import (
     validate_activity_time_bounds,
@@ -126,6 +130,7 @@ from perdura.contracts.dashboard.work_items import (
     DashboardPersonalDelegationView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
+from perdura.contracts.public.context_list import PublicUnavailableContext
 from perdura.kernel.communication.deliveries import delivered_messages
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
@@ -1487,29 +1492,33 @@ class ContextDashboardQueries:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardWorkspaceResultListView:
         directory = await self._port.directory(call)
-        parents = {
-            entry.intent.context_id: entry.intent.parent_context_id
-            for entry in directory.entries
-        }
-        layers = {
-            entry.intent.context_id: entry.intent.layer for entry in directory.entries
-        }
-        if context_id not in parents:
+        entries = {entry.intent.context_id: entry for entry in directory.entries}
+        if context_id not in entries:
             await self._ask(call, context_id, context_now)
             raise LookupError("Context is absent from the canonical directory")
         ancestry: list[ContextId] = []
         current: ContextId | None = context_id
         while current is not None:
             ancestry.append(current)
-            current = parents[current]
+            current = entries[current].intent.parent_context_id
         ancestry.reverse()
-        root = workspace_of((item, layers[item]) for item in ancestry)
+        root = workspace_of((item, entries[item].intent.layer) for item in ancestry)
         if root is None:
             raise ValueError("Personal Context has no workspace results")
         sources: list[DashboardWorkspaceResultSourceView] = []
         items: list[DashboardContextResultView] = []
+        unavailable: list[PublicUnavailableContext] = []
         for owner in (root, *directory.descendant_context_ids(root)):
-            result = await self._results.list(call, owner)
+            if entries[owner].phase is ContextProvisioningPhase.INTENT:
+                unavailable.append(context_being_created(entries[owner]))
+                continue
+            try:
+                result = await self._results.list(call, owner)
+            except ContextRuntimeUnavailableError as error:
+                unavailable.append(
+                    await unavailable_context(self._port, call, entries[owner], error)
+                )
+                continue
             sources.append(
                 DashboardWorkspaceResultSourceView(
                     context_id=owner, cursor=result.cursor
@@ -1525,6 +1534,7 @@ class ContextDashboardQueries:
             observed_at=self._clock(),
             sources=tuple(sources),
             items=self._with_result_seen(items),
+            unavailable=tuple(unavailable),
         )
 
     def _result_seen_versions(
