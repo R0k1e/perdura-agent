@@ -260,7 +260,7 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
             fact = recorded["input"]
             assert fact["kind"] == "event.fired"
             assert fact["message_id"] == str(fire_id)
-            assert fact["body"]["source"]["path"] == "signal.txt"
+            assert fact["body"]["event"]["path"] == "signal.txt"
             assert fact["body"]["subscription_id"] == subscription["event_id"]
             frame = settled.find_input(fire_id)
             assert frame.meta.name == EVENT_FIRED
