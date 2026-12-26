@@ -57,11 +57,20 @@ def starting_late(code: str, arguments: str | None) -> tuple[str, str | None]:
     except ValueError:
         # A call that is malformed on purpose.
         return code, arguments
-    if not isinstance(stated, dict):
+    if not isinstance(stated, dict) or _states_nothing(code):
         return code, arguments
     _reached(LATE_CODE_VARIABLE)
     code = _after(f'await __import__("asyncio").sleep({seconds})', code)
     return code, json.dumps({**stated, "code": code})
+
+
+def _states_nothing(code: str) -> bool:
+    """Whether this is empty on purpose; a delay would make a program of it."""
+
+    try:
+        return not ast.parse(code).body
+    except SyntaxError:
+        return False
 
 
 def _after(first: str, code: str) -> str:
