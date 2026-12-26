@@ -919,6 +919,23 @@ bootstrap arms parent death before anything else -- through the kernel on Linux
 and a kqueue exit watch on macOS -- so the death of the Host and the broker
 together still ends it.
 
+Another process of the Host, such as a command of an Agent on macOS or an
+installer, has no such watch. When the Host and the broker are both killed it
+goes on until the Instance is opened again. The Host therefore names every
+process in the Instance (`process_home_debt.json`) before the broker lets it
+run, and refuses to run one it cannot name. The next Host ends the recorded
+sessions, also where the first process has ended and others of it have not,
+before it starts a process of its own. A clean stop removes the record.
+
+The record can be old and its numbers given out again, so the next Host ends
+only what it can prove to be of this Instance. The recorded process is known by
+its start. Where it is gone, or a clock step leaves its start undecided, one of
+its session must hold `process-mark` open, an empty file of the Instance that
+every process inherits from the broker. Anything else is left alone, kept in the
+record and named in the log; so is a process that runs as root, which the Host
+may not signal. A command under `nohup` stays in its session and ends with it. A
+process that made a session of its own (`setsid`) does not, as at a clean stop.
+
 On macOS a launch usually binds a spare instead of starting a process. A spare
 is a sandbox interpreter started from the sealed runtime with the Host-wide
 sandbox environment and no Task data: it imports what the bootstrap imports

@@ -275,6 +275,7 @@ from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.runtime.shutdown_debt import (
     ShutdownDebtPublication,
     ShutdownDebtRecord,
+    reclaim_shutdown_debt,
 )
 from perdura.infra.runtime.stop_budget import (
     HOST_STOP_BROKER_CEILING_SECONDS,
@@ -524,6 +525,7 @@ class _HostProcesses:
     scratch: ProcessScratch
     registry: ProcessRegistry
     broker: ProcessBroker
+    outstanding: ShutdownDebtPublication
     chromium: PlaywrightProbeResult
     boundary: ResolvedProcessBoundary
 
@@ -762,8 +764,18 @@ async def _open_host_processes(
             if opening.plugin_package_roots is None
             else opening.plugin_package_roots
         )
+        # What a killed Host left running would go on beside this one.
+        await reclaim_shutdown_debt(
+            instance_root, reclaim_timeout=opening.shutdown_deadline
+        )
+        outstanding = await to_thread.run_sync(
+            partial(ShutdownDebtPublication, instance_root, root_lease=root_lease)
+        )
+        record = await to_thread.run_sync(outstanding.of_processes)
         process_scratch = holds.enter_context(open_process_scratch(instance_cache))
-        async with ProcessBroker.running(on_lost=process_broker_lost) as process_broker:
+        async with ProcessBroker.running(
+            on_lost=process_broker_lost, record=record
+        ) as process_broker:
             process_registry = ProcessRegistry(
                 process_broker,
                 on_refused=clock.restart_on_broker_refusal,
@@ -800,6 +812,7 @@ async def _open_host_processes(
                             scratch=process_scratch,
                             registry=process_registry,
                             broker=process_broker,
+                            outstanding=outstanding,
                             chromium=chromium,
                             boundary=process_boundary,
                         ),
@@ -863,7 +876,6 @@ async def _open_host(
         tree_discard=tree_discard,
         context_runtime_cache=context_runtime_cache,
         process_scratch=processes.scratch,
-        shutdown_deadline=opening.shutdown_deadline,
     )
     mcp_sign_in = HostMcpSignIn()
     plugin_context_factory = PluginContextFactory(
@@ -1095,9 +1107,7 @@ async def _close_host_processes(
     ):
         await spare_processes.aclose()
     try:
-        publication = ShutdownDebtPublication(
-            validated.paths.instance_dir, root_lease=processes.root_lease
-        )
+        publication = processes.outstanding
         before_release = ShutdownDebtRecord(
             processes=processes.broker.snapshot_release_identities(),
             entries=process_homes.unreleased_namespaces(),

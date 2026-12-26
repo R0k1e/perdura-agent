@@ -714,7 +714,7 @@ async def test_constructor_failure_reaps_the_acquired_broker(
         self: ProcessBroker,
         process: asyncio.subprocess.Process,
         descriptor_socket: object,
-        on_lost: object = None,
+        *_owner: object,
     ) -> None:
         processes.append(process)
         raise RuntimeError("injected construction failure")
@@ -902,11 +902,11 @@ def broker_wires(monkeypatch):
     initialize = ProcessBroker.__init__
     queue_type = asyncio.Queue
 
-    def initialize_broker(broker, process, descriptor_socket, on_lost=None):
+    def initialize_broker(broker, process, descriptor_socket, *owner):
         wire = _BrokerWire(broker, process, wires.before_response)
         wires[broker] = wire
         if wires.request_queue is None:
-            initialize(broker, process, descriptor_socket, on_lost)
+            initialize(broker, process, descriptor_socket, *owner)
             return
 
         class ProvidedQueue(queue_type):
@@ -915,7 +915,7 @@ def broker_wires(monkeypatch):
 
         with monkeypatch.context() as construction:
             construction.setattr(asyncio, "Queue", ProvidedQueue)
-            initialize(broker, process, descriptor_socket, on_lost)
+            initialize(broker, process, descriptor_socket, *owner)
 
     monkeypatch.setattr(ProcessBroker, "__init__", initialize_broker)
     return wires

@@ -57,7 +57,11 @@ from perdura.infra.process.managed_process import (
     ManagedProcessKind,
     ProcessRegistry,
 )
-from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
+from perdura.infra.process.process_broker import (
+    ProcessBroker,
+    ProcessBrokerLost,
+    ProcessRecord,
+)
 from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
@@ -608,9 +612,11 @@ async def test_instance_lock_refusal_leaves_the_live_host_running(
 
     @asynccontextmanager
     async def observe_running(
-        *, on_lost: Callable[[ProcessBrokerLost], None] | None = None
+        *,
+        on_lost: Callable[[ProcessBrokerLost], None] | None = None,
+        record: ProcessRecord | None = None,
     ) -> AsyncIterator[ProcessBroker]:
-        async with real_running(on_lost=on_lost) as broker:
+        async with real_running(on_lost=on_lost, record=record) as broker:
             brokers.append(broker)
             yield broker
 
@@ -944,7 +950,6 @@ async def test_resource_publication_failure_does_not_skip_owned_release(
         await real_close(self)
         released.append(self)
 
-    _patch_debt_publication(monkeypatch, tmp_path, fail_publication)
     monkeypatch.setattr(ProcessHomeRegistry, "aclose", close)
     factory = DefaultApplicationServicesFactory()
     async with factory.open(
@@ -953,7 +958,8 @@ async def test_resource_publication_failure_does_not_skip_owned_release(
         shutdown_deadline=HOST_STOP_DEADLINE_SECONDS,
         backend_server_state=build_local_only_backend_server_state(),
     ):
-        pass
+        # An open Host names its processes at the same place.
+        _patch_debt_publication(monkeypatch, tmp_path, fail_publication)
 
     assert len(released) == 1
     with pytest.raises(OSError, match="storage unavailable"):

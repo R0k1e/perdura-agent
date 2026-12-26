@@ -4,6 +4,7 @@ A killed process loses nothing it committed, so killing a Host shows nothing
 about a power loss. This keeps each store as it was when SQLite last made the
 drive hold it, and brings the Instance back to exactly that. The worst order is
 assumed: a commit that was not synced is lost, a file removed after it is gone.
+The cache of the Instance is no store and stays as it is.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import aiosqlite
 import pytest
 from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
+    instance_cache_root,
 )
 
 _WAL = "-wal"
@@ -40,10 +42,16 @@ class Drive:
     def attach(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Take what lies there now as held, and follow every later commit."""
 
-        def sockets(folder: str, names: list[str]) -> set[str]:
-            return {name for name in names if (Path(folder) / name).is_socket()}
+        cache = instance_cache_root(self._root)
 
-        shutil.copytree(self._root, self._kept, symlinks=True, ignore=sockets)
+        def no_store(folder: str, names: list[str]) -> set[str]:
+            return {
+                name
+                for name in names
+                if (path := Path(folder) / name) == cache or path.is_socket()
+            }
+
+        shutil.copytree(self._root, self._kept, symlinks=True, ignore=no_store)
         commit = aiosqlite.Connection.commit
 
         async def commit_and_keep(connection: aiosqlite.Connection) -> None:
@@ -98,8 +106,12 @@ class Drive:
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)
-        shutil.rmtree(self._root)
-        shutil.move(self._kept, self._root)
+        # Moved, not removed: the sandbox leaves folders there that only it may read.
+        lost = self._root.rename(self._kept.with_name(f"{self._kept.name}-lost"))
+        self._kept.rename(self._root)
+        cache = instance_cache_root(self._root)
+        if (left := lost / cache.relative_to(self._root)).exists():
+            left.rename(cache)
 
 
 __all__ = ["Drive"]

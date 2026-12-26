@@ -284,22 +284,23 @@ async def test_reclaim_keeps_what_an_undecided_live_process_may_use(
             boot_id="3f1c6f0e-8a41-4a7e-9f0b-5a1f7f8f2d10",
             start_ticks=8_412_377,
         )
-        monkeypatch.setattr(
-            process_liveness, "capture_process_identity", lambda _pid: stepped
-        )
-        record = ShutdownDebtRecord(
-            processes=(recorded,),
-            entries=(
-                UnreleasedProcessHome(runtime_identity="task-a", process_home=home),
-            ),
-        )
-        await _publish_debt(tmp_path, record)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                process_liveness, "observe_process_identity", lambda _pid: stepped
+            )
+            record = ShutdownDebtRecord(
+                processes=(recorded,),
+                entries=(
+                    UnreleasedProcessHome(runtime_identity="task-a", process_home=home),
+                ),
+            )
+            await _publish_debt(tmp_path, record)
 
-        assert await reclaim_shutdown_debt(tmp_path) == record
+            assert await reclaim_shutdown_debt(tmp_path) == record
 
-        assert child.process.returncode is None
-        assert (Path(home.work) / "leftover.tmp").is_file()
-        assert shutdown_debt_path(tmp_path).is_file()
+            assert child.process.returncode is None
+            assert (Path(home.work) / "leftover.tmp").is_file()
+            assert shutdown_debt_path(tmp_path).is_file()
         await child.release()
 
     await reclaim_shutdown_debt(tmp_path)

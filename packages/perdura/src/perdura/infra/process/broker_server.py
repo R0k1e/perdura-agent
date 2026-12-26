@@ -146,8 +146,11 @@ class BrokerServer:
         writer: asyncio.StreamWriter,
         descriptor_socket: socket.socket,
         inherited_standard_streams: tuple[int, int, int],
+        marks: tuple[int, ...] = (),
     ) -> None:
         self._writer = writer
+        # Every child inherits these; they say which Instance started it.
+        self._marks = marks
         self._write_lock = asyncio.Lock()
         self._descriptor_socket = descriptor_socket
         self._inherited_standard_streams = inherited_standard_streams
@@ -291,7 +294,7 @@ class BrokerServer:
                     request.stderr, self._inherited_standard_streams[2]
                 ),
                 start_new_session=False,
-                pass_fds=(*source_descriptors, gate_read, status_write),
+                pass_fds=(*source_descriptors, gate_read, status_write, *self._marks),
             )
             process = asyncio.subprocess.Process(transport, protocol, loop)
         except BaseException as error:
@@ -746,17 +749,22 @@ async def _serve(reader: asyncio.StreamReader, server: BrokerServer) -> None:
 
 
 async def _run() -> None:
-    if len(sys.argv) != 5:
+    if len(sys.argv) not in {5, 6}:
         raise RuntimeError(
-            "broker_server._run: expected descriptor socket and three standard "
-            f"stream descriptors; argv={sys.argv!r}"
+            "broker_server._run: expected descriptor socket, three standard "
+            f"stream descriptors and at most one mark; argv={sys.argv!r}"
         )
     descriptor_socket = socket.socket(fileno=int(sys.argv[1]))
     inherited_standard_streams = (int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
     reader, writer = await _open_standard_streams()
     writer.write(b'{"kind":"ready"}\n')
     await writer.drain()
-    server = BrokerServer(writer, descriptor_socket, inherited_standard_streams)
+    server = BrokerServer(
+        writer,
+        descriptor_socket,
+        inherited_standard_streams,
+        tuple(map(int, sys.argv[5:])),
+    )
 
     # A Host that dies without closing the control channel is still a Host whose
     # children must not survive it. SIGTERM rather than SIGKILL, because the

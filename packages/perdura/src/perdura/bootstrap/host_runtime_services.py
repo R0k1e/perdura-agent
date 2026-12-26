@@ -79,7 +79,6 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import (
     bind_one_shot_shell_process_port,
     bind_persistent_shell_session_port,
 )
-from perdura.infra.runtime.shutdown_debt import reclaim_shutdown_debt
 from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
     CHROMIUM_INSTALL_ACTION,
@@ -267,7 +266,6 @@ async def prepare_host_process_services(
     tree_discard: TreeDiscard,
     context_runtime_cache: CacheArea,
     process_scratch: ProcessScratch,
-    shutdown_deadline: float,
 ) -> tuple[
     SecurityConfig,
     RuntimeDriverRegistry,
@@ -302,7 +300,6 @@ async def prepare_host_process_services(
     dispatcher = VFSDispatcher()
     driver_registry = RuntimeDriverRegistry(dispatcher, browser_driver=None)
     process_home_registry = ProcessHomeRegistry(process_registry)
-    await reclaim_shutdown_debt(paths.instance_dir, reclaim_timeout=shutdown_deadline)
     await to_thread.run_sync(
         reclaim_shared_blob_journals,
         instance_shared_blob_owners_root(paths.instance_dir),

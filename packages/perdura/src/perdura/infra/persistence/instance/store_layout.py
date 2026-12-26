@@ -145,6 +145,12 @@ def instance_remote_access_path(instance_root: Path) -> Path:
     return instance_private_root(instance_root) / "remote-access.json"
 
 
+def instance_process_mark_path(instance_root: Path) -> Path:
+    """Return the empty file that every process of this Instance holds open."""
+
+    return instance_private_root(instance_root) / "process-mark"
+
+
 def instance_message_log_path(instance_root: Path) -> Path:
     """Return the sole canonical instance-scope MessageLog path."""
 
@@ -299,6 +305,7 @@ __all__ = [
     "instance_message_log_path",
     "instance_plugin_python_root",
     "instance_private_root",
+    "instance_process_mark_path",
     "instance_remote_access_path",
     "instance_replaced_plugin_python_root",
     "instance_resources_root",

@@ -5,14 +5,12 @@ from __future__ import annotations
 import asyncio
 import re
 import subprocess
-from collections.abc import Callable
 from typing import Protocol
 
 import anyio
 from anyio.abc import ByteReceiveStream, Process
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBrokerError
-from perdura.infra.process.process_liveness import ProcessIdentity
 from perdura.infra.process.protocol import ManagedProcessKind
 
 TAILSCALE_COMMAND_TIMEOUT_SECONDS = 5.0
@@ -87,13 +85,9 @@ async def run_owned_tailscale_command(
     argv: tuple[str, ...],
     *,
     registry: ProcessRegistry,
-    running: Callable[[ProcessIdentity | None], None],
     timeout_seconds: float = TAILSCALE_COMMAND_TIMEOUT_SECONDS,
 ) -> tuple[int, str, str]:
-    """Run one command that must not outlive its Host.
-
-    ``running`` hears which process it is, and None once that process is gone.
-    """
+    """Run one command that must not outlive its Host."""
 
     try:
         process = await registry.spawn(
@@ -110,7 +104,6 @@ async def run_owned_tailscale_command(
     stderr: list[bytes] = []
     timed_out = False
     try:
-        running(process.identity)
         await process.communicate(
             timeout=timeout_seconds, on_stdout=stdout.append, on_stderr=stderr.append
         )
@@ -119,8 +112,6 @@ async def run_owned_tailscale_command(
     finally:
         with anyio.CancelScope(shield=True):
             await process.terminate(grace_s=_STOP_GRACE_SECONDS)
-        if not process.is_alive:
-            running(None)
     out = b"".join(stdout).decode("utf-8", errors="replace")
     err = b"".join(stderr).decode("utf-8", errors="replace")
     if timed_out:

@@ -794,8 +794,8 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # identity; a reader trusts it only while that exact process
                 # holds the Instance, so it declares no durable meaning.
                 "packages/perdura/src/perdura/infra/runtime/host_restart.py",
-                # Reconciles transient process, socket and home ownership after
-                # Host loss; extracted from the process-home resource owner.
+                # Names the processes and homes of the Host that runs, so that
+                # the next one ends what a killed Host left.
                 "packages/perdura/src/perdura/infra/runtime/shutdown_debt.py",
                 # What a Host has not ended of its remote access; the next one
                 # ends it at its start and removes the record.

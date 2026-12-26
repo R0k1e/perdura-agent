@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Buffer, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from uuid import uuid4
 
 from anyio import CancelScope, CapacityLimiter, to_thread
@@ -281,6 +282,7 @@ class _ProcessState:
     stdin: BrokerProcessInput | None
     stdout: asyncio.StreamReader | None
     stderr: asyncio.StreamReader | None
+    started: asyncio.Future[ProcessSpawned]
     exited: asyncio.Future[ExitOutcome]
     identity: ProcessIdentity | None = None
     input_lock: asyncio.Lock | None = None
@@ -297,12 +299,27 @@ def _release_unpublished_future[T](future: asyncio.Future[T]) -> None:
         future.exception()
 
 
+@dataclass(frozen=True)
+class ProcessRecord:
+    """Where a Host names its processes for whoever has to end them after it.
+
+    ``keep`` writes, on a worker thread, every process there is. A process runs
+    only after it was written. Each process inherits ``mark``, an open file of
+    the Instance: whatever holds it was started for this Instance, also when
+    the number of its session was given out again.
+    """
+
+    keep: Callable[[tuple[ProcessIdentity, ...]], None]
+    mark: Path
+
+
 class ProcessBroker:
     def __init__(
         self,
         process: asyncio.subprocess.Process,
         descriptor_socket: socket.socket,
         on_lost: Callable[[ProcessBrokerLost], None] | None = None,
+        record: ProcessRecord | None = None,
     ) -> None:
         if process.stdin is None or process.stdout is None or process.stderr is None:
             raise RuntimeError(
@@ -315,6 +332,9 @@ class ProcessBroker:
         self._stderr = process.stderr
         self._descriptor_socket = descriptor_socket
         self._on_lost = on_lost
+        self._record = record
+        self._running_changed = asyncio.Event()
+        self._record_task: asyncio.Task[None] | None = None
         self._requests: asyncio.Queue[BrokerRequest] = asyncio.Queue(
             _REQUEST_QUEUE_CAPACITY
         )
@@ -347,7 +367,10 @@ class ProcessBroker:
     @classmethod
     @asynccontextmanager
     async def running(
-        cls, *, on_lost: Callable[[ProcessBrokerLost], None] | None = None
+        cls,
+        *,
+        on_lost: Callable[[ProcessBrokerLost], None] | None = None,
+        record: ProcessRecord | None = None,
     ) -> AsyncIterator[ProcessBroker]:
         """Own one broker child; ``on_lost`` hears a loss this owner did not ask for.
 
@@ -358,24 +381,33 @@ class ProcessBroker:
             socket.AF_UNIX, socket.SOCK_DGRAM
         )
         inherited_standard_streams: list[int] = []
+        inherited_marks: list[int] = []
         broker: ProcessBroker | None = None
         process: asyncio.subprocess.Process | None = None
         try:
             inherited_standard_streams.extend(os.dup(fd) for fd in (0, 1, 2))
+            if record is not None:
+                with record.mark.open("rb") as mark:
+                    inherited_marks.append(os.dup(mark.fileno()))
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
                 "perdura.infra.process.broker_server",
                 str(child_socket.fileno()),
                 *(str(fd) for fd in inherited_standard_streams),
+                *(str(fd) for fd in inherited_marks),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
-                pass_fds=(child_socket.fileno(), *inherited_standard_streams),
+                pass_fds=(
+                    child_socket.fileno(),
+                    *inherited_standard_streams,
+                    *inherited_marks,
+                ),
                 limit=_BROKER_PROTOCOL_LIMIT_BYTES,
             )
-            broker = cls(process, parent_socket, on_lost)
+            broker = cls(process, parent_socket, on_lost, record)
         except BaseException:
             parent_socket.close()
             if process is not None:
@@ -387,7 +419,7 @@ class ProcessBroker:
             raise
         finally:
             child_socket.close()
-            for descriptor in inherited_standard_streams:
+            for descriptor in (*inherited_standard_streams, *inherited_marks):
                 os.close(descriptor)
         try:
             await broker._start()
@@ -452,6 +484,10 @@ class ProcessBroker:
         self._stderr_task = asyncio.create_task(
             self._stderr_loop(), name="process-broker-stderr"
         )
+        if self._record is not None:
+            self._record_task = asyncio.create_task(
+                self._record_loop(self._record), name="process-broker-record"
+            )
 
     async def spawn(
         self,
@@ -572,6 +608,7 @@ class ProcessBroker:
                 if stderr is ProcessStreamMode.PIPE
                 else None
             ),
+            started=waiter,
             exited=exited,
             input_lock=asyncio.Lock(),
             output_pending=int(stdout is ProcessStreamMode.PIPE)
@@ -942,11 +979,10 @@ class ProcessBroker:
             state = self._processes.get(str(response.process_id))
             if state is not None:
                 state.identity = capture_process_identity(response.pid)
-                if state.abandoned:
-                    self._kill_unwanted(response.process_id)
+                if self._record_task is None or state.identity is None:
+                    self._let_run(response.process_id, state)
                 else:
-                    state.released_to_run = True
-                    self._control_nowait(ConfirmProcess(process_id=response.process_id))
+                    self._running_changed.set()
             return
         if isinstance(response, ProcessSpawned):
             state = self._processes.get(str(response.process_id))
@@ -990,6 +1026,7 @@ class ProcessBroker:
                         reap_source=response.reap_source,
                     )
                 )
+                self._running_changed.set()
                 if state.output_pending == 0:
                     self._processes.pop(str(response.process_id), None)
             return
@@ -997,6 +1034,57 @@ class ProcessBroker:
             "ProcessBroker._dispatch: unexpected broker response after readiness; "
             f"actual_type={type(response).__qualname__!r}"
         )
+
+    def _let_run(self, process_id: BrokerProcessId, state: _ProcessState) -> None:
+        if state.abandoned:
+            self._kill_unwanted(process_id)
+        else:
+            state.released_to_run = True
+            self._control_nowait(ConfirmProcess(process_id=process_id))
+
+    async def _record_loop(self, record: ProcessRecord) -> None:
+        """Record the processes there are, then let the new ones of them run."""
+
+        capacity = CapacityLimiter(1)
+        while True:
+            await self._running_changed.wait()
+            self._running_changed.clear()
+            running = {
+                process_id: (state, state.identity)
+                for process_id, state in self._processes.items()
+                if state.identity is not None and not state.exited.done()
+            }
+            failure: Exception | None = None
+            try:
+                await to_thread.run_sync(
+                    record.keep,
+                    tuple(identity for _state, identity in running.values()),
+                    limiter=capacity,
+                )
+            except Exception as error:
+                logger.exception("[process_broker] the processes are not recorded")
+                failure = error
+            for name, (state, _identity) in running.items():
+                if state.released_to_run:
+                    continue
+                process_id = BrokerProcessId(name)
+                if failure is None:
+                    self._let_run(process_id, state)
+                else:
+                    self._refuse_unrecorded(process_id, state, failure)
+
+    def _refuse_unrecorded(
+        self, process_id: BrokerProcessId, state: _ProcessState, failure: Exception
+    ) -> None:
+        self._kill_unwanted(process_id)
+        if not state.started.done():
+            state.started.set_exception(
+                ProcessSpawnError(
+                    "ProcessBroker.spawn: the process could not be recorded, so it "
+                    f"did not run; process_id={process_id!r} "
+                    f"cause={type(failure).__name__}: {failure}"
+                )
+            )
 
     def _dispatch_output(self, response: ProcessOutput) -> None:
         state = self._processes.get(str(response.process_id))
@@ -1212,6 +1300,7 @@ class ProcessBroker:
                     self._writer_task,
                     self._reader_task,
                     self._stderr_task,
+                    self._record_task,
                     *self._input_tasks,
                     *self._spawn_cleanup_tasks,
                     *local_tasks,
@@ -1244,6 +1333,7 @@ __all__ = [
     "ProcessBrokerError",
     "ProcessBrokerLost",
     "ProcessBrokerStartFailed",
+    "ProcessRecord",
     "ProcessSpawnError",
     "ProcessStartUnanswered",
 ]

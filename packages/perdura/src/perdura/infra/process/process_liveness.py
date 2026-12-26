@@ -201,23 +201,6 @@ def kill_process_identity(identity: ProcessIdentity) -> None:
         os.kill(identity.pid, signal.SIGKILL)
 
 
-def end_recorded_process(identity: ProcessIdentity) -> bool:
-    """End the recorded process; False when a live one may or may not be it."""
-    try:
-        process = psutil.Process(identity.pid)
-        live = capture_process_identity(identity.pid)
-        same = False if live is None else same_process(identity, live)
-        if same is False or process.status() == psutil.STATUS_ZOMBIE:
-            return True
-        if same is None:
-            return False
-        process.kill()
-        process.wait(timeout=5.0)
-    except psutil.NoSuchProcess:
-        pass
-    return True
-
-
 async def wait_for_process_identity_exit(identity: ProcessIdentity) -> None:
     """Join an acquired process identity through the kernel's exit event."""
     if not process_identity_still_alive(identity):

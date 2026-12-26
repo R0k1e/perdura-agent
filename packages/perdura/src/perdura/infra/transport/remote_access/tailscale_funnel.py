@@ -10,19 +10,12 @@ from time import monotonic
 
 import anyio
 import httpx
-import psutil
-from anyio import to_thread
 from loguru import logger
 from perdura.contracts.dashboard.backend import (
     RemoteAccessReason,
     RemoteAccessReasonKind,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.process.process_liveness import (
-    ProcessIdentity,
-    end_recorded_process,
-)
-from perdura.infra.process.stored_process_identity import StoredProcessIdentity
 from perdura.primitive.durable_io import PublicationMode, write_bytes
 from pydantic import BaseModel, ConfigDict, Field
 from transitions import Machine
@@ -86,13 +79,12 @@ class TailscaleFunnelState(BaseModel):
 
 
 class RemoteAccessRecord(BaseModel):
-    """What one Host leaves to the next: mappings to close, an opening command."""
+    """What one Host leaves to the next: mappings to close, an opening cut off."""
 
     model_config = ConfigDict(frozen=True)
 
     closing: tuple[TailscaleFunnelTarget, ...] = ()
     was_open: bool = False
-    opening: StoredProcessIdentity | None = None
 
 
 class TailscaleFunnelLifecycle:
@@ -270,7 +262,7 @@ class TailscaleFunnelController:
         self._closing: tuple[TailscaleFunnelTarget, ...] = ()
         self._closing_asked = anyio.Event()
         self._record_path: Path | None = None
-        self._opening: ProcessIdentity | None = None
+        self._opening = False
         self._given_runner = command_runner
         self._command_runner = command_runner or run_tailscale_command
         self._opening_runner = self._command_runner
@@ -321,15 +313,14 @@ class TailscaleFunnelController:
     async def take_over(self, path: Path, registry: ProcessRegistry) -> None:
         """End what an earlier Host of this Instance left, before serving.
 
-        Its opening command goes first: it could open access after the closing.
+        Its opening command ended before this Host started a process, so
+        nothing opens access after the closing.
         """
 
         self._record_path = path
         if self._given_runner is None:
             self._opening_runner = partial(
-                run_owned_tailscale_command,
-                registry=registry,
-                running=self._note_opening,
+                run_owned_tailscale_command, registry=registry
             )
         try:
             record = RemoteAccessRecord.model_validate_json(path.read_bytes())
@@ -339,27 +330,13 @@ class TailscaleFunnelController:
             logger.warning("[remote-access] the record is unreadable: {}", error)
             record = RemoteAccessRecord(closing=(self._target,), was_open=True)
         self._was_open = record.was_open
-        if record.opening is not None:
-            await self._end_leftover(record.opening)
         self._set_closing(record.closing)
         if record.closing:
             self._closing_asked.set()
             await self.refresh()
 
-    @staticmethod
-    async def _end_leftover(opening: ProcessIdentity) -> None:
-        try:
-            ended = await to_thread.run_sync(end_recorded_process, opening)
-        except psutil.Error as error:
-            logger.warning("[remote-access] ending {} failed: {}", opening, error)
-            return
-        if not ended:
-            # It may be another process with the same number, so it is left
-            # alone, and the status shows what Tailscale says.
-            logger.warning("[remote-access] {} may still run", opening)
-
-    def _note_opening(self, process: ProcessIdentity | None) -> None:
-        self._opening = process
+    def _note_opening(self, opening: bool) -> None:
+        self._opening = opening
         self._keep_record()
 
     def _set_closing(self, targets: tuple[TailscaleFunnelTarget, ...]) -> None:
@@ -371,11 +348,10 @@ class TailscaleFunnelController:
         if path is None:
             return
         try:
-            if self._closing or self._opening is not None:
+            if self._closing or self._opening:
                 record = RemoteAccessRecord(
                     closing=self._closing,
                     was_open=self._was_open,
-                    opening=self._opening,
                 )
                 write_bytes(
                     path,
@@ -551,9 +527,13 @@ class TailscaleFunnelController:
         if current.enabled or not self._open_wanted:
             return current
         self._was_open = True
-        returncode, stdout, stderr = await self._opening_runner(
-            build_funnel_enable_argv(self._target)
-        )
+        self._note_opening(True)
+        try:
+            returncode, stdout, stderr = await self._opening_runner(
+                build_funnel_enable_argv(self._target)
+            )
+        finally:
+            self._note_opening(False)
         if returncode != 0:
             return self._record_command_failure(
                 returncode=returncode,
