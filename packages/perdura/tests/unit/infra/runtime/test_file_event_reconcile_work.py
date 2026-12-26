@@ -848,12 +848,19 @@ async def _fires_of_a_binding(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("trails", [False, True], ids=("level", "trailing"))
 @pytest.mark.parametrize("pattern", ["inbox/*.txt", "inbox/**/*.txt"])
 async def test_what_changes_while_no_binding_watches_fires_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: str, trails: bool
 ) -> None:
-    """A listed and a recursive pattern, before a first and a second binding."""
+    """A listed and a recursive pattern, before a first and a second binding.
 
+    The clock that stamps files may trail the Host's: Linux stamps by the tick.
+    """
+
+    if trails:
+        host_ns = time.time_ns
+        monkeypatch.setattr(time, "time_ns", lambda: host_ns() + 5_000_000_000)
     registered_at = time.time() - 100.0
     watchers = _Watchers()
     old = {"inbox/a/old.txt": registered_at - 60.0, "aside/a/x": registered_at - 60.0}
@@ -891,6 +898,16 @@ async def test_what_changes_while_no_binding_watches_fires_once(
     runtime.time = time.time() + 1.0
     await runtime.reopens()
     assert await _fires_of_a_binding(runtime, bindings, watchers) == []
+
+    # Written right after a reopening, by a clock one tick behind the Host's.
+    await runtime.closes()
+    after = workdir / folder / "reopened.txt"
+    after.write_text("written\n")
+    runtime.time = after.stat().st_ctime_ns / 1_000_000_000 + 0.01
+    await runtime.reopens()
+    assert await _fires_of_a_binding(runtime, bindings, watchers) == [
+        ("event:agent-notes", f"{folder}/reopened.txt", FileChangeKind.CREATED)
+    ]
     await _closed(bindings, runtime)
 
 

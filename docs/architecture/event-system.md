@@ -137,7 +137,8 @@ settles, no change is being told, and every wildcard's folders were read. A firs
 reading, compared or census, then also fires every active subscription the
 binding found for each entry changed since that time, whether the last Host ran
 or none did. The entry's change time (`st_ctime_ns`) decides that, because a file
-moved in keeps its modification time; a change of an entry's permissions or
+moved in keeps its modification time; the stored times are read from the clock
+that stamps files, which on Linux trails the Host's by up to a tick; a change of an entry's permissions or
 attributes alone in that interval fires it too. A path an occurrence shows as fired
 for the subscription is told again only as `modified`, for content written since
 that fire, so a stored time that is too old repeats nothing. Without the file, as

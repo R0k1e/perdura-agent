@@ -7,6 +7,7 @@ import os
 import resource
 import select
 import sys
+import tempfile
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -187,12 +188,12 @@ def _observe(source: AuthorizedFileWatchSource, relative: str) -> _Observation:
 # was before patterns were compared at all.
 COMPARED_DIRECTORY_ENTRY_LIMIT: Final = 1000
 
-# How far before a subscription's registration an entry's modification time
-# may lie and still count as written after it. The registration time is read
+# How far before a registration, or a reopening from the archive, a file's time
+# may lie and still count as after it. The time of either is read
 # from the Host's clock and an entry's time is stamped by the kernel from its
 # tick clock, which trails by up to one tick: 10 ms at the coarsest tick rate
 # Linux ships. Two ticks of slack make the error an extra fire for an entry
-# written in the 20 ms before the registration, never a missing one.
+# written in the 20 ms before it, never a missing one.
 _REGISTRATION_SLACK_NS: Final = 20_000_000
 
 # How long before the last comparison a file a wildcard reaches below its folder
@@ -229,6 +230,20 @@ FILE_SETTLE_SECONDS: Final = 2.0
 # it fires when it is seen, as every change did before files were settled,
 # rather than being lost.
 SETTLING_FILE_LIMIT: Final = 4096
+
+
+def _file_time_ns() -> int:
+    """Now, by the clock that stamps files, which can trail the Host's.
+
+    Whatever changes from here on is stamped no earlier, so a file's time is
+    compared with this one and needs no slack.
+    """
+
+    try:
+        with tempfile.TemporaryFile() as stamped:
+            return os.fstat(stamped.fileno()).st_ctime_ns
+    except OSError:
+        return time.time_ns() - _REGISTRATION_SLACK_NS
 
 
 def _has_wildcard(component: str) -> bool:
@@ -1182,7 +1197,7 @@ class _Binding:
         if registered_ns is None and not found:
             return {}
         fired = subscription_id in self._found_fired
-        since_ns = max(read_ns, self._reopened_ns)
+        since_ns = max(read_ns, self._reopened_ns - _REGISTRATION_SLACK_NS)
         if registered_ns is not None:
             registered_ns -= _REGISTRATION_SLACK_NS
             since_ns = max(since_ns, registered_ns)
@@ -1424,7 +1439,7 @@ class _Binding:
                 if self._closing:
                     return
                 events = await self.runtime.read(self.context_id, file_events)
-            read_ns = time.time_ns()
+            read_ns = _file_time_ns()
             fires = await self._agent_changes(events)
             rearmed = await self._rewatch_kernel()
         for record, relative_path, change in fires:
@@ -2181,7 +2196,7 @@ class _Binding:
     def _stop_watching(self) -> None:
         if not self._closing and self._last_place is not None:
             # A binding that ends in order waits for no notification.
-            self._read_next_ns = (self._read_next_ns[0], time.time_ns())
+            self._read_next_ns = (self._read_next_ns[0], _file_time_ns())
             self._store_read()
         self._closing = True
 
@@ -2628,7 +2643,7 @@ class EventSourceBindingRuntime:
         # Files are watched only once a Context's observers start, one Context
         # after another while the API already answers. What changes from here on
         # is reported at a binding's first look, so no start waits for it.
-        self._opened_ns = time.time_ns()
+        self._opened_ns = _file_time_ns()
         # Every Context's binding draws its entry notifications from this one
         # budget, so watches cannot spend the Host's open-file limit.
         self._entry_budget = _EntryBudget(entry_notification_budget())
