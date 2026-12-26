@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "a-waiting-call-can-be-taken-back"
+
+[change.source]
+kind = "human_direction"
+summary = "What becomes of a call that waits for a person when its code goes on or ends: the Agent can read and take it back, a call that only its code could use ends with that code, and the card says when nobody waits any more."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the direction recorded in the change a-code-call-takes-one-path, whose behaviour this record corrects. The coordinating Agent, not the owner, decided on 2026-12-26 that cancel and state answer while a person decides, that only a call which needs its code ends with it, and that the card states the end of the code."
+
+[change.contract]
+version = 1
+approved_base = "7c5b57c8cd6a9a02b242f3a0f62a5d1956b5dee5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Agent reads the state of a call that waits for a person, and takes it back, from the code that made it and from later code."
+acceptance = ["Neither waits for the decision.", "A call taken back is cancelled, its card can no longer be answered, and a later approval starts nothing.", "Both work after a restart of the Host."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A call whose effect only its own code can use ends when that code ends."
+acceptance = ["The call states this where it is prepared, and no list of names decides it.", "Its card is withdrawn and the model reads once that nothing happened and why.", "A command and a setting stay open, also across a restart of the Host, and a later approval carries them out."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A card says that the code which asked has ended, and what an approval still does."
+acceptance = ["The public view of a card gains one field and loses none.", "The Dashboard shows it on an open card and on a withdrawn one."]
+
+[change.contract.autonomy]
+allowed = ["Add an operation of the Host that takes a waiting call back", "Add optional fields to the prepared effect, the recorded approval and the view of a card"]
+requires_confirmation = ["Losing a user-visible feature", "Ending a waiting command or setting with its code", "Removing or changing a public field"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Let the sandbox know that a call waits for a person, and answer state and cancel by its Operation."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "State on the prepared effect that it needs its code, keep it with the approval, and end the call in the commit that ends the code."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003"]
+action = "State the end of the asking code in the view of the card and show it."
