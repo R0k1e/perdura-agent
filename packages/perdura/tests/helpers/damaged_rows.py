@@ -94,6 +94,49 @@ async def damaged_when_it_is_taken(
     await anyio.to_thread.run_sync(_restore, store, kept)
 
 
+@asynccontextmanager
+async def damaged_as_its_work_is_reminded(
+    root: Path, context_id: str, kind: str
+) -> AsyncIterator[None]:
+    """Rows of one kind are damaged by the commit that reminds an Agent of its work.
+
+    So the reminder is stored, and nothing has read those rows since.
+    """
+
+    store = context_store_path(root, ContextId(context_id))
+    kept = await anyio.to_thread.run_sync(_damage_at_the_reminder, store, kind)
+    yield
+    await anyio.to_thread.run_sync(_restore, store, kept)
+
+
+_DAMAGE_AT_THE_REMINDER = (
+    "CREATE TABLE damaged_at_the_reminder (number INTEGER)",
+    """
+    CREATE TRIGGER damage_at_the_reminder AFTER INSERT ON message_log
+    WHEN NEW.name = 'work.idle_reminded'
+    BEGIN
+        UPDATE object SET body = CAST('{}' AS BLOB)
+        WHERE number IN (SELECT number FROM damaged_at_the_reminder);
+    END
+    """,
+)
+
+
+def _damage_at_the_reminder(store: Path, kind: str) -> _Kept:
+    with _writes(store) as connection:
+        kept = connection.execute(
+            "SELECT body, number FROM object WHERE kind = ?", (kind,)
+        ).fetchall()
+        assert kept
+        for statement in _DAMAGE_AT_THE_REMINDER:
+            connection.execute(statement)
+        connection.executemany(
+            "INSERT INTO damaged_at_the_reminder VALUES (?)",
+            [(number,) for _body, number in kept],
+        )
+    return kept
+
+
 _DAMAGE_AT_THE_NEXT_WRITE = (
     "CREATE TABLE damaged_at_the_next_write (number INTEGER)",
     """
@@ -176,10 +219,9 @@ def _damage(store: Path, kind: str, *, keys: Collection[str] | None) -> _Kept:
 
 def _restore(store: Path, kept: _Kept) -> None:
     with _writes(store) as connection:
-        for name in ("damage_at_submission", "damage_at_the_next_write"):
-            connection.execute(f"DROP TRIGGER IF EXISTS {name}")
-        for name in ("damaged_at_submission", "damaged_at_the_next_write"):
-            connection.execute(f"DROP TABLE IF EXISTS {name}")
+        for moment in ("at_submission", "at_the_next_write", "at_the_reminder"):
+            connection.execute(f"DROP TRIGGER IF EXISTS damage_{moment}")
+            connection.execute(f"DROP TABLE IF EXISTS damaged_{moment}")
         connection.executemany("UPDATE object SET body = ? WHERE number = ?", kept)
 
 

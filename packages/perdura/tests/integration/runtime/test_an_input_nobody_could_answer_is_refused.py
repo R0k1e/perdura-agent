@@ -21,7 +21,11 @@ from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
 )
-from helpers.damaged_rows import captured_refusals, damaged_rows
+from helpers.damaged_rows import (
+    captured_refusals,
+    damaged_as_its_work_is_reminded,
+    damaged_rows,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -364,4 +368,42 @@ async def test_a_notice_to_a_context_that_cannot_answer_waits_and_ends_nothing(
                 context_id=personal,
                 predicate=lambda state: not state.open_inputs,
                 what="the notices to be taken",
+            )
+
+
+async def test_a_reminder_that_meets_a_damaged_row_waits_and_ends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: list[RuntimeDiagnosticDraft],
+) -> None:
+    root = tmp_path / "instance"
+    leaves_work_open = code_tool_turn(
+        "Starting.",
+        'item = await work.create("Report", refs=[], done_when="It is sent.")',
+        title="Start",
+    )
+    script = ["Noted.", leaves_work_open, *["Noted."] * 6]
+    async with scripted_inference(root, monkeypatch, script):
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            await converse(host, workspace, "Hello")
+            async with damaged_as_its_work_is_reminded(
+                root, workspace, CONFIGURATION.name
+            ):
+                accepted = await _post(host, workspace, "Start the report", "start")
+                assert accepted.status_code == 200, accepted.text
+                await _until_stated(refusals)
+                assert _facts(root, workspace, "fact", "work.idle_reminded") == 1
+            (stated,) = refusals
+            assert stated.context_id == workspace
+            assert (
+                f"a stored record it needs is damaged ({CONFIGURATION.name} "
+                in stated.summary
+            )
+            await converse(host, workspace, "Readable again?")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=workspace,
+                predicate=lambda state: not state.open_inputs,
+                what="the reminder to be taken",
             )
