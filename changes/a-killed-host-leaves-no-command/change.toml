@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "a-killed-host-leaves-no-command"
+
+[change.source]
+kind = "human_direction"
+summary = "When a Host and its process broker are both killed, a command of an Agent goes on. The next Host opens beside it, does not know of it, and the command keeps changing files. 0.1.4 does the same."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The owner authorized the stability work on state and recovery this repair belongs to. On 2026-12-26 the coordinating Agent, not the owner, asked for this repair and for its place where a process is bound to the life of its Host. The design is the implementer's and was not put before the owner."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "No process a killed Host started still runs once the next Host of the Instance starts any process or serves."
+acceptance = ["A command of an Agent, and what it started, has ended when the next Host opens after the Host and its broker were both killed.", "A process whose first process has ended is found by its session.", "What cannot be proven to be a process of this Instance is left alone, stays recorded and is named in the log."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A process runs only after the Instance names it."
+acceptance = ["A Host killed at any moment leaves no running process that the Instance does not name.", "A process that cannot be recorded does not run, and its caller is told why.", "A clean stop leaves no record."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The Instance names its processes in one place, and 0.1.4 still reads it."
+acceptance = ["The remote access record names no process.", "The form of the record is unchanged."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "The next Host ends only what a Host of its own Instance started, however old the record is."
+acceptance = ["A foreign process that has the recorded number and another start is not ended.", "A record from before a restart of the computer ends nothing.", "A session whose first process is gone is ended only if one of its processes holds the mark that every process of this Instance inherits.", "Of two Instances on one computer, neither ends a process of the other.", "What made a session of its own, as a daemon does, is left alone, as at a clean stop."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "The Agent is told that a command which ran at the crash may have run and that its outcome is unknown."
+acceptance = ["The call the code waited for reads as outcome unknown and the code as interrupted by the stop of the Host.", "It reads neither as running nor as never run, and it is not run again by the Host."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and modules"]
+requires_confirmation = ["Any change of user-visible behaviour beyond the requirements", "Any change of the stored form", "Changing a decision constraint"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+action = "Record each process before the broker lets it run, end the recorded sessions before the next Host starts its broker, and take the process out of the remote access record."
