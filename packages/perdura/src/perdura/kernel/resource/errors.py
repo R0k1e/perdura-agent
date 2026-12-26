@@ -34,8 +34,18 @@ class ResourceCorrupt(ResourceError):
     pass
 
 
+class ResourceContentLost(ResourceCorrupt):
+    """The file of saved content is gone."""
+
+    def __init__(self, locator: str) -> None:
+        super().__init__(
+            f"The saved content is lost: its file is gone; locator={locator!r}"
+        )
+
+
 __all__ = [
     "ResourceAccessDenied",
+    "ResourceContentLost",
     "ResourceCorrupt",
     "ResourceError",
     "ResourceNotRegistered",

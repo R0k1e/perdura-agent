@@ -8,7 +8,7 @@ from os import utime
 from pathlib import Path
 
 from perdura.abi.plugin.resource import ResourceDigest
-from perdura.kernel.resource.errors import ResourceCorrupt
+from perdura.kernel.resource.errors import ResourceContentLost, ResourceCorrupt
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -160,9 +160,7 @@ class ContentAddressedResourceStore:
             with target.open("rb") as body:
                 data = body.read(size + 1)
         except FileNotFoundError as error:
-            raise ResourceCorrupt(
-                f"The saved content is lost: its file is gone; locator={locator!r}"
-            ) from error
+            raise ResourceContentLost(locator) from error
         except OSError as error:
             raise ResourceCorrupt(
                 f"Cannot read historical Resource content; locator={locator!r}"

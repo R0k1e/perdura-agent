@@ -27,6 +27,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.power_loss import Drive
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.sandbox_policy import EscalationKind
@@ -41,6 +42,7 @@ from perdura.abi.plugin.permission import SubscriptionAction
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.execution import run_event_operations
+from perdura.infra.runtime.webhook_delivery_supervisor import WebhookDeliverySupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
@@ -246,6 +248,21 @@ async def _deliver(
     assert delivered.status_code == 200, delivered.text
 
 
+async def _listening(host: LaneHost, root: Path) -> tuple[ContextView, dict]:
+    """A Workspace whose function gets each order, and the endpoint for them."""
+
+    context = await permitted_workspace_context(host)
+    await post_directed_message(host, context, "Listen for orders")
+    state, _asked = await _settled_code(host, context, 1)
+    registered = state.code_run_ends[0]
+    assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
+    workspace = context_workspace_root(root, ContextId(context))
+    endpoint = json.loads((workspace / "endpoint.json").read_text())
+    assert endpoint["url"].startswith(_PUBLIC_BASE)
+    await _subscribed(host, context)
+    return state, endpoint
+
+
 async def test_a_webhook_code_registered_runs_its_function(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -253,18 +270,51 @@ async def test_a_webhook_code_registered_runs_its_function(
     turns = (code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS), "Listening.")
     async with scripted_inference(tmp_path, monkeypatch, (*turns, *("Noted.",) * 4)):
         async with open_lane_host(tmp_path) as host:
-            context = await permitted_workspace_context(host)
-            await post_directed_message(host, context, "Listen for orders")
-            state, _asked = await _settled_code(host, context, 1)
-            registered = state.code_run_ends[0]
-            assert registered.outcome is CodeRunOutcome.SUCCEEDED, registered.detail
-            workspace = context_workspace_root(tmp_path, ContextId(context))
-            endpoint = json.loads((workspace / "endpoint.json").read_text())
-            assert endpoint["url"].startswith(_PUBLIC_BASE)
-            await _subscribed(host, context)
+            state, endpoint = await _listening(host, tmp_path)
+            context = state.record.context_id
             await _deliver(host, tmp_path, state, endpoint, "42")
             await _subscription_ran(host, context, 1, "the delivery to run")
-    assert json.loads((workspace / "order.json").read_text()) == {"order": "42"}
+    order = context_workspace_root(tmp_path, context) / "order.json"
+    assert json.loads(order.read_text()) == {"order": "42"}
+
+
+def _received(host: LaneHost) -> list[MessageId]:
+    """The deliveries the Instance has a record of."""
+
+    webhooks = host_server_state(host.app).services.runtime.state.webhooks
+    return [delivery.received_message_id for delivery in webhooks.deliveries]
+
+
+async def test_a_delivery_its_sender_was_told_of_survives_a_power_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    root.mkdir()
+    (root / "config.yml").write_text(f"public_base_url: {_PUBLIC_BASE}\n")
+    drive = Drive(root, tmp_path / "drive")
+
+    async def nobody_takes_it(_supervisor: WebhookDeliverySupervisor) -> None:
+        return
+
+    turns = (code_tool_turn("Listen for orders.", _LISTEN_FOR_ORDERS), "Listening.")
+    async with scripted_inference(root, monkeypatch, (*turns, *("Noted.",) * 8)):
+        async with open_lane_host(root) as host:
+            state, endpoint = await _listening(host, root)
+            context = state.record.context_id
+            with monkeypatch.context() as patched:
+                patched.setattr(WebhookDeliverySupervisor, "reconcile", nobody_takes_it)
+                drive.attach(monkeypatch)
+                await _deliver(host, root, state, endpoint, "42")
+                drive.fail()
+                (told,) = _received(host)
+        drive.restore()
+        order = context_workspace_root(root, context) / "order.json"
+        assert not order.exists()
+
+        async with open_lane_host(root) as host:
+            assert _received(host) == [told], f"The power loss took delivery {told}"
+            await _subscription_ran(host, context, 1, "the delivery to run")
+    assert json.loads(order.read_text()) == {"order": "42"}
 
 
 async def test_a_delivery_refused_for_a_damaged_row_is_stated_once(

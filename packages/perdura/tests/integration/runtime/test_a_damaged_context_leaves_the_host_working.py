@@ -569,6 +569,6 @@ async def test_an_agent_reads_that_a_saved_result_is_lost_and_works_on(
                 prompt, answered = map(
                     json.dumps, inference.received_payloads[before : before + 2]
                 )
-    assert "The saved content is lost: its file is gone" in prompt
-    read = answered.rsplit("READ", 1)[-1]
-    assert "a stored record it needs is damaged (operation " in read
+    lost = "The saved content is lost: its file is gone"
+    assert lost in prompt
+    assert f"{lost} (operation " in answered.rsplit("READ", 1)[-1]

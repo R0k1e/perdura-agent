@@ -35,6 +35,7 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
     DamagedRow,
+    SavedContentLost,
     known_context_entry,
     ready_context_entry,
     require_context_metadata_owner,
@@ -133,6 +134,7 @@ from perdura.kernel.messaging.row_commands import execute_command
 from perdura.kernel.messaging.rows import RowReader, RowStore
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.stop_clock import SharedStopClock
+from perdura.kernel.resource.errors import ResourceContentLost
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -290,7 +292,9 @@ def _damaged_row(error: BaseException) -> DamagedRow | None:
 def _unreadable(
     context_id: ContextId, failure: ContextOwnerFailure, error: BaseException
 ) -> ContextRuntimeUnavailableError:
-    return ContextRuntimeUnavailableError(
+    lost = any(isinstance(item, ResourceContentLost) for item in _failure_chain(error))
+    refusal = SavedContentLost if lost else ContextRuntimeUnavailableError
+    return refusal(
         context_id,
         cause=ContextUnavailableCause.OWNER_FAILED,
         failure=failure,

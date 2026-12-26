@@ -237,6 +237,15 @@ class ContextRuntimeUnavailableError(RuntimeError):
         return fields
 
 
+class SavedContentLost(ContextRuntimeUnavailableError):
+    """One record of a Context cannot be read, because its saved file is gone."""
+
+    @property
+    def agent_sentence(self) -> str:
+        named = "" if self.record is None else f" ({' '.join(self.record)})"
+        return f"The saved content is lost: its file is gone{named}."
+
+
 def known_context_entry(
     directory: ContextDirectory, context_id: ContextId
 ) -> ContextDirectoryEntry:
