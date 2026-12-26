@@ -19,7 +19,12 @@ from pathlib import Path
 import anyio
 import pytest
 from anyio.abc import ByteReceiveStream
+from fastapi import FastAPI
+from helpers.context_view import ContextView
 from helpers.delegated_work import DelegatedWorkInference
+from helpers.held_schedule_clock import HeldScheduleClock
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -34,6 +39,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app
 from helpers.subprocess_environment import host_subprocess_environment
+from perdura.abi.tool.availability import AgentRole as RuntimeAgentRole
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.sdk import (
     AgentRole,
@@ -84,7 +90,10 @@ def _says(text: str, *, before: str = "") -> ExecutePythonTurn:
 
 
 class _Cli:
-    def __init__(self, store_root: Path, base_url: str, token_file: Path) -> None:
+    def __init__(
+        self, app: FastAPI, store_root: Path, base_url: str, token_file: Path
+    ) -> None:
+        self.app = app
         self._store_root = store_root
         self._base_url = base_url
         self._token_file = token_file
@@ -159,7 +168,7 @@ async def _host(
                 serve_http_app(app) as base_url,
                 Client.connect(base_url, token=token) as sdk,
             ):
-                yield _Cli(store_root, base_url, token_file), sdk
+                yield _Cli(app, store_root, base_url, token_file), sdk
 
 
 @pytest.mark.parametrize(
@@ -178,18 +187,6 @@ async def _host(
         ),
         (
             (
-                _says(
-                    "Waiting.",
-                    before="await events.subscribe("
-                    "events.source.timer.every(1.0, max_fires=2))\n",
-                ),
-                _says("Once."),
-                _says("Twice."),
-            ),
-            "Twice.",
-        ),
-        (
-            (
                 code_tool_turn(
                     "Build.",
                     "await me.dashboard.send('Building.')\n"
@@ -202,7 +199,7 @@ async def _host(
             "The build is done.",
         ),
     ),
-    ids=("nothing-left", "timer", "bounded-timer", "background-command"),
+    ids=("nothing-left", "timer", "background-command"),
 )
 async def test_a_run_ends_after_the_last_thing_its_agent_waits_for(
     tmp_path: Path,
@@ -218,6 +215,70 @@ async def test_a_run_ends_after_the_last_thing_its_agent_waits_for(
     assert result["question"] is None
     assert result["remaining"] == []
     assert repeated == (status, result)
+
+
+async def test_a_run_goes_on_between_the_firings_of_a_counted_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Firings that wait together are read in one Inference, so the second time
+    # comes only after the Agent answered the first firing.
+    clock = HeldScheduleClock(monkeypatch)
+    inference = QueuedInferenceServer(
+        (
+            _says(
+                "Waiting.",
+                before="await events.subscribe("
+                "events.source.timer.every(1.0, max_fires=2))\n",
+            ),
+            _says("Once."),
+            _says("Twice."),
+        )
+    )
+    ended: list[tuple[int, dict[str, object]]] = []
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+
+        async def run() -> None:
+            ended.append(await cli.run())
+
+        async with anyio.create_task_group() as running:
+            running.start_soon(run)
+            for answered in (1, 2):
+                state = await _idle_after(cli, answered)
+                (timer,) = state.pending_schedules
+                waiting = await sdk.contexts.completion(
+                    ContextId(str(state.record.context_id))
+                )
+                assert isinstance(waiting, Success), waiting
+                assert waiting.unwrap().stop is None
+                assert ended == []
+                clock.move_to(timer.due_at)
+    ((status, result),) = ended
+    assert (status, result["outcome"], result["answer"]) == (0, "completed", "Twice.")
+    assert result["remaining"] == []
+
+
+async def _idle_after(cli: _Cli, inferences: int) -> ContextView:
+    """The Context of the run once this many Inferences of it have ended."""
+
+    host = host_server_state(cli.app)
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while not (
+            started := [
+                entry.intent.context_id
+                for entry in host.services.runtime.state.contexts.entries
+                if entry.intent.layer is RuntimeAgentRole.WORKSPACE
+            ]
+        ):
+            await anyio.sleep(0.05)
+    (context_id,) = started
+    return await wait_for_context_state(
+        host,
+        context_id=context_id,
+        predicate=lambda state: (
+            len(state.inferences) == inferences and state.active_inference is None
+        ),
+        what=f"{inferences} Inferences to end",
+    )
 
 
 async def test_a_trigger_without_an_end_is_named_and_holds_no_run(
