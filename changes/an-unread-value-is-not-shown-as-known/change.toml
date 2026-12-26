@@ -1,0 +1,55 @@
+[change]
+schema_version = 2
+id = "an-unread-value-is-not-shown-as-known"
+
+[change.source]
+kind = "human_direction"
+summary = "Of the 95 handlers added since v0.1.4 that catch an error and say nothing, 12 show an unknown as a known value or leave work out without telling anybody, and two can never run. Two of the 12 lose data for good."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-26
+statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolidation of the core. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c01b21ea8e12b3c7446deccc3d5a9265c5a7d264" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An upgrade loses nothing because a read failed once."
+acceptance = ["A released namespace whose manifest cannot be read fails the upgrade of its Context, leaves the released store as it was, and is upgraded at a later start; an absent or damaged manifest is lost as before.", "The folder of released values stays while one value in it was not adopted for damage or a failed read; the sound values are adopted and the damaged one is named to its reader."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Files that could not be read are not reported as removed, and an Agent whose watch cannot be kept is told and the watch is tried again."
+acceptance = ["A failed read of the watch authority fires no deletion.", "The Agent is told that its file events are unavailable, and is told when they are back.", "A watched folder that does not exist yet stays ordinary.", "A folder the workspace walk cannot read yields no removed file."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Every other result found states what is not known, in a form its reader already has."
+acceptance = ["Home totals with an unreadable Agent are incomplete.", "The size of a store that cannot be read is absent from the resource report.", "Traces that cannot be read end in an error.", "Code ended because its authority could not be read says so.", "A chat whose account is not connected keeps its notice, and a send that fails is shown as other failed sends are.", "A workspace listing with an unread entry says it is incomplete.", "An update states when it does not know which Contexts were already damaged."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "Handlers that can never run are gone."
+acceptance = ["Connections and refused provider requests behave as before."]
+
+[change.contract.autonomy]
+allowed = ["Choose names and the wording of messages", "Adapt tests that call a changed function without changing what they promise"]
+requires_confirmation = ["Any new mechanism", "Any change of the public API or the Plugin interface", "Any change to the released store generation number"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Tell a failed read from a loss in the upgrade of namespaces and the adoption of values."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Let a failed read of the watch authority reach the handling of a refused watch, and mark an incomplete walk."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-003", "REQ-004"]
+action = "State the unknown in the remaining results and remove the two handlers."
