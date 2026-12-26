@@ -91,6 +91,31 @@ async def test_reply_context_is_carried_after_restart(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_reply_contexts_that_cannot_be_read_are_not_written_over(
+    tmp_path: Path,
+) -> None:
+    first = _adapter(_Origin([_inbound("token-1")]), tmp_path)
+    await first.connect()
+    try:
+        await _receive(first)
+    finally:
+        await first.disconnect()
+    (stored,) = [path for path in tmp_path.iterdir() if "context" in path.name]
+    aside = tmp_path.parent / "aside"
+    stored.rename(aside)
+    stored.symlink_to(stored)
+
+    with pytest.raises(OSError):
+        await _adapter(_Origin([]), tmp_path).connect()
+
+    stored.unlink()
+    aside.rename(stored)
+    origin = _Origin([])
+    await _send(_adapter(origin, tmp_path), "user-1")
+    assert origin.sent[0]["context_token"] == "token-1"
+
+
+@pytest.mark.anyio
 async def test_latest_reply_context_wins_and_file_is_owner_only(
     tmp_path: Path,
 ) -> None:

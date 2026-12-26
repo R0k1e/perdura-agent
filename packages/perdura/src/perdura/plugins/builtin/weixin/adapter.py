@@ -67,6 +67,7 @@ from perdura.plugins.network_httpx import host_configured_client
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
+    read_present,
     write_bytes,
 )
 from returns.result import Failure, Result, Success
@@ -501,7 +502,8 @@ class WeixinAdapter:
 
     def _read_state(self, name: str) -> str:
         path = self._state_path(name)
-        return "" if path is None or not path.is_file() else path.read_text("utf-8")
+        stored = None if path is None else read_present(path)
+        return "" if stored is None else stored.decode("utf-8")
 
     def _write_state(self, name: str, text: str) -> None:
         path = self._state_path(name)
@@ -519,7 +521,7 @@ class WeixinAdapter:
     def _load_context_tokens(self) -> dict[str, str]:
         try:
             loaded = json.loads(self._read_state(_CONTEXT_TOKENS_FILE))
-        except (OSError, ValueError):
+        except ValueError:
             return {}
         if not isinstance(loaded, dict):
             return {}

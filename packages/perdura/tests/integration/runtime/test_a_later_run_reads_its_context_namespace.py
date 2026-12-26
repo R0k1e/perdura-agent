@@ -58,7 +58,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     context_namespace_generations_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.context.code_run_state import CodeRunSettlement
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -168,9 +168,7 @@ async def _run_ids(host: LaneHost, context_id: str) -> tuple[str, ...]:
     return tuple(item["inference_id"] for item in response.json()["items"])
 
 
-async def _follow_up(
-    host: LaneHost, context_id: str, text: str
-) -> tuple[InferenceReadFacts, JsonObject]:
+async def _say(host: LaneHost, context_id: str, text: str) -> InferenceReadFacts:
     before = frozenset(await _run_ids(host, context_id))
     channel = operator_channel_id(ContextId(context_id))
     posted = await host.http.post(
@@ -194,6 +192,13 @@ async def _follow_up(
     assert later.phase is RunPhase.SUCCEEDED, (
         later.error.developer.summary if later.error is not None else None
     )
+    return later
+
+
+async def _follow_up(
+    host: LaneHost, context_id: str, text: str
+) -> tuple[InferenceReadFacts, JsonObject]:
+    later = await _say(host, context_id, text)
     report = await host.read(
         read_written_json_object,
         ContextId(context_id),
@@ -455,6 +460,60 @@ async def test_an_unreadable_head_starts_empty_and_says_why(
             assert later_report == {"seen": False}
             notes = _restore_notes(await _settled_since(host, context_id, before))
             assert any("empty" in note for note in notes), notes
+
+
+@pytest.mark.anyio
+async def test_a_head_that_cannot_be_read_now_is_kept_and_used_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    bind_older = execute_python_turn("Binding a first value.", "df = [0]")
+    bind = execute_python_turn("Binding the value.", "df = [3, 5]")
+    read = execute_python_turn(
+        "Reading the value.",
+        'report = {"seen": df}\n' + written_report_return(),
+    )
+    async with scripted_inference(
+        store_root,
+        monkeypatch,
+        (bind_older, bind, _RETURN_ROWS, read, read),
+    ) as inference:
+        async with open_lane_host(store_root) as host:
+            first = await _execute(host, "bind and return")
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
+            context_id = str(first.context_id)
+        root = context_namespace_root(store_root, ContextId(context_id))
+        (head,) = _generation_names(root)
+        manifest, aside = root / head / "manifest.json", tmp_path / "manifest.json"
+        manifest.rename(aside)
+        manifest.symlink_to(manifest)
+        async with open_lane_host(store_root) as host:
+            before = await _settled_count(host, context_id)
+            asked = inference.request_count
+            await _say(host, context_id, "What is the value?")
+            # The model has heard of the failure and said so.
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda snapshot: (
+                    inference.request_count == asked + 2
+                    and all(
+                        fact.phase in SETTLED_PHASES
+                        for fact in snapshot.inference_facts
+                    )
+                ),
+                what="the answer to the code that could not start",
+            )
+            (failed,) = await _settled_since(host, context_id, before)
+            assert failed.outcome is CodeRunOutcome.INTERRUPTED
+            assert "The saved namespace could not be read" in json.dumps(
+                inference.received_payloads
+            )
+            assert _generation_names(root) == {head}
+            manifest.unlink()
+            aside.rename(manifest)
+            _, report = await _follow_up(host, context_id, "And now?")
+            assert report == {"seen": [3, 5]}
 
 
 _WRITE_MODULE = execute_python_turn(

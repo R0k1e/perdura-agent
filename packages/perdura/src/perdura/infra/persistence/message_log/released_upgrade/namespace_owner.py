@@ -44,6 +44,7 @@ from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
     publish_staged,
+    read_present,
     sync_directory,
     sync_file,
     write_new_file,
@@ -93,9 +94,8 @@ def give_generation_to_code_run(
     source = context_namespace_root(instance_root, context_id) / _segment(
         released.step_terminal_message_id
     )
-    try:
-        released_bytes = (source / _MANIFEST_FILENAME).read_bytes()
-    except (FileNotFoundError, NotADirectoryError):
+    released_bytes = read_present(source / _MANIFEST_FILENAME)
+    if released_bytes is None:
         return None
     if sha256(released_bytes).hexdigest() != released.manifest_sha256:
         return None

@@ -751,6 +751,10 @@ class NamespaceGenerationBaseUnavailable(NamespaceGenerationWriteError):
     """
 
 
+class NamespaceGenerationUnreadable(NamespaceGenerationError):
+    """A saved generation is there and could not be read now; it is not lost."""
+
+
 class NamespaceGenerationStore(Protocol):
     """Durable generation port owned by the Host execution boundary."""
 
@@ -771,7 +775,11 @@ class NamespaceGenerationStore(Protocol):
         owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
-        """Return the newest usable referenced generation without directory scans."""
+        """Return the newest usable referenced generation without directory scans.
+
+        Raises ``NamespaceGenerationUnreadable`` rather than pass over one that
+        is there and cannot be read.
+        """
         ...
 
 
@@ -799,6 +807,7 @@ __all__ = [
     "NamespaceGenerationRead",
     "NamespaceGenerationRef",
     "NamespaceGenerationStore",
+    "NamespaceGenerationUnreadable",
     "NamespaceGenerationWriteError",
     "NamespaceGraphBuffer",
     "NamespaceHandleBinding",

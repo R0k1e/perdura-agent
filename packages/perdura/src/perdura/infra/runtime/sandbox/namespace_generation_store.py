@@ -34,6 +34,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationRef,
+    NamespaceGenerationUnreadable,
     NamespaceGenerationWriteError,
     NamespaceGraphBuffer,
     NamespaceHandleBinding,
@@ -52,6 +53,7 @@ from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
     publish_staged,
+    read_present,
     sync_directory,
     sync_file,
     sync_published_directory,
@@ -167,6 +169,12 @@ class FilesystemNamespaceGenerationStore:
         owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
+        """The first candidate that is neither absent nor damaged.
+
+        Raises ``NamespaceGenerationUnreadable`` when one that is there cannot
+        be read: it is not lost, so no older one takes its place.
+        """
+
         seen: set[MessageId] = set()
         for candidate in candidates:
             if candidate.step_terminal_message_id in seen:
@@ -188,12 +196,19 @@ class FilesystemNamespaceGenerationStore:
                     candidate.step_terminal_message_id,
                 ),
             ):
-                restored = self._read_candidate(
-                    context_id=context_id,
-                    owner=owner,
-                    directory=directory,
-                    reference=candidate,
-                )
+                try:
+                    restored = self._read_candidate(
+                        context_id=context_id,
+                        owner=owner,
+                        directory=directory,
+                        reference=candidate,
+                    )
+                except OSError as error:
+                    raise NamespaceGenerationUnreadable(
+                        "The saved namespace could not be read "
+                        f"({error.strerror or type(error).__name__}). It is kept; "
+                        "run the code again to start from it"
+                    ) from error
                 if restored is not None:
                     return restored
         return None
@@ -417,9 +432,8 @@ class FilesystemNamespaceGenerationStore:
     def _read_manifest_bytes(
         directory: Path, reference: NamespaceGenerationRef
     ) -> bytes | None:
-        try:
-            manifest_bytes = (directory / _MANIFEST_FILENAME).read_bytes()
-        except (FileNotFoundError, OSError):
+        manifest_bytes = read_present(directory / _MANIFEST_FILENAME)
+        if manifest_bytes is None:
             return None
         if sha256(manifest_bytes).hexdigest() != reference.manifest_sha256:
             return None
@@ -480,18 +494,19 @@ class FilesystemNamespaceGenerationStore:
         )
 
     def _read_handles(self, path: Path) -> tuple[NamespaceHandleBinding, ...] | None:
-        """Return this generation's Handle bindings, or `None` if unreadable.
+        """Return this generation's Handle bindings, or `None` if lost.
 
         Empty is a real answer: a generation with no Handles writes an empty
-        file, and this method returns `()` for it. Not being able to read the
-        file at all is a different answer, and returning `()` for that too made
-        a damaged generation look like a Handle-free one. The lane reads beside
-        this one already distinguish the two by returning `None`.
+        file, and this method returns `()` for it. An absent or damaged file is
+        a different answer, as in the lane reads beside this one.
         """
 
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (FileNotFoundError, OSError, UnicodeError) as error:
+            payload = read_present(path)
+            if payload is None:
+                raise FileNotFoundError("the Handle lane is absent")
+            lines = payload.decode("utf-8").splitlines()
+        except (FileNotFoundError, UnicodeError) as error:
             logger.warning(
                 "namespace generation Handle lane unreadable | path={} reason={}",
                 str(path),
@@ -546,9 +561,8 @@ class FilesystemNamespaceGenerationStore:
         path = directory / descriptor.filename
         if path.parent != directory:
             return None
-        try:
-            payload = path.read_bytes()
-        except (FileNotFoundError, OSError):
+        payload = read_present(path)
+        if payload is None:
             return None
         if (
             len(payload) != descriptor.payload_size
@@ -637,7 +651,13 @@ class FilesystemNamespaceGenerationStore:
                 self._instance_root, context_id, base.step_terminal_message_id
             ),
         ):
-            manifest_bytes = self._read_manifest_bytes(directory, base)
+            try:
+                manifest_bytes = self._read_manifest_bytes(directory, base)
+            except OSError as error:
+                raise NamespaceGenerationBaseUnavailable(
+                    "FilesystemNamespaceGenerationStore._held_buffer_files: the "
+                    f"generation this one continues could not be read; {error}"
+                ) from error
             if manifest_bytes is None:
                 continue
             try:
@@ -664,9 +684,8 @@ class FilesystemNamespaceGenerationStore:
         buffers: list[bytes] = []
         for descriptor in descriptors:
             path = directory / _BUFFERS_DIRNAME / _buffer_filename(descriptor.ordinal)
-            try:
-                payload = path.read_bytes()
-            except OSError:
+            payload = read_present(path)
+            if payload is None:
                 return None
             if (
                 len(payload) != descriptor.payload_size

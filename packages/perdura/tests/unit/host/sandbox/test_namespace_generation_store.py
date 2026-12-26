@@ -31,6 +31,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationManifest,
     NamespaceGenerationPayload,
     NamespaceGenerationRef,
+    NamespaceGenerationUnreadable,
     NamespaceGenerationWriteError,
     NamespaceHandleBinding,
     NamespaceLineageEntry,
@@ -244,6 +245,26 @@ def test_invalid_newest_manifest_falls_back_without_mixing_its_lanes(
         decode_generation(selected.payload)
     )
     assert payload.value_graph == b"older"
+
+
+@pytest.mark.parametrize(
+    "lane",
+    ["manifest.json", "handles.jsonl", "observation.json", "value-graph.cloudpickle"],
+)
+def test_a_generation_that_cannot_be_read_is_not_passed_over(
+    tmp_path: Path, lane: str
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    older, newest = (
+        store.write_generation(_CONTEXT_ID, _RUN_ID, _manifest(name, name.encode()))
+        for name in ("older", "newest")
+    )
+    directory = namespace_generation_dir(tmp_path, _CONTEXT_ID, MessageId("newest"))
+    path = directory / lane
+    path.unlink()
+    path.symlink_to(path)
+    with pytest.raises(NamespaceGenerationUnreadable, match="It is kept"):
+        store.read(_CONTEXT_ID, _RUN_ID, (newest, older))
 
 
 def test_corrupt_handle_record_drops_only_that_record(tmp_path: Path) -> None:
