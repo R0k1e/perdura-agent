@@ -82,8 +82,9 @@ class OperationOutcome(StrEnum):
     Single vocabulary for every surface that names an ending: the durable
     ledger record, the recorded wire union an Agent reads back, the readiness
     fact a parked Handle owner resumes on, and the terminal Command that
-    commits it. ``OUTCOME_UNKNOWN`` is the only ending that leaves the external
-    effect possibly applied, so it is the only one a retry can duplicate.
+    commits it. An ending names what ended the operation. Whether a retry can
+    duplicate its effect is ``OperationOutcomeCertainty``: work that ran until
+    its limit, or until it was cancelled, may have applied a part of it.
     """
 
     SUCCEEDED = "succeeded"
@@ -185,6 +186,8 @@ class OperationOutcomeCertainty(StrEnum):
     safe. It is derived from the record of the operation, never stored there: a
     copy could only agree or be wrong. ``RUNNING`` is work under a Handle, which
     goes on without the code that started it and records its own end.
+    ``MAY_HAVE_RUN`` is every other operation that started and has no terminal
+    result.
     """
 
     NOT_STARTED = "not_started"
@@ -196,16 +199,22 @@ class OperationOutcomeCertainty(StrEnum):
 def operation_outcome_certainty(
     phase: OperationPhase,
     outcome: OperationOutcome | None,
+    *,
+    started: bool,
 ) -> OperationOutcomeCertainty:
-    """Derive execution certainty without persisting a duplicate fact."""
+    """Derive execution certainty without persisting a duplicate fact.
 
-    if outcome is None:
-        if phase is OperationPhase.REQUEST_COMMITTED:
-            return OperationOutcomeCertainty.NOT_STARTED
-        return OperationOutcomeCertainty.MAY_HAVE_RUN
+    ``started`` is the recorded start: the name of an ending does not say
+    whether the operation ran before it.
+    """
+
     if outcome in {OperationOutcome.SUCCEEDED, OperationOutcome.FAILED}:
         return OperationOutcomeCertainty.TERMINAL_RESULT
-    if outcome is OperationOutcome.OUTCOME_UNKNOWN:
+    if (
+        started
+        or phase is OperationPhase.EXECUTING
+        or outcome is OperationOutcome.OUTCOME_UNKNOWN
+    ):
         return OperationOutcomeCertainty.MAY_HAVE_RUN
     return OperationOutcomeCertainty.NOT_STARTED
 
@@ -373,7 +382,7 @@ class RecordedSyscallFailure(BaseModel):
 
 
 class RecordedSyscallTimedOut(BaseModel):
-    """Adapter proof that the deadline expired before any external effect."""
+    """The deadline ended the operation; its record says whether it had started."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -382,7 +391,7 @@ class RecordedSyscallTimedOut(BaseModel):
 
 
 class RecordedSyscallCancelled(BaseModel):
-    """Adapter proof that cancellation occurred before any external effect."""
+    """A cancel ended the operation; its record says whether it had started."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -472,14 +481,17 @@ class StaleSource(OperationFailed):
 
 
 class OperationCancelled(OperationFailure):
-    """The operation was cancelled before it produced a value."""
+    """The operation was cancelled before it produced a value.
+
+    Its text says so when it had started and may have taken effect.
+    """
 
 
 class OperationTimedOut(OperationFailure, TimeoutError):
-    """The operation reached its limit before it started, so nothing ran.
+    """The operation reached its limit, before its start or while it ran.
 
-    It is the standard ``TimeoutError`` too, so code that catches a timeout
-    catches it. One stopped while it ran is ``OperationOutcomeUnknown``.
+    Its text says which: one that ran may have taken effect. It is the standard
+    ``TimeoutError`` too, so code that catches a timeout catches it.
     """
 
 

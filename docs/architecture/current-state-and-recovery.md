@@ -450,7 +450,9 @@ delivery confirmation. A crash can leave the actual send unknown. Operation
 recovery and matching retries use the recorded outcome.
 `OperationOutcomeCertainty` is derived from the record of the operation. Work
 under a Handle whose end is still to come is `running`, not uncertain: it goes on
-without its code and records its own end.
+without its code and records its own end. Any other call whose row holds
+`started_at` and no terminal result may have run, whatever ended it. v0.1.4 kept
+that start only in the log; the upgrade writes it into the row.
 
 File captures submitted with a CodeRun settlement are recorded as settled
 operations on it. Their operation views retain the capture identity, read hash

@@ -487,6 +487,20 @@ class CodeRunOperationSummary(BaseModel):
     ended_with_its_code: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
+    def ending(self) -> str:
+        """How it ended, and for a stopped one whether it had started by then."""
+
+        if self.certainty is OperationOutcomeCertainty.RUNNING:
+            return "still running under its Handle"
+        if self.outcome is None:
+            return "unknown"
+        if self.outcome not in {OperationOutcome.TIMED_OUT, OperationOutcome.CANCELLED}:
+            return self.outcome.value
+        if self.certainty is OperationOutcomeCertainty.NOT_STARTED:
+            return f"{self.outcome.value} before it started"
+        return f"{self.outcome.value} while it ran; it may have taken effect"
+
+    @property
     def waits_for_approval(self) -> bool:
         """Whether it outlives its CodeRun: only a waiting call is unstarted then."""
 

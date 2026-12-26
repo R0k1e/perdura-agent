@@ -828,9 +828,15 @@ than on message text:
 | `OperationOutcome` | Agent-facing exception | external effect |
 | --- | --- | --- |
 | `failed` | `OperationFailed` | did not apply |
-| `cancelled` | `OperationCancelled` | did not apply |
-| `timed_out` | `OperationTimedOut`, also a standard `TimeoutError` | did not apply |
+| `cancelled` | `OperationCancelled` | may have applied if it had started, else did not |
+| `timed_out` | `OperationTimedOut`, also a standard `TimeoutError` | may have applied if it had started, else did not |
 | `outcome_unknown` | `OperationOutcomeUnknown` | may have applied |
+
+An ending names what ended the call, not whether the call ran. Whether it had
+started is the recorded `started_at` of its row, and `OperationOutcomeCertainty`
+is derived from that: `not_started`, `may_have_run` or `terminal_result`. A
+command, server call or web request that its own limit or a cancel stopped while
+it ran is `may_have_run`, and its sentence says so.
 
 `OperationFailure` is the common base. The set is bound into the Agent
 namespace by name, so `except OperationOutcomeUnknown:` needs no import. Every

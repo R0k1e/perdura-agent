@@ -8,6 +8,7 @@ from helpers.conversation_rows import code_call
 from helpers.event_rows import EVENT_COMMANDS
 from helpers.python_values import encoded_python_value
 from perdura.abi.execution.code_run_notify import CodeRunNotify
+from perdura.abi.execution.handle_work import HandleWorkTimedOut
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -24,6 +25,7 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
 )
 from perdura.abi.tool.effect import ToolEffect
+from perdura.infra.runtime.effects.outcomes import work_timed_out_error
 from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
 from perdura.kernel.context.code_run_definitions import SETTLE_CODE_RUN, SettleCodeRun
 from perdura.kernel.context.code_run_state import (
@@ -108,6 +110,8 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
         call: str | None = None,
         effect: ToolEffect | None = None,
         settled: bool = False,
+        timed_out: bool = False,
+        started: bool = True,
         **reported: object,
     ) -> SubscriptionHoldReason | None:
         claim = claim or await begins()
@@ -126,6 +130,17 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
                     "terminal_message_id": MessageId(f"{name}:ended"),
                     "terminal_at": OccurredAt(2.0),
                     "result": SyscallResult(value=None),
+                }
+            if timed_out:
+                fields |= {
+                    "phase": OperationPhase.SETTLED,
+                    "started_at": OccurredAt(1.5) if started else None,
+                    "outcome": OperationOutcome.TIMED_OUT,
+                    "terminal_message_id": MessageId(f"{name}:ended"),
+                    "terminal_at": OccurredAt(2.0),
+                    "error": work_timed_out_error(
+                        HandleWorkTimedOut(None, None), operation_id=made.operation_id
+                    ),
                 }
             operation = NativeOperationRecord.model_validate(fields)
             await store.step(lambda tx: tx.put(operation))
@@ -251,4 +266,11 @@ async def test_only_failed_and_unknown_firings_pause_a_subscription(
             is SubscriptionHoldReason.OUTCOME_UNKNOWN
         )
         await resume()
+
+    # So does one its own limit ended while it ran, not one it kept from running.
+    assert await ends(_STOPPED, call="shell.spawn", timed_out=True) is unknown
+    await resume()
+    assert (
+        await ends(_STOPPED, call="shell.spawn", timed_out=True, started=False) is None
+    )
     await store.log.close()

@@ -198,7 +198,7 @@ def _started(
     executing = _with_delivery(
         transition_operation(held, OperationPhase.EXECUTING),
         lambda delivery: {"attempts": delivery.attempts + 1, "next_attempt_at": None},
-    )
+    ).model_copy(update={"started_at": started.occurred_at})
     if not started.returned_handle:
         return executing
     return _limited(executing, started.limit_seconds, started.occurred_at)
@@ -221,10 +221,11 @@ def _limited(
 def _postponed(
     held: NativeOperationRecord, end: OperationPostponed
 ) -> NativeOperationRecord:
+    # A postponed attempt certainly had no effect, so the call has not started.
     return _with_delivery(
         transition_operation(held, OperationPhase.REQUEST_COMMITTED),
         lambda _: {"next_attempt_at": end.next_attempt_at, "last_error": end.error},
-    )
+    ).model_copy(update={"started_at": None})
 
 
 def _ended(

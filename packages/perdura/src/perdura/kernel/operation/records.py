@@ -55,6 +55,10 @@ class NativeOperationRecord(OperationRecord):
     limit_seconds: float | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # When the call last left for its effect. Its end does not say whether it had.
+    started_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     shell_execution: ShellExecutionInterval | None = None
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
@@ -121,7 +125,9 @@ class NativeOperationRecord(OperationRecord):
         return (
             OperationOutcomeCertainty.RUNNING
             if self.works_on and not self.waits_for_approval
-            else operation_outcome_certainty(self.phase, self.outcome)
+            else operation_outcome_certainty(
+                self.phase, self.outcome, started=self.started_at is not None
+            )
         )
 
     def public_record(self) -> OperationRecord:
@@ -134,6 +140,7 @@ class NativeOperationRecord(OperationRecord):
                     "host_handle_source_operation_id",
                     "returned_handle",
                     "limit_seconds",
+                    "started_at",
                     "shell_execution",
                     "value_ref",
                     "sources",

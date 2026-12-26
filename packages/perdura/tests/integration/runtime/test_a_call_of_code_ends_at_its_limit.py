@@ -31,8 +31,8 @@ from perdura.abi.execution.handle_work import PreparedHandleWork
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOutcome,
+    OperationOutcomeCertainty,
     OperationPhase,
-    OperationRecord,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.verified_route import GrantedObject
@@ -54,6 +54,7 @@ from perdura.infra.runtime.effects.running import EffectRow
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CommandId,
@@ -162,7 +163,7 @@ async def _settled(host: LaneHost, context: str, what: str) -> ContextView:
     )
 
 
-def _call(state: ContextView, name: str) -> OperationRecord:
+def _call(state: ContextView, name: str) -> NativeOperationRecord:
     (operation,) = (item for item in state.operations if item.request.name == name)
     return operation
 
@@ -306,6 +307,7 @@ async def test_a_call_stopped_before_it_ran_raises_timeout_error(
     assert told == {"raised": "OperationTimedOut", "timeout": True}
     call = _call(state, _STORE)
     assert call.outcome is OperationOutcome.TIMED_OUT
+    assert call.certainty is OperationOutcomeCertainty.NOT_STARTED
     assert call.error is not None
     assert call.error.details["allowed_seconds"] == 2.0
 

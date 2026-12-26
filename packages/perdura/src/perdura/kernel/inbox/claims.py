@@ -452,7 +452,11 @@ def _is_reported(
         progress_limited=progress_limited,
         went_wrong=outcome in _FAILED_OUTCOMES
         or any(
-            operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+            (
+                operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+                # Somebody asked for that end, so it went as it should.
+                and operation.outcome is not OperationOutcome.CANCELLED
+            )
             or operation.ended_with_its_code
             for operation in operations
         ),

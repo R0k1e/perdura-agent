@@ -987,13 +987,14 @@ class WebRequestDriver:
                 return _request_error(
                     SyscallErrorCategory.EXTERNAL,
                     "web_request_cancelled",
-                    "web.request was cancelled",
+                    f"web.request was cancelled; {_MAY_HAVE_ARRIVED}",
                     identity,
                 )
             return _request_error(
                 SyscallErrorCategory.TIMEOUT,
                 "web_request_timed_out",
-                f"web.request ran out of time; its limits were {limits}",
+                f"web.request ran out of time; its limits were {limits}; "
+                f"{_MAY_HAVE_ARRIVED}",
                 identity,
                 {"timeout_seconds": timeout_seconds},
             )
@@ -1077,6 +1078,9 @@ def _prepared_cancel(
         requirements=(requirement,),
         ownership=(requirement,),
     )
+
+
+_MAY_HAVE_ARRIVED = "the request may have reached the server and taken effect"
 
 
 def _request_error(

@@ -368,7 +368,9 @@ awaiting code stops, and only reading the finished result is timed. An expired t
 operation whose result is not known raises `OperationOutcomeUnknown`. A call
 stopped in flight is recorded `outcome_unknown`, because a cancelled provider
 has not been shown to have done nothing; a call refused or cut before its
-start was committed is recorded `timed_out`. A limit the Agent stated bounds
+start was committed is recorded `timed_out`. Work under a Handle that reaches
+its limit while it runs is `timed_out` too, with its output so far; the start in
+its row says that it ran and may have taken effect. A limit the Agent stated bounds
 the call's admission as well as its provider, and counts again from the
 committed start, so what the Host needed before is not taken from the work and
 does not turn work that never began into an unknown outcome. Work that returns

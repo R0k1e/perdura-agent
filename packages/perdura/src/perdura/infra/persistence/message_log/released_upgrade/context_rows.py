@@ -31,6 +31,7 @@ from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.rows import RowReader, StoredKind
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.messages import SYSCALL_EXECUTION_STARTED
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -285,6 +286,17 @@ def _report_said_once(operation: StoredJson) -> StoredJson:
     return {**operation, "request": {**request, "arguments": {}}}
 
 
+def _starts(connection: sqlite3.Connection) -> Mapping[str, float]:
+    """When each call last left for its effect, as the log says it."""
+
+    return {
+        str(fact["operation_id"]): at
+        for _position, _name, at, fact in _facts(
+            connection, (SYSCALL_EXECUTION_STARTED,)
+        )
+    }
+
+
 def _with_its_limit(operation: StoredJson) -> StoredJson:
     """The limit stated for a call: a release counted its deadline from the request."""
 
@@ -388,8 +400,12 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     if _file_events_unavailable(connection):
         rows.put_row(UnavailableSource(kind=SourceKind.FILE_EVENTS))
     calls: dict[MessageId, list[NativeOperationRecord]] = {}
+    starts = _starts(connection)
     for body in _operations(connection):
-        call = rows.put(kinds.OPERATION, _with_its_limit(body))
+        started_at = starts.get(str(body["operation_id"]))
+        call = rows.put(
+            kinds.OPERATION, {**_with_its_limit(body), "started_at": started_at}
+        )
         if isinstance(call.origin, CodeRunOperationOrigin):
             calls.setdefault(call.origin.claim_message_id, []).append(call)
     revision = _goal_revision(connection)

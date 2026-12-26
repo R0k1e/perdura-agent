@@ -3263,7 +3263,9 @@ def _cancelled_command(running: _RunningCommand) -> SyscallError:
             summary=f"Shell invocation {invocation_id!r} was cancelled"
         ),
         agent_sentence=call_outcome_sentence(
-            _shell_call_label(running.request, running.secrets), CallOutcome.CANCELLED
+            _shell_call_label(running.request, running.secrets),
+            CallOutcome.CANCELLED,
+            "it had been started and may have taken effect",
         ),
         details={"invocation_id": invocation_id},
     )

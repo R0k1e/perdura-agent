@@ -1013,6 +1013,7 @@ def _call_of_ended_code(rows: RowReader, entry: InboxEntry) -> dict[str, object]
         "code_run": _claimed_code_run(rows, operation.origin.claim_message_id),
         "code_ended": True,
         "outcome": operation.outcome,
+        "certainty": operation.certainty,
     }
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from helpers.inbox_entries import inbox_entry
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import OperationOutcome, OperationOutcomeCertainty
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.payload_bytes import encode_payload_bytes
@@ -233,6 +233,56 @@ def test_a_released_call_keeps_the_limit_it_stated(
     assert limited is not None and unlimited is not None
     assert limited.limit_seconds == pytest.approx(600)
     assert unlimited.limit_seconds is None
+
+
+@pytest.mark.parametrize("released", ["context.operation"], indirect=True)
+@pytest.mark.parametrize("outcome", ["timed_out", "cancelled"])
+def test_a_released_call_says_whether_it_had_started(
+    released: sqlite3.Connection, outcome: str
+) -> None:
+    """The release kept the start of a call only in its log."""
+
+    ran, never, *_ = (
+        record
+        for record in released_records(released, "context.operation")
+        if record.fields["outcome"] == "succeeded"
+    )
+    for call in (ran, never):
+        rewrite_record(
+            released,
+            "context.operation",
+            call.key,
+            {
+                **call.fields,
+                "outcome": outcome,
+                "result": None,
+                "value_ref": None,
+                "error": {
+                    "category": "timeout",
+                    "code": "stopped",
+                    "developer": {"summary": "stopped"},
+                    "agent_sentence": "It was stopped.",
+                    "details": {},
+                },
+            },
+        )
+    released.execute("DELETE FROM message_log WHERE name = 'syscall.execution_started'")
+    _append_fact(
+        released,
+        "syscall.execution_started",
+        "ran-started",
+        json.dumps({"operation_id": ran.fields["operation_id"]}),
+    )
+
+    rows = _written(released)
+
+    read = [
+        rows.get(OPERATION, str(call.fields["operation_id"])) for call in (ran, never)
+    ]
+    assert [None if call is None else call.certainty for call in read] == [
+        OperationOutcomeCertainty.MAY_HAVE_RUN,
+        OperationOutcomeCertainty.NOT_STARTED,
+    ]
 
 
 def test_a_summary_stands_for_the_steps_it_replaced(
