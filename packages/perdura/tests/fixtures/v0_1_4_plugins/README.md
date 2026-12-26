@@ -17,5 +17,7 @@ This directory holds immutable plugin packages written against the released `v0.
 - `probe_run_owned_ops/`: written against and validated on `v0.1.4` to probe all 29
   `RunOwnedOperationPort` methods that worked for a third-party package in `v0.1.4`,
   reached strictly through `require_run_owned_operations(context)`.
+- `timer_replacer/`, `timer_command/`: written against and run on `v0.1.4`; each README
+  names the method it covers.
 
 Every package here must continue to admit, load, and work unchanged on newer Hosts.

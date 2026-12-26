@@ -329,6 +329,10 @@ class ReleasedOperations(Protocol):
     Built-in providers use the parts of the port instead.
     """
 
+    async def require_subscription_spawn(self, operation_id: OperationId) -> None:
+        """Raise unless the firing of a subscription started this Shell command."""
+        ...
+
     async def read_web_search_service(
         self, provider: WebSearchProvider
     ) -> PreparedWebSearchService:

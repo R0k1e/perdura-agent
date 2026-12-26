@@ -16,6 +16,7 @@ reason = "Public v0.1.4 ABI symbols retained for installed plugin compatibility"
 names = [
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.im_session_of_channel",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.read_web_search_service",
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:ReleasedOperations.require_subscription_spawn",
   "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:RunOwnedOperationPort.record_handle_operation_started",
   "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContribution",
   "packages/perdura-abi/src/perdura/abi/notice/message_transform.py:MessageGuideContributor",

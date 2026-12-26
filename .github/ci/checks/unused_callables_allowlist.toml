@@ -127,6 +127,7 @@ names = [
   "packages/perdura/src/perdura/infra/process/process_broker.py:kill_for_test",
   "packages/perdura/src/perdura/infra/runtime/execution/v0_1_4_port_compat.py:read_web_search_service",
   "packages/perdura/src/perdura/infra/runtime/execution/v0_1_4_port_compat.py:record_handle_operation_started",
+  "packages/perdura/src/perdura/infra/runtime/execution/v0_1_4_port_compat.py:require_subscription_spawn",
   "packages/perdura/src/perdura/infra/setup/gateway_sessions.py:session_ids",
   "packages/perdura/src/perdura/kernel/vfs/dispatcher.py:register_kernel_op",
 ]
