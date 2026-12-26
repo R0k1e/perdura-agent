@@ -26,6 +26,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import channel_owner
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
+from perdura.kernel.communication.models import MessageAddressing
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     ContextInferenceOrigin,
@@ -44,6 +45,7 @@ from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.lost_inferences import has_begun
+from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import DELEGATION, INFERENCE, INPUT, context_of
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
@@ -51,6 +53,7 @@ from perdura.kernel.inbox.next_inference import (
     NextInference,
     StoppedAgent,
     forgotten_work,
+    input_wakes_agent,
     next_inference,
     stopped_agent,
 )
@@ -524,3 +527,54 @@ async def test_an_opening_that_was_lost_is_begun_again(tmp_path: Path) -> None:
     # The next one has begun with it.
     await store.step(lambda tx: tx.put(queued_inference("second")))
     assert await store.read(has_begun)
+
+
+def _damage_input(path: Path, key: str) -> None:
+    with closing(sqlite3.connect(path / "domain.db")) as connection, connection:
+        changed = connection.execute(
+            "UPDATE object SET body = ? WHERE kind = ? AND key = ?",
+            (b"{}", INPUT.name, key),
+        ).rowcount
+    assert changed == 1
+
+
+async def test_a_damaged_input_that_nothing_took_wakes_the_agent(
+    tmp_path: Path,
+) -> None:
+    store = await _agent(tmp_path, _ended("first"))
+    said = post("told", sender=PERSON, at=1.5).message
+    arrived = inbox_entry(
+        said.message_id,
+        source_context_id=ContextId("child"),
+        channel_id=CONVERSATION,
+        position=LogPosition(1),
+        name=CONTEXT_MESSAGE_RECEIVED,
+    )
+    await store.step(lambda tx: (tx.put(said), tx.put(arrived)))
+    _damage_input(tmp_path, "told")
+    assert (
+        await store.read(
+            lambda rows: work_at_hand(
+                rows, lambda entry: input_wakes_agent(rows, entry, _DEFINITIONS)
+            )
+        )
+        == "input"
+    )
+    await store.log.close()
+
+
+async def test_a_message_that_addresses_nobody_leaves_no_input_to_lose(
+    tmp_path: Path,
+) -> None:
+    store = await _agent(tmp_path, _ended("first"))
+    ambient = post("beside", at=1.5)
+    ambient = ambient.model_copy(
+        update={
+            "message": ambient.message.model_copy(
+                update={"addressing": MessageAddressing.AMBIENT}
+            )
+        }
+    )
+    await commit(store, MESSAGE_COMMANDS, POST_MESSAGE, ambient, command_id="beside")
+    assert await store.read(lambda rows: rows.number(INPUT, "beside")) is None
+    await store.log.close()

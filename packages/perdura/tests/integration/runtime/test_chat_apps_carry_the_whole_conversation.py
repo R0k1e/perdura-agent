@@ -49,6 +49,7 @@ from perdura.infra.transport.gateway.webhook.ingress import (
 )
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.rows import INPUT
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
 from perdura.kernel.instance.webhook_delivery_commands import WebhookAuthKind
@@ -794,14 +795,13 @@ async def test_the_agent_reads_that_a_message_of_the_chat_was_lost_and_can_say_s
         (lost,) = state.open_inputs
         key = str(lost.message_id)
         chat.script.when(
-            "Anything new?",
+            INPUT_UNREADABLE,
             f"await me.get({key!r}).reply('Please write that again.')",
         )
         async with damaged_rows(
             tmp_path / "instance", chat.context, INPUT.name, keys=(key,)
         ):
             await _controls(chat, "resume")
-            phone.writes("Anything new?")
             await phone.reads_text("Please write that again.")
             asked = chat.script.asked()
             assert f"message {key} of channel {lost.channel_id} cannot be read" in asked

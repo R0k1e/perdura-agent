@@ -18,6 +18,9 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.conversation_input_assigned"): PersistedStructure(
         digest="c57fd942187b31cd1d3136abfd5a9c58bc5bb1fcddb68e16d79f0fea0d08b14e"
     ),
+    MessageName("inbox.input_unreadable"): PersistedStructure(
+        digest="d2cc411cb9299abe95f7290230577543a574455120b9e2926b8126afe45ffbf2"  # pragma: allowlist secret
+    ),
     MessageName("context.message_received"): PersistedStructure(
         digest="2224f63441879767fbc0521f143d144ace7992ce873df5bdbb20c1e8bbcff3e7"
     ),

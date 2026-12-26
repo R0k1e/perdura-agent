@@ -81,8 +81,10 @@ class ContextRest(Enum):
 
 
 class InputWakes(Protocol):
-    def __call__(self, rows: RowReader, entry: InboxEntry, /) -> bool:
-        """Whether an input nobody claimed wakes the Agent."""
+    def __call__(
+        self, rows: RowReader, entry: InboxEntry | StoredRowInvalid, /
+    ) -> bool:
+        """Whether an input nobody claimed wakes the Agent, also a damaged one."""
         ...
 
 

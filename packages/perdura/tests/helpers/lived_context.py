@@ -127,6 +127,7 @@ from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.inbox.lost_input_notice import LOST_INPUT_COMMANDS
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.row_commands import RowCommand
@@ -178,6 +179,7 @@ CONTEXT_COMMANDS: Mapping[CommandName, RowCommand[ContextTransaction]] = {
     **FIRING_COMMANDS,
     **WORK_COMMANDS,
     **DELEGATION_COMMANDS,
+    **LOST_INPUT_COMMANDS,
     **OPERATION_COMMANDS,
 }
 PROVISIONED = MessageId("provisioned")

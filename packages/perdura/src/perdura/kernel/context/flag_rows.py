@@ -91,6 +91,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE, InputUnreadable
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -676,6 +677,20 @@ def _idle(rows: RowReader, entry: InboxEntry) -> _Sources:
     )
 
 
+def _unreadable(rows: RowReader, entry: InboxEntry) -> _Sources:
+    """What the lost input was allowed, by its Message; the least without one."""
+
+    lost = str(InputUnreadable.model_validate(entry.body).input_id)
+    number = rows.number(INPUT, lost)
+    sent = None if number is None else rows.found_by(INPUT, number, "source")
+    try:
+        posted = rows.get(MESSAGE, sent or lost)
+        named = () if posted is None else _message(rows, posted)
+    except StoredRowInvalid:
+        named = ()
+    return named or (_NARROWEST,)
+
+
 def _delegated(rows: RowReader, delegation_id: MessageId) -> _Sources:
     delegation = rows.get(DELEGATION, str(delegation_id))
     return () if delegation is None else _code(rows, delegation.code_run_id)
@@ -779,6 +794,7 @@ INPUT_FLAGS = {
     ),
     INFERENCE_CONTEXT_FULL: _context_full,
     WORK_IDLE_REMINDED: _idle,
+    INPUT_UNREADABLE: _unreadable,
     WORK_CANCEL_REQUESTED: lambda rows, entry: _work(
         rows, WorkCancelRequested.model_validate(entry.body).work_item_id
     ),

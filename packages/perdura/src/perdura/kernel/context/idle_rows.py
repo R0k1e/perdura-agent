@@ -83,7 +83,9 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.inbox.damaged_inputs import answers_lost_input, sound_inputs
+from perdura.kernel.inbox.lost_input_notice import untold_inputs
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
 from pydantic import BaseModel
 
@@ -157,10 +159,13 @@ _GOES_ON = {
 }
 
 
-def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | None:
+def work_at_hand(
+    rows: RowReader, wakes: Callable[[InboxEntry | StoredRowInvalid], bool]
+) -> str | None:
     """What a Context needs an owner for, or None when it can go without.
 
-    `wakes` says whether an input nobody claimed wakes the Agent.
+    `wakes` says whether an input nobody claimed wakes the Agent, also a damaged
+    one of which it was not told.
     """
 
     context = context_of(rows)
@@ -174,7 +179,7 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if context.paused:
         # Nothing begins before a person resumes it.
         return None
-    if any(wakes(entry) for entry in sound_inputs(rows, "unclaimed")):
+    if any(map(wakes, (*sound_inputs(rows, "unclaimed"), *untold_inputs(rows)))):
         return INPUT.name
     if has_not_begun(rows):
         return "opening"

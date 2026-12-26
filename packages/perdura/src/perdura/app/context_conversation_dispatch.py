@@ -122,6 +122,12 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.claims import calling_code, find_input
 from perdura.kernel.inbox.damaged_inputs import lost_inputs
+from perdura.kernel.inbox.lost_input_notice import (
+    NOTICE_LOST_INPUT,
+    NoticeLostInput,
+    notice_command_id,
+    untold_inputs,
+)
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
     NextInference,
@@ -349,6 +355,7 @@ class ContextConversationDispatcher:
                 await self._configurations.require_context_access_held(context_id)
             except ContextAccessDenied:
                 return
+            await self._notice_lost_inputs(context_id)
             definitions = self._definitions(context_id)
             due, forgotten, refused, damaged = await self._contexts.read(
                 context_id,
@@ -404,6 +411,25 @@ class ContextConversationDispatcher:
                             exit_code=1,
                         ),
                         message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        source=_source("context-conversation"),
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+
+    async def _notice_lost_inputs(self, context_id: ContextId) -> None:
+        """Record once for each damaged input that the Agent has to know of it."""
+
+        for lost in await self._contexts.read(context_id, untold_inputs):
+            await self._commands.submit_held(
+                context_id,
+                Command(
+                    command_id=notice_command_id(context_id, lost.key),
+                    name=NOTICE_LOST_INPUT,
+                    data=NoticeLostInput(
+                        context_id=context_id,
+                        input_id=MessageId(lost.key),
                         occurred_at=self._clock(),
                         source=_source("context-conversation"),
                     ),

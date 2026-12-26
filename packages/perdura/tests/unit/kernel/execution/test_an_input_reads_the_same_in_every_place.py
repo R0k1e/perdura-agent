@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from helpers.context_store import CONTEXT, SOURCE
+from helpers.damaged_rows import damaged_store_rows
 from helpers.event_rows import register
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.work_rows import work_item
@@ -45,6 +46,12 @@ from perdura.kernel.context.events.commands import (
 from perdura.kernel.context.events.models import derive_event_schedule_id
 from perdura.kernel.context.rows import INPUT
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
+from perdura.kernel.inbox.lost_input_notice import (
+    NOTICE_LOST_INPUT,
+    NoticeLostInput,
+    notice_command_id,
+)
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import MessageId, OccurredAt
 
 pytestmark = pytest.mark.anyio
@@ -205,6 +212,23 @@ async def _idle_with_work(context: LivedContext) -> MessageId:
     return reminded
 
 
+async def _lost_message(context: LivedContext) -> MessageId:
+    lost = await context.hears("Look at the plan")
+    with damaged_store_rows(context.store.log.path, INPUT.name, keys=(lost,)):
+        await context.happens(
+            NOTICE_LOST_INPUT,
+            NoticeLostInput(
+                context_id=CONTEXT,
+                input_id=lost,
+                occurred_at=OccurredAt(context.time),
+                source=SOURCE,
+            ),
+        )
+    # Only the notice is left to tell of.
+    await context.store.step(lambda tx: tx.discard(INPUT, lost))
+    return derive_message_id(notice_command_id(CONTEXT, lost), 0)
+
+
 _KINDS: dict[str, tuple[Callable[[LivedContext], Awaitable[MessageId]], str]] = {
     # How each kind of input comes, and what its item is called. The opening is
     # no Inbox input, so nothing claims it beside another one.
@@ -219,6 +243,7 @@ _KINDS: dict[str, tuple[Callable[[LivedContext], Awaitable[MessageId]], str]] = 
     "firing": (_firing, "input"),
     "missed firings": (_missed_firings, "input"),
     "idle with work": (_idle_with_work, "input"),
+    "lost message": (_lost_message, "input"),
 }
 
 

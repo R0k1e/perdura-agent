@@ -54,6 +54,7 @@ from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
@@ -278,6 +279,18 @@ def _waiting(
     return _Waiting(messages=tuple(messages), events=tuple(events), said=said)
 
 
+def input_wakes_agent(
+    rows: RowReader,
+    waiting: InboxEntry | StoredRowInvalid,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> bool:
+    """Whether an input nobody claimed wakes the Agent, or a notice of its loss."""
+
+    return isinstance(waiting, StoredRowInvalid) or entry_wakes(
+        rows, waiting, definitions
+    )
+
+
 def _goes_on(entry: InboxEntry) -> bool:
     """Whether an event hands on the work of an Inference that ran full."""
 
@@ -380,6 +393,7 @@ def _answers_a_finished_call(
 __all__ = [
     "NextInference",
     "forgotten_work",
+    "input_wakes_agent",
     "may_start_inference",
     "next_inference",
     "responsible_endpoint",

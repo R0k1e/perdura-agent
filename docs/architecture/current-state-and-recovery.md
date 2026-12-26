@@ -232,9 +232,13 @@ the input in its context.
 
 An input whose own row is damaged is left out the same way: what it says and
 whose work it belongs to are unknown, so it starts nothing, and the Agent goes
-on with the others. The Agent reads its name once with the Channel it came
-from, which its lookup still says, and can tell whoever wrote it: nothing else
-reaches a person in a chat app. The attention list shows it, and a Message it
+on with the others. Whoever sent it may write nothing more, so the dispatcher
+records one notice for it, `inbox.input_unreadable`, an input that starts an
+Inference unless the Agent is paused. The id of the notice comes from the
+damaged input, so the stored notice says that the Agent was told, also after a
+restart. The Agent reads the name of the input with the Channel it came from,
+which its lookup still says, and how to answer whoever wrote it: nothing else
+reaches a person in a chat app or by mail. The attention list shows it, and a Message it
 brought states the row as `unreadable`, so the person sees in the Dashboard's
 conversation that it was not answered. Failed work that answers such an
 input is not tried again. When the row is damaged after an Inference took the

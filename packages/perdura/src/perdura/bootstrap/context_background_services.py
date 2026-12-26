@@ -53,7 +53,7 @@ from perdura.infra.runtime.webhook_delivery_supervisor import (
     WebhookDeliverySupervisor,
     load_committed_webhook_planner,
 )
-from perdura.kernel.inbox.wake_rows import entry_wakes
+from perdura.kernel.inbox.next_inference import input_wakes_agent
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -184,7 +184,7 @@ def compose_context_lifecycle_services(
         rests=RestingContexts(
             contexts=context.actors,
             instance=lambda: runtime.state,
-            wakes=lambda rows, entry: entry_wakes(
+            wakes=lambda rows, entry: input_wakes_agent(
                 rows, entry, context.actors.message_definitions
             ),
             execution=host.bootstrap.runtime.execution,

@@ -90,6 +90,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -643,6 +644,7 @@ _OWN_INPUTS = frozenset(
         WORK_CANCEL_REQUESTED,
         WORK_IDLE_REMINDED,
         INFERENCE_CONTEXT_FULL,
+        INPUT_UNREADABLE,
     }
 )
 

@@ -27,6 +27,7 @@ from perdura.kernel.context.skill_rows import skill_commands
 from perdura.kernel.context.value_rows import VALUE_COMMANDS
 from perdura.kernel.context.work.delegation_rows import DELEGATION_COMMANDS
 from perdura.kernel.context.work.item_rows import WORK_COMMANDS
+from perdura.kernel.inbox.lost_input_notice import LOST_INPUT_COMMANDS
 from perdura.kernel.messaging.row_commands import RowCommand
 from perdura.kernel.resource.context_rows import context_resource_commands
 from perdura.kernel.resource.models import ResourceRecord
@@ -65,6 +66,7 @@ def context_commands(
         SHOWN_COMMANDS,
         WORK_COMMANDS,
         DELEGATION_COMMANDS,
+        LOST_INPUT_COMMANDS,
         VALUE_COMMANDS,
         OPERATION_COMMANDS,
         context_resource_commands(bytes_match),

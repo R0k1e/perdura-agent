@@ -236,6 +236,7 @@ from perdura.kernel.execution.step_write_receipt import (
     STEP_WRITE_RECEIPT,
     StepWriteReceipt,
 )
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE, InputUnreadable
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
     INFERENCE_ADMITTED,
@@ -381,6 +382,7 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     DELEGATION_OWNER_STOPPED: DelegationOwnerStopped,
     WORK_CANCEL_REQUESTED: WorkCancelRequested,
     WORK_IDLE_REMINDED: WorkIdleReminded,
+    INPUT_UNREADABLE: InputUnreadable,
     INPUT_ROUTED: InputRouted,
     SCHEDULE_REGISTERED: ScheduleRegistered,
     SCHEDULE_CANCELLED: ScheduleCancelled,

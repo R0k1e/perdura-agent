@@ -179,6 +179,41 @@
       "spend": [10, null, null, 5, null]
     }
   ],
+  "released_messages_1/approval_answered/instance": [
+    {
+      "steps": [
+        [1798277328.527989, 1798277330.017384, "failed", "fake-model", 38, 276, 10, null, null, 5, null],
+        [1798277330.017384, 1798277330.347243, "completed", "fake-model", 28, 40, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798277328.527989, 1798277330.347243, 382, 20, null, null, 10, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
+  "released_messages_1/mail_and_imported_history/instance": [
+    {
+      "steps": [
+        [1798277321.4335449, 1798277324.983216, "completed", "fake-model", 70, 48, 10, null, null, 5, null],
+        [1798277325.051745, 1798277326.498635, "completed", "fake-model", 33, 56, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798277321.4335449, 1798277324.983216, 118, 10, null, null, 5, null],
+        ["succeeded", 1798277325.051745, 1798277326.498635, 89, 10, null, null, 5, null]
+      ],
+      "spend": [20, null, null, 10, null]
+    },
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    }
+  ],
   "released_open_calls_1/opened_helper/instance": [
     {
       "steps": [],

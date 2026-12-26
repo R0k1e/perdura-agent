@@ -7,9 +7,9 @@ keeps one Inbox entry: the input with its frame, its claim and those Runs.
 
 - A Run that read an input claims it, when nothing else did.
 - A frame no conversation input names, given to a Run, is an input of the
-  Context itself. It stays live only when it is a Channel Message a Run that
-  has not ended never read, to be answered; every other one is written
-  settled, having ended with the Runs it was given to.
+  Context itself. It stays live only when it is a Channel Message someone else
+  wrote and a Run that has not ended never read, to be answered; every other
+  one is written settled, having ended with the Runs it was given to.
 - Every frame and delivery that became an entry, or that nothing else names,
   is dropped with its partition.
 
@@ -30,7 +30,9 @@ from perdura.abi.execution.run_inbox_delivery import (
     InputClaimKind,
     RunInboxDeliveryPhase,
 )
+from perdura.abi.notice.message import EndpointMessageSource
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry, RunDelivery
 from perdura.kernel.legacy.stored_execution import STORED_SETTLED_RUN_PHASES
@@ -171,9 +173,13 @@ def build_inbox(connection: sqlite3.Connection) -> None:
         if message_id in named or not given_at:
             continue
         given = tuple(delivery for delivery, _ in given_at)
-        waiting = frame.meta.name == MESSAGE_POSTED and any(
-            not delivery.read and delivery.run_id not in settled_runs
-            for delivery in given
+        waiting = (
+            frame.meta.name == MESSAGE_POSTED
+            and not _wrote(own, frame)
+            and any(
+                not delivery.read and delivery.run_id not in settled_runs
+                for delivery in given
+            )
         )
         (entries if waiting else ended).append(
             (
@@ -275,6 +281,15 @@ def _read_by(given: tuple[RunDelivery, ...]) -> InputClaim | None:
         if reader is None
         else InputClaim(kind=InputClaimKind.RUN, consumer_id=str(reader.run_id))
     )
+
+
+def _wrote(own: ContextId, frame: RunInboxFrame) -> bool:
+    """Whether the Agent itself posted it: the releases gave its Runs that too."""
+
+    source = frame.meta.source
+    return isinstance(
+        source, EndpointMessageSource
+    ) and source.endpoint_id == context_endpoint_id(own)
 
 
 def _channel(frame: RunInboxFrame) -> ChannelId | None:

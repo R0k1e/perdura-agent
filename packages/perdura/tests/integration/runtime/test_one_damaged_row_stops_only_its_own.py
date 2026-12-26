@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import anyio
@@ -54,6 +55,7 @@ from perdura.kernel.context.rows import (
     DELEGATION,
     INPUT,
 )
+from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId
 
@@ -619,3 +621,58 @@ def _has_failed(state: ContextView) -> bool:
     return state.active_inference is None and state.ask(
         lambda rows: failed_inference(rows) is not None
     )
+
+
+async def _told_once(host: LaneHost, context_id: str, inferences: int) -> None:
+    """The Agent rests after this many Inferences; one of them had the notice."""
+
+    state = await _state(
+        host,
+        context_id,
+        lambda state: (
+            len(state.inferences) >= inferences and state.active_inference is None
+        ),
+        "the Agent at rest",
+    )
+    assert len(state.inferences) == inferences
+    notices = [entry for entry in state.inputs if entry.name == INPUT_UNREADABLE]
+    assert [entry.ended for entry in notices] == [True]
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=("running", "restarted"))
+async def test_a_damaged_message_wakes_the_agent_once_when_nobody_writes_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarted: bool
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 12) as inference:
+        async with AsyncExitStack() as damage:
+            async with open_lane_host(root) as host:
+                workspace = await permitted_workspace_context(host)
+                await converse(host, workspace, "Hello")
+                await _controls(host, workspace, "pause")
+                key = str(await post_directed_message(host, workspace, "Lost one"))
+                if not restarted:
+                    await damage.enter_async_context(
+                        damaged_rows(root, workspace, INPUT.name, keys=(key,))
+                    )
+                    await _controls(host, workspace, "resume")
+                    await _told_once(host, workspace, 2)
+            if restarted:
+                await damage.enter_async_context(
+                    damaged_rows(root, workspace, INPUT.name, keys=(key,))
+                )
+                async with open_lane_host(root) as host:
+                    # A paused Agent stays paused.
+                    paused = await _state(
+                        host, workspace, lambda _: True, "the Context"
+                    )
+                    assert len(paused.inferences) == 1
+                    await _controls(host, workspace, "resume")
+                    await _told_once(host, workspace, 2)
+            asked = json.dumps(inference.received_payloads[-1])
+            assert INPUT_UNREADABLE in asked
+            assert f"message {key} of channel " in asked
+            async with open_lane_host(root) as host:
+                await _told_once(host, workspace, 2)
+                await converse(host, workspace, "Still there?")
+                await _told_once(host, workspace, 3)
