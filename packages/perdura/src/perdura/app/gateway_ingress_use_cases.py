@@ -400,6 +400,9 @@ def normalize_email_event(
     delivered into a watched folder was sent to this address.
     """
 
+    sender = event.sender
+    if sender is None:
+        raise InboundEventRefused(InboundEventRefusalKind.NO_CONTENT, event.refusal)
     raw_identity = bytes(
         f"{profile.profile_id}\0{event.folder}\0{event.uidvalidity}\0{event.imap_uid}",
         encoding="utf-8",
@@ -407,13 +410,13 @@ def normalize_email_event(
     event_key = sha256(raw_identity).hexdigest()[:32]
     return NormalizedIngressEnvelope(
         profile=profile,
-        endpoint_id=email_endpoint_id(event.sender.address),
+        endpoint_id=email_endpoint_id(sender.address),
         idempotency_key=IdempotencyKey(f"email-event:{event_key}"),
         content=TextMessageContent(
-            kind=MessageContentKind.TEXT, text=_watched_mail_text(event)
+            kind=MessageContentKind.TEXT, text=_watched_mail_text(event, sender)
         ),
         unreached_author=UnreachedAuthor(
-            name=event.sender.address,
+            name=sender.address,
             way=f"open the mail with {_opening(event)} and "
             "await message.reply(body=...) on it",
         ),
@@ -427,7 +430,7 @@ def _opening(event: EmailEvent) -> str:
     return f"EmailHandle.open(folder={event.folder!r}, imap_uid={event.imap_uid!r})"
 
 
-def _watched_mail_text(event: EmailEvent) -> str:
+def _watched_mail_text(event: EmailEvent, sender: EmailAddress) -> str:
     """What a watched arrival says before anyone reads it: its header facts.
 
     The watch fetched no body and no attachment, so the text names the locator
@@ -443,7 +446,7 @@ def _watched_mail_text(event: EmailEvent) -> str:
     lines = [
         f"Email in {event.folder}, imap_uid {event.imap_uid}; body not fetched.",
         f"Subject: {event.subject}",
-        f"From: {addresses((event.sender,))}",
+        f"From: {addresses((sender,))}",
     ]
     if event.to:
         lines.append(f"To: {addresses(event.to)}")
@@ -1374,6 +1377,7 @@ class CommunicationIngressService:
                 InboundEventRefusalKind.CONTEXT_REFUSED,
                 error.agent_sentence,
                 request_reference=_request_reference(envelope),
+                stated=True,
             ) from error
         return CommunicationIngressResult(
             endpoint_id=envelope.endpoint_id,

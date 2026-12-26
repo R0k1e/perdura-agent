@@ -164,7 +164,6 @@ from perdura.kernel.context.workspace_grants import (
     ContextWorkspaceGrantRevoked,
 )
 from perdura.kernel.execution.namespace_generation import (
-    NamespaceGenerationUnreadable,
     NamespaceLineageEntry,
     dump_namespace,
 )
@@ -174,8 +173,8 @@ from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
 from perdura.kernel.execution.sandbox_errors import (
+    CodeCannotStart,
     SandboxCrashError,
-    WorkspaceFolderMissing,
     error_category,
 )
 from perdura.kernel.inbox.claims import goal_revision
@@ -227,12 +226,10 @@ _SOURCE = RuntimeMessageSource(
 def _start_failure_detail(error: Exception) -> str:
     """What the Agent is told when its code's process could not start.
 
-    A missing workspace folder is the person's to put back, and a saved
-    namespace that could not be read is no lost one, so the sentence names
-    them; any other cause stays in the log.
+    A cause that has no words for its Agent stays in the log.
     """
 
-    if isinstance(error, WorkspaceFolderMissing | NamespaceGenerationUnreadable):
+    if isinstance(error, CodeCannotStart):
         return f"The CodeRun process could not start. {error}."
     return "The CodeRun process could not start"
 

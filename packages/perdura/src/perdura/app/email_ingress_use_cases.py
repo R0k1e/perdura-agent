@@ -8,15 +8,13 @@ from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.email import (
     EmailBinding,
-    RefusedEmail,
-    WatchedEmail,
+    EmailEvent,
 )
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     InboundEventRefused,
     gateway_profile_id,
 )
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressRuntime,
     CommunicationIngressService,
@@ -65,7 +63,7 @@ class EmailInboundService:
         *,
         connection_id: str,
         connection_name: str,
-        event: WatchedEmail,
+        event: EmailEvent,
     ) -> bool:
         """Commit one watched message, or tell its Context why it cannot."""
 
@@ -93,17 +91,12 @@ class EmailInboundService:
             platform="email",
             connection_name=connection_name,
         )
-        if isinstance(event, RefusedEmail):
-            await self._state_refusal(
-                profile, context_id, event, sender=event.sender, reason=event.reason
-            )
-            return True
-        envelope = normalize_email_event(
-            profile,
-            event,
-            occurred_at=self._runtime.command_time(),
-        )
         try:
+            envelope = normalize_email_event(
+                profile,
+                event,
+                occurred_at=self._runtime.command_time(),
+            )
             await CommunicationIngressService(
                 self._runtime,
                 approval_grants=None,
@@ -116,14 +109,11 @@ class EmailInboundService:
             )
         except InboundEventRefused as refusal:
             logger.warning("[email-ingress] mail refused: {}", refusal.detail)
-            # A Context whose records do not read hears nothing; the refused
-            # input was stated for it instead.
-            if not isinstance(refusal.__cause__, ContextRuntimeUnavailableError):
+            if not refusal.stated:
                 await self._state_refusal(
                     profile,
                     context_id,
                     event,
-                    sender=event.sender.address,
                     reason=str(refusal.__cause__ or refusal.detail),
                 )
         return True
@@ -132,12 +122,15 @@ class EmailInboundService:
         self,
         profile: GatewayProfile,
         context_id: ContextId,
-        event: WatchedEmail,
+        event: EmailEvent,
         *,
-        sender: str,
         reason: str,
     ) -> None:
-        titled = f", subject {event.subject!r}" if event.subject else ""
+        sender = (
+            event.raw_headers.get("From")
+            if event.sender is None
+            else event.sender.address
+        )
         await state_source_failure(
             self._runtime,
             context_id=context_id,
@@ -152,7 +145,7 @@ class EmailInboundService:
                 )
             ),
             item=f"imap_uid {event.imap_uid} in {event.folder}, from "
-            f"{sender or 'a sender that cannot be read'}{titled}",
+            f"{sender or 'a sender that cannot be read'}, subject {event.subject!r}",
             reason=f"It was not taken in and stays in the mailbox: {reason}",
         )
 

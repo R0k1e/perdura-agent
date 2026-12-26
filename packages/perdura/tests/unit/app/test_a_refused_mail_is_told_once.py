@@ -16,8 +16,6 @@ from perdura.abi.plugin.email import (
     EmailConnection,
     EmailEvent,
     EmailExecutionOwner,
-    RefusedEmail,
-    WatchedEmail,
     email_connection_identity,
 )
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
@@ -54,18 +52,22 @@ class _RefusesPosts(StoredIngress):
     ("event", "item", "reason"),
     [
         (
-            RefusedEmail(
+            EmailEvent(
                 **_PLACE,
-                sender="MAILER-DAEMON",
+                sender=None,
                 subject="Undelivered",
-                reason="its header names an address that is no mailbox",
+                raw_headers={"From": "MAILER-DAEMON"},
+                refusal="its header names an address that is no mailbox",
             ),
             "imap_uid 7 in INBOX, from MAILER-DAEMON, subject 'Undelivered'",
             "its header names an address that is no mailbox",
         ),
         (
-            RefusedEmail(**_PLACE, reason="unreadable"),
-            "imap_uid 7 in INBOX, from a sender that cannot be read",
+            EmailEvent(
+                **_PLACE, sender=None, subject="(no subject)", refusal="unreadable"
+            ),
+            "imap_uid 7 in INBOX, from a sender that cannot be read, "
+            "subject '(no subject)'",
             "unreadable",
         ),
         (
@@ -80,7 +82,7 @@ class _RefusesPosts(StoredIngress):
     ],
 )
 async def test_a_refused_mail_is_told_once(
-    tmp_path: Path, event: WatchedEmail, item: str, reason: str
+    tmp_path: Path, event: EmailEvent, item: str, reason: str
 ) -> None:
     agent = agent_endpoint(_CONTEXT)
     runtime = await open_ingress(

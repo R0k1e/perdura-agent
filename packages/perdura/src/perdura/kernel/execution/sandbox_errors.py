@@ -14,18 +14,23 @@ from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
 )
+from perdura.kernel.execution.code_start import CodeCannotStart
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepExecutionRecord,
 )
 
 
-class WorkspaceFolderMissing(FileNotFoundError):
+class WorkspaceFolderMissing(CodeCannotStart, FileNotFoundError):
     """The existing Host folder a workspace works in is not there.
 
     Perdura never creates such a folder, so an execution cannot start in it
     until the person puts it back.
     """
+
+
+class TaskEnvironmentUnreadable(CodeCannotStart):
+    """The Python environment of a Context is there and could not be read now."""
 
 
 class SandboxCrashError(RuntimeError):
@@ -174,6 +179,7 @@ __all__ = [
     "SandboxExecDeadlineExceeded",
     "SandboxUnreachable",
     "TaskEnvironmentUnavailable",
+    "TaskEnvironmentUnreadable",
     "WorkspaceFolderMissing",
     "error_category",
     "sandbox_process_ending",

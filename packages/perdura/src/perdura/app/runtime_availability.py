@@ -1,9 +1,13 @@
 """What the running Host cannot give now, said in words a person can read."""
 
 
-class InstanceRootUnavailableError(RuntimeError):
+class HostUnavailableError(RuntimeError):
+    """The running Host cannot give what was asked; the text says why."""
+
+
+class InstanceRootUnavailableError(HostUnavailableError):
     """The running Host no longer owns its original Instance directory."""
 
 
-class DiagnosisUnavailableError(RuntimeError):
-    """No diagnosis can be made now; the text says why."""
+class DiagnosisUnavailableError(HostUnavailableError):
+    """No diagnosis can be made now."""

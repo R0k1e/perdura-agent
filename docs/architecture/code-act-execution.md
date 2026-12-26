@@ -657,12 +657,17 @@ not rebuild the environment per execution.
 Before its installer starts, an install or a removal writes the same record of
 the environment that eviction writes, and removes it when the installer has
 ended by itself. A record beside a venv at residency start belongs to a command
-that was stopped: by a killed Host, a cancel or its deadline. If a directory of
-the installed packages changed after the record, the venv is replaced and
-reinstalled from it; otherwise the installer had touched nothing and the venv
-stays. A reinstall that was itself killed is done again from the same record.
+that was stopped: by a killed Host, a cancel or its deadline. The venv is then
+replaced and reinstalled from it. A reinstall that was itself cut off is done
+again from the same record.
 A distribution that came from a local file which is gone cannot come back; the
-others still do, and the Agent is told that its environment was replaced.
+others still do. What uv could not install again stays listed in the new birth
+receipt: a later record includes it, and the next residency start installs it
+into the venv there is. The first code on an environment that may lack packages,
+or that replaced one in use, is told that packages and files code put there may
+be missing. A receipt, record or venv that is there and cannot be read replaces
+nothing: the code does not start, its Agent reads why, and the next start tries
+again.
 
 Python residency captures the shared and working-directory `.env` layers under
 one current lineage admission hold. Host-held descriptors prove the actual

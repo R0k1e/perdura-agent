@@ -22,6 +22,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneVariable,
 )
 from perdura.abi.tool.handle_status import HandleStates
+from perdura.kernel.execution.code_start import CodeCannotStart
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -751,7 +752,7 @@ class NamespaceGenerationBaseUnavailable(NamespaceGenerationWriteError):
     """
 
 
-class NamespaceGenerationUnreadable(NamespaceGenerationError):
+class NamespaceGenerationUnreadable(NamespaceGenerationError, CodeCannotStart):
     """A saved generation is there and could not be read now; it is not lost."""
 
 

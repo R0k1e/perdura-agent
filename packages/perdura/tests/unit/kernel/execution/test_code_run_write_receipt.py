@@ -557,6 +557,42 @@ async def test_shell_write_is_reported_under_changed_while_this_code_ran(
         assert paths == {"shell_only.txt"}
 
 
+@pytest.mark.anyio
+async def test_changes_that_could_not_be_read_are_told_as_unknown(
+    tmp_path: Path,
+) -> None:
+    with _sandbox_code_run_harness(tmp_path) as (ctx, writer, ns, workspace):
+        armed = [True]
+        ns.update({"workspace_path": workspace, "armed": armed})
+        _start_flow_run(
+            ctx,
+            ns,
+            workspace,
+            token="r_unread",
+            code=(
+                '(workspace_path / "written.txt").write_text("new")\n'
+                "class Hostile:\n"
+                "    @property\n"
+                "    def __class__(self):\n"
+                "        if armed:\n"
+                "            raise RuntimeError('no class')\n"
+                "        return Hostile\n"
+                "hostile = Hostile()\n"
+                "None\n"
+            ),
+        )
+        report = await writer.wait_for("r_unread")
+        # The test run itself looks at every living object when it ends.
+        armed.clear()
+    assert report["exit"] == "succeeded"
+    assert (
+        render_workspace_changes(
+            WorkspaceChanges.model_validate(report["workspace_changes"])
+        )
+        == "workspace could not be compared fully"
+    )
+
+
 def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

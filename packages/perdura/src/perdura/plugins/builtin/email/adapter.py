@@ -43,8 +43,6 @@ from perdura.abi.plugin.email import (
     EmailOutboundMessage,
     EmailSecurity,
     EmailSendConfirmation,
-    RefusedEmail,
-    WatchedEmail,
 )
 from perdura.abi.plugin.email_credentials import EmailRefreshGrant
 from perdura.abi.plugin.gateway import (
@@ -174,20 +172,20 @@ def _header_facts(message: Message) -> _HeaderFacts:
 
 def _refused_email(
     folder: str, uid: str, uidvalidity: str, header: bytes, reason: str
-) -> RefusedEmail:
+) -> EmailEvent:
     # The legacy policy hands a header over as it is written.
     message = email.message_from_bytes(header)
-    sender, subject = (
-        _decode_header_value(str(message.get(name) or ""))
-        for name in ("From", "Subject")
-    )
-    return RefusedEmail(
+    headers = {key: _decode_header_value(str(value)) for key, value in message.items()}
+    headers["From"] = _decode_header_value(str(message.get("From") or ""))
+    return EmailEvent(
         folder=folder,
         imap_uid=uid,
         uidvalidity=uidvalidity,
-        sender=sender,
-        subject=subject,
-        reason=reason,
+        sender=None,
+        refusal=reason,
+        subject=_decode_header_value(str(message.get("Subject") or ""))
+        or "(no subject)",
+        raw_headers=headers,
     )
 
 
@@ -481,7 +479,7 @@ class StandardEmailAdapter:
         self._imap_client: imaplib.IMAP4 | None = None
         self._imap_watch_clients: dict[str, imaplib.IMAP4] = {}
         self._folder_high_water: dict[str, tuple[str, int]] = {}
-        self._acceptance = IngressAcceptance[WatchedEmail]()
+        self._acceptance = IngressAcceptance[EmailEvent]()
         self._send_lock = asyncio.Lock()
         self._imap_lock = asyncio.Lock()
         self._closed = True
@@ -1208,11 +1206,11 @@ class StandardEmailAdapter:
                 f"StandardEmailAdapter: failed to select folder {folder!r}"
             )
 
-    async def acknowledge(self, event: WatchedEmail) -> None:
+    async def acknowledge(self, event: EmailEvent) -> None:
         await self._acceptance.acknowledge(event)
 
-    async def events(self) -> AsyncGenerator[WatchedEmail]:
-        queue: asyncio.Queue[WatchedEmail] = asyncio.Queue(
+    async def events(self) -> AsyncGenerator[EmailEvent]:
+        queue: asyncio.Queue[EmailEvent] = asyncio.Queue(
             maxsize=self._queue_config.maxsize
         )
         workers = [
@@ -1222,7 +1220,7 @@ class StandardEmailAdapter:
             )
             for folder, client in self._imap_watch_clients.items()
         ]
-        pending: asyncio.Task[WatchedEmail] | None = None
+        pending: asyncio.Task[EmailEvent] | None = None
         try:
             while not self._closed and workers:
                 pending = asyncio.create_task(queue.get())
@@ -1250,7 +1248,7 @@ class StandardEmailAdapter:
         self,
         folder: str,
         imap_client: imaplib.IMAP4,
-        queue: asyncio.Queue[WatchedEmail],
+        queue: asyncio.Queue[EmailEvent],
     ) -> None:
         failures = 0
         streak = PollFailureStreak("email", secret=self._password, source=folder)
@@ -1366,7 +1364,7 @@ class StandardEmailAdapter:
 
     def _next_event_blocking(
         self, folder: str, imap_client: imaplib.IMAP4
-    ) -> WatchedEmail | None:
+    ) -> EmailEvent | None:
         self._select_folder(imap_client, folder)
         _kind, generations = imap_client.response("UIDVALIDITY")
         if not generations or not isinstance(generations[0], bytes):
@@ -1397,7 +1395,7 @@ class StandardEmailAdapter:
         imap_client: imaplib.IMAP4,
         uid: str,
         uidvalidity: str,
-    ) -> WatchedEmail:
+    ) -> EmailEvent:
         """Fetch one unit's header and structure, separating failures from refusal.
 
         The event carries what deciding whether to read needs; the bodies and

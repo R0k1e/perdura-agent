@@ -168,6 +168,9 @@ from perdura.infra.runtime.execution.recorded_runtime_factory import (
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
+from perdura.infra.runtime.execution.task_environment import (
+    TaskEnvironmentProvision,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -1990,7 +1993,7 @@ class ContextCodeRuntimeFactory:
             ):
                 make_directories(directory)
 
-        await runtime.environment.ensure(
+        provision = await runtime.environment.ensure(
             runtime_root=environment,
             shared_dir=filesystem.shared_root,
             context_id=owner,
@@ -2081,6 +2084,14 @@ class ContextCodeRuntimeFactory:
             )
             store = FilesystemNamespaceGenerationStore(root)
             publication = NamespacePublication(store, owner)
+            environment_notes = (
+                (
+                    "The Python environment was rebuilt: packages that earlier code "
+                    "installed and files it put there may be missing.",
+                )
+                if provision is TaskEnvironmentProvision.REPLACED
+                else ()
+            )
             restore_notes: tuple[str, ...] = ()
             stored = (
                 await read_latest_namespace_generation(store, owner, lineage)
@@ -2284,7 +2295,7 @@ class ContextCodeRuntimeFactory:
                     runtime.clock,
                     context_binding,
                     file_limit,
-                    restore_notes=restore_notes,
+                    restore_notes=(*environment_notes, *restore_notes),
                 ),
                 process,
                 publication,

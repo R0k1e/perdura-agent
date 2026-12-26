@@ -19,13 +19,10 @@ from uuid import uuid4
 
 import anyio
 from loguru import logger
-from perdura.app.context_actor_access import (
-    ContextDeletedError,
-    ContextNotFoundError,
-)
 from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
 from perdura.infra.temporal import render_utc_iso_timestamp
 from perdura.kernel.context.events.source_failure import SourceHandling
+from perdura.kernel.instance.context_provisioning import ContextGoneError
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF, SourceBackoff
 from perdura.primitive.identities import ContextId
 
@@ -230,7 +227,7 @@ class SourceNotices:
                     occurrence=occurrence,
                     reason=reason,
                 )
-        except (ContextDeletedError, ContextNotFoundError):
+        except ContextGoneError:
             return True
         except Exception as error:
             logger.opt(exception=error).warning(

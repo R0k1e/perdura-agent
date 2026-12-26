@@ -491,10 +491,13 @@ class InboundEventRefused(ValueError):
         detail: str,
         *,
         request_reference: str = "",
+        stated: bool = False,
     ) -> None:
         self.kind = kind
         self.detail = detail
         self.request_reference = request_reference
+        # The refusal is stated already, and its Context cannot take a notice.
+        self.stated = stated
         super().__init__(f"inbound event refused; kind={kind.value!r} {detail}")
 
 

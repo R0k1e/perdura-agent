@@ -10,7 +10,7 @@ import sys
 import sysconfig
 import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from email.parser import BytesParser
@@ -52,7 +52,8 @@ from perdura.infra.runtime.sandbox.process_launch import (
     find_environment_python,
     find_venv_python,
 )
-from perdura.primitive.durable_io import make_directories
+from perdura.kernel.execution.sandbox_errors import TaskEnvironmentUnreadable
+from perdura.primitive.durable_io import make_directories, read_present
 from perdura.primitive.identities import ContextId, InstanceId
 from perdura.primitive.text import Keep, fold_text, whole_at
 from pydantic import BaseModel, ConfigDict, Field
@@ -1019,7 +1020,39 @@ def _names_a_lost_file(requirement: str) -> bool:
 
     _, _, source = requirement.partition(" @ ")
     address = urlsplit(source.strip())
-    return address.scheme == "file" and not Path(url2pathname(address.path)).exists()
+    if address.scheme != "file":
+        return False
+    try:
+        os.stat(url2pathname(address.path))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _as_record(lines: Iterable[str]) -> str:
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _distribution_name(requirement: str) -> NormalizedName:
+    return canonicalize_name(requirement.partition(" @ ")[0].partition("==")[0])
+
+
+def _read_kept(path: Path) -> bytes | None:
+    """The bytes of a file of the environment, or None when it is absent."""
+
+    try:
+        return read_present(path)
+    except OSError as error:
+        raise _environment_unreadable(error) from error
+
+
+def _environment_unreadable(error: OSError) -> TaskEnvironmentUnreadable:
+    return TaskEnvironmentUnreadable(
+        "Its Python environment is there and could not be read "
+        f"({error.strerror}). It is kept"
+    )
 
 
 def _publish_text(path: Path, text: str) -> None:
@@ -1047,11 +1080,10 @@ def _venv_python_minor(venv: Path) -> str | None:
 
     if venv.is_symlink() or not venv.is_dir():
         return None
-    try:
-        lines = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    recorded = _read_kept(venv / "pyvenv.cfg")
+    if recorded is None:
         return None
-    for line in lines:
+    for line in recorded.decode("utf-8", errors="replace").splitlines():
         key, separator, value = line.partition("=")
         if separator and key.strip() == "version_info":
             return ".".join(value.strip().split(".")[:2])
@@ -1081,6 +1113,8 @@ class TaskEnvironmentBirth(BaseModel):
     birth_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     directory_device: int = Field(ge=0)
     directory_inode: int = Field(gt=0)
+    # The `uv pip freeze` lines the last install did not bring back.
+    missing: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     def permission_object(
         self, instance_id: InstanceId
@@ -1106,8 +1140,10 @@ def _environment_directory_identity(path: Path) -> tuple[int, int]:
 class TaskEnvironmentProvision(StrEnum):
     """What `ensure` found: the environment kept, made, or made anew over one.
 
-    REBUILT is an evicted environment reinstalled from its install record: the
-    Agent finds what it installed, so it is not told of a replacement.
+    REBUILT is an environment that holds again all its install record lists: the
+    Agent finds what it installed, so it is not told of a replacement. REPLACED
+    is one that lacks packages, or stands for one that was in use and lost the
+    files code put there itself; the first code on it is told.
     """
 
     REUSED = "reused"
@@ -1623,17 +1659,36 @@ class TaskEnvironmentManager:
             venv = runtime_environment_root(self._runtime_root)
             if not (venv.exists() or venv.is_symlink()):
                 return False
-            if not self._record_path.is_file():
+            if _read_kept(self._record_path) is None:
                 await self.publish_record(await self._installed())
             self._discard.discard(venv)
             self._birth_path.unlink(missing_ok=True)
             return True
 
     async def _installed(self) -> str:
+        """What the venv holds, and what it still lacks."""
+
         interpreter = find_venv_python(self._runtime_root)
-        if interpreter is None or self.environment_root.is_symlink():
-            return ""
-        return await self._freeze(interpreter)
+        held = (
+            ""
+            if interpreter is None or self.environment_root.is_symlink()
+            else await self._freeze(interpreter)
+        )
+        receipt = self._receipt()
+        if receipt is None or not receipt.missing:
+            return held
+        lines = held.splitlines()
+        present = {_distribution_name(line) for line in lines}
+        return _as_record(
+            (
+                *lines,
+                *(
+                    line
+                    for line in receipt.missing
+                    if _distribution_name(line) not in present
+                ),
+            )
+        )
 
     async def publish_record(self, installed: str) -> None:
         await to_thread.run_sync(_publish_text, self._record_path, installed)
@@ -1654,57 +1709,40 @@ class TaskEnvironmentManager:
             )
         return frozen.stdout.decode("utf-8")
 
-    async def _rebuild(self) -> bool:
-        """Reinstall the recorded distributions; False when one could not be.
+    async def _install(self, interpreter: Path, lines: tuple[str, ...]) -> int | None:
+        """Install these distributions; uv's exit code, or None when it was cut off."""
 
-        One that came from a file which is gone is left out, so the others are
-        still installed.
-        """
-
-        record = self._record_path
+        await self.publish_record(_as_record(lines))
+        if not lines:
+            return 0
         try:
-            recorded = record.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return False
-        installed = "".join(
-            line
-            for line in recorded.splitlines(keepends=True)
-            if not _names_a_lost_file(line)
-        )
-        if installed != recorded:
-            await to_thread.run_sync(_publish_text, record, installed)
-        if installed.strip():
-            interpreter = find_venv_python(self._runtime_root)
-            if interpreter is None:
-                return False
-            try:
-                async with self._runtime.hold_build_inputs():
-                    rebuilt = await self._runner.run(
-                        (
-                            "uv",
-                            "pip",
-                            "install",
-                            "--python",
-                            str(interpreter),
-                            "--requirements",
-                            str(record),
-                        ),
-                        env=_uv_environment(
-                            self._runtime.uv_cache, UV_PYTHON_DOWNLOADS="never"
-                        ),
-                        timeout=_ENVIRONMENT_REBUILD_TIMEOUT_SECONDS,
-                    )
-            except TimeoutError:
-                return False
-            if rebuilt.returncode != 0:
-                logger.warning(
-                    "[task-environment] recorded environment could not be "
-                    "rebuilt; returncode={} stderr={}",
-                    rebuilt.returncode,
-                    stderr_text(rebuilt.stderr),
+            async with self._runtime.hold_build_inputs():
+                rebuilt = await self._runner.run(
+                    (
+                        "uv",
+                        "pip",
+                        "install",
+                        "--python",
+                        str(interpreter),
+                        "--requirements",
+                        str(self._record_path),
+                    ),
+                    env=_uv_environment(
+                        self._runtime.uv_cache, UV_PYTHON_DOWNLOADS="never"
+                    ),
+                    timeout=_ENVIRONMENT_REBUILD_TIMEOUT_SECONDS,
                 )
-                return False
-        return installed == recorded
+        except TimeoutError:
+            return None
+        if rebuilt.returncode != 0:
+            logger.warning(
+                "[task-environment] recorded environment could not be "
+                "rebuilt; returncode={} stderr={}",
+                rebuilt.returncode,
+                stderr_text(rebuilt.stderr),
+            )
+        code = rebuilt.returncode
+        return code if code is not None and 0 <= code < 128 else None
 
     @property
     def _birth_path(self) -> Path:
@@ -1728,21 +1766,33 @@ class TaskEnvironmentManager:
     def environment_root(self) -> Path:
         return runtime_environment_root(self._runtime_root)
 
-    def _read_birth(self, context_id: ContextId) -> TaskEnvironmentBirth | None:
+    def _receipt(self) -> TaskEnvironmentBirth | None:
+        """The receipt beside the venv, or None when it is absent or damaged."""
+
+        recorded = _read_kept(self._birth_path)
+        if recorded is None:
+            return None
         try:
-            birth = TaskEnvironmentBirth.model_validate_json(
-                self._birth_path.read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
+            return TaskEnvironmentBirth.model_validate_json(recorded)
+        except ValueError:
+            return None
+
+    def _read_birth(self, context_id: ContextId) -> TaskEnvironmentBirth | None:
+        birth = self._receipt()
+        if birth is None:
             return None
         if birth.context_id != context_id:
             raise PermissionError(
                 "Managed Python environment belongs to another Context"
             )
+        if self.environment_root.is_symlink():
+            return None
         try:
             actual = _environment_directory_identity(self.environment_root)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return None
+        except OSError as error:
+            raise _environment_unreadable(error) from error
         if actual != (birth.directory_device, birth.directory_inode):
             return None
         return birth
@@ -1770,7 +1820,7 @@ class TaskEnvironmentManager:
                 raise PermissionError("The prepared Python environment was replaced")
             held = (
                 await self._installed()
-                if changes and not self._record_path.is_file()
+                if changes and _read_kept(self._record_path) is None
                 else None
             )
             yield EnvironmentChange(self, held)
@@ -1791,36 +1841,46 @@ class TaskEnvironmentManager:
         await to_thread.run_sync(self._runtime_root.mkdir, 0o755, True, True)
         await to_thread.run_sync(shared_dir.mkdir, 0o755, True, True)
         birth = self._read_birth(context_id)
+        recorded = _read_kept(self._record_path)
         runtime = await self._runtime.entry()
         venv = runtime_environment_root(self._runtime_root)
-        if (
+        usable = (
             await to_thread.run_sync(_venv_python_minor, venv)
             == _runtime_python_minor()
             and find_venv_python(self._runtime_root) is not None
             and birth is not None
-            and not self._record_path.is_file()
-        ):
+            and recorded is None
+        )
+        if usable and birth is not None and not birth.missing:
             return TaskEnvironmentProvision.REUSED
+        # What code put into a venv itself is in no record.
+        lost_files = birth is not None and not usable
         existed = venv.exists() or venv.is_symlink()
-        recorded = self._record_path.is_file()
-        if existed:
-            self._discard.discard(venv)
-        self._birth_path.unlink(missing_ok=True)
-        await self._create_empty_venv(venv, runtime)
-        rebuilt = recorded and await self._rebuild()
-        if (
-            _venv_python_minor(venv) != _runtime_python_minor()
-            or find_venv_python(self._runtime_root) is None
-        ):
+        if usable:
+            recorded = (await self._installed()).encode()
+        else:
+            if existed:
+                self._discard.discard(venv)
+            self._birth_path.unlink(missing_ok=True)
+            await self._create_empty_venv(venv, runtime)
+        listed = () if recorded is None else tuple(recorded.decode().splitlines())
+        # A distribution whose own file is gone cannot come back; it is left
+        # out, so the others are still installed.
+        wanted = tuple(line for line in listed if not _names_a_lost_file(line))
+        interpreter = find_venv_python(self._runtime_root)
+        if _venv_python_minor(venv) != _runtime_python_minor() or interpreter is None:
             raise RuntimeError(
                 "Task environment construction did not publish a usable interpreter"
             )
+        exit_code = 0 if recorded is None else await self._install(interpreter, wanted)
+        installed = exit_code == 0
         device, inode = _environment_directory_identity(venv)
         birth = TaskEnvironmentBirth(
             context_id=context_id,
             birth_id=uuid.uuid4().hex,
             directory_device=device,
             directory_inode=inode,
+            missing=() if installed else wanted,
         )
         receipt = self._birth_path.with_name(
             f".environment-birth-{uuid.uuid4().hex}.json"
@@ -1833,13 +1893,14 @@ class TaskEnvironmentManager:
         finally:
             receipt.unlink(missing_ok=True)
         # The record has served once the new birth is published; a later
-        # eviction writes a fresh one.
-        self._record_path.unlink(missing_ok=True)
-        if rebuilt:
+        # eviction writes a fresh one. An install that was cut off leaves it.
+        if exit_code is not None:
+            self.withdraw_record()
+        if recorded is not None and installed and wanted == listed and not lost_files:
             return TaskEnvironmentProvision.REBUILT
         return (
             TaskEnvironmentProvision.REPLACED
-            if existed or recorded
+            if existed or recorded is not None
             else TaskEnvironmentProvision.CREATED
         )
 

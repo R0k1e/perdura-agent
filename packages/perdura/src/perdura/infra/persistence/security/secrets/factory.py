@@ -6,7 +6,6 @@ selection a configuration concern (dictionary dispatch, no branching).
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -18,23 +17,21 @@ from perdura.infra.persistence.security.secrets.backend import (
 from perdura.infra.persistence.security.secrets.keyring_backend import (
     KeyringSecretBackend,
 )
+from perdura.primitive.durable_io import read_present
 from perdura.primitive.secrets import SecretBackendKind
 
 LOCAL_SECRETS_FILENAME = "secrets.json"
 
-_BUILDERS: dict[SecretBackendKind, Callable[[Path], ISecretBackend]] = {
-    SecretBackendKind.LOCAL: lambda secrets_dir: LocalSecretBackend(
-        secrets_dir / LOCAL_SECRETS_FILENAME
-    ),
-    SecretBackendKind.KEYRING: lambda secrets_dir: KeyringSecretBackend(
-        secrets_dir / KEYRING_INDEX_FILENAME
-    ),
+_STORES: dict[SecretBackendKind, tuple[str, Callable[[Path], ISecretBackend]]] = {
+    SecretBackendKind.LOCAL: (LOCAL_SECRETS_FILENAME, LocalSecretBackend),
+    SecretBackendKind.KEYRING: (KEYRING_INDEX_FILENAME, KeyringSecretBackend),
 }
 
 
 def build_secret_backend(kind: SecretBackendKind, secrets_dir: Path) -> ISecretBackend:
     """Construct the configured secret backend rooted at secrets_dir."""
-    return _BUILDERS[kind](secrets_dir)
+    filename, backend = _STORES[kind]
+    return backend(secrets_dir / filename)
 
 
 def stored_secret_values(secrets_dir: Path) -> Iterator[str]:
@@ -43,10 +40,9 @@ def stored_secret_values(secrets_dir: Path) -> Iterator[str]:
     Raises when a store that is there cannot be read whole.
     """
 
-    kinds = [SecretBackendKind.LOCAL]
-    if os.path.lexists(secrets_dir / KEYRING_INDEX_FILENAME):
-        kinds.append(SecretBackendKind.KEYRING)
-    for kind in kinds:
+    for kind, (filename, _backend) in _STORES.items():
+        if read_present(secrets_dir / filename) is None:
+            continue
         backend = build_secret_backend(kind, secrets_dir)
         for name in backend.list_names():
             value = backend.get(name)

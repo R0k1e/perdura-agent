@@ -23,6 +23,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
     ContextDirectoryEntry,
+    ContextGoneError,
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.command import Command
@@ -41,7 +42,7 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict
 
 
-class ContextNotFoundError(LookupError):
+class ContextNotFoundError(ContextGoneError):
     def __init__(self, context_id: ContextId) -> None:
         self.context_id = context_id
         super().__init__(f"Context does not exist: {context_id}")

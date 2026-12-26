@@ -333,9 +333,9 @@ async def test_a_command_for_another_contexts_environment_is_refused(
         (PackageAction.LIST, -9, TaskEnvironmentProvision.REUSED),
         (PackageAction.INSTALL, 0, TaskEnvironmentProvision.REUSED),
         (PackageAction.INSTALL, 1, TaskEnvironmentProvision.REUSED),
-        (PackageAction.INSTALL, -9, TaskEnvironmentProvision.REBUILT),
-        (PackageAction.INSTALL, 137, TaskEnvironmentProvision.REBUILT),
-        (PackageAction.REMOVE, None, TaskEnvironmentProvision.REBUILT),
+        (PackageAction.INSTALL, -9, TaskEnvironmentProvision.REPLACED),
+        (PackageAction.INSTALL, 137, TaskEnvironmentProvision.REPLACED),
+        (PackageAction.REMOVE, None, TaskEnvironmentProvision.REPLACED),
     ],
 )
 async def test_an_environment_whose_installer_was_cut_off_is_rebuilt(

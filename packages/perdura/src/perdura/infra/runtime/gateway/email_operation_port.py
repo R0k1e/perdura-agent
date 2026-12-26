@@ -17,6 +17,7 @@ from perdura.abi.plugin.email import (
     EmailConnection,
     EmailConnectResult,
     EmailDeliveryRoute,
+    EmailEvent,
     EmailMessageDetail,
     EmailMessageSummary,
     EmailOperationContext,
@@ -26,7 +27,6 @@ from perdura.abi.plugin.email import (
     EmailSendConfirmation,
     MaterializedEmailTransport,
     PreparedEmailTransport,
-    WatchedEmail,
     email_connection_identity,
     parse_email_security,
 )
@@ -150,7 +150,7 @@ class EmailInboundPort(Protocol):
         *,
         connection_id: str,
         connection_name: str,
-        event: WatchedEmail,
+        event: EmailEvent,
     ) -> bool: ...
 
 
@@ -159,9 +159,9 @@ class EmailAdapterPort(Protocol):
 
     async def disconnect(self) -> None: ...
 
-    def events(self) -> AsyncGenerator[WatchedEmail]: ...
+    def events(self) -> AsyncGenerator[EmailEvent]: ...
 
-    async def acknowledge(self, event: WatchedEmail) -> None: ...
+    async def acknowledge(self, event: EmailEvent) -> None: ...
 
     async def list_folders(self) -> list[str]: ...
 

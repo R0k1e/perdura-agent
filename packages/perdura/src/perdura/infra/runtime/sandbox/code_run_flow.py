@@ -100,7 +100,10 @@ from perdura.kernel.execution.observation_render import (
 )
 from perdura.kernel.execution.public_value_projection import project_python_value
 from perdura.kernel.execution.python_value import PythonValueGraph
-from perdura.kernel.execution.workspace_changes import build_workspace_changes
+from perdura.kernel.execution.workspace_changes import (
+    WorkspaceChanges,
+    build_workspace_changes,
+)
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import StepId
 from perdura.primitive.text import omission_line, whole_at
@@ -937,7 +940,10 @@ async def _run(
         )
     except Exception as error:
         logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
-        report["file_writes"] = []
+        # What changed is unknown now, and not nothing.
+        report["workspace_changes"] = WorkspaceChanges(incomplete=True).model_dump(
+            mode="json"
+        )
     if run.context is not None:
         try:
             report["context_edit"] = run.context.edit()

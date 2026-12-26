@@ -621,6 +621,8 @@ class EmailEvent(BaseModel):
     It carries what deciding whether to read the message needs and none of its
     content: the bodies and attachments stay on the server until
     ``message.get()`` or ``message.download_attachment(index)`` reads them.
+    One that names no sender that can be read is not taken in: ``refusal`` says
+    why, and ``raw_headers`` holds what its header says.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -629,7 +631,8 @@ class EmailEvent(BaseModel):
     uidvalidity: str
     folder: str
     subject: str
-    sender: EmailAddress
+    sender: EmailAddress | None
+    refusal: str = ""
     to: tuple[EmailAddress, ...] = ()
     cc: tuple[EmailAddress, ...] = ()
     received_at: str = ""
@@ -650,24 +653,6 @@ class EmailEvent(BaseModel):
             raise ValueError("EmailEvent.folder must be non-empty")
         if not self.subject:
             raise ValueError("EmailEvent.subject must be non-empty")
+        if (self.sender is None) is not bool(self.refusal):
+            raise ValueError("EmailEvent has either a sender or a refusal")
         return self
-
-
-class RefusedEmail(BaseModel):
-    """One watched arrival that cannot be taken in; it stays on the server.
-
-    ``sender`` and ``subject`` are the header's own words, empty when they
-    cannot be read either.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    imap_uid: str
-    uidvalidity: str
-    folder: str
-    sender: str = ""
-    subject: str = ""
-    reason: str
-
-
-type WatchedEmail = EmailEvent | RefusedEmail

@@ -23,7 +23,6 @@ from perdura.app.application_boundary import (
     authorize_operator_call,
 )
 from perdura.app.context_actor_access import (
-    ContextNotFoundError,
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_row_reads import abandonable_reads
@@ -38,9 +37,9 @@ from perdura.kernel.context.workspace_grants import (
     RevokeWorkspaceGrant,
 )
 from perdura.kernel.instance.context_provisioning import (
-    ContextDeletedError,
     ContextDirectory,
     ContextDirectoryEntry,
+    ContextGoneError,
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.command import Command
@@ -213,7 +212,7 @@ async def read_task_permissions(
                         anyio.fail_after(read_timeout_seconds),
                     ):
                         found_title = await runtime.stored_title(call, context_id)
-                except (ContextDeletedError, ContextNotFoundError):
+                except ContextGoneError:
                     return
                 except (ContextRuntimeUnavailableError, TimeoutError, OSError):
                     found_title = None
@@ -229,7 +228,7 @@ async def read_task_permissions(
                     plugins=plugins,
                 )
                 return
-            except (ContextDeletedError, ContextNotFoundError):
+            except ContextGoneError:
                 return
             except (TimeoutError, OSError):
                 results[index] = UnreadableTaskPermissionContext(

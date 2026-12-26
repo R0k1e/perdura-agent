@@ -462,9 +462,46 @@ async def test_an_unreadable_head_starts_empty_and_says_why(
             assert any("empty" in note for note in notes), notes
 
 
+def _environment_receipt(store_root: Path, context: ContextId) -> Path:
+    environment = context_environment_root(store_root, context)
+    return environment.parent / f".{environment.name}-birth.json"
+
+
 @pytest.mark.anyio
-async def test_a_head_that_cannot_be_read_now_is_kept_and_used_later(
+async def test_the_code_on_a_replaced_environment_is_told_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    first_turn = execute_python_turn("Binding a value.", "df = [3, 5]")
+    read = execute_python_turn(
+        "Reading the value.", 'report = {"seen": df}\n' + written_report_return()
+    )
+    async with scripted_inference(
+        store_root, monkeypatch, (first_turn, _RETURN_ROWS, read)
+    ):
+        async with open_lane_host(store_root) as host:
+            first = await _execute(host, "bind and return")
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
+            context_id = str(first.context_id)
+        _environment_receipt(store_root, ContextId(context_id)).unlink()
+        async with open_lane_host(store_root) as host:
+            before = await _settled_count(host, context_id)
+            _, report = await _follow_up(host, context_id, "What is the value?")
+            assert report == {"seen": [3, 5]}
+            notes = _restore_notes(await _settled_since(host, context_id, before))
+            assert any("may be missing" in note for note in notes), notes
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("unread", "told"),
+    [
+        ("the namespace", "The saved namespace could not be read"),
+        ("the environment", "Its Python environment is there and could not be read"),
+    ],
+)
+async def test_what_cannot_be_read_now_is_kept_and_used_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unread: str, told: str
 ) -> None:
     store_root = tmp_path / "instance"
     bind_older = execute_python_turn("Binding a first value.", "df = [0]")
@@ -484,7 +521,12 @@ async def test_a_head_that_cannot_be_read_now_is_kept_and_used_later(
             context_id = str(first.context_id)
         root = context_namespace_root(store_root, ContextId(context_id))
         (head,) = _generation_names(root)
-        manifest, aside = root / head / "manifest.json", tmp_path / "manifest.json"
+        manifest = (
+            root / head / "manifest.json"
+            if unread == "the namespace"
+            else _environment_receipt(store_root, ContextId(context_id))
+        )
+        aside = tmp_path / "aside.json"
         manifest.rename(aside)
         manifest.symlink_to(manifest)
         async with open_lane_host(store_root) as host:
@@ -506,9 +548,7 @@ async def test_a_head_that_cannot_be_read_now_is_kept_and_used_later(
             )
             (failed,) = await _settled_since(host, context_id, before)
             assert failed.outcome is CodeRunOutcome.INTERRUPTED
-            assert "The saved namespace could not be read" in json.dumps(
-                inference.received_payloads
-            )
+            assert told in json.dumps(inference.received_payloads)
             assert _generation_names(root) == {head}
             manifest.unlink()
             aside.rename(manifest)

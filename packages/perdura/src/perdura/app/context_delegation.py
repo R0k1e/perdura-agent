@@ -133,7 +133,10 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import StoppedAgent, left_open, stopped_agent
-from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
+    ContextGoneError,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -181,8 +184,7 @@ _OWNER_DELETED_REASON = (
 # to serve. One of them never ends the reconciliation of the rest.
 _COUNTERPART_UNAVAILABLE = (
     ContextAccessDenied,
-    ContextNotFoundError,
-    ContextDeletedError,
+    ContextGoneError,
     ContextRuntimeUnavailableError,
     ContextCommandRefused,
 )
@@ -814,9 +816,7 @@ class ContextDelegations:
                 more = await self._reconcile_one(delegator_id, record, owner)
                 rests &= record.outcome is None or not more
             except _COUNTERPART_UNAVAILABLE as error:
-                rests &= record.outcome is None or isinstance(
-                    error, (ContextNotFoundError, ContextDeletedError)
-                )
+                rests &= record.outcome is None or isinstance(error, ContextGoneError)
                 logger.debug(
                     "Delegation {} is not reconciled now: {}",
                     record.delegation_id,

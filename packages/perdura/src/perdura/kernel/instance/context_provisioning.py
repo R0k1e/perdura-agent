@@ -33,7 +33,11 @@ class ContextProvisioningPhase(StrEnum):
     DELETED = "deleted"
 
 
-class ContextDeletedError(LookupError):
+class ContextGoneError(LookupError):
+    """There is no Context of this identity, now or later."""
+
+
+class ContextDeletedError(ContextGoneError):
     """The Context existed and was deleted; only its identity remains."""
 
     def __init__(self, context_id: ContextId) -> None:

@@ -65,8 +65,6 @@ from perdura.abi.plugin.email import (
     EmailSecurity,
     MaterializedEmailTransport,
     PreparedEmailTransport,
-    RefusedEmail,
-    WatchedEmail,
 )
 from perdura.abi.plugin.email_credentials import prepare_email_credentials
 from perdura.abi.plugin.gateway import IngressQueuesConfig
@@ -644,7 +642,7 @@ async def test_a_mail_that_cannot_be_taken_in_is_handed_on_as_refused() -> None:
         )
         await adapter.connect()
         stream = adapter.events()
-        read: list[WatchedEmail] = []
+        read: list[EmailEvent] = []
         try:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 for _mail in mails:
@@ -655,12 +653,11 @@ async def test_a_mail_that_cannot_be_taken_in_is_handed_on_as_refused() -> None:
             await adapter.disconnect()
         assert not server.commands_named("STORE")
     *refused, good = read
-    assert isinstance(good, EmailEvent)
-    assert good.subject == "Good"
+    assert (good.subject, good.refusal) == ("Good", "")
     assert [
-        (mail.imap_uid, mail.sender, mail.subject)
+        (mail.imap_uid, mail.raw_headers.get("From", ""), mail.subject)
         for mail in refused
-        if isinstance(mail, RefusedEmail)
+        if mail.refusal
     ] == [
         ("7", "", "No sender"),
         ("8", "MAILER-DAEMON", "Undelivered"),
@@ -885,9 +882,9 @@ async def test_a_message_with_no_sender_is_handed_on_once_and_left_behind() -> N
         finally:
             await adapter.disconnect()
 
-    assert [(event.imap_uid, type(event)) for event in events] == [
-        ("7", RefusedEmail),
-        ("8", EmailEvent),
+    assert [(event.imap_uid, bool(event.refusal)) for event in events] == [
+        ("7", True),
+        ("8", False),
     ]
     assert server.fetched_uids.count("7") == 1
 

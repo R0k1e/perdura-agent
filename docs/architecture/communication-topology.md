@@ -443,7 +443,7 @@ metadata a read would list, and no body. A message with no text or HTML part,
 attachment-only or empty, is an event like any other and reads as empty bodies
 with its attachments. A message whose From names no sender, whose
 header names an address that is no mailbox, or whose BODYSTRUCTURE cannot be
-read is handed on as a `RefusedEmail`, and `EmailInboundService` states it to
+read is handed on with its `refusal`, and `EmailInboundService` states it to
 the Context that watches the folder as `event.source_item_refused`; so does it
 with a mail the Context itself refuses.
 `normalize_email_event` renders that event as the
