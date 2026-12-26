@@ -11,6 +11,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from perdura.infra.persistence.message_log.released_upgrade import timed_waits
 from perdura.primitive.identities import OccurredAt
 
 from helpers.held_schedule_clock import HeldScheduleClock
@@ -37,6 +38,7 @@ class LivedInstance:
         self.clock = HeldScheduleClock(monkeypatch)
         # The Host starts right after v0.1.4 stopped, so it missed no firing.
         self.clock.now = self.last_fact()
+        monkeypatch.setattr(timed_waits, "time", lambda: float(self.clock.now))
 
     def stores(self) -> tuple[Path, ...]:
         return (

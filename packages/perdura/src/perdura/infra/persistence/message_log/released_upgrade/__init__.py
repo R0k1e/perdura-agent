@@ -41,6 +41,7 @@ from .results import move_results
 from .retired_work import convert_retired_work
 from .seal import seal_released_upgrade
 from .settled_inbox import settle_inbox
+from .timed_waits import carry_timed_waits
 from .value_index import index_values
 from .wait_positions import materialize_wait_positions
 from .workspace_delegations import delegate_open_hand_offs
@@ -51,6 +52,7 @@ RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
     retire_waits_and_event_actions,
     materialize_grounded_write_versions,
     write_event_occurrences,
+    carry_timed_waits,
     materialize_wait_positions,
     build_inbox,
     move_results,

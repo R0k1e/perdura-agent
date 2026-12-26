@@ -92,13 +92,9 @@ def _hourly(state: ContextView) -> EventSubscriptionRecord:
 def _next_look(state: ContextView) -> OccurredAt:
     """When the hourly timer of the watching workspace fires next."""
 
-    (pending,) = (
-        schedule
-        for schedule in state.pending_schedules
-        if getattr(schedule.target, "subscription_id", None)
-        == _hourly(state).subscription.subscription_id
-    )
-    return pending.due_at
+    due = _hourly(state).waits_until
+    assert due is not None
+    return due
 
 
 async def test_a_lived_instance_works_on(

@@ -12,10 +12,12 @@ from hashlib import sha256
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT
 from perdura.kernel.messaging.json_codec import canonical_model_json, parse_json_value
+from perdura.primitive.identities import LogPosition
 from pydantic import BaseModel
 
 from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
+from .stored_records import record_key
 
 
 def decode_retired[PayloadT: BaseModel](
@@ -98,7 +100,44 @@ def write_retired(
     )
 
 
+def append_retired(
+    connection: sqlite3.Connection,
+    partition: str,
+    key: str,
+    payload: BaseModel,
+    changed: LogPosition,
+) -> None:
+    """Add one record after a partition's others, creating the partition."""
+
+    text, digest = captured_payload(payload)
+    connection.execute(
+        "INSERT INTO actor_state_partition (partition, record_count, "
+        "last_changed_position) VALUES (?, 0, ?) ON CONFLICT(partition) DO NOTHING",
+        (partition, changed),
+    )
+    connection.execute(
+        "INSERT INTO actor_state_record (partition, record_key, ordinal, "
+        "payload_json, payload_sha256, last_changed_position) VALUES "
+        "(?, ?, (SELECT count(*) FROM actor_state_record WHERE partition = ?), "
+        "?, ?, ?)",
+        (
+            partition,
+            record_key(key),
+            partition,
+            pack_record_payload(text),
+            digest,
+            changed,
+        ),
+    )
+    connection.execute(
+        "UPDATE actor_state_partition SET record_count = record_count + 1, "
+        "last_changed_position = max(last_changed_position, ?) WHERE partition = ?",
+        (changed, partition),
+    )
+
+
 __all__ = [
+    "append_retired",
     "captured_payload",
     "decode_retired",
     "drop_retired",

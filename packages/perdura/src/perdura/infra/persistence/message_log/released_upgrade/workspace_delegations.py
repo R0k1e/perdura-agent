@@ -86,11 +86,10 @@ from ...context.layout import context_store_path
 from ...instance.store_layout import instance_private_root, store_message_log_path
 from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
-from ..record_payload import pack_record_payload
 from ..retired_partitions import RetiredPartition
 from .namespace_owner import store_directory
 from .other_store import read_other_store
-from .retired import captured_payload, write_retired
+from .retired import append_retired, write_retired
 from .retired_work import append_settlements
 from .stored_records import record_key, released_owner, released_records
 
@@ -295,14 +294,14 @@ def _receive(
             )
         }
     )
-    _append(
+    append_retired(
         connection,
         RetiredPartition.WORK_ITEM,
         str(item.work_item_id),
         item,
         started,
     )
-    _append(
+    append_retired(
         connection,
         RetiredPartition.COMMUNICATION_MESSAGE,
         hand_off.key.request_message_id,
@@ -312,7 +311,7 @@ def _receive(
     if _opening_asks(connection, metadata):
         return
     consumer = _goal_inference(connection, metadata)
-    _append(
+    append_retired(
         connection,
         RetiredPartition.INBOX_ENTRY,
         hand_off.key.request_message_id,
@@ -550,42 +549,6 @@ def _records(connection: sqlite3.Connection, partition: str):
         "SELECT 1 FROM actor_state_partition WHERE partition = ?", (partition,)
     ).fetchone()
     return () if exists is None else tuple(released_records(connection, partition))
-
-
-def _append(
-    connection: sqlite3.Connection,
-    partition: str,
-    key: str,
-    payload: BaseModel,
-    changed: LogPosition,
-) -> None:
-    """Add one record after a partition's others, creating the partition."""
-
-    text, digest = captured_payload(payload)
-    connection.execute(
-        "INSERT INTO actor_state_partition (partition, record_count, "
-        "last_changed_position) VALUES (?, 0, ?) ON CONFLICT(partition) DO NOTHING",
-        (partition, changed),
-    )
-    connection.execute(
-        "INSERT INTO actor_state_record (partition, record_key, ordinal, "
-        "payload_json, payload_sha256, last_changed_position) VALUES "
-        "(?, ?, (SELECT count(*) FROM actor_state_record WHERE partition = ?), "
-        "?, ?, ?)",
-        (
-            partition,
-            record_key(key),
-            partition,
-            pack_record_payload(text),
-            digest,
-            changed,
-        ),
-    )
-    connection.execute(
-        "UPDATE actor_state_partition SET record_count = record_count + 1, "
-        "last_changed_position = max(last_changed_position, ?) WHERE partition = ?",
-        (changed, partition),
-    )
 
 
 def _owed(

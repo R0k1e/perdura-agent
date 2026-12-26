@@ -5,8 +5,8 @@ longer exist. This step rewrites them to the shapes the running Context writes
 now, or removes them where nothing replaces them:
 
 - the admission-wait log index is dropped;
-- a WorkItem's registered wait, a Run wait's timeout and a Step failure's
-  wait-boundary refusal are removed;
+- a Run wait's timeout and a Step failure's wait-boundary refusal are removed.
+  `carry_timed_waits` reads and removes a WorkItem's registered wait;
 - an Operation an event `spawn` action started is claimed by the firing it ran
   for, so the firing still states how its command ended. No CodeRun is made up
   for it, so it counts toward no failure limit;
@@ -28,10 +28,11 @@ now, or removes them where nothing replaces them:
   a function that prints the original, from which the running Context tells the
   Agent once;
 - an inbox frame's payload takes the current shape of its Message. A frame
-  about a retired wait is removed with its deliveries. The end of an event
-  `spawn` command is claimed by the Run it was assigned to, which answers it;
-  one assigned to no Run stays unclaimed, for the next turn to answer, as the
-  next Run of v0.1.4 answered it.
+  about a retired wait is removed with its deliveries: it told the Agent only
+  that the wait was over, and what ended the wait is an input of its own that
+  stays. The end of an event `spawn` command is claimed by the Run it was
+  assigned to, which answers it; one assigned to no Run stays unclaimed, for
+  the next turn to answer, as the next Run of v0.1.4 answered it.
 
 Record payloads are read unpacked and written back packed as the current format
 stores them, with the digest of the unpacked canonical text. The log is
@@ -114,7 +115,6 @@ def retire_waits_and_event_actions(connection: sqlite3.Connection) -> None:
                     started,
                 ),
             ),
-            (RetiredPartition.WORK_ITEM, _work_item),
             (RetiredPartition.RUN, _run),
             (RetiredPartition.STEP, _step),
             (RetiredPartition.CURRENT_STEP, _step),
@@ -411,12 +411,6 @@ def _current_action(subscription: _Payload) -> _Payload | None:
         f"    {line}\n" for line in (*lines, f"raise NeedsDecision({reason!r})")
     )
     return {"name": name, "code": f"async def {name}(event):\n{body}"}
-
-
-def _work_item(record: _Payload) -> _Payload | None:
-    if "active_wait" not in record:
-        return record
-    return {key: value for key, value in record.items() if key != "active_wait"}
 
 
 def _run(record: _Payload) -> _Payload | None:
