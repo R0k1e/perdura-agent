@@ -43,6 +43,16 @@ class HeldContext:
         with self._connection:
             change(ContextTransaction(self._store, _START))
 
+    def damage(self, kind: str, key: str) -> None:
+        """Make one stored row unreadable."""
+
+        with self._connection:
+            changed = self._connection.execute(
+                "UPDATE object SET body = ? WHERE kind = ? AND key = ?",
+                (b"{}", kind, key),
+            )
+        assert changed.rowcount == 1
+
     def ask[AnswerT](
         self,
         question: Callable[[ContextRows], AnswerT],

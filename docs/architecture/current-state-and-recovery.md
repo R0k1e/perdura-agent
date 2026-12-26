@@ -200,7 +200,10 @@ of its code. The Dashboard's lists of code and activity show a CodeRun whose
 settlement is damaged with the status `unreadable`; its detail is refused by
 name. The delegations of an Agent are brought up to date each on its own.
 A damaged one is left alone and logged once by name, code that awaits it is
-refused by name, and the rest goes on.
+refused by name, and the rest goes on. Its result, or a reply to its request,
+is kept and starts nothing until the row reads again: only that row says which
+request the work was for, and so with which permissions the answer may run.
+Other inputs of the Agent are answered meanwhile.
 
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a

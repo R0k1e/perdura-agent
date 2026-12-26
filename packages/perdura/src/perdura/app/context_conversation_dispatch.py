@@ -86,7 +86,11 @@ from perdura.kernel.context.conversation import (
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.delegation_records import Delegation
-from perdura.kernel.context.flag_rows import code_call_flags, posted_flags
+from perdura.kernel.context.flag_rows import (
+    code_call_flags,
+    posted_flags,
+    refused_inputs,
+)
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_code import open_code_run
@@ -311,13 +315,15 @@ class ContextConversationDispatcher:
             except ContextAccessDenied:
                 return
             definitions = self._definitions(context_id)
-            due, forgotten = await self._contexts.read(
+            due, forgotten, refused = await self._contexts.read(
                 context_id,
                 lambda rows: (
                     next_inference(rows, definitions),
                     forgotten_work(rows, definitions),
+                    refused_inputs(rows),
                 ),
             )
+            self._delegations.name_damage(context_id, refused)
             if due is None:
                 if forgotten is not None:
                     await self._delegations.remind_held(*forgotten)

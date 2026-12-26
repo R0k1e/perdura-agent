@@ -29,6 +29,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
+from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.idle_rows import (
     awaits_nothing,
     control_waits,
@@ -266,7 +267,7 @@ def _waiting(
                 events.append(entry)
             continue
         posted = message_row(rows, entry.source_message_id)
-        if posted.sender_endpoint_id == own:
+        if posted.sender_endpoint_id == own or refusing_damage(rows, entry) is not None:
             continue
         said = True
         if not _answers_a_finished_call(rows, posted) and entry_wakes(

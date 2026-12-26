@@ -199,7 +199,11 @@ def _arriving_copy(rows: RowReader, data: ReceiveContextMessage) -> _Sources | N
         ),
         None,
     )
-    return None if sender is None else _said(rows, sender, data.message)
+    if sender is None or _damaged(rows, _delegation_answered(rows, data.message)):
+        # Without its delegation it is kept, and waits as `refusing_damage` says:
+        # refused here it would hold up all that its sender says after it.
+        return None
+    return _said(rows, sender, data.message)
 
 
 def _arriving_delegation(rows: RowReader, data: ReceiveDelegation) -> _Sources:
@@ -440,10 +444,9 @@ def _said(
     message: PostedCommunicationMessage,
 ) -> _Sources:
     stated = message.request_flags
-    asked = () if message.reply_to is None else _author_sources(rows, message.reply_to)
     if isinstance(message.content, InteractionResponseContent):
         # An answer to a card goes on with the work that asked.
-        return asked
+        return _asked(rows, message)
     if not isinstance(sender, ContextEndpointDescriptor):
         return (stated or _OWN,)
     context = context_of(rows)
@@ -459,11 +462,18 @@ def _said(
         return (_OWN, stated or _OWN)
     # Another Agent goes on with the work that asked it, within the flags of
     # the work it sent this from.
+    asked = _asked(rows, message)
     if stated is None:
         return asked
     if stated.stated:
         return (*(asked or (_OWN,)), stated)
     return asked or (_OWN,)
+
+
+def _asked(rows: RowReader, message: PostedCommunicationMessage) -> _Sources:
+    """The sources of the message this one answers."""
+
+    return () if message.reply_to is None else _author_sources(rows, message.reply_to)
 
 
 def _code(rows: RowReader, code_run_id: CodeRunId | None) -> _Sources:
@@ -533,6 +543,18 @@ def _newest_code_runs(rows: RowReader) -> Iterator[CodeRunRecord]:
         before = page[-1][0]
 
 
+def _delegation_asked_by(rows: RowReader, message_id: MessageId) -> MessageId | None:
+    """The delegation whose request this message is, told without reading it."""
+
+    return next(
+        (
+            MessageId(key)
+            for _number, (key,) in rows.keys(DELEGATION, "request", str(message_id))
+        ),
+        None,
+    )
+
+
 def _author_sources(rows: RowReader, message_id: MessageId) -> _Sources:
     """The request authority of one of this Agent's messages."""
 
@@ -547,8 +569,8 @@ def _author_sources(rows: RowReader, message_id: MessageId) -> _Sources:
         if isinstance(posted.content, InteractionRequestContent):
             return _of_run(rows, posted.content.run_id)
         return _of_run(rows, None if posted.origin is None else posted.origin.run_id)
-    for _number, (delegation_id,) in rows.keys(DELEGATION, "request", str(message_id)):
-        return _delegated(rows, MessageId(delegation_id))
+    if (delegation_id := _delegation_asked_by(rows, message_id)) is not None:
+        return _delegated(rows, delegation_id)
     # The receiver alone keeps a message sent to an Agent below; the call that
     # sent it names it in its result.
     return next(
@@ -611,12 +633,73 @@ def _idle(rows: RowReader, entry: InboxEntry) -> _Sources:
 
 
 def _delegated(rows: RowReader, delegation_id: MessageId) -> _Sources:
-    try:
-        delegation = rows.get(DELEGATION, str(delegation_id))
-    except StoredRowInvalid:
-        # Its request is unknown, so every one it may have come from counts.
-        return _unnamed_sources(rows)
+    delegation = rows.get(DELEGATION, str(delegation_id))
     return () if delegation is None else _code(rows, delegation.code_run_id)
+
+
+# What tells an Agent of work it delegated, by the delegation it names.
+_DELEGATION_FACTS: Mapping[
+    MessageName,
+    type[DelegationSettled | DelegationOwnerLost | DelegationOwnerStopped],
+] = {
+    DELEGATION_SETTLED: DelegationSettled,
+    DELEGATION_OWNER_LOST: DelegationOwnerLost,
+    DELEGATION_OWNER_STOPPED: DelegationOwnerStopped,
+}
+
+
+def _delegation_of(rows: RowReader, entry: InboxEntry) -> MessageId | None:
+    """The delegation an input takes its flags from, if it is of one."""
+
+    if (fact := _DELEGATION_FACTS.get(entry.name)) is not None:
+        return fact.model_validate(entry.body).delegation_id
+    if entry.channel_id is None:
+        return None
+    posted = rows.get(MESSAGE, str(entry.source_message_id))
+    return None if posted is None else _delegation_answered(rows, posted)
+
+
+def _delegation_answered(
+    rows: RowReader, message: PostedCommunicationMessage
+) -> MessageId | None:
+    """The delegation whose request a message answers."""
+
+    if message.reply_to is None or rows.get(MESSAGE, str(message.reply_to)) is not None:
+        return None
+    return _delegation_asked_by(rows, message.reply_to)
+
+
+def _damaged(
+    rows: RowReader, delegation_id: MessageId | None
+) -> StoredRowInvalid | None:
+    if delegation_id is None:
+        return None
+    try:
+        rows.get(DELEGATION, str(delegation_id))
+    except StoredRowInvalid as damage:
+        return damage
+    return None
+
+
+def refusing_damage(rows: RowReader, entry: InboxEntry) -> StoredRowInvalid | None:
+    """The damaged delegation an input belongs to, which refuses the input.
+
+    Nothing else says which request the work was delegated for, so the input
+    could run with more permissions than that request had. It waits unclaimed
+    until the row reads again, and every other input is answered meanwhile.
+    """
+
+    return _damaged(rows, _delegation_of(rows, entry))
+
+
+def refused_inputs(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
+    """The damage behind every waiting input that is refused for it."""
+
+    return tuple(
+        damage
+        for entry in rows.where(INPUT, "unclaimed", "1")
+        if (damage := refusing_damage(rows, entry)) is not None
+    )
 
 
 # Where each input that is no message takes its flags. None states that the
@@ -635,14 +718,12 @@ INPUT_FLAGS = {
     WORK_CANCEL_REQUESTED: lambda rows, entry: _work(
         rows, WorkCancelRequested.model_validate(entry.body).work_item_id
     ),
-    DELEGATION_SETTLED: lambda rows, entry: _delegated(
-        rows, DelegationSettled.model_validate(entry.body).delegation_id
-    ),
-    DELEGATION_OWNER_LOST: lambda rows, entry: _delegated(
-        rows, DelegationOwnerLost.model_validate(entry.body).delegation_id
-    ),
-    DELEGATION_OWNER_STOPPED: lambda rows, entry: _delegated(
-        rows, DelegationOwnerStopped.model_validate(entry.body).delegation_id
+    **dict.fromkeys(
+        _DELEGATION_FACTS,
+        lambda rows, entry: _delegated(
+            rows,
+            _DELEGATION_FACTS[entry.name].model_validate(entry.body).delegation_id,
+        ),
     ),
     EVENT_FIRED: lambda rows, entry: _subscription(
         rows, EventFired.model_validate(entry.body).subscription_id
@@ -672,5 +753,7 @@ __all__ = [
     "code_run_flags",
     "limit_beside_running_code",
     "posted_flags",
+    "refused_inputs",
+    "refusing_damage",
     "submitted_flags",
 ]

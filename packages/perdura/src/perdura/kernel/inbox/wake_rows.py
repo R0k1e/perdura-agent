@@ -36,6 +36,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceRestored,
     SourceUnavailable,
 )
+from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
@@ -83,6 +84,8 @@ def entry_wakes(
 
     if entry.claimed:
         # A coroutine, a subscription or the router took it before the model.
+        return False
+    if refusing_damage(rows, entry) is not None:
         return False
     name = entry.name
     if name in CALL_END_MESSAGE_NAMES:

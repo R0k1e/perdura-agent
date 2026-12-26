@@ -1,11 +1,22 @@
 """One Inference runs at a time, and the rows say what the next one answers."""
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from helpers.context_definitions import context_message_registry
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
-from helpers.conversation_rows import AGENT, CONVERSATION_ROWS, post
+from helpers.conversation_rows import (
+    AGENT,
+    CONVERSATION,
+    CONVERSATION_ROWS,
+    PERSON,
+    agent_endpoint,
+    channel_rows,
+    endpoint_row,
+    post,
+)
 from helpers.inbox_entries import inbox_entry
 from helpers.row_commands import commit
 from helpers.work_rows import queued_inference, work_item
@@ -26,10 +37,11 @@ from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     MaintenanceRequest,
 )
-from perdura.kernel.context.delegation import WORK_IDLE_REMINDED
+from perdura.kernel.context.delegation import DELEGATION_SETTLED, WORK_IDLE_REMINDED
 from perdura.kernel.context.delegation_records import Delegation
+from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
-from perdura.kernel.context.rows import context_of
+from perdura.kernel.context.rows import DELEGATION, context_of
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
@@ -39,6 +51,7 @@ from perdura.kernel.inbox.next_inference import (
     next_inference,
     stopped_agent,
 )
+from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
@@ -357,4 +370,91 @@ async def test_an_agent_that_awaits_something_has_not_stopped(
     assert await _stops(store) is not None
     await store.step(lambda tx: tx.put(awaited))
     assert await _stops(store) is None
+    await store.log.close()
+
+
+_HANDED = Delegation(
+    delegation_id=MessageId("handed"),
+    receiver_context_id=ContextId("child"),
+    work_item_id=WorkItemId("part"),
+    request_message_id=MessageId("asked"),
+    task="A part",
+    sent_at=OccurredAt(1.0),
+)
+
+
+def _rewrite_handed(path: Path, body: str | bytes) -> str | bytes:
+    """Put this in the delegation's row, and give back what it held."""
+
+    with closing(sqlite3.connect(path / "domain.db")) as connection, connection:
+        ((held,),) = connection.execute(
+            "SELECT body FROM object WHERE kind = ? AND key = 'handed'",
+            (DELEGATION.name,),
+        ).fetchall()
+        connection.execute(
+            "UPDATE object SET body = ? WHERE kind = ? AND key = 'handed'",
+            (body, DELEGATION.name),
+        )
+    return held
+
+
+@pytest.mark.parametrize("told_by", ["result", "reply"])
+async def test_an_input_waits_while_the_delegation_it_belongs_to_does_not_read(
+    tmp_path: Path, told_by: str
+) -> None:
+    helper = agent_endpoint(ContextId("child"))
+    sender = helper.endpoint_id
+    store = await _agent(
+        tmp_path,
+        _ended("first"),
+        _HANDED,
+        endpoint_row(helper),
+        *channel_rows(CONVERSATION, AGENT, PERSON, helper.endpoint_id)[1:],
+    )
+    if told_by == "reply":
+        said = post("told", sender=sender, reply_to="asked", at=1.5).message
+        arrived = inbox_entry(
+            said.message_id,
+            source_context_id=ContextId("child"),
+            channel_id=CONVERSATION,
+            position=LogPosition(1),
+        )
+        await store.step(lambda tx: (tx.put(said), tx.put(arrived)))
+    else:
+        entry = inbox_entry(
+            MessageId("told"),
+            source_context_id=CONTEXT,
+            position=LogPosition(1),
+            name=DELEGATION_SETTLED,
+            payload={
+                "delegation_id": "handed",
+                "receiver_context_id": "child",
+                "work_item_id": "part",
+                "outcome": {"phase": "completed", "terminal_message_id": "done"},
+            },
+        )
+        await store.step(lambda tx: tx.put(entry))
+
+    async def needs() -> str | None:
+        return await store.read(
+            lambda rows: work_at_hand(
+                rows, lambda entry: entry_wakes(rows, entry, _DEFINITIONS)
+            )
+        )
+
+    assert await _next(store) is not None
+    held = _rewrite_handed(tmp_path, b"{}")
+    assert await _next(store) is None
+    assert await needs() != "input"
+    (refused,) = await store.read(refused_inputs)
+    assert (refused.kind, refused.key) == (DELEGATION.name, "handed")
+    # A person is answered meanwhile, and that Inference does not take it along.
+    _rewrite_handed(tmp_path, held)
+    await _says(store, "hello")
+    _rewrite_handed(tmp_path, b"{}")
+    assert await _led_by(store) == ("hello", ())
+    _rewrite_handed(tmp_path, held)
+    assert await store.read(refused_inputs) == ()
+    lead, others = await _led_by(store)
+    assert {lead, *others} == {"told", "hello"}
     await store.log.close()

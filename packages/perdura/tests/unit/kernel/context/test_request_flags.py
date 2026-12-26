@@ -90,6 +90,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.runtime_projection import narrowest_flags
 from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
@@ -505,6 +506,27 @@ def test_a_fact_about_started_work_carries_its_flags(fact: str, run: str) -> Non
 def test_a_recovery_and_a_retry_carry_the_flags_they_go_on_from(run: str) -> None:
     expected = RequestFlags(sandbox=_SANDBOXES[run])
     assert _carried(_state(), f"{run}-ended") == expected
+
+
+@pytest.mark.parametrize("told_by", ["result", "reply"])
+def test_a_damaged_delegation_widens_no_flags(told_by: str) -> None:
+    """The narrow request has ended and a wide one followed: neither is assumed."""
+
+    name, payload = _FACTS["delegation-result"]
+    reply = _message(context_endpoint_id(_HELPER), reply_to="narrow-asked")
+    state = _state(calls=False)
+    if told_by == "reply":
+        _with_messages(state, reply)
+    else:
+        _with_fact(state, name, payload("narrow"))
+    assert _carried(state, "input") == RequestFlags(sandbox=SandboxMode.READ_ONLY)
+    state.damage(DELEGATION.name, "narrow-delegation")
+    with pytest.raises(StoredRowInvalid) as refused:
+        _carried(state, "input")
+    assert (refused.value.kind, refused.value.key) == (
+        DELEGATION.name,
+        "narrow-delegation",
+    )
 
 
 def test_a_new_goal_ends_the_flags_of_the_old_one() -> None:

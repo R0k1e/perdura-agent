@@ -632,7 +632,7 @@ class ContextDelegations:
                 lookups=() if catching_up else ("live",),
             ),
         )
-        self._name_damage(context_id, damage)
+        self.name_damage(context_id, damage)
         by_owner: dict[ContextId, list[Delegation]] = {}
         for record in sent:
             by_owner.setdefault(record.receiver_context_id, []).append(record)
@@ -648,7 +648,7 @@ class ContextDelegations:
             context_id,
             partial(_readable, kind=WORK_ITEM, lookups=("live", "ended_again")),
         )
-        self._name_damage(context_id, damage)
+        self.name_damage(context_id, damage)
         item_ids = awaited | {
             item.work_item_id
             for item in held
@@ -695,10 +695,10 @@ class ContextDelegations:
             if record.receiver_context_id == owner_id
         )
 
-    def _name_damage(
+    def name_damage(
         self, context_id: ContextId, damage: tuple[StoredRowInvalid, ...]
     ) -> None:
-        """Say once of each damaged row that the work it holds is left alone."""
+        """Say once of each damaged row that its work and inputs are left alone."""
 
         for row in damage:
             named = (context_id, row.kind, row.key)
@@ -706,7 +706,8 @@ class ContextDelegations:
                 continue
             self._named_damage.add(named)
             logger.warning(
-                "Delegated work of {} is left alone: a stored row does not read; "
+                "Delegated work of {} is left alone, and no input of it runs: a "
+                "stored row does not read; "
                 "kind={} key={}",
                 *named,
             )

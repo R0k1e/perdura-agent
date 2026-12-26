@@ -40,9 +40,19 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from loguru import logger
+from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.kernel.communication.channel_rows import message_row
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
-from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_SETTLEMENT, DELEGATION
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_SETTLEMENT,
+    DELEGATION,
+    INPUT,
+)
+from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -316,3 +326,151 @@ async def test_a_damaged_delegation_leaves_the_rest_working(
                     assert key in str(refused.traceback), refused.traceback
                     left = [said for said in warned if "left alone" in said]
                     assert len(left) == 1 and key in left[0], warned
+
+
+_OPENS_ONE = (
+    "helper = await agents.create('Do it')\n"
+    "item = await helper.delegate('first-' + 'task')\n"
+    "'opened'"
+)
+_COMPLETES_WHEN_TOLD = (
+    "import asyncio\nfrom pathlib import Path\n"
+    "while not Path('finish').exists():\n    await asyncio.sleep(0.05)\n" + _COMPLETES
+)
+
+
+async def _controls(host: LaneHost, context_id: str, action: str) -> None:
+    state = await host.http.get(f"/api/v1/contexts/{context_id}/state")
+    done = await host.http.post(
+        f"/api/v1/contexts/{context_id}:{action}",
+        json={"expected_revision": state.json()["control_revision"]},
+        headers=headers(action, action),
+    )
+    assert done.is_success, done.text
+
+
+def _result_waits(state: ContextView) -> bool:
+    return any(
+        entry.name == DELEGATION_SETTLED
+        for entry in state.ask(lambda rows: rows.where(INPUT, "unclaimed", "1"))
+    )
+
+
+async def test_a_result_of_a_damaged_delegation_waits_and_a_person_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warned: list[str]
+) -> None:
+    root = tmp_path / "instance"
+    with DelegatedWorkInference(
+        *("Noted.",) * 24, tasks={"first-task": _COMPLETES_WHEN_TOLD}
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            inference.answer_when(
+                "Open it", execute_python_turn("Opening.", _OPENS_ONE)
+            )
+            workspace = await permitted_workspace_context(host)
+            await post_directed_message(host, workspace, "Open it")
+            state = await _state(
+                host,
+                workspace,
+                lambda state: len(state.delegations) == 1
+                and not state.open_code_runs
+                and state.active_inference is None,
+                "the delegation",
+            )
+            key = str(state.delegations[0].delegation_id)
+            # The result arrives while nothing may answer it.
+            await _controls(host, workspace, "pause")
+            (context_workspace_root(root, ContextId(workspace)) / "finish").touch()
+            await _state(host, workspace, _result_waits, "the result to arrive")
+            with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
+                await _controls(host, workspace, "resume")
+                await converse(host, workspace, "Still there?")
+                state = await _state(host, workspace, lambda _: True, "the Context")
+                assert _result_waits(state)
+                assert state.active_inference is None
+                assert any(DELEGATION.name in said and key in said for said in warned)
+            await converse(host, workspace, "Readable again?")
+            await _state(
+                host,
+                workspace,
+                lambda state: not _result_waits(state),
+                "the result to be read",
+            )
+
+
+def _claimed(state: ContextView, *, claimed: bool) -> list[str]:
+    """The texts of others that an Inference took, or that still wait for one."""
+
+    def texts(rows: RowReader) -> list[str]:
+        held = (
+            message_row(rows, entry.source_message_id)
+            for entry in rows.all(INPUT)
+            if entry.channel_id is not None and entry.claimed is claimed
+        )
+        return [
+            said.content.text
+            for said in held
+            if isinstance(said.content, TextMessageContent)
+        ]
+
+    return state.ask(texts)
+
+
+_REPLIES_WHEN_TOLD = (
+    "import asyncio\nfrom pathlib import Path\n"
+    "(kept,) = (await me.history(refs=[item.work_item_id]))['items']\n"
+    "asked = kept['work_item']['delegation']['request_message_id']\n"
+    "while not Path('finish').exists():\n    await asyncio.sleep(0.05)\n"
+    "await me.get(asked).reply('Which one?')\n"
+    "await me.parent.send(text='Beside it')"
+)
+
+
+async def test_a_reply_under_a_damaged_delegation_waits_and_the_next_message_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warned: list[str]
+) -> None:
+    root = tmp_path / "instance"
+    with DelegatedWorkInference(
+        *("Noted.",) * 24, tasks={"first-task": _REPLIES_WHEN_TOLD}
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            inference.answer_when(
+                "Open it", execute_python_turn("Opening.", _OPENS_ONE)
+            )
+            workspace = await permitted_workspace_context(host)
+            await post_directed_message(host, workspace, "Open it")
+            state = await _state(
+                host,
+                workspace,
+                lambda state: len(state.delegations) == 1
+                and not state.open_code_runs
+                and state.active_inference is None,
+                "the delegation",
+            )
+            (record,) = state.delegations
+            helper = str(record.receiver_context_id)
+            await _state(
+                host, helper, lambda state: bool(state.open_code_runs), "the helper"
+            )
+            key = str(record.delegation_id)
+            with damaged_rows(root, workspace, DELEGATION.name, keys=(key,)):
+                (context_workspace_root(root, ContextId(workspace)) / "finish").touch()
+                state = await _state(
+                    host,
+                    workspace,
+                    lambda state: "Beside it" in _claimed(state, claimed=True),
+                    "the message after the reply to be read",
+                )
+                await converse(host, workspace, "Still there?")
+                state = await _state(host, workspace, lambda _: True, "the Context")
+                assert _claimed(state, claimed=False) == ["Which one?"]
+                assert any(DELEGATION.name in said and key in said for said in warned)
+            await converse(host, workspace, "Readable again?")
+            await _state(
+                host,
+                workspace,
+                lambda state: "Which one?" in _claimed(state, claimed=True),
+                "the reply to be read",
+            )
