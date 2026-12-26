@@ -305,7 +305,7 @@ untouched. The writer packs a payload as it stores it. The third
 index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
 timeouts and wait-boundary refusals lose those fields. An Operation an event
 `spawn` action started stays and names the firing it ran for as its claim, and
-the firing's fact reads as one that selected a command or skipped it, so the
+the occurrence of that firing says whether its command was selected or skipped, so the
 Event pages state how each earlier command ended and which failure paused its
 subscription. No CodeRun is made for them, so none counts toward the failure
 limit. A subscription takes the time it was registered and last fired from its

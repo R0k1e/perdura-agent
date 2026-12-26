@@ -16,7 +16,7 @@ from helpers.queued_inference import configure_local_provider
 from perdura.kernel.context.rows import SUBSCRIPTION
 from pydantic import TypeAdapter
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _WATCH = """async def look(event):
     return "nothing"

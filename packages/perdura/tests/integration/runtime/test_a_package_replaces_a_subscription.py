@@ -20,7 +20,7 @@ from perdura.abi.plugin.events import EventSubscriptionStatus, TimerEverySource
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.sdk import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _PACKAGE = Path(__file__).parents[2] / "fixtures/v0_1_4_plugins/timer_replacer"
 _REPLACE = """

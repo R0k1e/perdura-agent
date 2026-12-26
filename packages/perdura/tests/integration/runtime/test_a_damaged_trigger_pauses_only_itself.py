@@ -21,7 +21,7 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.context.rows import EVENT_ACTION, EVENT_OCCURRENCE
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+pytestmark = pytest.mark.anyio
 
 _WATCH = """async def door(event):
     return "nothing at the door"

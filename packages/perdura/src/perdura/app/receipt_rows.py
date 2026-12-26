@@ -65,6 +65,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import rests_on_events
 from perdura.kernel.context.rows import (
@@ -76,7 +77,6 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     RESULT_PUBLICATION,
     RESULT_VERSION,
-    SUBSCRIPTION,
     TURN,
     WORK_ITEM,
     active_inference,
@@ -772,7 +772,7 @@ def _item_subscription_runs(
             identity = result.value.get("subscription_id")
             if not isinstance(identity, str):
                 continue
-            record = rows.get(SUBSCRIPTION, identity)
+            record = sound_subscription(rows, identity)
             if (
                 record is not None
                 and record.subscription.origin is EventSubscriptionOrigin.AGENT
@@ -831,7 +831,7 @@ def _firing_of_run(
     if entry is None or entry.name != EVENT_FIRED:
         return None
     fired = EventFired.model_validate(entry.body)
-    record = rows.get(SUBSCRIPTION, str(fired.subscription_id))
+    record = sound_subscription(rows, fired.subscription_id)
     if (
         record is not None
         and record.subscription.origin is EventSubscriptionOrigin.AGENT

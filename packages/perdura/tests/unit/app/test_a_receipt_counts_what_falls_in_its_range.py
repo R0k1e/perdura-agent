@@ -17,11 +17,8 @@ from helpers.long_context_reads import call_context
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.plugin.events import (
     EventFunctionAction,
-    EventSubscription,
     EventSubscriptionOrigin,
-    FireOrdinal,
     SubscriptionId,
-    TimerEventValue,
     TimerEverySource,
 )
 from perdura.abi.plugin.provider import CostBasis
@@ -41,7 +38,12 @@ from perdura.kernel.context.code_run_state import (
     event_code_command_id,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
-from perdura.kernel.context.events.models import EventFired, EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventFired,
+    EventSubscriptionRecord,
+    HeldSubscription,
+    event_action_id,
+)
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     ContextTransaction,
@@ -52,7 +54,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    ScheduleId,
     WorkItemId,
 )
 
@@ -220,29 +221,37 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                         terminal_at=OccurredAt(base_time + 2.0),
                     ),
                 ),
+                EventFunctionAction(name="tick", code="print('tick')"),
                 EventSubscriptionRecord(
-                    subscription=EventSubscription(
+                    subscription=HeldSubscription(
                         subscription_id=sub_a,
                         owner_context_id=owner,
                         origin=EventSubscriptionOrigin.AGENT,
                         name="crate-timer",
                         source=TimerEverySource(seconds=1.0),
                         filesystem_source=None,
-                        action=EventFunctionAction(name="tick", code="print('tick')"),
+                        action=event_action_id(
+                            EventFunctionAction(name="tick", code="print('tick')")
+                        ),
                     ),
+                    registered_at=OccurredAt(base_time),
                     registered_message_id=MessageId("reg-sub-a"),
                     fire_count=total_firings,
                 ),
+                EventFunctionAction(name="noisy", code="print('noisy')"),
                 EventSubscriptionRecord(
-                    subscription=EventSubscription(
+                    subscription=HeldSubscription(
                         subscription_id=sub_other,
                         owner_context_id=owner,
                         origin=EventSubscriptionOrigin.AGENT,
                         name="other-timer",
                         source=TimerEverySource(seconds=1.0),
                         filesystem_source=None,
-                        action=EventFunctionAction(name="noisy", code="print('noisy')"),
+                        action=event_action_id(
+                            EventFunctionAction(name="noisy", code="print('noisy')")
+                        ),
                     ),
+                    registered_at=OccurredAt(base_time),
                     registered_message_id=MessageId("reg-sub-other"),
                     fire_count=50,
                 ),
@@ -282,12 +291,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                 fire_id = MessageId(f"fire-a-{ordinal}")
                 fired = EventFired(
                     subscription_id=sub_a,
-                    source=TimerEventValue(
-                        schedule_id=ScheduleId(f"sched-a-{ordinal}"),
-                        fired_at=fired_at,
-                        fire_ordinal=FireOrdinal(ordinal),
-                    ),
-                    action=EventFunctionAction(name="tick", code="print('tick')"),
+                    runs_code=True,
                 )
                 tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
                 code_run_id = code_run_id_of(event_code_command_id(fire_id))
@@ -317,12 +321,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                     EVENT_FIRED,
                     EventFired(
                         subscription_id=sub_other,
-                        source=TimerEventValue(
-                            schedule_id=ScheduleId(f"sched-other-{ordinal}"),
-                            fired_at=at,
-                            fire_ordinal=FireOrdinal(ordinal),
-                        ),
-                        action=EventFunctionAction(name="noisy", code="print('noisy')"),
+                        runs_code=True,
                     ),
                     at=at,
                     source=SOURCE,
@@ -408,16 +407,20 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                         terminal_at=OccurredAt(o_base + 400.0),
                     ),
                 ),
+                EventFunctionAction(name="tick", code="print('tick')"),
                 EventSubscriptionRecord(
-                    subscription=EventSubscription(
+                    subscription=HeldSubscription(
                         subscription_id=sub_opening,
                         owner_context_id=opening_owner,
                         origin=EventSubscriptionOrigin.AGENT,
                         name="opening-timer",
                         source=TimerEverySource(seconds=1.0),
                         filesystem_source=None,
-                        action=EventFunctionAction(name="tick", code="print('tick')"),
+                        action=event_action_id(
+                            EventFunctionAction(name="tick", code="print('tick')")
+                        ),
                     ),
+                    registered_at=OccurredAt(o_base),
                     registered_message_id=MessageId("reg-sub-opening"),
                     fire_count=total_firings,
                 ),
@@ -454,12 +457,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
                 fire_id = MessageId(f"fire-o-{ordinal}")
                 fired = EventFired(
                     subscription_id=sub_opening,
-                    source=TimerEventValue(
-                        schedule_id=ScheduleId(f"sched-o-{ordinal}"),
-                        fired_at=fired_at,
-                        fire_ordinal=FireOrdinal(ordinal),
-                    ),
-                    action=EventFunctionAction(name="tick", code="print('tick')"),
+                    runs_code=True,
                 )
                 tx.fact(fire_id, EVENT_FIRED, fired, at=fired_at, source=SOURCE)
                 code_run_id = code_run_id_of(event_code_command_id(fire_id))
