@@ -453,7 +453,13 @@ A settlement after the window closed, or after the waiting inference ended
 (a Host stop included), wakes as a background one would. A call that finds
 its CodeRun already settled outside the window, as a replayed call does after
 a Host stop, reports that outcome instead of "running in the background".
-`notify=` decides which background settlements wake the model, `title=` names
+`notify=` decides which background settlements wake the model, and which ends
+of the calls that go on after this code. A call that gave a Handle works on when
+its code ends; its end is then an input of the Agent, recorded in the
+transaction that ends the call: well, badly or unknown alike, also when the next
+Host finds the work lost. Code that awaits the call takes that input, and so
+does code that reads the result before an inference took it, so an end is told
+once and the Agent need not poll. `title=` names
 the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
 reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
 an Operation's own timeout raises `TimeoutError` inside the program.

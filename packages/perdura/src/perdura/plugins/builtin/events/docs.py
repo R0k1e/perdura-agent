@@ -144,7 +144,9 @@ def get_module_docs() -> ModuleDocs:
             "you defined; event holds the firing's facts. The action is "
             "registered by name and definition: define it with async def at "
             "the top level of your code. notify says when the end of a firing's "
-            "run wakes you: on_failure (the default), always or never. A firing "
+            "run wakes you: on_failure (the default), always or never. It also "
+            "holds for a call the run leaves running: a firing that starts long "
+            "work whose good end you want to hear of needs always. A firing "
             "costs no inference unless it wakes you.",
             f"With action=None, a timer {_TIMER_WAKES}; a file watch, a "
             f"webhook or a WorkItem source {_EDGE_WAKES}.",
@@ -237,7 +239,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "subscription_id": "Its id; me.get(subscription_id) returns its Handle.",
                 "source": "The source as registered. A timer that fires once after some seconds reads {schedule: 'every', seconds, max_fires: 1}.",
                 "action": "{name, code}: the action function's name and definition, or None when each firing wakes you.",
-                "notify": "When a firing's run wakes you: always, on_failure or never.",
+                "notify": "When a firing's run, or a call it leaves running, wakes you: always, on_failure or never.",
                 "status": "active; paused, stopped until resume(); exhausted, its firings used up; or cancelled.",
                 "fire_count": "Firings so far.",
                 "origin": "'agent' for one an execution of this Context registered, which any execution here may cancel; 'runtime' for the runtime's own instruction watch, active only while its execution is live and not cancellable by an Agent.",

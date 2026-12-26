@@ -22,7 +22,7 @@ from statistics import median
 
 from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.run_owned_operations import WorkOperation
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.observability import FailedModelCallsView
@@ -310,10 +310,17 @@ def _predecessors(
         if claimed.name in {CODE_RUN_SETTLED, CODE_RUN_STILL_RUNNING}:
             code_run_id = body.get("code_run_id")
         elif claimed.name in CALL_END_MESSAGE_NAMES:
-            send = send_of(rows.get(OPERATION, str(body.get("operation_id"))))
+            operation = rows.get(OPERATION, str(body.get("operation_id")))
+            send = send_of(operation)
             if send is not None:
                 posted = rows.get(MESSAGE, str(send.message_id))
                 code_run_id = None if posted is None else posted.code_run_id
+            elif operation is not None and isinstance(
+                operation.origin, CodeRunOperationOrigin
+            ):
+                claim_id = str(operation.origin.claim_message_id)
+                for started in rows.where(CODE_RUN_RECORD, "claim", claim_id):
+                    code_run_id = str(started.code_run_id)
         elif claimed.name == INFERENCE_CONTEXT_FULL:
             origin = body.get("inference_origin")
             if isinstance(origin, dict):

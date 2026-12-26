@@ -278,6 +278,9 @@ class _Running:
     def measured(self, interval: ShellExecutionInterval) -> None:
         self.shell_execution = interval
 
+    def taken_back(self) -> None:
+        self.cancelled_by_agent = True
+
     def read_from(self, sources: tuple[SourceRead, ...]) -> None:
         self.sources = sources
 
@@ -323,6 +326,8 @@ class _Running:
             self.answer.set_exception(error)
 
     async def _ended(self, end: OperationEnd) -> OperationEnd:
+        if self.cancelled_by_agent:
+            end = end.model_copy(update={"taken_back": True})
         if end.shell_execution is None and self.shell_execution is not None:
             end = end.model_copy(update={"shell_execution": self.shell_execution})
         if self.sources and end.outcome is OperationOutcome.SUCCEEDED:

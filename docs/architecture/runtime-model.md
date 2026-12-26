@@ -248,6 +248,7 @@ An inference claims every pending input atomically when it starts.
 | `NeedsDecision` | Yes, once per settlement |
 | Long-running reminder | Yes; not fatal |
 | A result an awaiting coroutine consumed (Operation, reply, WorkItem) | No |
+| A call that ended after its code, which nobody awaits | As the settlement of that code, by its `notify` |
 | A delegated result nobody awaits | Yes, the delegator once; Personal for work it delegated for the person |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a maintenance-mode inference |

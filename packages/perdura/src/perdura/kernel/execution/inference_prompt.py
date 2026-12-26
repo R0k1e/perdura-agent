@@ -14,6 +14,7 @@ memory or a later clock changes only what follows them.
 import json
 from dataclasses import dataclass
 
+from perdura.abi.execution.agent_failure import call_label
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -163,7 +164,9 @@ readable: await me.history(refs=entry["sources"]).
 [Capabilities] lists the calls your code has beside Python and its standard \
 library; the names are bound, so use them without an import. A call shown \
 without await starts work and returns a Handle at once: await h gives its \
-result and await h.cancel() stops it. Any effect call takes \
+result and await h.cancel() stops it. Work that goes on after its code is not \
+lost: when it ends, well or badly, you get an input that says so, unless code \
+awaits it. So end your turn instead of polling. Any effect call takes \
 based_on=[file path, URL, entry or r_ id]; if one changed since you read it, \
 the call does nothing and raises StaleSource."""
 
@@ -995,7 +998,7 @@ def _claimed_code_run(rows: RowReader, claim_id: MessageId) -> str:
 
 
 def _call_of_ended_code(rows: RowReader, entry: InboxEntry) -> dict[str, object] | None:
-    """The call whose end this is, when it waited for an approval past its code."""
+    """The call whose end this is, when it went on after its code."""
 
     if (
         entry.name not in CALL_END_MESSAGE_NAMES
@@ -1008,6 +1011,7 @@ def _call_of_ended_code(rows: RowReader, entry: InboxEntry) -> dict[str, object]
         return None
     return {
         "name": operation.request.name,
+        "call": call_label(operation.request.name, operation.request.arguments),
         "code_run": _claimed_code_run(rows, operation.origin.claim_message_id),
         "code_ended": True,
         "outcome": operation.outcome,

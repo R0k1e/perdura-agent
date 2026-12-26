@@ -40,7 +40,7 @@ from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -3215,6 +3215,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                 program,
                 # The inference ends with a reply, so the wait stays available.
                 "Keeping the completed wait available.",
+                *(("The wait is over.",) if native_child and not current_none else ()),
             ),
         ):
             app = create_test_http_app(tmp_path)
@@ -3330,6 +3331,13 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                     origin.step_entered.wait, abandon_on_cancel=True
                                 )
                         assert "/probe" not in origin.paths
+                        if native_child:
+                            await wait_for_context_state(
+                                host,
+                                context_id=context.context_id,
+                                predicate=parked,
+                                what="the inference that began the wait to end",
+                            )
                         if current_none:
                             changed = await dashboard.patch(
                                 "/ui-api/v1/settings/instance",
@@ -3380,6 +3388,14 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                                         for item in current.operations
                                     ),
                                     what="the real browser wait to complete after its network response",
+                                )
+                                await wait_for_context_state(
+                                    host,
+                                    context_id=context.context_id,
+                                    predicate=lambda current: (
+                                        parked(current) and len(current.inferences) == 2
+                                    ),
+                                    what="the inference that is told the wait ended",
                                 )
                         if not native_child:
                             (pinned,) = tuple(

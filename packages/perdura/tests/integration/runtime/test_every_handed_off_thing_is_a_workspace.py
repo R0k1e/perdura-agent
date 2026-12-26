@@ -739,6 +739,12 @@ inspection = session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
 )
 
 
+_SHELL_ENDED_TURN = execute_python_turn(
+    "Report again, told that the command ended.",
+    '"finished"  # perdura-test: report returned\n',
+)
+
+
 @pytest.mark.anyio
 @pytest.mark.skipif(platform.system() != "Darwin", reason="macOS Seatbelt lifecycle")
 @pytest.mark.parametrize("stop", ["cancel", "reclaim", "shutdown"])
@@ -808,21 +814,22 @@ with socket.socket() as sock:
                 ):
                     pass
                 if stop != "shutdown":
+                    # The listener is up before the code that started it
+                    # settles; it is stopped once that code has ended, not
+                    # while the helper's inference waits on it.
+                    await _state(
+                        host,
+                        helper_id,
+                        lambda state: bool(state.code_run_ends),
+                        "the code that started the listener to settle",
+                    )
                     if stop == "cancel":
-                        # The listener is up before the code that started it
-                        # settles; the helper is asked to stop it once that
-                        # code has ended, not while its inference waits on it.
-                        await _state(
-                            host,
-                            helper_id,
-                            lambda state: bool(state.code_run_ends),
-                            "the code that started the listener to settle",
-                        )
                         inference.enqueue_response(_SHELL_CANCEL_TURN)
                         await post_directed_message(
                             host, helper_id, "Stop the listener."
                         )
                     else:
+                        inference.enqueue_response(_SHELL_ENDED_TURN)
                         (workspace / "release").touch()
                     closed = await _state(
                         host, helper_id, _reclaimed_or_failed, "helper finished"

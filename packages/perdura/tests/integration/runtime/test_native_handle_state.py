@@ -11,6 +11,7 @@ from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.inference_phases import SETTLED_PHASES
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -69,6 +70,7 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                 "Observe the running download.", _record_state("running.json")
             ),
             "Observed.",
+            "The download ended.",
             code_tool_turn(
                 "Observe the result, then read it.",
                 _record_state("unread.json") + "\nfrom pathlib import Path\n"
@@ -77,7 +79,7 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
             ),
             "Read.",
         )
-        async with scripted_inference(tmp_path, monkeypatch, script):
+        async with scripted_inference(tmp_path, monkeypatch, script) as inference:
             run_permissions_preview(tmp_path)
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)
@@ -118,9 +120,12 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                 ended = await wait_for_context_state(
                     server,
                     context_id=context,
-                    predicate=lambda state: state.operation(operation_id).outcome
-                    is not None,
-                    what="the gated download Operation to settle",
+                    predicate=lambda state: (
+                        state.operation(operation_id).outcome is not None
+                        and len(state.inference_facts) > len(during.inference_facts)
+                        and state.inference_facts[-1].phase in SETTLED_PHASES
+                    ),
+                    what="the turn that is told the gated download ended",
                 )
                 operation = ended.operation(operation_id)
                 assert operation.outcome is OperationOutcome.SUCCEEDED
@@ -153,3 +158,10 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                 assert running["elapsed_seconds"] <= elapsed
                 assert unread["read"] is False
                 assert read["read"] is True
+                # Told while nothing had read it, and not again once code did.
+                (told,) = (
+                    shown
+                    for payload in inference.received_payloads
+                    if "call_settled" in (shown := str(payload))
+                )
+                assert str(operation_id) in told

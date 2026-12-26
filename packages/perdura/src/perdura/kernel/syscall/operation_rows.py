@@ -9,7 +9,10 @@ transaction with the end itself.
 from __future__ import annotations
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.run_owned_operations import (
+    InteractionOperation,
+    OperationOperation,
+)
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeRunOperationOrigin,
@@ -46,22 +49,22 @@ from perdura.kernel.execution.grounded_write_gate import (
     operation_grounded_write_versions,
 )
 from perdura.kernel.inbox.claims import (
+    call_end_wakes,
     calling_code,
     claimed_answer,
     consume_returned_input,
     end_inputs,
+    end_told_of,
     ended_by_cancel,
     goal_revision,
     receive_own_fact,
     release_answer,
-    settlement_of,
     take_awaited_input,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
-    CALL_TAKEN_BACK,
     RECORD_OPERATION,
     OperationEnd,
     RecordOperation,
@@ -99,27 +102,32 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
         return
     tx.index_values(held)
     if isinstance(data.end, OperationEnd):
-        _write_end(tx, held)
+        _write_end(tx, held, data.end)
     elif data.queued is not None or data.started is not None:
         _require_live_source(tx, held, has_handle=has_handle)
 
 
-def _reports_by_itself(rows: RowReader, operation: NativeOperationRecord) -> bool:
-    """Whether the end of a call is news, because its code no longer awaits it.
+def _reports_by_itself(
+    rows: RowReader, operation: NativeOperationRecord, end: OperationEnd
+) -> bool:
+    """Whether the end of a call is news to the Agent whose code made it.
 
-    A call that ends because a person cancelled the Context's work tells
-    nobody: it must not start work. Nor does one the Agent took back itself.
+    The settlement of code names every call that ended with it or before it, so
+    only a call that goes on after its code is told by itself: one with a
+    Handle, or one that waited for an approval.
     """
 
     origin = operation.origin
-    if (
-        not isinstance(origin, CodeRunOperationOrigin)
-        or not outlived_its_code(rows, operation)
-        or (operation.error is not None and operation.error.code == CALL_TAKEN_BACK)
-    ):
-        return False
-    ended = settlement_of(rows, str(origin.claim_message_id))
-    return ended is None or not ended_by_cancel(context_of(rows), ended.claim)
+    return (
+        isinstance(origin, CodeRunOperationOrigin)
+        and not end.taken_back
+        and (
+            operation.returned_handle
+            or (operation.run_id is None and operation.authorization is not None)
+        )
+        and rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id)) is None
+        and call_end_wakes(rows, operation, origin)
+    )
 
 
 def outlived_its_code(rows: RowReader, operation: NativeOperationRecord) -> bool:
@@ -145,12 +153,14 @@ def calls_left_by_code(rows: RowReader) -> tuple[NativeOperationRecord, ...]:
     )
 
 
-def _write_end(tx: ContextTransaction, operation: NativeOperationRecord) -> None:
+def _write_end(
+    tx: ContextTransaction, operation: NativeOperationRecord, end: OperationEnd
+) -> None:
     if operation.outcome is OperationOutcome.SUCCEEDED:
         _keep_result(tx, operation)
         _consume_input(tx, operation)
     if context_of(tx).lifecycle is ContextLifecycle.OPEN and _reports_by_itself(
-        tx, operation
+        tx, operation, end
     ):
         receive_own_fact(tx, SyscallEnded(operation_id=operation.operation_id))
     if (send := send_of(operation)) is not None:
@@ -196,6 +206,13 @@ def _consume_input(tx: ContextTransaction, operation: NativeOperationRecord) -> 
     """Keep the call whose result returned an input as its consumer."""
 
     value = operation.succeeded_result.value
+    if operation.request.name == OperationOperation.RESULT_READ.value:
+        if value is None:
+            # It stopped waiting before the call ended.
+            release_answer(tx, operation)
+        elif (told := end_told_of(tx, operation)) is not None:
+            consume_returned_input(tx, operation, told.source_message_id)
+        return
     if not isinstance(operation.origin, CodeRunOperationOrigin) or not isinstance(
         value, dict
     ):

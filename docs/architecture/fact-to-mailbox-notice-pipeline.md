@@ -55,12 +55,13 @@ What follows from the rule for each fact:
 | CodeRun settlement, `origin=inference` | Yes, whatever the outcome, unless the `code` tool already returned it inline |
 | CodeRun settlement, `origin=subscription` | Only on failure, `needs_decision` or an unknown outcome |
 | Either settlement default | Overridden at submission by `notify="always"`, `"on_failure"` or `"never"` on the `code` tool and on `events.subscribe` |
+| The end of a call before its code ended | No; the settlement of that code names the call and how it ended |
 | `NeedsDecision` | Yes, once per settlement |
 | Long-running reminder | Yes; not fatal to the CodeRun |
 | A result a live `await` consumed | No |
 | A delegated WorkItem's terminal no coroutine awaits | Yes, the delegator; Personal for a delegation it made for the person |
 | The end of an external send its sender is told of | Yes, once, with what was accepted, refused or left unknown |
-| The end of a call that waited for an approval after its code ended | Yes, unless a person stopped the work |
+| The end of a call that went on after its code: it had given a Handle, or waited for an approval | As the settlement of that code would, by its `notify`: with `always` every end, with `on_failure` one that did not succeed, with `never` none. No for a call the Agent took back itself, and none after a person stopped the work |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a Maintenance inference ([Context lifecycle](context-lifecycle-and-data-plane.md)) |
 | Idle with an open WorkItem it owns | One reminder listing those items |

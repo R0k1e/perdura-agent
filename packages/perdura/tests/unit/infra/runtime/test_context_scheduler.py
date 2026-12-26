@@ -26,6 +26,7 @@ from helpers.native_run_execution import (
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     EscalationKind,
@@ -177,6 +178,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
     RecordSyscallExecutionStarted,
+    RecordSyscallQueued,
     RecordSyscallRequest,
 )
 from perdura.primitive.identities import (
@@ -985,6 +987,96 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         (interruption,) = remaining.settled
         assert interruption.claim == claim
         assert interruption.outcome is CodeRunOutcome.INTERRUPTED
+
+
+async def test_work_a_lost_host_left_in_a_queue_ends_at_the_next_start(
+    tmp_path: Path,
+) -> None:
+    """Its code gave a Handle and ended; no process holds the queue any more."""
+
+    now = OccurredAt(time())
+    claim = CodeRunClaim(
+        code_run_id=CodeRunId("queues"),
+        context_id=_OWNER,
+        claim_id=MessageId("claim-queues"),
+    )
+    queued = OperationId("queued-call")
+    steps: tuple[tuple[CommandName, BaseModel], ...] = (
+        (
+            SUBMIT_CODE_RUN,
+            SubmitCodeRun(
+                message_id=MessageId("submitted-queues"),
+                occurred_at=now,
+                source=_SOURCE,
+                submission=CodeRunSubmission(
+                    context_id=_OWNER,
+                    code_run_id=claim.code_run_id,
+                    canonical_code="call = server.call('slow')",
+                    inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                    notify=CodeRunNotify.NEVER,
+                ),
+            ),
+        ),
+        (
+            CLAIM_CODE_RUN,
+            ClaimCodeRun(
+                message_id=claim.claim_id, occurred_at=now, source=_SOURCE, claim=claim
+            ),
+        ),
+        (
+            RECORD_OPERATION,
+            RecordOperation(
+                operation_id=queued,
+                occurred_at=now,
+                request=RecordSyscallRequest(
+                    operation_id=queued,
+                    context_id=_OWNER,
+                    run_id=None,
+                    origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                    request=SyscallRequest(
+                        name=SyscallName("mcp.call"),
+                        arguments={},
+                        result_authority=MessageAuthority.RUNTIME,
+                    ),
+                    message_id=MessageId("requested-queued"),
+                    occurred_at=now,
+                    deadline_at=None,
+                    host_handle_source_operation_id=None,
+                ),
+                queued=RecordSyscallQueued(
+                    operation_id=queued,
+                    message_id=MessageId("queued-queued"),
+                    limit_seconds=600,
+                ),
+            ),
+        ),
+        (
+            SETTLE_CODE_RUN,
+            SettleCodeRun(
+                settlement=CodeRunSettlement(
+                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED
+                ),
+                awaited=False,
+                message_id=MessageId("settled-queues"),
+                occurred_at=now,
+                source=_SOURCE,
+            ),
+        ),
+    )
+    async with _context(tmp_path) as contexts:
+        for number, (name, data) in enumerate(steps):
+            await contexts.submit(
+                _OWNER,
+                Command(command_id=CommandId(f"queues-{number}"), name=name, data=data),
+                deadline=create_local_deadline(2),
+            )
+
+    async with _context(tmp_path) as contexts:
+        async with build_native_scheduler(
+            contexts, tmp_path, owner=_OWNER, execute_inference=_UnexpectedInference()
+        ) as execution:
+            await execution.start(_OWNER)
+        assert await _outcome(contexts, str(queued)) is OperationOutcome.CANCELLED
 
 
 @pytest.mark.parametrize("peer_unreachable", [False, True], ids=["generic", "peer"])

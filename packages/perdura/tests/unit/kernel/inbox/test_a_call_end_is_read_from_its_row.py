@@ -41,7 +41,8 @@ async def test_the_model_reads_how_a_call_ended_after_its_code(
 ) -> None:
     context = await open_lived_context(tmp_path / "domain.db")
     try:
-        claim = await context.runs("code")
+        inference = await context.answers(await context.hears("Run make."))
+        claim = await context.runs("code", inference)
         call = await context.calls(
             claim,
             "shell.external",

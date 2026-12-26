@@ -917,22 +917,6 @@ class ContextLanes:
             ):
                 await self._settle_call(operation)
 
-    async def _settle_lost_code_calls(self) -> None:
-        """End the calls of ended code that the last Host lost while they ran."""
-
-        def lost(rows: ContextRows) -> tuple[NativeOperationRecord, ...]:
-            return tuple(
-                operation
-                for operation in open_calls(rows)
-                if operation.phase is OperationPhase.EXECUTING
-                and outlived_its_code(rows, operation)
-                # The start of the Context reads how a setup ended.
-                and not is_code_setup_call(operation)
-            )
-
-        for operation in await self._read(lost):
-            await self._settle_call(operation)
-
     async def _settle_abandoned_code_calls(self) -> None:
         """End the calls of ended code that stopped with the process.
 
@@ -947,7 +931,11 @@ class ContextLanes:
                 if isinstance(operation.origin, CodeRunOperationOrigin)
                 and rows.get(CODE_RUN_CLAIM, str(operation.origin.claim_message_id))
                 is None
-                and operation.phase is OperationPhase.EXECUTING
+                # Work with a Handle may still have waited in a queue.
+                and (
+                    operation.phase is OperationPhase.EXECUTING
+                    or operation.returned_handle
+                )
                 and not is_code_setup_call(operation)
             )
 
@@ -2176,7 +2164,7 @@ class ContextLanes:
                         stopped_at=positions.get(str(claim.claim_id)),
                     )
                 )
-        await self._settle_lost_code_calls()
+        await self._settle_abandoned_code_calls()
         await self._end_interrupted_maintenance()
 
     def _begin_work(self, group: TaskGroup) -> None:

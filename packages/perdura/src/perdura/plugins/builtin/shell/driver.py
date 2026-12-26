@@ -2525,7 +2525,9 @@ class ShellDriver(ResourceDriver):
             completed, evidence = await finished()
         except _CommandCancelled:
             raise HandleWorkFailed(
-                _cancelled_command(running), outcome=OperationOutcome.CANCELLED
+                _cancelled_command(running),
+                outcome=OperationOutcome.CANCELLED,
+                taken_back=True,
             ) from None
         except (subprocess.TimeoutExpired, TimeoutError) as error:
             timeout = running.request.timeout

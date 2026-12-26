@@ -365,7 +365,8 @@ class SubscribeTool(Tool):
         description=(
             "Subscribe to source, returning its EventSubscriptionHandle at once. "
             "Each firing runs action(event) as its own background run, and "
-            "notify says when its end wakes you: always, on_failure or never. "
+            "notify says when its end, or that of a call it leaves "
+            "running, wakes you: always, on_failure or never. "
             "With action=None, each firing wakes you with the event instead. "
             "name is a short label in the person's language. A file source "
             "outside me.workspace and me.agentdir asks for approval here."

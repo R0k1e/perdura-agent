@@ -332,6 +332,11 @@ class LivedContext(StoredContext):
         assert admitted is not None
         return admitted
 
+    def next_turn(self) -> int:
+        """A turn no earlier code of this Context was submitted in."""
+
+        return self._sent
+
     async def runs(
         self,
         name: str,
@@ -432,6 +437,7 @@ class LivedContext(StoredContext):
         arguments: dict[str, object],
         *,
         phase: OperationPhase = OperationPhase.EXECUTING,
+        gives_handle: bool = False,
     ) -> NativeOperationRecord:
         """Running code makes a call, which starts at once unless `phase` says not."""
 
@@ -463,6 +469,7 @@ class LivedContext(StoredContext):
                     operation_id=identity,
                     message_id=MessageId(f"{identity}:started"),
                     occurred_at=at,
+                    returned_handle=gives_handle,
                 )
                 if phase is OperationPhase.EXECUTING
                 else None,
@@ -523,6 +530,8 @@ class LivedContext(StoredContext):
         self,
         call: NativeOperationRecord,
         outcome: OperationOutcome = OperationOutcome.FAILED,
+        *,
+        taken_back: bool = False,
     ) -> NativeOperationRecord:
         """A call ends without a result."""
 
@@ -537,6 +546,7 @@ class LivedContext(StoredContext):
                     agent_sentence="The call broke.",
                     details={},
                 ),
+                "taken_back": taken_back,
             },
         )
 

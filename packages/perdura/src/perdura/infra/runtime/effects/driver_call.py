@@ -116,6 +116,8 @@ class DriverCall:
         except HandleWorkFailed as failed:
             if entry is not None and failed.shell_execution is not None:
                 entry.measured(failed.shell_execution)
+            if entry is not None and failed.taken_back:
+                entry.taken_back()
             return recorded_failure_outcome(failed.outcome, failed.error)
         except HandleWorkTimedOut as expiry:
             return RecordedSyscallTimedOut(

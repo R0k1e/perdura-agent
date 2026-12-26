@@ -111,6 +111,8 @@ class HandleWorkFailed(Exception):
     """The work ended without a result, for the reason the driver states.
 
     `outcome` is OUTCOME_UNKNOWN when the effect may have happened.
+    `taken_back` says that the Agent ended the work itself, by a call that the
+    driver carried out.
     """
 
     def __init__(
@@ -119,6 +121,7 @@ class HandleWorkFailed(Exception):
         *,
         outcome: OperationOutcome = OperationOutcome.FAILED,
         shell_execution: ShellExecutionInterval | None = None,
+        taken_back: bool = False,
     ) -> None:
         if outcome is OperationOutcome.SUCCEEDED:
             raise ValueError("Failed Handle work cannot have succeeded")
@@ -126,6 +129,7 @@ class HandleWorkFailed(Exception):
         self.error = error
         self.outcome = outcome
         self.shell_execution = shell_execution
+        self.taken_back = taken_back
 
 
 class HandleWorkTimedOut(Exception):
@@ -157,6 +161,10 @@ class EffectEntry(Protocol):
 
     def measured(self, interval: ShellExecutionInterval) -> None:
         """State when the shell command of this call ran, for its end."""
+        ...
+
+    def taken_back(self) -> None:
+        """State that the Agent ended the work of this call itself."""
         ...
 
     def read_from(self, sources: tuple[SourceRead, ...]) -> None:

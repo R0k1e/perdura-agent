@@ -29,6 +29,7 @@ from perdura.abi.execution.operation_names import OperationOperation
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationOutcome,
     OperationOutcomeCertainty,
     OperationPhase,
 )
@@ -63,6 +64,7 @@ from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.operation_source import only_waits
 from perdura.kernel.context.rows import (
+    CODE_RUN,
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -82,6 +84,7 @@ from perdura.kernel.inbox.request_source import InputFact, RequestSource
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -420,7 +423,7 @@ _FAILED_OUTCOMES = frozenset({CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}
 
 
 def _is_reported(
-    submission: CodeRunSubmission | None,
+    submission: CodeRunSubmission,
     *,
     claimed_inline: bool,
     outcome: CodeRunOutcome,
@@ -442,21 +445,59 @@ def _is_reported(
         return False
     if outcome is CodeRunOutcome.NEEDS_DECISION:
         return True
-    if submission is None:
-        return outcome in _FAILED_OUTCOMES
+    if progress_limited and submission.origin is CodeRunOrigin.SUBSCRIPTION:
+        return True
+    return _submitter_hears(
+        submission,
+        progress_limited=progress_limited,
+        went_wrong=outcome in _FAILED_OUTCOMES
+        or any(
+            operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+            or operation.ended_with_its_code
+            for operation in operations
+        ),
+    )
+
+
+def call_end_wakes(
+    rows: RowReader, operation: NativeOperationRecord, origin: CodeRunOperationOrigin
+) -> bool:
+    """Whether the end of a call that outlived its code becomes an input.
+
+    It does under the rule for the settlement of that code. A person who
+    cancelled the Context's work must not start work with it.
+    """
+
+    for record in rows.where(CODE_RUN_RECORD, "claim", str(origin.claim_message_id)):
+        settled = rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
+        submission = rows.sound_row(CODE_RUN, str(record.code_run_id))
+        if settled is None or submission is None:
+            break
+        return (
+            settled.claim.goal_revision == goal_revision(rows)
+            and not ended_by_cancel(context_of(rows), settled.claim)
+            and _submitter_hears(
+                submission,
+                progress_limited=settled.progress_limited,
+                went_wrong=operation.outcome is not OperationOutcome.SUCCEEDED,
+            )
+        )
+    # Nothing says that the Agent asked to be quiet about this code.
+    return True
+
+
+def _submitter_hears(
+    submission: CodeRunSubmission, *, progress_limited: bool, went_wrong: bool
+) -> bool:
+    """Whether whoever submitted code asked to hear of what it led to."""
+
     if submission.origin is CodeRunOrigin.MAINTENANCE:
         return False
-    if progress_limited:
-        return submission.origin is CodeRunOrigin.SUBSCRIPTION
-    notify = submission.effective_notify
-    if notify is CodeRunNotify.ALWAYS:
-        return True
-    if notify is CodeRunNotify.NEVER:
+    if progress_limited and submission.origin is not CodeRunOrigin.SUBSCRIPTION:
         return False
-    return outcome in _FAILED_OUTCOMES or any(
-        operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
-        or operation.ended_with_its_code
-        for operation in operations
+    notify = submission.effective_notify
+    return notify is CodeRunNotify.ALWAYS or (
+        notify is CodeRunNotify.ON_FAILURE and went_wrong
     )
 
 
@@ -558,6 +599,10 @@ def _ends_wait(
             arguments.get("context_id") == settled.receiver_context_id
             and arguments.get("work_item_id") == settled.work_item_id
         )
+    if wait.request.name == OperationOperation.RESULT_READ.value and (
+        entry.name in CALL_END_MESSAGE_NAMES
+    ):
+        return _call_ended_by(entry) == _read_call(wait)
     anchor = awaited_message_id(wait)
     if entry.channel_id is None:
         return False
@@ -606,11 +651,37 @@ def _answers_card_in_flight(
     card = tx.get(MESSAGE, str(reply.reply_to))
     if card is None or not isinstance(card.content, InteractionRequestContent):
         return False
-    called = wait.operation_id
-    if wait.request.name == OperationOperation.RESULT_READ.value:
-        arguments = wait.request.arguments
-        called = arguments.get("operation_id") if isinstance(arguments, dict) else None
+    called = (
+        _read_call(wait)
+        if wait.request.name == OperationOperation.RESULT_READ.value
+        else wait.operation_id
+    )
     return called is not None and card.content.in_flight_operation_id == called
+
+
+def _read_call(read: NativeOperationRecord) -> object:
+    """The call whose result this call reads."""
+
+    arguments = read.request.arguments
+    return arguments.get("operation_id") if isinstance(arguments, dict) else None
+
+
+def _call_ended_by(entry: InboxEntry) -> object:
+    return entry.body.get("operation_id") if isinstance(entry.body, dict) else None
+
+
+def end_told_of(rows: RowReader, read: NativeOperationRecord) -> InboxEntry | None:
+    """The live input that says how the call ended whose result this call read."""
+
+    called = _read_call(read)
+    return next(
+        (
+            entry
+            for entry in sound_inputs(rows, "live")
+            if entry.name in CALL_END_MESSAGE_NAMES and _call_ended_by(entry) == called
+        ),
+        None,
+    )
 
 
 def _code_claim(wait: NativeOperationRecord) -> InputClaim:
@@ -649,12 +720,14 @@ def _inference_ended(tx: ContextTransaction, inference_id: str) -> bool:
 
 __all__ = [
     "awaits_now",
+    "call_end_wakes",
     "calling_code",
     "claimed_answer",
     "code_of_call",
     "consume_returned_input",
     "end_inputs",
     "end_old_news",
+    "end_told_of",
     "end_untold",
     "ended_by_cancel",
     "goal_revision",

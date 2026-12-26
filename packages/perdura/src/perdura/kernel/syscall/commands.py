@@ -161,6 +161,8 @@ class OperationEnd(BaseModel):
     error: SyscallError | None = None
     sources: tuple[SourceRead, ...] = ()
     shell_execution: ShellExecutionInterval | None = None
+    # The Agent ended the call itself, so its end is no news to it.
+    taken_back: bool = False
 
     @model_validator(mode="after")
     def _one_payload(self) -> OperationEnd:

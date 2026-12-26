@@ -47,7 +47,11 @@ def _code_tool() -> dict[str, object]:
                 "notify": {
                     "type": "string",
                     "enum": ["always", "on_failure", "never"],
-                    "description": "When a background result becomes a new input.",
+                    "description": (
+                        "When a background result becomes a new input. It also "
+                        "holds for calls the code leaves running, such as a "
+                        "shell command: with never, no end of them is told."
+                    ),
                 },
                 "cancel": {
                     "type": "array",

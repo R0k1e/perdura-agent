@@ -238,6 +238,7 @@ class HandleRecords:
                 OperationEnd(
                     outcome=OperationOutcome.CANCELLED,
                     error=call_taken_back_error(operation_id),
+                    taken_back=True,
                 ),
             )
         return True
