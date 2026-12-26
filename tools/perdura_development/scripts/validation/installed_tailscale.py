@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import functools
 import os
-import shutil
 import subprocess
 from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
+
+# By name: a test may replace `shutil.which`, and the guard must not see that.
+from shutil import which
 
 TAILSCALE_COMMANDS = ("tailscale", "tailscaled")
 TAILSCALE_REFUSAL = """#!/bin/sh
@@ -52,9 +54,7 @@ def _is_refusal(path: str) -> bool:
 def _installed(name: str, search_path: str) -> list[str]:
     """Every file called ``name`` on ``search_path`` that is not a refusal."""
 
-    found = (
-        shutil.which(name, path=folder) for folder in search_path.split(os.pathsep)
-    )
+    found = (which(name, path=folder) for folder in search_path.split(os.pathsep))
     return [path for path in found if path is not None and not _is_refusal(path)]
 
 
@@ -84,7 +84,7 @@ def check_command(
 
     if not argv:
         return
-    program = shutil.which(argv[0], path=search_path) or argv[0]
+    program = which(argv[0], path=search_path) or argv[0]
     named = {os.path.realpath(word) for word in (program, *argv) if os.path.isabs(word)}
     carried = os.path.realpath(program) in carriers and any(
         os.path.basename(word) in TAILSCALE_COMMANDS for word in argv[1:]

@@ -101,7 +101,12 @@ def test_no_form_of_the_command_starts_it(
 def test_this_process_refuses_the_known_places(path: str) -> None:
     with pytest.raises(InstalledTailscaleReached, match="may not reach"):
         # In a folder that does not exist, nothing starts even without the check.
-        subprocess.run((path, "version"), cwd="/nonexistent", check=False)  # noqa: S603
+        subprocess.run(  # noqa: S603
+            (path, "version"),
+            cwd="/nonexistent",
+            env=host_subprocess_environment(),
+            check=False,
+        )
 
 
 def test_the_product_names_the_program_without_a_path() -> None:

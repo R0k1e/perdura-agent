@@ -13,6 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.fake_tailscale import install_tailscale
 from helpers.queued_inference import reserve_local_port
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import host_subprocess_environment
@@ -76,8 +77,10 @@ def _start(instance: Path) -> tuple[int, str]:
 
 
 def test_a_healthy_start_prints_only_the_documented_info_lines(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    install_tailscale(tmp_path / "bin", monkeypatch)
+    (tmp_path / "bin" / "state.in").touch()
     returncode, stderr = _start(tmp_path / "instance")
     assert returncode == 0, stderr
 
