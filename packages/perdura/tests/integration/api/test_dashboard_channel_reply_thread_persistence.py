@@ -13,6 +13,7 @@ from helpers.queued_inference import (
     return_expression,
     scripted_inference,
 )
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ChannelId, ContextId
@@ -128,9 +129,9 @@ async def test_context_channel_reply_thread_and_summary_survive_host_restart(
                 )
                 assert history.status_code == 200, history.text
                 said = {
-                    record["message_id"]: record["posted"]["message"]["content"]["text"]
+                    record["message_id"]: record["named"]["stored"]["content"]["text"]
                     for record in history.json()["records"]
-                    if "posted" in record
+                    if record["message_name"] == MESSAGE_POSTED
                 }
                 assert said[root_message_id] == _ROOT_MESSAGE_TEXT
                 assert said[reply_message_id] == _REPLY_MESSAGE_TEXT
