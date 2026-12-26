@@ -9,6 +9,7 @@ from perdura.infra.persistence.security.secrets.secret_io import (
     secret_writer_lock,
     write_owner_only_text,
 )
+from perdura.primitive.durable_io import read_present
 from perdura.primitive.json import dump_json, load_json
 
 
@@ -58,10 +59,10 @@ class LocalSecretBackend:
             self._save(data)
 
     def _load(self) -> dict[str, str]:
-        if not self._path.exists():
+        raw = read_present(self._path)
+        if raw is None:
             return {}
-        raw = self._path.read_text(encoding="utf-8")
-        loaded = load_json(raw)
+        loaded = load_json(raw.decode("utf-8"))
         if not isinstance(loaded, dict):
             raise ValueError(
                 "LocalSecretBackend._load: secrets file must contain a JSON object "

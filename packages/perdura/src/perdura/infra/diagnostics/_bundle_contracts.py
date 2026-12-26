@@ -42,6 +42,7 @@ class DiagnosticBundleErrorCode(StrEnum):
     MESSAGE_LOG_UNREADABLE = "message_log_unreadable"
     RUN_MISSING_IN_CONTEXT = "run_missing_in_context"
     BUNDLE_WRITE_FAILED = "bundle_write_failed"
+    SECRETS_UNREADABLE = "secrets_unreadable"  # pragma: allowlist secret
 
 
 class DiagnosticEvidenceStatus(StrEnum):

@@ -225,6 +225,19 @@ def write_bytes(
         stream.write(payload)
 
 
+def read_present(path: Path) -> bytes | None:
+    """The bytes of ``path``, or ``None`` when it is absent.
+
+    A file that is there and cannot be read raises: a caller that took it for
+    absent would write over content that is not lost.
+    """
+
+    try:
+        return path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 def write_new_file(path: Path, payload: bytes, *, permissions: int) -> None:
     """Write one exclusive staged member, applying the ordinary creation umask.
 
@@ -246,6 +259,7 @@ __all__ = [
     "hold_directories",
     "make_directories",
     "publish_staged",
+    "read_present",
     "staged_file",
     "sync_directory",
     "sync_file",

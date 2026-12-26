@@ -17,6 +17,7 @@ import anyio.to_thread
 from perdura.abi.observability import SpanRecord
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.context_actor_access import require_context_metadata_owner
+from perdura.app.runtime_availability import DiagnosisUnavailableError
 from perdura.infra.config.host_environment import observe_host_environment
 from perdura.infra.config.paths import (
     instance_health_report_path,
@@ -64,6 +65,7 @@ from perdura.infra.diagnostics.message_log_access import (
     run_ids,
 )
 from perdura.infra.diagnostics.redaction import (
+    SecretsUnreadable,
     load_registered_secret_replacements,
     redact_text_value,
 )
@@ -253,12 +255,25 @@ def _collect_process_log(
     )
 
 
+def _values_to_mask(store_root: Path) -> tuple[tuple[str, str], ...]:
+    try:
+        return load_registered_secret_replacements(store_root)
+    except SecretsUnreadable as error:
+        raise DiagnosticBundleError(
+            code=DiagnosticBundleErrorCode.SECRETS_UNREADABLE,
+            location="bundle",
+            reason=f"No diagnosis was made. {error}",
+            context={},
+            diagnostics=None,
+        ) from error
+
+
 def _collect_installation_evidence(
     store_root: Path,
 ) -> tuple[tuple[DiagnosticBundleFile, ...], tuple[CollectorDiagnostic, ...]]:
     files: list[DiagnosticBundleFile] = []
     diagnostics: list[CollectorDiagnostic] = []
-    replacements = load_registered_secret_replacements(store_root)
+    replacements = _values_to_mask(store_root)
     for path, content_type in (
         (instance_runtime_status_path(store_root), DiagnosticContentType.JSON),
         (instance_health_report_path(store_root), DiagnosticContentType.JSON),
@@ -1581,7 +1596,7 @@ def _manifest_chunks(
 def _render_bundle_files(
     bundle: DiagnosticBundle,
 ) -> dict[str, bytes | Iterable[bytes]]:
-    replacements = load_registered_secret_replacements(
+    replacements = _values_to_mask(
         Path(bundle.export_diagnostics.selected_paths.store_root)
     )
     entries: list[DiagnosticManifestEntry] = []
@@ -1644,14 +1659,14 @@ def write_inference_diagnostic_bundle(
         bundle = build_diagnostic_bundle(
             store_root=store_root, context_id=str(context_id), run_id=str(inference_id)
         )
+        write_diagnostic_bundle(bundle, output)
     except DiagnosticBundleError as error:
         if error.code in {
             DiagnosticBundleErrorCode.CONTEXT_ROOT_MISSING,
             DiagnosticBundleErrorCode.RUN_MISSING_IN_CONTEXT,
         }:
             raise LookupError("Inference diagnosis was not found.") from error
-        raise
-    write_diagnostic_bundle(bundle, output)
+        raise DiagnosisUnavailableError(error.reason) from error
 
 
 __all__ = [

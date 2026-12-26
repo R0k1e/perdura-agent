@@ -83,8 +83,8 @@ def run_diagnose(
         diagnostics_path: str | None = None
         selected_error = exc
         if exc.diagnostics is not None:
-            partial_bundle = build_failed_diagnostic_bundle(exc.diagnostics)
             try:
+                partial_bundle = build_failed_diagnostic_bundle(exc.diagnostics)
                 partial_path = write_diagnostic_bundle(partial_bundle, resolved_output)
             except DiagnosticBundleError as write_exc:
                 selected_error = write_exc

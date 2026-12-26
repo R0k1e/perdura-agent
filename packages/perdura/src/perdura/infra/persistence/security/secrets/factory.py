@@ -6,7 +6,8 @@ selection a configuration concern (dictionary dispatch, no branching).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from perdura.infra.config.paths import KEYRING_INDEX_FILENAME
@@ -36,6 +37,24 @@ def build_secret_backend(kind: SecretBackendKind, secrets_dir: Path) -> ISecretB
     return _BUILDERS[kind](secrets_dir)
 
 
+def stored_secret_values(secrets_dir: Path) -> Iterator[str]:
+    """Every value kept under secrets_dir, whichever backend is configured now.
+
+    Raises when a store that is there cannot be read whole.
+    """
+
+    kinds = [SecretBackendKind.LOCAL]
+    if os.path.lexists(secrets_dir / KEYRING_INDEX_FILENAME):
+        kinds.append(SecretBackendKind.KEYRING)
+    for kind in kinds:
+        backend = build_secret_backend(kind, secrets_dir)
+        for name in backend.list_names():
+            value = backend.get(name)
+            if value is not None:
+                yield value
+
+
 __all__ = [
     "build_secret_backend",
+    "stored_secret_values",
 ]

@@ -18,7 +18,10 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.plugin_host.validation.model import PluginAppProfileRefused, RuleId
-from perdura.app.runtime_availability import InstanceRootUnavailableError
+from perdura.app.runtime_availability import (
+    DiagnosisUnavailableError,
+    InstanceRootUnavailableError,
+)
 from perdura.contracts.public.problem import RemoteProblemKind
 from perdura.kernel.actor.ref import (
     ActorAdmissionTimeoutError,
@@ -273,7 +276,7 @@ def boundary_error_from_exception(error: Exception) -> BoundaryError:
     # the same recognised unavailable result an unavailable Context owner already
     # returns, never the opaque InternalBoundaryError a raw ActorRefError
     # used to fall through to.
-    if isinstance(error, InstanceRootUnavailableError):
+    if isinstance(error, InstanceRootUnavailableError | DiagnosisUnavailableError):
         return UnavailableBoundaryError(problem=BoundaryProblem(message=str(error)))
     if isinstance(error, ActorFaultedError | ActorClosedError):
         return UnavailableBoundaryError(
