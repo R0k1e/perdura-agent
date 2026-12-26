@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "accepted-repairs-on-one-line"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure: six accepted changes were written before an input stated its own end and before every read named its kinds. They are brought together onto that line, each with its own commits and record: a cancel and a limit told as stated, a scripted call that states its code once, an upgraded Instance that installs what it uses, an unread value not shown as known, a failed read that loses nothing, and an unknown named unknown."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "The coordinating Agent ordered this under the direction recorded in the change one-subscription-is-stored-once. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every joined change keeps what its own record promises."
+acceptance = ["The acceptance tests of each joined record pass unchanged in what they promise."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What the joined changes add follows the line's rules."
+acceptance = ["Every read they add names its kinds.", "Every reader of unfinished rows uses the statement of the kind.", "A notice that a watch cannot be read wakes the Agent through the one wake decision."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts with the line so that both sides stay", "Adapt a joined change to a name or shape the line replaced"]
+requires_confirmation = ["A joined change would lose or change what it promises", "Any relaxed expectation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Bring the commits over in the order of the summary, one stack, and adapt each where it meets the line."
