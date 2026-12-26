@@ -51,6 +51,7 @@ case "$1 $2" in
   "up "*)
     echo "To authenticate, visit https://login.tailscale.com/a/ledger"
     while [ ! -f "$state.in" ]; do sleep 0.2; done
+    hold up
     touch "$state.up_done" ;;
 esac
 """

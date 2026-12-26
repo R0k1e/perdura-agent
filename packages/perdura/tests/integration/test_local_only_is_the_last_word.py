@@ -280,6 +280,36 @@ async def test_an_opening_cut_off_ends_as_on_or_as_off(
         assert not client.public
 
 
+@pytest.mark.parametrize("sign_in_waits", [True, False])
+async def test_a_page_that_leaves_does_not_lose_the_opening_after_a_sign_in(
+    sign_in_waits: bool, client: Client, tmp_path: Path
+) -> None:
+    async with _host(tmp_path / "remote-access.json") as host:
+        client.hold("enable")
+        async with anyio.create_task_group() as page:
+
+            async def sign_in() -> None:
+                await host.service.start_remote_access_login(local_url=_LOCAL)
+
+            if sign_in_waits:
+                client.file("in").unlink()
+                client.hold("up")
+                await sign_in()
+                client.file("in").touch()
+                page.start_soon(host.look)
+            else:
+                page.start_soon(sign_in)
+            await client.reached("enable")
+            page.cancel_scope.cancel()
+        client.release("enable")
+        assert not client.public
+        if sign_in_waits:
+            client.release("up")
+        else:
+            await host.look()
+        await _until(lambda: client.public)
+
+
 async def test_anywhere_chosen_after_local_only_wins(
     client: Client, tmp_path: Path
 ) -> None:

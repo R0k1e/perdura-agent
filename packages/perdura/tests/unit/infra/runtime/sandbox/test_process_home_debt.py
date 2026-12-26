@@ -25,6 +25,7 @@ from helpers.controlled_child_process import (
     earlier_process,
 )
 from perdura.abi.execution.sandbox import SandboxProcessHome
+from perdura.infra.process import process_liveness
 from perdura.infra.process.managed_process import (
     ManagedProcess,
     ManagedProcessKind,
@@ -34,7 +35,6 @@ from perdura.infra.process.process_liveness import (
     ProcessIdentity,
     capture_process_identity,
 )
-from perdura.infra.runtime import shutdown_debt
 from perdura.infra.runtime.sandbox.held_filesystem_view import HeldDirectoryAnchor
 from perdura.infra.runtime.sandbox.process_home import (
     ProcessHomeRegistry,
@@ -253,7 +253,7 @@ async def test_reclaim_keeps_what_an_undecided_live_process_may_use(
             start_ticks=8_412_377,
         )
         monkeypatch.setattr(
-            shutdown_debt, "capture_process_identity", lambda _pid: stepped
+            process_liveness, "capture_process_identity", lambda _pid: stepped
         )
         record = ShutdownDebtRecord(
             processes=(recorded,),

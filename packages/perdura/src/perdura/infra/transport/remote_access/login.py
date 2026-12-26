@@ -341,10 +341,13 @@ class RemoteLoginController:
     async def _open_if_wanted(self, generation: int) -> RemoteAccessReason | None:
         if self._on_signed_in is None or self._open_on_ready_generation != generation:
             return None
-        self._open_on_ready_generation = None
+        # The wish ends with the opening. A reader that leaves in the middle
+        # leaves it to the next one, or to the end of the sign-in.
         try:
             result = await self._on_signed_in()
+            self._open_on_ready_generation = None
         except Exception as exc:
+            self._open_on_ready_generation = None
             logger.warning(
                 "[remote-access] enabling remote access after sign-in failed: {}",
                 exc,
@@ -425,6 +428,7 @@ class RemoteLoginController:
             if returncode is not None:
                 state = await self._finalize(returncode, captured_url, tail)
                 if state.phase is RemoteLoginPhase.READY:
+                    self._state = RemoteLoginState(phase=RemoteLoginPhase.WAITING)
                     enable_failure = await self._open_if_wanted(generation)
                     state = state.model_copy(update={"enable_failure": enable_failure})
                 else:
