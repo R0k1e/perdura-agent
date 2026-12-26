@@ -772,7 +772,7 @@ def initial_workspace_entries(reading: StateReading) -> tuple[ContextEntry, ...]
     if listing.entries_not_listed:
         lines.append(f"  ... and {listing.entries_not_listed} more not listed")
     if listing.truncated:
-        lines.append("  (listing truncated at traversal ceiling)")
+        lines.append("  (not everything could be listed)")
     return (_entry("workspace_files", WORKSPACE_FILES_KIND, "\n".join(lines)),)
 
 

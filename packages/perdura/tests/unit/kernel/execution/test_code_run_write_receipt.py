@@ -586,7 +586,7 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
     assert changes_only_early is not None
     assert changes_only_early.entries == ()
     assert changes_only_early.incomplete is True
-    assert "too large to compare fully" in render_workspace_changes(changes_only_early)
+    assert "could not be compared fully" in render_workspace_changes(changes_only_early)
 
     # Modifying a file seen by both walks plus a captured Python write still
     # reports both without inventing removed files from the shifted tail.
@@ -618,7 +618,7 @@ def test_truncated_walk_invents_no_additions_or_removals_and_reports_too_large(
         "captured_new.txt",
     }
     assert changes.incomplete is True
-    assert "too large to compare fully" in render_workspace_changes(changes)
+    assert "could not be compared fully" in render_workspace_changes(changes)
 
 
 @pytest.mark.anyio

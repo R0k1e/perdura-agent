@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 from perdura.kernel.execution.workdir_listing import (
     WORKDIR_LISTING_DIRECTORY_LIMIT,
@@ -36,6 +37,8 @@ class WorkdirSnapshot:
     files: dict[str, tuple[int, int]] = field(default_factory=dict)
     directories: frozenset[str] = frozenset()
     truncated: bool = False
+    # Files and directories that are there and could not be read.
+    unread: frozenset[str] = frozenset()
 
 
 def _scan_one_level(
@@ -43,7 +46,7 @@ def _scan_one_level(
     *,
     relative_prefix: str,
 ) -> tuple[list[str], list[str], bool]:
-    """The names in one directory, without stat().
+    """The names in one directory, without stat(), and whether some are missing.
 
     A directory answers in its own order, so the first names of the alphabet
     are known only once all are read. The ceiling is far above a usual folder.
@@ -63,6 +66,7 @@ def _scan_one_level(
                 try:
                     is_dir = entry.is_dir(follow_symlinks=False)
                 except OSError:
+                    truncated = True
                     continue
                 if is_dir and entry.name in WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES:
                     continue
@@ -73,8 +77,10 @@ def _scan_one_level(
                     directories.append(relative)
                 else:
                     files.append(relative)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return [], [], False
+    except OSError:
+        truncated = True
     return files, directories, truncated
 
 
@@ -125,6 +131,7 @@ def walk_workdir(root: str) -> WorkdirSnapshot:
         return WorkdirSnapshot()
     files: dict[str, tuple[int, int]] = {}
     directories: set[str] = set()
+    unread: set[str] = set()
     pending: list[tuple[str, str]] = [(resolved_root, "")]
     visited = 0
     truncated = False
@@ -132,7 +139,10 @@ def walk_workdir(root: str) -> WorkdirSnapshot:
         absolute, relative = pending.pop()
         try:
             entries = sorted(os.scandir(absolute), key=lambda item: item.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except OSError:
+            unread.add(relative)
             continue
         for entry in entries:
             if visited >= WORKDIR_TRAVERSAL_ENTRY_CEILING:
@@ -142,7 +152,10 @@ def walk_workdir(root: str) -> WorkdirSnapshot:
             entry_relative = f"{relative}/{entry.name}" if relative else entry.name
             try:
                 status = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
             except OSError:
+                unread.add(entry_relative)
                 continue
             if entry.is_dir(follow_symlinks=False):
                 if entry.name in WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES:
@@ -155,6 +168,15 @@ def walk_workdir(root: str) -> WorkdirSnapshot:
         files=files,
         directories=frozenset(directories),
         truncated=truncated,
+        unread=frozenset(unread),
+    )
+
+
+def _is_below(relative: str, unread: frozenset[str]) -> bool:
+    return bool(unread) and (
+        "" in unread
+        or relative in unread
+        or any(str(parent) in unread for parent in PurePosixPath(relative).parents)
     )
 
 
@@ -174,6 +196,8 @@ def workdir_snapshot_delta(
             truncated=current.truncated,
         )
     truncated = current.truncated or previous.truncated
+    # Nothing is known of what is below these, so nothing there came or went.
+    unread = current.unread | previous.unread
     changes: list[WorkdirChange] = []
     if truncated:
         # Either walk stopped at the entry ceiling, so the two passes cover
@@ -235,10 +259,15 @@ def workdir_snapshot_delta(
     return WorkdirSnapshotDelta(
         root=resolved_root,
         available=True,
-        truncated=truncated,
+        truncated=truncated or bool(unread),
         changes=tuple(
             sorted(
-                changes,
+                (
+                    change
+                    for change in changes
+                    if change.kind is WorkdirChangeKind.FILE_MODIFIED
+                    or not _is_below(change.relative_path, unread)
+                ),
                 key=lambda change: (change.relative_path, change.kind.value),
             )
         ),

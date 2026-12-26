@@ -36,7 +36,7 @@ WORKDIR_TRAVERSAL_SKIPPED_DIRECTORY_NAMES = frozenset(
 
 WORKDIR_TRAVERSAL_ENTRY_CEILING = 20_000
 WORKSPACE_CHANGES_CHAR_CAP = 1_000
-_INCOMPLETE_NOTE = "workspace is too large to compare fully"
+_INCOMPLETE_NOTE = "workspace could not be compared fully"
 _CAPTURED = WriteContentCaptureStatus.CAPTURED
 _ABSENT = WriteContentCaptureStatus.ABSENT
 
@@ -63,7 +63,7 @@ class WorkdirChange(BaseModel):
 
 
 class WorkdirSnapshotDelta(BaseModel):
-    """What one CodeRun's start/end traversal saw, and whether it hit the cap."""
+    """What one CodeRun's start/end traversal saw; `truncated` when not all of it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
