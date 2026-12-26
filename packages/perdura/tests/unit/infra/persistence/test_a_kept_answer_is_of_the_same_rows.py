@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 from helpers.context_store import CONTEXT, ContextStore, open_context_store
+from helpers.damaged_rows import damaged_store_rows
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.infra.persistence.message_log.context_row_reads import ContextRowReader
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.reads import ContextRows, StandingAnswers, StandingQuestion
 from perdura.kernel.context.rows import SETTINGS, SUBSCRIPTION
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowStore, StoredRow
 
 pytestmark = pytest.mark.anyio
@@ -127,3 +129,22 @@ async def test_a_view_neither_takes_nor_leaves_an_answer_it_would_change(
     plain = reader.read(settings, answers)
     assert plain is not None and plain.default_model_id == "stored"
     assert reader.read(viewed, answers) is None
+
+
+async def test_nothing_is_kept_once_a_row_turned_out_to_be_damaged(
+    store: ContextStore, reader: ContextRowReader
+) -> None:
+    """Damage comes without a commit, and a reader that goes on tells nobody of it."""
+
+    await store.step(lambda tx: tx.put(ExecutionSettings(default_model_id="stored")))
+    answers = StandingAnswers(reader.read(lambda rows: rows.position))
+    settings = StandingQuestion(lambda rows: rows.sound_row(SETTINGS, "singleton"))
+    assert reader.read(settings, answers) is not None
+    with damaged_store_rows(store.log.path, SETTINGS.name):
+        for _again in range(2):
+            found = reader.read(
+                lambda rows: rows.readable(SETTINGS, RowPage()), answers
+            )
+            assert [type(row) for _number, row in found] == [StoredRowInvalid]
+            assert reader.read(settings, answers) is None
+            assert answers.find(settings) is None

@@ -8,12 +8,14 @@ Whoever answers may keep the answer to a `StandingQuestion` while it holds.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol, TypeGuard
 
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import context_of
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import (
     CONTEXT_ROW_KIND,
     EVERY_COMMIT,
@@ -21,6 +23,7 @@ from perdura.kernel.messaging.rows import (
     RowPage,
     RowReader,
     RowStore,
+    StoredKind,
 )
 from perdura.primitive.identities import ContextId, LogPosition
 from pydantic import BaseModel
@@ -56,6 +59,27 @@ class ContextRows(RowReader):
     def _asking(self, *kinds: str) -> RowStore:
         self._asked.update(kinds)
         return super()._asking(*kinds)
+
+    def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
+        with self._meeting_damage():
+            return super().get(kind, *key)
+
+    def page[RowT: BaseModel](
+        self, kind: StoredKind[RowT], page: RowPage
+    ) -> tuple[tuple[int, RowT], ...]:
+        with self._meeting_damage():
+            return super().page(kind, page)
+
+    @contextmanager
+    def _meeting_damage(self) -> Iterator[None]:
+        """No commit tells of damage, so what was kept may rest on the row as it was."""
+
+        try:
+            yield
+        except StoredRowInvalid:
+            if self._answers is not None:
+                self._answers.forget()
+            raise
 
     @property
     def position(self) -> LogPosition:
@@ -136,6 +160,7 @@ class StandingAnswers:
         self._kept: dict[object, KeptAnswer[object]] = {
             item.question: item for item in kept
         }
+        self._forgets = False
 
     def find[AnswerT](
         self, question: Callable[[ContextRows], AnswerT], *, besides: str | None = None
@@ -146,7 +171,14 @@ class StandingAnswers:
         return kept if _answers(kept, question) and besides not in kept.asked else None
 
     def keep(self, kept: KeptAnswer[object]) -> None:
-        self._kept[kept.question] = kept
+        if not self._forgets:
+            self._kept[kept.question] = kept
+
+    def forget(self) -> None:
+        """Keep nothing until the next commit: a row turned out to be damaged."""
+
+        self._forgets = True
+        self._kept.clear()
 
     def after(self, written: Collection[str], position: LogPosition) -> StandingAnswers:
         """Those that still hold after a commit wrote these kinds of row."""

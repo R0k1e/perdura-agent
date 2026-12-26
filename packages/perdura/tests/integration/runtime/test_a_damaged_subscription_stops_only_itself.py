@@ -33,6 +33,12 @@ for name in ("bell", "door", "gate"):
     )
 await me.dashboard.send("Watching in " + str(me.workspace))"""
 
+_RING = """async def look(event):
+    return "nothing"
+
+await events.subscribe(source=events.source.timer.every(8), action=look, name="bell")
+await me.dashboard.send("Rings")"""
+
 _REPLACE = """rows = await events.list_subscriptions()
 damaged = [row["subscription_id"] for row in rows if "name" not in row]
 assert all(row["unreadable"] for row in rows if "name" not in row)
@@ -181,3 +187,28 @@ async def _fires(
         return await _count(person, events, name) >= before + more or None
 
     await person.until(fired, f"{name} to fire in {context}")
+
+
+async def test_a_timer_damaged_while_it_waits_is_told_when_it_is_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing else is written, so only its own time can bring the look."""
+
+    root = tmp_path / "instance"
+    with AgentScript() as script:
+        await configure_local_provider(root, script.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            person = Person(host)
+            context = await person.workspace("Archive")
+            events = f"/ui-api/v1/contexts/{context}/events"
+            script.when("Ring", _RING)
+            await person.write(context, "Ring")
+            await person.told(context, "Rings")
+            await _fires(host, events, "bell", context)
+            bell = str((await _row(person, events, "bell") or {})["event_id"])
+            async with damaged_rows(root, context, SUBSCRIPTION.name, keys=(bell,)):
+
+                async def heard() -> bool | None:
+                    return await _tellings(person, context, bell) == [1] or None
+
+                await person.until(heard, "the damage told", context=None)

@@ -169,7 +169,6 @@ from perdura.primitive.identities import (
 
 _MAY_START_INFERENCE = StandingQuestion(may_start_inference)
 _SHARED_CHANNELS = StandingQuestion(shared_channels)
-_INFERENCE_TO_RELEASE = StandingQuestion(inference_to_release)
 
 
 @dataclass(frozen=True)
@@ -395,10 +394,14 @@ class ContextConversationDispatcher:
     async def _release_lost_held(self, context_id: ContextId) -> None:
         """Give back what each lost Inference took and did not answer."""
 
-        while (
-            lost := await self._contexts.read(context_id, _INFERENCE_TO_RELEASE)
-        ) is not None:
-            position = await self._contexts.read(context_id, lambda rows: rows.position)
+        while True:
+            # Asked of the rows after every commit: damage writes none, and what
+            # is kept would take a lost Inference for one that still runs.
+            lost, position = await self._contexts.read(
+                context_id, lambda rows: (inference_to_release(rows), rows.position)
+            )
+            if lost is None:
+                return
             # A row that reads again can be damaged again after it took more.
             command_id = CommandId(
                 derive_intent_digest("inference.lost", str(lost), str(position))
