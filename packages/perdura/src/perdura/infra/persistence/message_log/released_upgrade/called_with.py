@@ -6,7 +6,10 @@ the upgrade tells them once, in the standing context every prompt holds.
 
 The arguments are told whole. Their text in the store is cut after a few hundred
 characters, so they are read from their value file. That file is a pickle an
-Agent's code wrote: it is read only when it holds nothing but plain data.
+Agent's code wrote: it is read only when it holds nothing but plain data. Where
+the file is gone or holds anything else, the Agent is told the text in the store,
+and that it may be cut. A file that is there and cannot be read fails the upgrade
+of this Context instead, and the next start tries again.
 """
 
 from __future__ import annotations
@@ -61,17 +64,28 @@ class _PlainData(pickle.Unpickler):
 
 
 def _arguments(directory: Path | None, signature: _Signature) -> str | None:
+    """The sentence that tells the arguments, or None for a call without any."""
+
     excerpt = signature.arguments_excerpt
     if signature.arguments is None or excerpt in _NOTHING:
         return None
-    if directory is not None:
-        file = directory / _VALUES / signature.arguments.python_value_id / _PAYLOAD
-        try:
-            return repr(_PlainData(io.BytesIO(file.read_bytes())).load())
-        except Exception:
-            # Damaged, gone or more than plain data: the excerpt is what is left.
-            return excerpt
-    return excerpt
+    left = (
+        "Of the arguments you were called with, only this text of them is left, "
+        f"and it may be cut: {excerpt}"
+    )
+    if directory is None:
+        return left
+    file = directory / _VALUES / signature.arguments.python_value_id / _PAYLOAD
+    try:
+        stored = file.read_bytes()
+    except FileNotFoundError:
+        return left
+    try:
+        arguments = _PlainData(io.BytesIO(stored)).load()
+    except Exception:
+        # A damaged pickle raises whatever its broken bytes lead to.
+        return left
+    return f"You were called with these arguments: {arguments!r}"
 
 
 def called_with(connection: sqlite3.Connection, *, version: int) -> ContextEntry | None:
@@ -85,7 +99,7 @@ def called_with(connection: sqlite3.Connection, *, version: int) -> ContextEntry
     told = []
     arguments = _arguments(store_directory(connection), signature)
     if arguments is not None:
-        told.append(f"You were called with these arguments: {arguments}")
+        told.append(arguments)
     # A person's call names no type: "any JSON value" asks for nothing.
     if signature.creator is not None and metadata.goal_outcome is None:
         returns = signature.return_contract_excerpt
