@@ -206,6 +206,71 @@ async def test_v0_1_4_tool_config_skill_filesystem_and_extended_abi_in_real_host
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
+    reason="Starts the jobs of v0.1.4 fixtures, which only wait and return a word.",
+)
+def _reads_the_result_of_a_v014_job(start: str, read: str, *, wrapped: bool):
+    return execute_python_turn(
+        "Start a job of the v0.1.4 package and read what it returns.",
+        f"""for name, seconds in {{"short": 0.0, "long": 1.0}}.items():
+    job = await {start}(name, seconds)
+    result = f"result-of-{{name}}"
+    expected = {{"report": result}} if {wrapped} else result
+    for _ in range(2):
+        assert await job{read} == expected, job""",
+    )
+
+
+@pytest.mark.parametrize(
+    ("package", "start", "read", "wrapped"),
+    (
+        ("released_jobs", "job_start", "", False),
+        ("released_plain_reader", "report_start", ".get()", True),
+        ("released_readers", "digest_start", ".get()", True),
+    ),
+)
+async def test_an_awaited_v014_tool_gives_a_handle_its_own_reader_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    package: str,
+    start: str,
+    read: str,
+    wrapped: bool,
+) -> None:
+    _isolate_home(tmp_path, monkeypatch)
+    store_root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            store_root,
+            monkeypatch,
+            (
+                "Ready.",
+                _reads_the_result_of_a_v014_job(start, read, wrapped=wrapped),
+                "Done.",
+            ),
+        ) as inference,
+        open_lane_host(store_root) as host,
+    ):
+        created = (
+            await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Run the jobs of a v0.1.4 package.",
+                    spec=ContextCreateSpec(
+                        model_id=SCRIPTED_MODEL_ID,
+                        mcp_servers=[],
+                        plugins=[_V014_FIXTURES / package],
+                    ),
+                ),
+                idempotency_key=IdempotencyKey("v014-jobs"),
+            )
+        ).unwrap()
+        await first_turn_ends(host, str(created.context_id))
+        await converse(host, str(created.context_id), "Run the jobs.")
+    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
+    assert told["outcome"] == "succeeded", told
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
     reason="Runs echo in the sandbox, and calls that a v0.1.4 hook refuses.",
 )
 def _calls_a_v014_package_gates():

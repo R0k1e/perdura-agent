@@ -799,7 +799,11 @@ class AsyncResultProtocol(BaseModel):
     kind: Literal[HandleProtocolKind.ASYNC_RESULT] = HandleProtocolKind.ASYNC_RESULT
     required_identity_fields: tuple[str, ...] = ("operation_id",)
     method: HandleMethodSpec | None = None
-    """A named reader method; without one the Handle is read by ``await``."""
+    """A named reader method; without one the Handle is read by ``await``.
+
+    A Handle class that defines ``get`` and cannot be awaited is read by that
+    ``get``, and its class states it here.
+    """
     gist: ToolGist | None = None
     """The row form of the awaited result."""
     result_authority: MessageAuthority
@@ -823,6 +827,21 @@ class AsyncResultProtocol(BaseModel):
 
     def methods(self) -> tuple[HandleMethodSpec, ...]:
         return () if self.method is None else (self.method,)
+
+    def get_method(self) -> HandleMethodSpec:
+        """The contract of a ``get`` the Handle class defines to read the result."""
+
+        return _protocol_kernel_method(
+            "get",
+            description=(
+                "Read the terminal result of this asynchronous operation. "
+                "Each handle declares the shape its own get method returns."
+            ),
+            signature="async def get() -> object",
+            kernel_op="operation.result.read",
+            gist=self.gist,
+            result_authority=self.result_authority,
+        )
 
     def reader(self) -> HandleMethodSpec:
         """How the result is read: the named method, else ``await`` itself."""
@@ -1447,6 +1466,21 @@ class HandleSpec(BaseModel):
                     and "operation_id" in self.identity_fields
                 )
             ),
+        )
+
+    def read_by_get(self) -> HandleSpec:
+        """This spec with ``get`` as the reader its AsyncResult protocol left open."""
+
+        return self.model_copy(
+            update={
+                "protocols": tuple(
+                    protocol.model_copy(update={"method": protocol.get_method()})
+                    if isinstance(protocol, AsyncResultProtocol)
+                    and protocol.method is None
+                    else protocol
+                    for protocol in self.protocols
+                )
+            }
         )
 
     def result_reader(self) -> HandleMethodSpec | None:

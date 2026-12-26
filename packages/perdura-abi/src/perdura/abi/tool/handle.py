@@ -18,6 +18,7 @@ from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, returned_value
+from perdura.abi.tool.gist import digest_outcome, gist_of
 from perdura.abi.tool.handle_status import (
     HandleCapability,
     HandleStates,
@@ -267,6 +268,7 @@ class HandleToolMeta(ABCMeta):
             return submitting_or_awaitable(
                 lambda: _dispatch(*args, **kwargs),
                 return_kind=method_contract.return_kind.value,
+                signature=method_contract.signature,
                 handle_type=method_contract.return_handle_type,
             )
 
@@ -396,6 +398,12 @@ class BaseHandle(BaseModel):
                 "authority can be asked about this object, so content, "
                 "configuration, and mutable state cannot be declared as identity"
             )
+        if (
+            spec.result_reader() is not None
+            and hasattr(cls, "get")
+            and not issubclass(cls, Awaitable)
+        ):
+            cls.contract = spec.read_by_get()
 
     async def read_current(self) -> bool | None:
         """Refresh this Handle's state fields from the authority that owns it.
@@ -611,6 +619,22 @@ class ResultCapability:
         """Whether this Handle type supplies its own ``result_digest``."""
 
         return cls.result_digest.__func__ is not ResultCapability.result_digest.__func__
+
+    @classmethod
+    def result_gist(cls, value: object) -> object:
+        """What the row of a read of ``value`` says: the value, or its digest."""
+
+        if not cls.declares_result_digest():
+            return value
+        return gist_of(value, cls.result_digest)
+
+    @classmethod
+    def result_outcome(cls, value: object) -> object:
+        """What a named reader hands back: the value, with its gist when digested."""
+
+        if not cls.declares_result_digest():
+            return value
+        return digest_outcome(value, cls.result_digest)
 
 
 def mark_result(handle: BaseHandle, state: ResultState) -> None:

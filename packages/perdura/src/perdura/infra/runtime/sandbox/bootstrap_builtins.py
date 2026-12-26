@@ -1010,6 +1010,7 @@ class Module(_types.ModuleType):
                     released_names=spec.released_names(),
                 ),
                 return_kind=contract_payload["return_kind"],
+                signature=sig_str,
                 handle_type=contract_payload["handle_type"],
             )
 

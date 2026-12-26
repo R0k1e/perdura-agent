@@ -223,9 +223,9 @@ def _require_declared_call_form_matches_implementation(
 ) -> None:
     """Refuse a Handle method whose declared ``async def``/``def`` disagrees.
 
-    A method that submits work with an end is called without ``await`` and
-    returns its Handle at once, so it is declared ``def`` over an
-    asynchronous implementation.
+    A method that submits work with an end is declared ``def`` over an
+    asynchronous implementation when its call returns the Handle at once, and
+    ``async def`` when the call is awaited for the committed Handle.
 
     This is the comparison ``register_tool`` already makes for a Tool's
     ``await`` prefix (CAP-009), extended to Handle-method registration, which
@@ -307,9 +307,9 @@ def validated_tool_class_spec(tool_type: type[Tool], *, module: str) -> ToolClas
     spec = contract.model_copy(update={"module": module})
     implementation_is_async = inspect.iscoroutinefunction(tool_type.__call__)
     signature_is_async = spec.signature.startswith("await ")
-    # A Tool that submits work with an end is called without await and
-    # returns its Handle at once.
-    submits = submits_on_call(spec.return_kind.value)
+    # A Tool that submits work with an end is called without await and returns
+    # its Handle at once, unless it declares await to give the committed one.
+    submits = submits_on_call(spec.return_kind.value, spec.signature)
     expected_await = implementation_is_async and not submits
     if signature_is_async is not expected_await or (
         submits and not implementation_is_async
@@ -352,6 +352,13 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             f"{handle_type.__name__} declares handle_type={spec.handle_type!r}"
         )
     validate_handle_attributes(handle_type, spec)
+    reader = spec.result_reader()
+    if reader is not None and not hasattr(handle_type, reader.name):
+        raise TypeError(
+            f"handle_class_spec: nothing reads the result of {spec.handle_type}. "
+            "Its HandleSpec declares AsyncResultProtocol, so let the class "
+            "inherit AsyncResultMixin, or define the method that reads it."
+        )
     for method in spec.methods:
         implementation = getattr(handle_type, method.name, None)
         if implementation is None:
@@ -365,7 +372,7 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             method_name=method.name,
             declared_signature=method.signature,
             implementation=implementation,
-            submits=submits_on_call(method.return_kind.value),
+            submits=submits_on_call(method.return_kind.value, method.signature),
         )
         _require_declared_calls_bind(
             location="handle_class_spec",

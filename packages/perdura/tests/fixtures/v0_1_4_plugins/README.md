@@ -22,5 +22,8 @@ This directory holds immutable plugin packages written against the released `v0.
 - `hooks_by_tool_name/`: written against and run on `v0.1.4`. Its hooks refuse a command, a
   message to the person and a new Agent by the released names and arguments of those calls,
   and record every call they were told of.
+- `released_jobs/`, `released_plain_reader/`, `released_readers/`: written against and run on
+  `v0.1.4`. Their Tools are awaited and give the Handle of a job. The result is read by the
+  shared reader, by a `get` of the class alone, and by a `get` its contract names.
 
 Every package here must continue to admit, load, and work unchanged on newer Hosts.

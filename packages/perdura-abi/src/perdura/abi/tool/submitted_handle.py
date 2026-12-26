@@ -1,8 +1,9 @@
 """Calling submits: the Handle a call to work with an end returns at once.
 
 A callable whose contract returns ``ToolReturnKind.ASYNC_HANDLE`` starts work
-that ends. Calling it behaves like ``asyncio.create_task``: the submission is
-scheduled at once as a task of the calling code's scope, and the call returns a
+that ends. One declared with ``await`` gives its Handle once the submission
+committed. Calling any other behaves like ``asyncio.create_task``: the submission
+is scheduled at once as a task of the calling code's scope, and the call returns a
 ``SubmittedHandle`` without ``await``. Awaiting that object waits for the
 work's terminal result; its methods wait for the submission to commit and then
 call the Handle. ``state`` and ``cancel`` do not wait for a person: while one
@@ -67,10 +68,12 @@ def submits_in(context: Context | None) -> bool:
     return found is not None
 
 
-def submits_on_call(return_kind: str) -> bool:
-    """Whether a callable with this declared return kind submits when called."""
+def submits_on_call(return_kind: str, signature: str) -> bool:
+    """Whether a callable declared like this submits when called, not awaited."""
 
-    return return_kind == SUBMITTING_RETURN_KIND.value
+    return return_kind == SUBMITTING_RETURN_KIND.value and not signature.startswith(
+        ("await ", "async def ")
+    )
 
 
 class SubmittedHandle:
@@ -338,6 +341,7 @@ def submitting_or_awaitable(
     call: Callable[[], Coroutine[object, object, object]],
     *,
     return_kind: str,
+    signature: str,
     handle_type: str,
 ) -> Awaitable[object] | SubmittedHandle:
     """A call's result: the submitted Handle for work with an end, else the coroutine.
@@ -346,7 +350,7 @@ def submitting_or_awaitable(
     coroutine for whichever loop later awaits it.
     """
 
-    if submits_on_call(return_kind) and _loop_running():
+    if submits_on_call(return_kind, signature) and _loop_running():
         return submit_call(call, handle_type=handle_type)
     return call()
 
