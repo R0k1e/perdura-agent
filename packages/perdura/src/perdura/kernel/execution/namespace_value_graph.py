@@ -29,12 +29,14 @@ from __future__ import annotations
 import io
 import mmap
 import pickle
+import pickletools
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pickle import PickleBuffer
-from types import BuiltinFunctionType, FunctionType, ModuleType
+from types import BuiltinFunctionType, FunctionType, MappingProxyType, ModuleType
 
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneBufferOverLimitOmission,
@@ -96,10 +98,138 @@ class ValueGraphEncoding:
 
 @dataclass(frozen=True, slots=True)
 class LoadedValueGraph:
-    """A decoded value graph and the nested Handle paths its placeholders filled."""
+    """A decoded value graph, its placed Handle paths, and any unreadable names."""
 
     items: dict[str, object]
     placed_paths: frozenset[NamespacePath]
+    unreadable: Mapping[str, str] = MappingProxyType({})
+
+
+_MODULE_PATH_RE = re.compile(r"<module '([^']+)' from '[^']+'>")
+_PART_KEY_ROOT = object()
+_PART_KEY_MARK = object()
+_PART_KEY_OTHER = object()
+_PART_STR_OPS = frozenset(
+    {
+        "SHORT_BINUNICODE",
+        "BINUNICODE",
+        "BINUNICODE8",
+        "UNICODE",
+        "STRING",
+        "BINSTRING",
+        "SHORT_BINSTRING",
+    }
+)
+_PART_PUT_OPS = frozenset({"PUT", "BINPUT", "LONG_BINPUT"})
+_PART_GET_OPS = frozenset({"GET", "BINGET", "LONG_BINGET"})
+
+
+def _unreadable_part_reason(error: Exception) -> str:
+    """Short cause text for one part that failed to unpickle, without file paths."""
+
+    raw = _MODULE_PATH_RE.sub(r"module '\1'", str(error)).strip()
+    return clip_cell(raw or type(error).__name__, _UNSERIALIZABLE_ERROR_CHARS)
+
+
+def _part_top_level_names(stream: bytes | bytearray | memoryview) -> tuple[str, ...]:
+    """Read top-level dict keys from a pickled part stream without executing code."""
+
+    stack: list[object] = []
+    memo: dict[int, object] = {}
+    keys: list[str] = []
+    root_created = False
+    try:
+        for op, arg, _pos in pickletools.genops(bytes(stream)):
+            name = op.name
+            if name == "MARK":
+                stack.append(_PART_KEY_MARK)
+                continue
+            if name == "MEMOIZE":
+                if stack:
+                    memo[len(memo)] = stack[-1]
+                continue
+            if name in _PART_PUT_OPS:
+                if stack and isinstance(arg, int):
+                    memo[arg] = stack[-1]
+                continue
+            if name in _PART_GET_OPS:
+                stack.append(
+                    memo.get(arg, _PART_KEY_OTHER)
+                    if isinstance(arg, int)
+                    else _PART_KEY_OTHER
+                )
+                continue
+            if name == "DUP":
+                stack.append(stack[-1] if stack else _PART_KEY_OTHER)
+                continue
+            if name == "SETITEM":
+                if stack:
+                    stack.pop()
+                key = stack.pop() if stack else _PART_KEY_OTHER
+                if stack and stack[-1] is _PART_KEY_ROOT and isinstance(key, str):
+                    keys.append(key)
+                continue
+            if name == "SETITEMS":
+                mark_idx = len(stack) - 1
+                while mark_idx >= 0 and stack[mark_idx] is not _PART_KEY_MARK:
+                    mark_idx -= 1
+                if mark_idx < 0:
+                    return ()
+                entries = stack[mark_idx + 1 :]
+                del stack[mark_idx:]
+                if stack and stack[-1] is _PART_KEY_ROOT:
+                    for key in entries[0::2]:
+                        if isinstance(key, str):
+                            keys.append(key)
+                continue
+            if name == "DICT" and not root_created:
+                mark_idx = len(stack) - 1
+                while mark_idx >= 0 and stack[mark_idx] is not _PART_KEY_MARK:
+                    mark_idx -= 1
+                if mark_idx < 0:
+                    return ()
+                entries = stack[mark_idx + 1 :]
+                del stack[mark_idx:]
+                if not stack:
+                    root_created = True
+                    for key in entries[0::2]:
+                        if isinstance(key, str):
+                            keys.append(key)
+                    stack.append(_PART_KEY_ROOT)
+                    continue
+                stack.append(_PART_KEY_OTHER)
+                continue
+            if name == "EMPTY_DICT" and not root_created and not stack:
+                root_created = True
+                stack.append(_PART_KEY_ROOT)
+                continue
+            if name in _PART_STR_OPS:
+                stack.append(arg if isinstance(arg, str) else _PART_KEY_OTHER)
+                continue
+            if pickletools.markobject in op.stack_before:
+                mark_idx = len(stack) - 1
+                while mark_idx >= 0 and stack[mark_idx] is not _PART_KEY_MARK:
+                    mark_idx -= 1
+                if mark_idx < 0:
+                    return ()
+                before_mark = op.stack_before.index(pickletools.markobject)
+                del stack[mark_idx:]
+                if before_mark and len(op.stack_after) == before_mark:
+                    continue
+                for _ in range(before_mark):
+                    if stack:
+                        stack.pop()
+                for _ in op.stack_after:
+                    stack.append(_PART_KEY_OTHER)
+                continue
+            for _ in op.stack_before:
+                if stack:
+                    stack.pop()
+            for _ in op.stack_after:
+                stack.append(_PART_KEY_OTHER)
+    except Exception:
+        return ()
+    return tuple(dict.fromkeys(keys))
 
 
 def _current_task_namespace() -> object:
@@ -161,6 +291,7 @@ class _ValueGraphUnpickler(pickle.Unpickler):
         self._current_namespace = current_namespace
         self._restored_handles = restored_handles
         self.placed_paths: set[NamespacePath] = set()
+        self.unreadable: dict[str, str] = {}
 
     def find_class(self, module: str, name: str) -> object:
         if module == __name__ and name == _current_task_namespace.__name__:
@@ -189,7 +320,13 @@ class _ValueGraphUnpickler(pickle.Unpickler):
         return self._restored_handles[resolved_paths[0]]
 
     def _parts(self, parts: tuple[_EncodedPart, ...]) -> dict[object, object]:
-        """Decode every part with the same bindings and join their names."""
+        """Decode every part with the same bindings and join their names.
+
+        One part whose class or state can no longer be decoded (for example a
+        type removed in a newer release) is omitted by name rather than failing
+        the whole namespace. Corrupt parts whose variable names cannot be read
+        still raise so damaged checkpoints are never ignored silently.
+        """
 
         items: dict[object, object] = {}
         for stream, buffers in parts:
@@ -199,7 +336,16 @@ class _ValueGraphUnpickler(pickle.Unpickler):
                 current_namespace=self._current_namespace,
                 restored_handles=self._restored_handles,
             )
-            loaded = part.load()
+            try:
+                loaded = part.load()
+            except Exception as error:
+                names = _part_top_level_names(stream)
+                if not names:
+                    raise
+                reason = _unreadable_part_reason(error)
+                for name in names:
+                    self.unreadable[name] = reason
+                continue
             if not isinstance(loaded, dict):
                 raise TypeError(
                     "location=kernel.execution.namespace_value_graph._parts; "
@@ -652,6 +798,7 @@ def load_value_graph(
     return LoadedValueGraph(
         items={str(name): loaded[name] for name in sorted(loaded, key=str)},
         placed_paths=frozenset(unpickler.placed_paths),
+        unreadable=MappingProxyType(dict(unpickler.unreadable)),
     )
 
 

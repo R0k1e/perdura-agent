@@ -2443,8 +2443,8 @@ class SandboxProcess:
         # Every byte is hashed and copied once.
         return await to_thread.run_sync(_with_its_buffers, envelope, buffers)
 
-    async def restore_current_task_namespace(self, payload: bytes) -> None:
-        """Restore one complete namespace generation."""
+    async def restore_current_task_namespace(self, payload: bytes) -> dict[str, str]:
+        """Restore one namespace generation and return any unreadable variable names."""
 
         if payload == b"":
             raise ValueError(
@@ -2454,12 +2454,20 @@ class SandboxProcess:
         msg = await self._send_and_wait(
             operation, {"type": operation, "attachments": [payload]}
         )
-        _unwrap_control_response(
+        ok = _unwrap_control_response(
             task_id=self._runtime_identity,
             operation=operation,
             message=msg,
             ok_type="restore_current_task_namespace_ok",
         )
+        raw_unreadable = ok.get("unreadable")
+        if not isinstance(raw_unreadable, dict):
+            return {}
+        return {
+            name: reason
+            for name, reason in raw_unreadable.items()
+            if isinstance(name, str) and isinstance(reason, str)
+        }
 
     async def observe_data_plane_namespace(
         self,

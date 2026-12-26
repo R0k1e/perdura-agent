@@ -162,3 +162,47 @@ def test_load_namespace_and_value_graph_decode_pre_split_class_paths() -> None:
             restored["dp_unserializable"], AgentDataPlaneUnserializableOmission
         )
         assert isinstance(restored["dp_over"], AgentDataPlaneBufferOverLimitOmission)
+
+
+def test_load_value_graph_omits_unreadable_part_and_keeps_other_variables() -> None:
+    """A part whose class is gone is reported by name without dropping other names."""
+
+    items: dict[str, object] = {
+        "keep_int": 42,
+        "keep_str": "still-here",
+        "gone_var": PermissionLevel.READ,
+    }
+    encodings = encode_names(
+        items, current_namespace={}, object_limit_bytes=None, record_sharing=True
+    )
+    broken_stream = encodings.encoded["gone_var"].stream.replace(
+        b"PermissionLevel",
+        b"GoneLegacyClass",
+    )
+    rewritten_encodings = NameEncodings(
+        encoded={
+            **encodings.encoded,
+            "gone_var": replace(
+                encodings.encoded["gone_var"], stream=broken_stream, memo={}
+            ),
+        },
+        reaching_handles=encodings.reaching_handles,
+        omitted=encodings.omitted,
+    )
+    dumped = complete_value_graph(
+        items,
+        rewritten_encodings,
+        ValueGraphEncoding(current_namespace={}, nested_handle_paths={}),
+        object_limit_bytes=None,
+    )
+
+    loaded = load_value_graph(
+        dumped.skeleton,
+        buffers=[bytearray(buf.view) for buf in dumped.buffers],
+        current_namespace={},
+        restored_handles={},
+    )
+    assert loaded.items == {"keep_int": 42, "keep_str": "still-here"}
+    assert set(loaded.unreadable) == {"gone_var"}
+    assert "GoneLegacyClass" in loaded.unreadable["gone_var"]
+    assert "/Users/" not in loaded.unreadable["gone_var"]

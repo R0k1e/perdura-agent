@@ -249,6 +249,7 @@ def _dispatch_restore_current_task_namespace(
         # nested Handle while it loads, and a nested LOGICAL_VIEW Handle,
         # which Handle recovery drops, loads as `None` at its exact position.
         handles = namespace.build_restored_handles(restore.handles)
+        unreadable: dict[str, str] = {}
         if restore.value_graph is None:
             namespace.restore_durable_items({})
             placed_paths: frozenset[NamespacePath] = frozenset()
@@ -263,12 +264,26 @@ def _dispatch_restore_current_task_namespace(
             )
             namespace.restore_durable_items(restored.items)
             placed_paths = restored.placed_paths
+            unreadable = dict(restored.unreadable)
         namespace.install_restored_handles(handles, placed_paths=placed_paths)
         namespace.seed_function_provenance(restore.previous_functions)
-        namespace.seed_variable_provenance(restore.previous_variables)
+        previous_variables = (
+            tuple(
+                variable
+                for variable in restore.previous_variables
+                if variable.public_path not in unreadable
+            )
+            if unreadable
+            else restore.previous_variables
+        )
+        namespace.seed_variable_provenance(previous_variables)
         write_msg(
             ctx,
-            {"type": "restore_current_task_namespace_ok", "_seq": seq_key},
+            {
+                "type": "restore_current_task_namespace_ok",
+                "_seq": seq_key,
+                "unreadable": unreadable,
+            },
         )
     except Exception as exc:
         write_msg(
