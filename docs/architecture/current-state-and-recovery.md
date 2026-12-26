@@ -595,7 +595,9 @@ Startup holds readiness closed until current state, operation reconciliation,
 interrupted CodeRun settlement, runtime composition, and referenced generation
 validation are complete. Graceful shutdown stops claims, drains accepted Actor
 commands, commits each resident namespace, and settles the CodeRuns still
-running as `interrupted` before the Context's command intake closes. A
+running as `interrupted` before the Context's command intake closes. Code
+that was claimed and not begun ends the same way and says that none of it ran;
+it is not run by the next start, whose Agent decides. A
 CodeRun that cannot settle in that window is left running in the record,
 exactly like a process stop that discards uncommitted Python memory, and the
 next start settles it as `interrupted`. A process stop cannot erase accepted

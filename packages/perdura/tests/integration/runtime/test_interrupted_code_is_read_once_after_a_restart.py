@@ -111,8 +111,10 @@ async def test_two_interrupted_code_runs_wake_one_inference(
                 CodeRunOutcome.INTERRUPTED,
                 CodeRunOutcome.INTERRUPTED,
             ]
-            assert {code.detail for code in settled} == {
-                "The Host stopped while this CodeRun ran"
+            # A claimed CodeRun may not have begun when the Host stops.
+            assert {code.detail for code in settled} <= {
+                "The Host stopped while this CodeRun ran",
+                "The Host stopped before this code started",
             }
             (_, read) = state.inferences
             assert read.lifecycle is not None

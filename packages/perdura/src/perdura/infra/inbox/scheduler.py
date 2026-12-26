@@ -298,6 +298,7 @@ _CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 _PROCESS_STOPPED = "The CodeRun process stopped"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
+_OPERATOR_CANCELLED = "The operator cancelled this CodeRun"
 _HOST_STOPPED_FIRST = "The Host stopped before this code started"
 _CONTEXT_STOPPED_FIRST = "The Agent stopped before this code started"
 # What an interrupted action says of its event: a webhook may carry a long body.
@@ -465,6 +466,15 @@ class ReleasedResults(Protocol):
 @dataclass
 class _ExecutionResourceRelease:
     outcome: Result[None, BaseException] | None = None
+
+
+def _may_run(claim: CodeRunClaim, work: LaneWork) -> bool:
+    """Whether the Context is still open for this code, under the same goal."""
+
+    return (
+        work.now.record.lifecycle is ContextLifecycle.OPEN
+        and claim.goal_revision == work.goal_revision
+    )
 
 
 async def _receive_unless(
@@ -1103,41 +1113,42 @@ class ContextLanes:
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             return False
 
-    async def _end_obsolete_code_claim(self, claim: CodeRunClaim) -> bool:
-        """Settle a claim whose code must not start any more, if it is one."""
+    async def _ended_before_code(
+        self, claim: CodeRunClaim, control_revision: int
+    ) -> bool:
+        """Settle claimed code that must not start any more; whether it was."""
 
-        lifecycle, goal = await self._read(
-            lambda rows: (rows.context.lifecycle, goal_revision(rows))
-        )
-        if lifecycle is ContextLifecycle.OPEN and claim.goal_revision == goal:
-            if not self._stopping:
-                return False
-            await self._interrupt_unstarted_code(claim)
-            return True
-        await self._settle_code_run(
-            ended_without_result(
-                claim,
-                CodeRunOutcome.CANCELLED,
-                "The Context stopped or its goal changed before code execution",
-                exception_type=None,
-                stopped_at=None,
-            )
-        )
+        work = await self._work()
+        if not self._stopping and _may_run(claim, work):
+            return False
+        await self._end_unstarted_code(claim, control_revision, work)
         return True
 
-    async def _interrupt_unstarted_code(self, claim: CodeRunClaim) -> None:
-        """Settle a claim whose lanes stop while its process still opens.
+    async def _end_unstarted_code(
+        self, claim: CodeRunClaim, control_revision: int, work: LaneWork
+    ) -> None:
+        """Settle a claim whose code was not sent to its process.
 
-        Nobody cancelled this code: it is interrupted, as code that ran is.
+        A Context that moved on, or a person who stopped it, cancelled it. The
+        stop of its lanes alone interrupts it, as code that ran is, and the
+        Agent decides whether to run it again.
         """
 
-        by_host = provider_stop_marked()
+        outcome = CodeRunOutcome.CANCELLED
+        by_host = False
+        if not _may_run(claim, work):
+            detail = "The Context stopped or its goal changed before code execution"
+        elif (asked := work.cancelled.get(claim.code_run_id)) is not None:
+            detail = asked
+        elif work.now.record.last_cancel_revision > control_revision:
+            detail = _OPERATOR_CANCELLED
+        else:
+            outcome = CodeRunOutcome.INTERRUPTED
+            by_host = provider_stop_marked()
+            detail = _HOST_STOPPED_FIRST if by_host else _CONTEXT_STOPPED_FIRST
         await self._settle_code_run(
             CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.INTERRUPTED,
-                detail=_HOST_STOPPED_FIRST if by_host else _CONTEXT_STOPPED_FIRST,
-                stopped_by_host=by_host,
+                claim=claim, outcome=outcome, detail=detail, stopped_by_host=by_host
             )
         )
 
@@ -1262,7 +1273,7 @@ class ContextLanes:
         resident_security = RequestFlags()
         idle_seconds = self._residency.code_idle_reclaim_seconds
         # The claim whose code is not yet running, for a stop to settle.
-        opening: CodeRunClaim | None = None
+        opening: tuple[CodeRunClaim, int] | None = None
         try:
             async with AsyncExitStack() as residency, anyio.create_task_group() as runs:
                 try:
@@ -1364,14 +1375,19 @@ class ContextLanes:
                         control_revision = now.record.control_revision
                         try:
                             async with self._code_value_lock:
-                                claim = await self._claim_code_run(submission, limit)
+                                # A stop between the claim and its note here
+                                # would leave code that never ran as running.
+                                with anyio.CancelScope(shield=True):
+                                    claim = await self._claim_code_run(
+                                        submission, limit
+                                    )
+                                    opening = claim, control_revision
                         except ContextCommandRefused:
                             later = await self._contexts.now(self.context_id)
                             if later.record.lifecycle is not ContextLifecycle.OPEN:
                                 continue
                             raise
-                        opening = claim
-                        if await self._end_obsolete_code_claim(claim):
+                        if await self._ended_before_code(*opening):
                             continue
                         opened: ExecuteCodeRun | None = None
                         while opened is None:
@@ -1419,7 +1435,7 @@ class ContextLanes:
                                 self._resident = _HeldAuthority(
                                     process_policy, resident_security, now.position
                                 )
-                                if await self._end_obsolete_code_claim(claim):
+                                if await self._ended_before_code(*opening):
                                     break
                                 if execute is None:
                                     await residency.enter_async_context(
@@ -1429,7 +1445,7 @@ class ContextLanes:
                                         factory(submission, file_policy=file_policy)
                                     )
                                     self._code_residency_broken = False
-                                if await self._end_obsolete_code_claim(claim):
+                                if await self._ended_before_code(*opening):
                                     break
                                 opened = execute
                             except Exception as error:
@@ -1439,11 +1455,13 @@ class ContextLanes:
                                 if not (changed and execute is not None):
                                     await residency.aclose()
                                     execute = None
-                                if await self._end_obsolete_code_claim(claim):
+                                if await self._ended_before_code(*opening):
                                     break
                                 if provider_stop_marked():
                                     # The stop took what the start needed.
-                                    await self._interrupt_unstarted_code(claim)
+                                    await self._end_unstarted_code(
+                                        *opening, await self._work()
+                                    )
                                     break
                                 if changed:
                                     # The start read an authority that has since
@@ -1485,19 +1503,23 @@ class ContextLanes:
             with anyio.CancelScope(shield=True):
                 try:
                     if opening is not None:
-                        await self._interrupt_left_opening(opening)
+                        await self._end_left_opening(*opening)
                     await self._release_code_work()
                 finally:
                     await subscription.aclose()
 
-    async def _interrupt_left_opening(self, claim: CodeRunClaim) -> None:
+    async def _end_left_opening(
+        self, claim: CodeRunClaim, control_revision: int
+    ) -> None:
         """Settle the claim a stop cut while its process still opened."""
 
         try:
             if await self._read(
                 lambda rows: open_code_run(rows, claim.code_run_id) is not None
             ):
-                await self._interrupt_unstarted_code(claim)
+                await self._end_unstarted_code(
+                    claim, control_revision, await self._work()
+                )
         except (ContextCommandRefused, ContextRuntimeUnavailableError):
             # The next start of this Context settles what it could not record.
             logger.warning(
@@ -1862,7 +1884,7 @@ class ContextLanes:
             elif asked is not None:
                 active.cancel(asked)
             elif work.now.record.last_cancel_revision > active.control_revision:
-                active.cancel("The operator cancelled this CodeRun")
+                active.cancel(_OPERATOR_CANCELLED)
             else:
                 active.authority.widen(read.policy, read.position)
         # The process may hold what any of its code was allowed, and a wider

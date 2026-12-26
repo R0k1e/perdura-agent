@@ -91,10 +91,13 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.context.code_run_definitions import (
+    CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
+    CancelCodeRun,
     ClaimCodeRun,
+    CodeRunCancelRequested,
     RecordCodeRunTransition,
     SettleCodeRun,
     SubmitCodeRun,
@@ -1478,6 +1481,79 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
     ]
     assert [item["path"] for item in told if "path" in item] == ["report-1021.txt"]
     assert all("async def handle" in item.detail for item in settled)
+
+
+async def test_code_a_person_cancelled_before_it_began_ends_cancelled_at_the_stop(
+    tmp_path: Path,
+) -> None:
+    """The stop finds its process still opening; the cancel came first."""
+
+    code_run_id = CodeRunId("opening")
+    opening = anyio.Event()
+
+    @asynccontextmanager
+    async def never_opens(
+        _submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        assert file_policy.context_id == _OWNER
+        opening.set()
+        await anyio.sleep_forever()
+        yield CallbackCodeRuns(_never_runs)
+
+    async with _context(tmp_path) as contexts:
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("submit-opening"),
+                name=SUBMIT_CODE_RUN,
+                data=SubmitCodeRun(
+                    message_id=MessageId("submitted-opening"),
+                    occurred_at=_now(),
+                    source=_SOURCE,
+                    submission=CodeRunSubmission(
+                        context_id=_OWNER,
+                        code_run_id=code_run_id,
+                        canonical_code="1",
+                        inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                    ),
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+        async with build_native_scheduler(
+            contexts, tmp_path, owner=_OWNER, code_runtime_factory=never_opens
+        ) as execution:
+            await execution.start(_OWNER)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await opening.wait()
+            await contexts.submit(
+                _OWNER,
+                Command(
+                    command_id=CommandId("cancel-opening"),
+                    name=CANCEL_CODE_RUN,
+                    data=CancelCodeRun(
+                        message_id=MessageId("cancel-opening"),
+                        occurred_at=_now(),
+                        source=_SOURCE,
+                        cancellation=CodeRunCancelRequested(
+                            context_id=_OWNER,
+                            code_run_id=code_run_id,
+                            reason="Not needed any more",
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(2),
+            )
+        (settlement,) = (await _settled(contexts)).settled
+    assert settlement.outcome is CodeRunOutcome.CANCELLED
+    assert settlement.detail == "Not needed any more"
+    assert not settlement.stopped_by_host
+
+
+async def _never_runs(
+    _submission: CodeRunSubmission, claim: CodeRunClaim
+) -> CodeRunSettlement:
+    raise AssertionError(f"This code must not run: {claim.code_run_id}")
 
 
 @pytest.mark.parametrize("revise_during_startup", [False, True])
