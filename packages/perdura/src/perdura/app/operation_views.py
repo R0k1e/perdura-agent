@@ -14,7 +14,6 @@ from perdura.abi.execution.run_owned_operations import (
 )
 from perdura.abi.execution.syscall import (
     OperationRecord,
-    operation_outcome_certainty,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.json import JsonValue
@@ -26,6 +25,7 @@ from perdura.kernel.execution.observation_render import (
     trunc_repr,
 )
 from perdura.kernel.execution.usage import operation_duration_ms
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.json import canonical_json
 
 _INTERNAL_OPERATIONS: frozenset[str] = frozenset(
@@ -85,7 +85,7 @@ def payload_excerpt(value: JsonValue) -> str:
 
 
 def operation_view(
-    operation: OperationRecord, *, parent_operation_id: str | None = None
+    operation: NativeOperationRecord, *, parent_operation_id: str | None = None
 ) -> DashboardOperationView:
     result = operation.result
     return DashboardOperationView(
@@ -93,7 +93,7 @@ def operation_view(
         parent_operation_id=parent_operation_id,
         name=str(operation.request.tool_name or operation.request.name),
         outcome=operation.outcome,
-        certainty=operation_outcome_certainty(operation.phase, operation.outcome),
+        certainty=operation.certainty,
         args_excerpt=payload_excerpt(operation.request.arguments),
         result_excerpt=None if result is None else payload_excerpt(result.value),
         error_summary=None

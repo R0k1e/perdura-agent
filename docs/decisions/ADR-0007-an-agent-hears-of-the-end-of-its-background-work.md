@@ -31,6 +31,8 @@ part no longer holds.
 4. A call the Agent took back, and one that ends after a person cancelled the
    work, is not told. A call that ends before its code is named by the
    settlement of that code.
+5. The settlement names a call that still runs under its Handle as `running`.
+   That is no uncertain outcome, so it is no reason to tell the settlement.
 
 ## Rejected alternatives
 

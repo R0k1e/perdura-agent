@@ -182,11 +182,13 @@ class OperationOutcomeCertainty(StrEnum):
     """What the durable operation facts establish about execution.
 
     What a reader needs in order to decide whether repeating the operation is
-    safe. It is reported, never stored: the phase and the outcome already
-    determine it, and a stored copy could only agree or be wrong.
+    safe. It is derived from the record of the operation, never stored there: a
+    copy could only agree or be wrong. ``RUNNING`` is work under a Handle, which
+    goes on without the code that started it and records its own end.
     """
 
     NOT_STARTED = "not_started"
+    RUNNING = "running"
     MAY_HAVE_RUN = "may_have_run"
     TERMINAL_RESULT = "terminal_result"
 

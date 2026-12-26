@@ -201,6 +201,13 @@ describe("CodeRunDetailBody", () => {
       expect(operation("a")?.textContent).toContain(t("workbench.codeRun.operationMayHaveRun"));
     });
 
+    it("says of work that goes on under its Handle that it runs", async () => {
+      await render({ detail: recordedCodeRunDetail({ operations: [recordedOperation({ operation_id: "a", outcome: null, certainty: "running" })] }) });
+      expect(operation("a")?.textContent).toContain(t("workbench.codeRun.operationRunning"));
+      expect(operation("a")?.textContent).not.toContain(t("workbench.codeRun.operationPending"));
+      expect(operation("a")?.textContent).not.toContain(t("workbench.codeRun.operationMayHaveRun"));
+    });
+
     it("shows an excerpt the recording cut as it was recorded", async () => {
       const excerpt = '{"text": "abc…';
       await render({ detail: recordedCodeRunDetail({ operations: [recordedOperation({ operation_id: "a", args_excerpt: excerpt })] }) });

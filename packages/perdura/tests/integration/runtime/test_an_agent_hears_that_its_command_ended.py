@@ -14,11 +14,14 @@ from pathlib import Path
 
 import psutil
 import pytest
+from helpers.context_view import view_context
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Person
 from helpers.process_command_lines import command_line
 from helpers.queued_inference import configure_local_provider
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -108,11 +111,12 @@ async def test_the_end_of_a_command_wakes_the_agent_once(
             agent = await person.workspace("Jobs")
             gate = await _started(person, agent)
             assert _tellings(script) == []
+            given = await _inputs_given(person, agent)
             gate.touch()
             await _is_told(
                 person, script, "gate-was-opened", "exit_code", str(exit_code)
             )
-            await person.rests(agent)
+            await _rests_after(person, agent, given + 1)
         async with open_lane_host(tmp_path) as host:
             person.host = host
             await person.rests(agent)
@@ -290,6 +294,26 @@ async def _inferences(person: Person, agent: str) -> int:
     return len(rows)
 
 
+async def _inputs_given(person: Person, agent: str) -> int:
+    """How many inputs the Agent's inferences began with, whatever they say."""
+
+    view = await view_context(
+        host_server_state(person.host.app).services.runtime, ContextId(agent)
+    )
+    return sum(1 + len(item.additional_input_ids) for item in view.inferences)
+
+
+async def _rests_after(person: Person, agent: str, inputs: int) -> None:
+    """The Agent was given exactly that many inputs, and rests."""
+
+    async def given() -> bool | None:
+        return (await _inputs_given(person, agent) >= inputs) or None
+
+    await person.until(given, f"the Agent to be given {inputs} inputs")
+    await person.rests(agent)
+    assert await _inputs_given(person, agent) == inputs
+
+
 async def test_what_the_agent_stops_is_not_told(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -312,53 +336,67 @@ async def test_what_the_agent_stops_is_not_told(
 
 
 @pytest.mark.parametrize(
-    ("notify", "ends", "told"),
+    ("notify", "ends", "settlement_told", "end_told"),
     [
-        ("on_failure", "exit 0", False),
-        ("on_failure", "timeout", True),
-        ("always", "exit 0", True),
-        ("always", "timeout", True),
+        ("on_failure", "exit 0", False, False),
+        ("on_failure", "timeout", False, True),
+        ("always", "exit 0", True, True),
+        ("always", "timeout", True, True),
     ],
 )
 async def test_the_end_of_a_firings_command_follows_its_subscription(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notify: str, ends: str, told: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    notify: str,
+    ends: str,
+    settlement_told: bool,
+    end_told: bool,
 ) -> None:
-    """The firing starts the command and ends; the Agent rests."""
+    """The firing starts the command and ends well while the command runs."""
 
-    limit = 1 if ends == "timeout" else 600
+    limit = 15 if ends == "timeout" else 600
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
         script.when(
             _ASK,
             "from pathlib import Path\n"
+            "import asyncio\n"
             "gate = Path(me.workspace) / 'gate'\n"
             "async def fired(event):\n"
+            "    while not gate.with_name('go').exists():\n"
+            "        await asyncio.sleep(0.1)\n"
             "    session = await shell.new_session()\n"
             "    waits = 'while [ ! -e \"$1\" ]; do sleep 0.1; done'\n"
             "    await session.spawn(['sh', '-c', waits, 'job', str(gate)],"
             f" timeout={limit}).handle()\n"
-            "    await me.dashboard.send(f'Gate {gate}')\n"
             "await events.subscribe(events.source.timer.after(1), fired,"
-            f" notify={notify!r})",
+            f" notify={notify!r})\n"
+            "await me.dashboard.send(f'Gate {gate}')",
         )
         async with open_lane_host(tmp_path) as host:
             person = Person(host)
             agent = await person.workspace("Jobs")
             await person.write(agent, _ASK)
             gate = Path((await person.told(agent, "Gate ")).removeprefix("Gate "))
+            await person.rests(agent)
+            given = await _inputs_given(person, agent)
+            gate.with_name("go").touch()
 
             async def fired_code_ended() -> bool | None:
                 runs = await person.code_runs(agent)
                 return (len(runs) == 2 and runs[-1]["status"] == "succeeded") or None
 
             await person.until(fired_code_ended, "the end of the firing")
+            [_, firing] = await person.code_runs(agent)
+            [spawned] = [
+                call for call in firing["calls"] if call[0] == "shell.session.spawn"
+            ]
+            assert spawned[1] is None, "the command must outlive the firing"
             if ends != "timeout":
                 gate.touch()
             await _command_ends(person, agent)
-            if told:
-                await _is_told(person, script)
-            await person.rests(agent)
-            assert len(_tellings(script)) == int(told)
+            await _rests_after(person, agent, given + settlement_told + end_told)
+            assert len(_tellings(script)) == int(end_told)
 
 
 async def test_a_resting_agent_is_not_told_of_what_a_person_cancelled(

@@ -70,6 +70,7 @@ export const workbench = {
     operationArgs: "args",
     operationResult: "result",
     operationPending: "Waiting",
+    operationRunning: "Running",
     operationMayHaveRun: "May have run",
     operationOutcome: {
       succeeded: "Succeeded",

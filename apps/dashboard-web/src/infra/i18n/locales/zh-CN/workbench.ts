@@ -71,6 +71,7 @@ export const zhCNWorkbench = {
     operationArgs: "参数",
     operationResult: "结果",
     operationPending: "等待中",
+    operationRunning: "运行中",
     operationMayHaveRun: "可能已执行",
     operationOutcome: {
       succeeded: "成功",

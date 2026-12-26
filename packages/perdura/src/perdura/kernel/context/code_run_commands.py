@@ -24,7 +24,6 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     SyscallError,
     SyscallErrorCategory,
-    operation_outcome_certainty,
 )
 from perdura.abi.execution.syscall_wait import WAIT_ONLY_SYSCALLS
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
@@ -499,9 +498,7 @@ def _settlement(
                     operation_id=operation.operation_id,
                     name=operation.request.name,
                     outcome=operation.outcome,
-                    certainty=operation_outcome_certainty(
-                        operation.phase, operation.outcome
-                    ),
+                    certainty=operation.certainty,
                     ended_with_its_code=operation.operation_id in ended_with_it,
                 )
                 for operation in operations
@@ -686,8 +683,7 @@ def _effect_unknown(
         fact.outcome is CodeRunOutcome.INTERRUPTED
         and not fact.stopped_by_host
         and any(
-            operation_outcome_certainty(operation.phase, operation.outcome)
-            is OperationOutcomeCertainty.MAY_HAVE_RUN
+            operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
             and operation.request.tool_effect is not ToolEffect.OBSERVE
             and operation.request.name not in WAIT_ONLY_SYSCALLS
             for operation in operations

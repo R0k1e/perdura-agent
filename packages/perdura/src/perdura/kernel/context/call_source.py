@@ -58,13 +58,8 @@ def require_live_call(
         raise ContextCommandRefused(_UNAVAILABLE)
     claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
     submission = None if claim is None else rows.get(CODE_RUN, str(claim.code_run_id))
-    # The work of a Handle goes on after the code that started it ended.
-    works_on = operation.returned_handle or (
-        operation.host_handle_source_operation_id is not None
-        and operation.phase is OperationPhase.EXECUTING
-    )
     if claim is None or submission is None:
-        if works_on:
+        if operation.works_on:
             return
         if calling_code(rows, operation) is None:
             raise ContextCommandRefused("The code that made this call has ended")
@@ -73,7 +68,7 @@ def require_live_call(
         return
     record = rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
     if record is not None and record.cancel_reason is not None:
-        if works_on:
+        if operation.works_on:
             return
         raise CodeRunCancelled("The code that made this call was cancelled")
     request = submission.inference_origin

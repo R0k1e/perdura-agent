@@ -10,6 +10,7 @@ raw records: every input is the committed message or the current state.
 
 from __future__ import annotations
 
+from perdura.abi.execution.syscall import OperationOutcomeCertainty
 from perdura.kernel.context.code_run_state import (
     ENDED_WITH_ITS_CODE,
     CodeRunSettlement,
@@ -72,6 +73,8 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
             if operation.waits_for_approval
             else ENDED_WITH_ITS_CODE
             if operation.ended_with_its_code
+            else "still running under its Handle"
+            if operation.certainty is OperationOutcomeCertainty.RUNNING
             else "unknown"
             if operation.outcome is None
             else operation.outcome.value

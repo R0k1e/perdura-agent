@@ -80,7 +80,7 @@ function OperationCard({ operation, selected, onLocate }: { operation: Dashboard
       >
         <Cluster as="span" wrap="nowrap" align="baseline" gap="normal">
           <span className="code-run-operation-name">{operation.name}</span>
-          <Text role="tag" weight="regular" className={`code-run-operation-outcome is-${operation.outcome ?? "pending"}`}>{operation.outcome === null ? t("workbench.codeRun.operationPending") : operationOutcomeLabel(operation.outcome)}</Text>
+          <Text role="tag" weight="regular" className={`code-run-operation-outcome is-${operation.outcome ?? "pending"}`}>{operation.outcome === null ? t(operation.certainty === "running" ? "workbench.codeRun.operationRunning" : "workbench.codeRun.operationPending") : operationOutcomeLabel(operation.outcome)}</Text>
           {operation.outcome === null || operation.certainty !== "may_have_run" ? null : <Text role="tag" weight="regular" className="code-run-operation-outcome is-unknown">{t("workbench.codeRun.operationMayHaveRun")}</Text>}
           <Inline as="span" gap="tight" className="code-run-operation-meta">
             {sourceLine === null ? null : <span>{t("workbench.codeRun.atLine", { line: sourceLine })}</span>}

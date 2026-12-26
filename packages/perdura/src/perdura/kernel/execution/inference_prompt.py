@@ -19,7 +19,6 @@ from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
-    operation_outcome_certainty,
 )
 from perdura.abi.notice.agent_context import (
     AgentCapability,
@@ -1050,14 +1049,13 @@ def _settled_code_input(
                 "name": operation.request.name,
                 "operation_id": operation.operation_id,
                 "terminal_message_id": operation.terminal_message_id,
-                "certainty": operation_outcome_certainty(
-                    operation.phase, operation.outcome
-                ),
+                "certainty": operation.certainty,
                 "outcome": operation.outcome,
                 **(
                     {"waits_for_approval": True}
                     if operation.authorization is not None
                     and operation.phase is OperationPhase.REQUEST_COMMITTED
+                    and not operation.works_on
                     else {}
                 ),
             }

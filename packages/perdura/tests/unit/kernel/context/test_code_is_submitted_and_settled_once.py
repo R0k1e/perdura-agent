@@ -519,6 +519,8 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
     created = code_call("created", "tool.create", {})
     sending = code_call("sending", "im.send", {})
     waiting = code_call("waiting", "web.fetch", {})
+    running = code_call("running", "shell.spawn", {})
+    queued = code_call("queued", "shell.spawn", {})
     origin = {"origin": CodeRunOperationOrigin(claim_message_id=MessageId("one-claim"))}
     store = await _running(
         tmp_path,
@@ -528,6 +530,22 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
         ),
         NativeOperationRecord.model_validate(
             {**dict(waiting), **origin, "phase": OperationPhase.REQUEST_COMMITTED}
+        ),
+        NativeOperationRecord.model_validate(
+            {
+                **dict(running),
+                **origin,
+                "phase": OperationPhase.EXECUTING,
+                "returned_handle": True,
+            }
+        ),
+        NativeOperationRecord.model_validate(
+            {
+                **dict(queued),
+                **origin,
+                "phase": OperationPhase.REQUEST_COMMITTED,
+                "returned_handle": True,
+            }
         ),
     )
 
@@ -553,7 +571,12 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
         ),
         "call-sending": (None, OperationOutcomeCertainty.MAY_HAVE_RUN),
         "call-waiting": (None, OperationOutcomeCertainty.NOT_STARTED),
+        "call-running": (None, OperationOutcomeCertainty.RUNNING),
+        "call-queued": (None, OperationOutcomeCertainty.RUNNING),
     }
+    assert [
+        str(call.operation_id) for call in settled.operations if call.waits_for_approval
+    ] == ["call-waiting"]
     # The Inference goes on, and its model reads what the code printed and why
     # it stopped.
     assert settled.claimed_inline

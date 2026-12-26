@@ -9,10 +9,13 @@ from perdura.abi.execution.syscall import (
     MessageOperationOrigin,
     OperationOrigin,
     OperationOutcome,
+    OperationOutcomeCertainty,
+    OperationPhase,
     OperationRecord,
     RecordedSyscallSuccess,
     StepOperationOrigin,
     SyscallName,
+    operation_outcome_certainty,
     recorded_failure_outcome,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
@@ -85,6 +88,30 @@ class NativeOperationRecord(OperationRecord):
         """Whether a Handle stands for this work, which goes on without its code."""
 
         return self.returned_handle or self.host_handle_source_operation_id is not None
+
+    @property
+    def works_on(self) -> bool:
+        """Whether this work is still to end and records its end without its code.
+
+        A call has its Handle only once it is admitted. Work a Handle started is
+        its own call, which may still ask before it begins.
+        """
+
+        return self.outcome is None and (
+            self.returned_handle
+            or (
+                self.host_handle_source_operation_id is not None
+                and self.phase is OperationPhase.EXECUTING
+            )
+        )
+
+    @property
+    def certainty(self) -> OperationOutcomeCertainty:
+        return (
+            OperationOutcomeCertainty.RUNNING
+            if self.works_on
+            else operation_outcome_certainty(self.phase, self.outcome)
+        )
 
     def public_record(self) -> OperationRecord:
         """Project Agent-visible operation data without Host source facts."""

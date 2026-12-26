@@ -448,7 +448,9 @@ Operation state remains independently durable:
 The Host sends a settled outcome to the live resident process without recording
 delivery confirmation. A crash can leave the actual send unknown. Operation
 recovery and matching retries use the recorded outcome.
-`OperationOutcomeCertainty` projects phase and outcome.
+`OperationOutcomeCertainty` is derived from the record of the operation. Work
+under a Handle whose end is still to come is `running`, not uncertain: it goes on
+without its code and records its own end.
 
 File captures submitted with a CodeRun settlement are recorded as settled
 operations on it. Their operation views retain the capture identity, read hash

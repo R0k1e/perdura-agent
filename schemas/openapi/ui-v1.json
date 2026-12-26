@@ -21518,9 +21518,10 @@
         "type": "string"
       },
       "OperationOutcomeCertainty": {
-        "description": "What the durable operation facts establish about execution.\n\nWhat a reader needs in order to decide whether repeating the operation is\nsafe. It is reported, never stored: the phase and the outcome already\ndetermine it, and a stored copy could only agree or be wrong.",
+        "description": "What the durable operation facts establish about execution.\n\nWhat a reader needs in order to decide whether repeating the operation is\nsafe. It is derived from the record of the operation, never stored there: a\ncopy could only agree or be wrong. ``RUNNING`` is work under a Handle, which\ngoes on without the code that started it and records its own end.",
         "enum": [
           "not_started",
+          "running",
           "may_have_run",
           "terminal_result"
         ],
