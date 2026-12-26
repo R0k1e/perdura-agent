@@ -4,7 +4,8 @@ Runs once when a Context's owner first opens after its store was upgraded:
 each complete value of `python-values/` is put in the store, one adoption fact
 indexes the values the index lacks, and the directory is removed. Each step is
 safe to repeat, so an owner stopped part way adopts the same values on its
-next open; once the directory is gone, an open does nothing.
+next open. While a version switch may still return to the version before, the
+directory stays for it; once the directory is gone, an open does nothing.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ async def adopt_legacy_values(
     *,
     clock: Callable[[], OccurredAt],
     command_timeout_seconds: float,
+    keep_directory: bool,
 ) -> None:
     if not legacy_values_root(context_root).exists():
         return
@@ -91,7 +93,8 @@ async def adopt_legacy_values(
             ),
             deadline=create_local_deadline(command_timeout_seconds),
         )
-    await to_thread.run_sync(remove_legacy_values, context_root)
+    if not keep_directory:
+        await to_thread.run_sync(remove_legacy_values, context_root)
 
 
 def store_legacy_values(context_root: Path, values: tuple[LegacyValue, ...]) -> None:

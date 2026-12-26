@@ -140,6 +140,12 @@ def generations_named_by_backup(
     if not backed_up.is_file():
         return frozenset()
     with closing(sqlite3.connect(readonly_uri(backed_up), uri=True)) as connection:
+        released = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'actor_state_record'"
+        ).fetchone()
+        if released is None:
+            # The version before the switch wrote this format too.
+            return frozenset()
         rows = connection.execute(
             "SELECT payload_json FROM actor_state_record WHERE partition = ?",
             (RetiredPartition.NAMESPACE_HEAD,),

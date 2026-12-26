@@ -22,7 +22,9 @@ _DB_SUBDIR = "db"
 _RESOURCES = "resources"
 _SUPERSEDED = "superseded"
 _UPGRADE_SNAPSHOT = "upgrade-snapshot"
+_UPGRADE_BACKUP = "upgrade-backup"
 _UPGRADE_SNAPSHOT_STAGING_SUFFIX = ".partial"
+_RETIRED_SUFFIX = ".retired"
 UPGRADE_SNAPSHOT_STORES = "stores"
 _TASK_ENVIRONMENTS = "task-environments"
 _CACHE = "cache"
@@ -239,6 +241,26 @@ def instance_upgrade_snapshot_staging_root(instance_root: Path) -> Path:
     )
 
 
+def instance_upgrade_backup_root(instance_root: Path) -> Path:
+    """Return the Instance as it was before its stores were last converted."""
+
+    return instance_superseded_root(instance_root) / _UPGRADE_BACKUP
+
+
+def instance_upgrade_backup_staging_root(instance_root: Path) -> Path:
+    """Return the unpublished staging directory of an in-progress backup."""
+
+    backup_root = instance_upgrade_backup_root(instance_root)
+    return backup_root.with_name(backup_root.name + _UPGRADE_SNAPSHOT_STAGING_SUFFIX)
+
+
+def instance_upgrade_backup_retired_root(instance_root: Path) -> Path:
+    """Return where a backup nobody needs any more waits for its removal."""
+
+    backup_root = instance_upgrade_backup_root(instance_root)
+    return backup_root.with_name(backup_root.name + _RETIRED_SUFFIX)
+
+
 def upgrade_snapshot_store(instance_root: Path, store: Path) -> Path:
     """Where the snapshot keeps its copy of one Instance-relative store."""
 
@@ -272,6 +294,9 @@ __all__ = [
     "instance_shared_blob_owners_root",
     "instance_superseded_root",
     "instance_task_environments_root",
+    "instance_upgrade_backup_retired_root",
+    "instance_upgrade_backup_root",
+    "instance_upgrade_backup_staging_root",
     "instance_upgrade_snapshot_root",
     "instance_upgrade_snapshot_staging_root",
     "store_db_dir",

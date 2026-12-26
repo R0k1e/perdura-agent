@@ -173,6 +173,7 @@ from perdura.infra.persistence.fs.path_guard import resolve_confined_dashboard_a
 from perdura.infra.persistence.instance.generation_gate import InstanceStoreInspection
 from perdura.infra.persistence.instance.store_layout import (
     instance_cache_root,
+    instance_upgrade_snapshot_root,
 )
 from perdura.infra.persistence.instance.store_readiness import (
     hold_validated_instance_store,
@@ -1405,17 +1406,20 @@ async def _open_live_host(
 
                     await run_closing.repair_closed_ancestors(lifecycle)
                     context_tasks.start_soon(residencies.run)
-                    context_tasks.start_soon(
-                        partial(
-                            delete_unreferenced_secrets_once,
-                            host.secret_backend,
-                            instance=runtime,
-                            contexts=context.actors,
-                            retired_receipts=instance_secrets_operations_path(
-                                host.instance_root
-                            ),
+                    # A version switch may still return to the version before,
+                    # which reads what this would delete.
+                    if not instance_upgrade_snapshot_root(host.instance_root).exists():
+                        context_tasks.start_soon(
+                            partial(
+                                delete_unreferenced_secrets_once,
+                                host.secret_backend,
+                                instance=runtime,
+                                contexts=context.actors,
+                                retired_receipts=instance_secrets_operations_path(
+                                    host.instance_root
+                                ),
+                            )
                         )
-                    )
                     context_tasks.start_soon(webhook_deliveries.run)
                     context_tasks.start_soon(host.tree_discard.run)
                     context_tasks.start_soon(instance.dependency_installation.run)

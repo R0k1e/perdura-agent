@@ -425,14 +425,16 @@ migration evidence. The declarations check validates current shapes and the
 compatibility test shard exercises store admission and upgrades.
 
 Because an upgrade rewrites only these canonical stores, the upgrade snapshot a
-source version switch takes holds exactly them and the observation database,
+source version switch takes holds exactly them,
 copied through the SQLite backup API under the Instance lock into
-`_instance/superseded/upgrade-snapshot` beside a manifest. The generation gate
+`_instance/superseded/upgrade-snapshot` beside a manifest. The start that
+converts them keeps a backup in `_instance/superseded/upgrade-backup`, complete
+before the first store is converted. The generation gate
 does not walk that reserved subtree. A restore removes each store's journal
 sidecars before atomically replacing it with its copy, so a repeated restore
 completes an interrupted one. The
 [installation, release, upgrade and rollback](installation-release-upgrade-and-rollback.md#upgrade-and-rollback)
-page owns when a snapshot is taken, restored and removed.
+page owns when a snapshot or a backup is taken, restored and removed.
 
 Message history is immutable evidence. A Context owner first admits the rows its
 opening needs, with the Plugins its live bindings and unfinished executions name,

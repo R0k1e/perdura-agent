@@ -622,9 +622,10 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
             name="instance_upgrade_snapshot",
             path_patterns=(
                 # Copies canonical stores byte for byte into the reserved
-                # superseded subtree and back, beside a manifest that lives only
-                # for one version switch; it writes no store format of its own.
+                # superseded subtree and back, beside a manifest of the copy; it
+                # writes no store format of its own.
                 "packages/perdura/src/perdura/infra/persistence/instance/upgrade_snapshot.py",
+                "packages/perdura/src/perdura/infra/persistence/instance/upgrade_backup.py",
             ),
         ),
         PersistedWriteClassification(

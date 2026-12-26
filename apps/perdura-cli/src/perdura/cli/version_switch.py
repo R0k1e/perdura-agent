@@ -10,7 +10,8 @@ That check listens on a port the system assigns, so whatever already listens
 on the configured Dashboard port cannot fail it. A failure restores the
 snapshot and the commit the switch started from.
 A confirmed switch drops the snapshot and records the commit it left as the
-checkout's previous version.
+checkout's previous version. When the installed version converted the stores, its
+Host kept a backup of them, and `--rollback` returns to that.
 
 Moving the checkout rewrites the source this process was imported from, so
 everything the transaction runs afterwards is imported at module load.
@@ -34,6 +35,22 @@ import anyio
 from anyio import CancelScope
 from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_snapshot_root,
+)
+from perdura.infra.persistence.instance.upgrade_backup import (
+    UpgradeBackupManifest,
+    UpgradeRestore,
+    backup_announcement,
+    described_version,
+    discard_upgrade_backup,
+    finish_upgrade_restore,
+    forget_later_switch,
+    forget_return_revision,
+    mark_backup_announced,
+    note_later_switch,
+    read_upgrade_backup,
+    read_upgrade_restore,
+    restore_upgrade_backup,
+    set_aside_root,
 )
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     discard_upgrade_snapshot,
@@ -390,6 +407,11 @@ def _restore(
             "to finish restoring."
         )
         return False
+    # The stores are of the older format again, so nothing goes back to a backup
+    # the failed version made of them.
+    backup = read_upgrade_backup(instance_root)
+    if backup is not None and backup.taken_at >= manifest.taken_at:
+        discard_upgrade_backup(instance_root)
     discard_upgrade_snapshot(instance_root)
     if reinstall:
         _report(
@@ -402,6 +424,89 @@ def _restore(
     return True
 
 
+def _report_running(instance_root: Path, error: InstanceLockUnavailable) -> None:
+    holder = error.diagnostic.current_holder
+    running = "" if holder is None else f" (pid {holder.pid})"
+    _report(
+        f"Perdura is running on {instance_root}{running}. Stop it, then run "
+        "this command again. Nothing was changed."
+    )
+
+
+def return_to_backup(checkout: SourceCheckout | None, *, instance_root: Path) -> int:
+    """Restore the backup from before the last conversion, and its version.
+
+    A backup taken by a direct start names no commit: the person installs the
+    version then, and this command says which.
+    """
+
+    try:
+        restore = restore_upgrade_backup(instance_root)
+    except InstanceLockUnavailable as error:
+        _report_running(instance_root, error)
+        return 1
+    except OSError as error:
+        _report(
+            f"Going back did not finish: {error}\nResolve that, then run `perdura "
+            "update --rollback` again; it goes on from here."
+        )
+        return 1
+    aside = set_aside_root(instance_root, restore)
+    revision = restore.backup.return_revision
+    if checkout is None or revision is None:
+        finish_upgrade_restore(instance_root)
+        _say(
+            f"The Instance is as {described_version(restore.backup)} left it. What it "
+            f"held until now is in {aside}.\nInstall that version before you start "
+            "Perdura: the version installed now would convert the Instance again."
+        )
+        return 0
+    return _return_checkout(checkout, instance_root, restore, revision, aside)
+
+
+def _return_checkout(
+    checkout: SourceCheckout,
+    instance_root: Path,
+    restore: UpgradeRestore,
+    revision: str,
+    aside: Path,
+) -> int:
+    try:
+        left = _revision(checkout)
+        if left != revision:
+            _run_step(
+                checkout.git_command("reset", "--keep", revision),
+                f"moving the checkout to {_short(revision)}",
+            )
+            _run_step(
+                checkout.git_command("update-ref", PREVIOUS_VERSION_REF, left),
+                "recording the previous version",
+            )
+        _run_step(checkout.install_command(), f"installing {_short(revision)}")
+        confirm_installed_host(checkout, instance_root)
+    except (StepFailed, KeyboardInterrupt) as failure:
+        described = (
+            _describe(failure) if isinstance(failure, StepFailed) else "interrupted."
+        )
+        _report(
+            f"The Instance is as {described_version(restore.backup)} left it, but "
+            f"returning to {_short(revision)} did not finish: {described}\nRun "
+            "`perdura update --rollback` again; it goes on from here."
+        )
+        return (
+            failure.exit_code
+            if isinstance(failure, StepFailed)
+            else _INTERRUPTED_EXIT_CODE
+        )
+    finish_upgrade_restore(instance_root)
+    _say(
+        f"Rolled back to {_short(revision)} and to the Instance it left. What the "
+        f"Instance held until now is in {aside}."
+    )
+    _say("Start Perdura with: perdura start")
+    return 0
+
+
 def _take_snapshot(instance_root: Path, start_revision: str) -> bool:
     try:
         anyio.run(
@@ -410,17 +515,33 @@ def _take_snapshot(instance_root: Path, start_revision: str) -> bool:
             )
         )
     except InstanceLockUnavailable as error:
-        holder = error.diagnostic.current_holder
-        running = "" if holder is None else f" (pid {holder.pid})"
-        _report(
-            f"Perdura is running on {instance_root}{running}. Stop it, then run "
-            "this command again. Nothing was changed."
-        )
+        _report_running(instance_root, error)
         return False
     _say(
         f"Saved a snapshot of this Instance's stores in {instance_upgrade_snapshot_root(instance_root)}."
     )
     return True
+
+
+def _settle_backup(
+    instance_root: Path, switch: VersionSwitch
+) -> UpgradeBackupManifest | None:
+    """End the snapshot of a confirmed switch; return the backup it led to, if any."""
+
+    snapshot = read_upgrade_snapshot(instance_root)
+    backup = read_upgrade_backup(instance_root)
+    discard_upgrade_snapshot(instance_root)
+    if backup is None:
+        return None
+    if snapshot is not None and backup.taken_at >= snapshot.taken_at:
+        return backup
+    # `--rollback` goes back one version at a time: first to the one this
+    # update left, which reads the present stores, then to the backup.
+    if switch is VersionSwitch.UPDATE:
+        note_later_switch(instance_root)
+    elif switch is VersionSwitch.ROLLBACK:
+        forget_later_switch(instance_root)
+    return None
 
 
 def switch_source_version(
@@ -432,6 +553,12 @@ def switch_source_version(
 ) -> int:
     """Run one update or rollback of the checkout for the selected Instance."""
 
+    if read_upgrade_restore(instance_root) is not None:
+        _report(
+            "Going back to the backup of this Instance did not finish. Run "
+            "`perdura update --rollback` to finish it. Nothing was changed."
+        )
+        return 1
     retained = read_upgrade_snapshot(instance_root)
     if retained is not None:
         if switch is VersionSwitch.ROLLBACK:
@@ -514,8 +641,10 @@ def switch_source_version(
             changed = True
         _restore(checkout, instance_root, reinstall=changed)
         return _INTERRUPTED_EXIT_CODE
-    discard_upgrade_snapshot(instance_root)
+    converted = _settle_backup(instance_root, switch)
     if reached_revision == start_revision:
+        if converted is not None:
+            forget_return_revision(instance_root, converted)
         _say(
             f"Reinstalled {_short(reached_revision)} and verified the Dashboard and Instance."
         )
@@ -528,9 +657,13 @@ def switch_source_version(
     verb = "Updated" if switch is VersionSwitch.UPDATE else "Rolled back"
     _say(
         f"{verb} from {_short(start_revision)} to {_short(reached_revision)}. "
-        "It started on this Instance and opened every readable Context; the snapshot was removed."
+        "It started on this Instance and opened every readable Context."
     )
-    _say(f"To return to {_short(start_revision)}: perdura update --rollback")
+    if converted is not None:
+        _say(backup_announcement(instance_root, converted))
+        mark_backup_announced(instance_root)
+    else:
+        _say(f"To return to {_short(start_revision)}: perdura update --rollback")
     _say("Start Perdura with: perdura start")
     return 0
 
@@ -542,5 +675,6 @@ __all__ = [
     "VersionSwitch",
     "confirm_installed_host",
     "previous_version",
+    "return_to_backup",
     "switch_source_version",
 ]

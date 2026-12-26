@@ -6,7 +6,8 @@ Each new build fails differently -- its Host exits before it is ready, its store
 upgrade rewrites the stores and then raises, its Host starts but a Context
 cannot open, or its installer fails -- and the update must restore the stores,
 return to the old commit and start the old build on them. A working new build is confirmed and keeps its predecessor
-recorded, which `--rollback` returns to on the current data.
+recorded, which `--rollback` returns to on the current data, or to the backup
+of the stores when the new build converted them.
 
 A Context that was already unreadable before the update does not fail it and is
 named with its cause; one that the new build makes unreadable does.
@@ -21,6 +22,7 @@ import shlex
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -49,6 +51,7 @@ from perdura.cli.version_switch import PREVIOUS_VERSION_REF
 from perdura.contracts.update_surface import ProductUpdateStatus
 from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
+    instance_upgrade_backup_root,
     instance_upgrade_snapshot_root,
 )
 from perdura.infra.persistence.message_log.format_identity import (
@@ -627,7 +630,9 @@ def test_an_upgrade_step_that_fails_on_a_healthy_context_fails_the_update(
         _git(source_fixture.checkout, "rev-parse", "HEAD")
         == source_fixture.old_revision
     )
-    # The old build upgraded the restored store and confirmed it.
+    # The old build upgraded the restored store and confirmed it. Nothing goes
+    # back to what the failed build made its backup of.
+    assert not instance_upgrade_backup_root(source_fixture.instance).exists()
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
     with closing(sqlite3.connect(_context_store(source_fixture.instance))) as store:
         (revision,) = store.execute("PRAGMA user_version").fetchone()
@@ -848,3 +853,194 @@ def test_an_update_waits_for_a_stopped_host_and_a_rollback_for_a_record(
         == source_fixture.old_revision
     )
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+# A build that reads only the format of v0.1.4, as v0.1.4 does: it confirms an
+# Instance whose stores all have it and refuses any other.
+_RELEASED_BUILD_LAUNCHER = f"""#!{sys.executable}
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+instance = Path(sys.argv[sys.argv.index("--instance") + 1])
+stores = [instance / "_instance/db/domain.db", *instance.glob("contexts/*/domain.db")]
+for store in stores:
+    with closing(sqlite3.connect(store)) as connection:
+        if connection.execute("PRAGMA user_version").fetchone() != (1,):
+            sys.exit("fixture build does not know this format")
+"""
+
+
+def _revisions(instance: Path) -> set[int]:
+    revisions = set()
+    for store in (
+        instance_message_log_path(instance),
+        *instance.glob("contexts/*/domain.db"),
+    ):
+        with closing(sqlite3.connect(store)) as connection:
+            revisions.add(connection.execute("PRAGMA user_version").fetchone()[0])
+    return revisions
+
+
+def _released_checkout(fixture: SourceFixture) -> str:
+    """A checkout of a build that knows the older format only, on its stores."""
+
+    _previous_format(fixture.instance)
+    revision = _commit(
+        fixture.publisher, {"launcher": _RELEASED_BUILD_LAUNCHER}, "Released build"
+    )
+    _git(fixture.checkout, "pull", "--quiet", "--ff-only")
+    _install(fixture.checkout)
+    return revision
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixture installer only copies the synthetic launcher into the fixture checkout.",
+)
+def _install(checkout: Path) -> None:
+    anyio.run(
+        partial(
+            anyio.run_process,
+            ("bash", str(checkout / "scripts/install.sh")),
+            env=subprocess_environment(),
+        )
+    )
+
+
+def _backup(fixture: SourceFixture) -> Path:
+    return instance_upgrade_backup_root(fixture.instance)
+
+
+def _retained(fixture: SourceFixture) -> dict[str, object] | None:
+    returncode, stdout, stderr = _run_perdura(fixture.instance, "status", "--json")
+    assert returncode == 0, stderr
+    return json.loads(stdout)["upgrade_backup"]
+
+
+def test_an_update_that_converts_keeps_a_backup_and_goes_back_to_it(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    released = _released_checkout(source_fixture)
+    converting = _commit(
+        source_fixture.publisher, {"launcher": _WORKING_LAUNCHER}, "Converting build"
+    )
+    assert _update(source_fixture) == 0
+    assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    assert str(_backup(source_fixture)) in capsys.readouterr().out
+    retained = _retained(source_fixture)
+    assert retained is not None
+    assert retained["directory"] == str(_backup(source_fixture))
+
+    # A later version converts nothing: going back passes it first.
+    later = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# later\n"},
+        "Later build",
+    )
+    assert _update(source_fixture) == 0
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == later
+    assert _update(source_fixture, "--rollback") == 0
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == converting
+    assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}
+    assert _backup(source_fixture).exists()
+
+    # Without a terminal nothing is given up unless the option says so.
+    refused = cli_entrypoint.main(
+        ["--instance", str(source_fixture.instance), "update", "--rollback"]
+    )
+    assert refused != 0
+    assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}
+
+    assert _update(source_fixture, "--rollback") == 0
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == released
+    assert _revisions(source_fixture.instance) == {1}
+    assert not _backup(source_fixture).exists()
+    assert _recorded_previous_version(source_fixture.checkout) == converting
+
+
+def test_going_back_is_finished_after_its_installer_failed(
+    source_fixture: SourceFixture,
+) -> None:
+    released = _released_checkout(source_fixture)
+    _commit(
+        source_fixture.publisher, {"launcher": _WORKING_LAUNCHER}, "Converting build"
+    )
+    assert _update(source_fixture) == 0
+    broken = source_fixture.checkout / "installer-fails"
+    broken.touch()
+
+    assert _update(source_fixture, "--rollback") != 0
+    assert _revisions(source_fixture.instance) == {1}
+    assert _update(source_fixture) != 0
+    assert _update(source_fixture, "--remove-backup") != 0
+
+    broken.unlink()
+    assert _update(source_fixture, "--rollback") == 0
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == released
+    assert _revisions(source_fixture.instance) == {1}
+    assert source_fixture.checkout.joinpath(
+        ".venv-production/bin/perdura"
+    ).read_text() == (_RELEASED_BUILD_LAUNCHER)
+
+
+def _start_and_stop(fixture: SourceFixture) -> str:
+    """One ordinary `perdura start`, stopped once it is ready."""
+
+    async def run() -> str:
+        said = b""
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            process = await anyio.open_process(
+                (
+                    sys.executable,
+                    "-m",
+                    "perdura",
+                    "--instance",
+                    str(fixture.instance),
+                    "start",
+                    "--no-open",
+                    "--stop-on-stdin-eof",
+                    "--port",
+                    "0",
+                ),
+                env=host_subprocess_environment(),
+                stderr=subprocess.STDOUT,
+            )
+            assert process.stdin is not None
+            assert process.stdout is not None
+            async for chunk in process.stdout:
+                said += chunk
+                if b"ApplicationServices ready" in said:
+                    await process.stdin.aclose()
+            await process.wait()
+        assert process.returncode == 0, said.decode()
+        return said.decode()
+
+    return anyio.run(run)
+
+
+def test_a_direct_start_tells_once_of_its_backup_and_a_person_removes_it(
+    source_fixture: SourceFixture,
+) -> None:
+    _previous_format(source_fixture.instance)
+    revision = _git(source_fixture.checkout, "rev-parse", "HEAD")
+
+    assert _start_and_stop(source_fixture).count(str(_backup(source_fixture))) == 1
+    assert str(_backup(source_fixture)) not in _start_and_stop(source_fixture)
+
+    # It knows no commit: the stores go back and the checkout stays.
+    assert _update(source_fixture, "--rollback") == 0
+    assert _revisions(source_fixture.instance) == {1}
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == revision
+    retained = _retained(source_fixture)
+    assert retained is not None
+    assert retained["directory"] is None
+    assert retained["set_aside"]
+
+    _start_and_stop(source_fixture)
+    assert _backup(source_fixture).exists()
+    assert _update(source_fixture, "--remove-backup") == 0
+    assert _retained(source_fixture) is None
+    assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}

@@ -271,7 +271,8 @@ Enabled tools, plugins and messaging channels contact their configured services.
 External telemetry export is off unless you configure an exporter. Update checks
 contact GitHub Releases; `perdura update --check` checks without installing, and
 `perdura update --yes` updates the tracked source checkout when a newer release
-is available.
+is available. [Update](../QUICKSTART.md#5-update) says how your data is backed up
+and how to go back.
 
 ### What a Task can reach on this computer
 

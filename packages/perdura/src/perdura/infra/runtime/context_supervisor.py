@@ -49,6 +49,9 @@ from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
 )
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_snapshot_root,
+)
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.schema import (
     remove_unwritten_earlier_store,
@@ -1140,6 +1143,8 @@ class ContextSupervisor:
             )
             async with actor.running():
                 try:
+                    # A version switch that fails returns to stores that
+                    # still name the retired directory.
                     await adopt_legacy_values(
                         actor,
                         log,
@@ -1147,6 +1152,9 @@ class ContextSupervisor:
                         context_store_path(self._instance_root, context_id).parent,
                         clock=self._clock,
                         command_timeout_seconds=self._command_timeout_seconds,
+                        keep_directory=instance_upgrade_snapshot_root(
+                            self._instance_root
+                        ).exists(),
                     )
                 except ActorClosedError:
                     # A stop ended the actor under the adoption, which the next

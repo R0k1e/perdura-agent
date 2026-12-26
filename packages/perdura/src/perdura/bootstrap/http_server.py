@@ -9,8 +9,13 @@ import os
 import signal
 import socket
 import threading
-from collections.abc import AsyncGenerator, Callable, Iterator
-from contextlib import ExitStack, asynccontextmanager, closing
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    ExitStack,
+    asynccontextmanager,
+    closing,
+)
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -49,6 +54,7 @@ from perdura.infra.diagnostics.net_port import port_owner
 from perdura.infra.persistence.instance.store_layout import (
     instance_remote_access_path,
 )
+from perdura.infra.persistence.instance.upgrade_backup import UpgradeStartRefused
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.dashboard_assets import (
@@ -80,6 +86,7 @@ from perdura.kernel.operation.task_group_support import (
     unwrap_lone_task_group_failure,
 )
 from perdura.primitive.startup_collection import settle_process_startup
+from starlette.applications import Starlette
 from uvicorn.server import HANDLED_SIGNALS
 
 _LISTEN_BACKLOG = 2048
@@ -420,6 +427,23 @@ class _InstanceOpenCheck:
         server.should_exit = True
 
 
+@asynccontextmanager
+async def _open_or_refuse(
+    app: Starlette,
+    *,
+    lifespan: Callable[[Starlette], AbstractAsyncContextManager[None]],
+    refuse: Callable[[UpgradeStartRefused], None],
+) -> AsyncIterator[None]:
+    """Hand a refusal a person can act on to `refuse`, not to the server's log."""
+
+    async with contextlib.AsyncExitStack() as opened:
+        try:
+            await opened.enter_async_context(lifespan(app))
+        except UpgradeStartRefused as error:
+            refuse(error)
+        yield
+
+
 async def serve_bound_sockets(
     sockets: list[socket.socket],
     paths: PerduraPaths,
@@ -434,20 +458,31 @@ async def serve_bound_sockets(
     dashboard_port = sockets[0].getsockname()[1]
     shutdown_clock = ShutdownClock()
     open_check = _InstanceOpenCheck(paths.instance_dir) if check_and_stop else None
+    refused: UpgradeStartRefused | None = None
+
+    def refuse(error: UpgradeStartRefused) -> None:
+        nonlocal refused
+        refused = error
+        server.should_exit = True
+
     app = await run_sync(
         partial(
             create_app,
             lifespan_context=partial(
-                host_http_lifespan,
-                open_server_state=partial(
-                    open_host_server_state,
-                    paths=paths,
-                    shutdown_deadline=shutdown_deadline,
-                    dashboard_port=dashboard_port,
-                    shutdown_clock=shutdown_clock,
+                _open_or_refuse,
+                lifespan=partial(
+                    host_http_lifespan,
+                    open_server_state=partial(
+                        open_host_server_state,
+                        paths=paths,
+                        shutdown_deadline=shutdown_deadline,
+                        dashboard_port=dashboard_port,
+                        shutdown_clock=shutdown_clock,
+                    ),
+                    after_open=None if open_check is None else open_check.run,
+                    on_ready=on_ready,
                 ),
-                after_open=None if open_check is None else open_check.run,
-                on_ready=on_ready,
+                refuse=refuse,
             ),
         )
     )
@@ -480,6 +515,8 @@ async def serve_bound_sockets(
             )
             await server.serve(sockets=sockets)
             lifeline_group.cancel_scope.cancel()
+    if refused is not None:
+        raise refused
     return HostServed(
         report=None if open_check is None else open_check.report,
         restart=shutdown_clock.restart,

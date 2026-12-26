@@ -16,6 +16,7 @@ with CollectionPause():
     from perdura.cli.commands.provider import declare_protocol_names
     from perdura.cli.composition.host import DefaultCliInvocationFactory
     from perdura.cli.composition.provider import builtin_protocol_names
+    from perdura.infra.persistence.instance.upgrade_backup import UpgradeStartRefused
     from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
 
 _MINIMUM_PYTHON = (3, 13)
@@ -50,6 +51,9 @@ def _run(argv: list[str] | None) -> int:
             sys.argv[1:] if argv is None else argv,
             invocation_factory=DefaultCliInvocationFactory(),
         )
+    except UpgradeStartRefused as error:
+        print(json.dumps({"error": error.code, "message": str(error)}), file=sys.stderr)
+        return 2
     except InstanceLockUnavailable as error:
         holder = error.diagnostic.current_holder
         if holder is not None and holder.stopping:

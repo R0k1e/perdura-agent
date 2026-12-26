@@ -16,6 +16,16 @@ from perdura.cli.composition.status_snapshot import (
 )
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.contracts.dashboard.access import DEFAULT_DASHBOARD_PORT
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_backup_root,
+)
+from perdura.infra.persistence.instance.upgrade_backup import (
+    RetainedUpgradeData,
+    described_size,
+    described_time,
+    described_version,
+    retained_upgrade_data,
+)
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.host_restart import (
     HostRestart,
@@ -151,6 +161,7 @@ def status_command(
         else unavailable_contexts(inspection, host_serves=health is HostHealth.RUNNING)
     )
     next_step = None if unavailable is None else _next_step(unavailable, holder)
+    retained = retained_upgrade_data(paths.instance_dir)
     stream = protocol_stdout()
     if not json_output:
         store_line = store.status.value + (
@@ -159,7 +170,7 @@ def status_command(
         if unavailable is not None:
             store_line = f"{unavailable.sentence}; {next_step}"
         for line in _summary_lines(
-            snapshot, version, health, sandbox, store_line, restart
+            snapshot, version, health, sandbox, store_line, restart, retained
         ):
             print(line, file=stream)
         return 0
@@ -186,6 +197,7 @@ def status_command(
         },
         "sandbox": sandbox,
         "instance_store": store.model_dump(mode="json", exclude_none=True),
+        "upgrade_backup": _upgrade_backup(paths.instance_dir, retained),
         "remote_access": snapshot.remote_access.model_dump(mode="json"),
     }
     if unavailable is not None:
@@ -215,6 +227,50 @@ def _next_step(
     return listed
 
 
+_REMOVE_BACKUP = "perdura update --remove-backup"
+
+
+def _upgrade_backup(
+    instance_dir: Path, retained: RetainedUpgradeData
+) -> dict[str, object] | None:
+    """The retained copies of the Instance, or None when there is none."""
+
+    if retained.backup is None and not retained.set_aside:
+        return None
+    return {
+        "directory": (
+            None
+            if retained.backup is None
+            else str(instance_upgrade_backup_root(instance_dir))
+        ),
+        "from": None if retained.backup is None else described_version(retained.backup),
+        "taken_at": None if retained.backup is None else retained.backup.taken_at,
+        "missing_contexts": (
+            [] if retained.backup is None else list(retained.backup.missing)
+        ),
+        "set_aside": [str(path) for path in retained.set_aside],
+        "size_bytes": retained.size_bytes,
+        "remove_command": _REMOVE_BACKUP,
+    }
+
+
+def _upgrade_backup_lines(retained: RetainedUpgradeData) -> tuple[str, ...]:
+    if retained.backup is None and not retained.set_aside:
+        return ()
+    kept = (
+        ()
+        if retained.backup is None
+        else (
+            f"the Instance as {described_version(retained.backup)} left it on "
+            f"{described_time(retained.backup)}",
+        )
+    ) + tuple(f"what was set aside in {path}" for path in retained.set_aside)
+    return (
+        f"Backup: {' and '.join(kept)}, {described_size(retained.size_bytes)}; "
+        f"remove with: {_REMOVE_BACKUP}",
+    )
+
+
 def _summary_lines(
     snapshot: CliStatusSnapshot,
     version: str,
@@ -222,6 +278,7 @@ def _summary_lines(
     sandbox: dict[str, object],
     store_line: str,
     restart: HostRestart | None,
+    retained: RetainedUpgradeData,
 ) -> tuple[str, ...]:
     """The readable summary: one labelled line per fact `--json` carries in full."""
 
@@ -245,5 +302,6 @@ def _summary_lines(
         f"Instance: {snapshot.paths.instance_dir}",
         f"Sandbox: {sandbox_line}",
         f"Instance store: {store_line}",
+        *_upgrade_backup_lines(retained),
         f"Remote access: {remote}",
     )

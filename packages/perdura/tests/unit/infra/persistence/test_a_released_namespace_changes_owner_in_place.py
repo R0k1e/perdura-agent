@@ -13,12 +13,22 @@ import json
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
+from perdura.infra.persistence.instance.generation_upgrade_runner import (
+    upgrade_message_log_generation,
+)
 from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_snapshot_root,
     upgrade_snapshot_store,
+)
+from perdura.infra.persistence.message_log.format_identity import (
+    PERSISTENCE_FORMAT_REVISION,
+)
+from perdura.infra.persistence.message_log.generation_upgrade import (
+    default_generation_migrator_chain,
 )
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
@@ -132,6 +142,31 @@ def test_the_released_generation_stays_while_the_backup_names_it(
     generations.retain_lineage(context_id, (head,))
     assert not source.exists()
     assert generations.read(context_id, head.owner, (given,)) is not None
+
+
+def test_a_switch_between_versions_of_one_format_keeps_the_lineage_only(
+    tmp_path: Path,
+) -> None:
+    root, context_id, store = _copy(tmp_path)
+    _run_id, released = _released_head(store)
+    upgrade_message_log_generation(
+        root, store / "domain.db", chain=default_generation_migrator_chain()
+    )
+    with closing(sqlite3.connect(store / "domain.db")) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (
+            PERSISTENCE_FORMAT_REVISION,
+        )
+    backed_up = upgrade_snapshot_store(root, store.relative_to(root) / "domain.db")
+    backed_up.parent.mkdir(parents=True)
+    shutil.copyfile(store / "domain.db", backed_up)
+    source = namespace_generation_dir(
+        root, context_id, released.step_terminal_message_id
+    )
+    assert source.exists()
+
+    FilesystemNamespaceGenerationStore(root).retain_lineage(context_id, ())
+
+    assert not source.exists()
 
 
 def test_a_store_away_from_its_instance_keeps_the_released_name(

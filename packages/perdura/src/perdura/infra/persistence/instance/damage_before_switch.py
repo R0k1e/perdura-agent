@@ -3,8 +3,9 @@
 The upgrade snapshot holds the Instance as the version before the switch left
 it, so it answers this without a record of its own:
 
-- It leaves out a Context store that version could not read, or did not find.
-- It holds a copy of every other store. Damage to stored bytes shows in that
+- It names a Context store that version could not read, and leaves out one it
+  did not find.
+- It holds a copy of every store. Damage to stored bytes shows in that
   copy as it does in the store, whichever version reads it.
 - A store the installed version could not upgrade keeps its older format. It
   was damaged before when its copy holds damage anywhere: the upgrade may read
@@ -27,7 +28,10 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_message_log_path,
     upgrade_snapshot_store,
 )
-from perdura.infra.persistence.instance.upgrade_snapshot import read_upgrade_snapshot
+from perdura.infra.persistence.instance.upgrade_snapshot import (
+    is_damage,
+    read_upgrade_snapshot,
+)
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
@@ -45,7 +49,6 @@ from perdura.kernel.messaging.message_log import (
 from perdura.kernel.messaging.rows import RowReader, row_key
 from perdura.primitive.identities import ContextId, LogPosition
 
-_PRIMARY_RESULT_CODE = 0xFF
 # Where a released version kept the Context directory.
 _RELEASED_DIRECTORY_PARTITION = "instance.context_directory_entry"
 
@@ -62,7 +65,7 @@ def unreadable_before_switch(
     if manifest is None:
         return False
     store = context_store_path(instance_root, context_id).relative_to(instance_root)
-    if store not in manifest.stores:
+    if store not in manifest.stores or store in manifest.damaged:
         return _was_ready(instance_root, context_id)
     copy = upgrade_snapshot_store(instance_root, store)
     if any(_not_upgraded(item) for item in _chain(refusal)):
@@ -102,7 +105,7 @@ def _damaged_anywhere(store: Path) -> bool:
         # A packed payload that does not unpack.
         return True
     except sqlite3.DatabaseError as error:
-        return _is_corruption(error)
+        return is_damage(error)
     return False
 
 
@@ -161,21 +164,13 @@ def _damages(
     if isinstance(error, StoredRowInvalid):
         yield error
     elif isinstance(error, sqlite3.DatabaseError):
-        if _is_corruption(error):
+        if is_damage(error):
             yield error
     elif isinstance(error, BaseExceptionGroup):
         for member in error.exceptions:
             yield from _damages(member)
     if error.__cause__ is not None:
         yield from _damages(error.__cause__)
-
-
-def _is_corruption(error: sqlite3.DatabaseError) -> bool:
-    code = getattr(error, "sqlite_errorcode", None)
-    return isinstance(code, int) and code & _PRIMARY_RESULT_CODE in {
-        sqlite3.SQLITE_CORRUPT,
-        sqlite3.SQLITE_NOTADB,
-    }
 
 
 def _holds(store: Path, damage: StoredRowInvalid | sqlite3.DatabaseError) -> bool:

@@ -465,8 +465,9 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
 1. It begins only while no Host holds the Instance. Under the Instance lock it
    takes the upgrade snapshot owned by
    [`upgrade_snapshot`](../../packages/perdura/src/perdura/infra/persistence/instance/upgrade_snapshot.py):
-   every canonical Instance and Context store and the observation database,
-   copied through the SQLite backup API, with the commit to return to.
+   every canonical Instance and Context store,
+   copied through the SQLite backup API, with the commit to return to. A store
+   SQLite cannot read is copied as its bytes lie.
 2. It moves the checkout, a fast-forward pull for an update or a keeping reset
    to the recorded previous commit for a rollback, and reruns the source
    installer. When the pull leaves the commit unchanged, the Dashboard bundle
@@ -491,8 +492,8 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    `already_unreadable`, and the command prints a warning with its identity and
    cause.
    [`damage_before_switch`](../../packages/perdura/src/perdura/infra/persistence/instance/damage_before_switch.py)
-   reads this from the snapshot, which leaves out a store the version before
-   could not read and holds a copy of every other one: the bytes that refuse the
+   reads this from the snapshot, which names a store the version before
+   could not read and holds a copy of every one: the bytes that refuse the
    Context, a record that does not match its digest or a corrupt SQLite page,
    are damaged there too. A Context store the installed version could not
    upgrade keeps its older format; it passes when its copy holds such damage
@@ -510,18 +511,63 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    failed step's exit code is returned. A restore that cannot finish keeps the
    snapshot; `perdura update` refuses to begin until
    `perdura update --rollback` finishes that restore.
-5. A confirmed switch removes the snapshot and records the commit it left as
+5. A confirmed switch removes the snapshot, keeps the backup when the installed
+   version converted the stores, and records the commit it left as
    `refs/perdura/previous-version` in the checkout, replacing any earlier
-   record. `--rollback` returns to that commit on the current data and needs no
+   record. Without a backup to return to, `--rollback` returns to that commit on
+   the current data and needs no
    release lookup; when that version cannot open the current stores, its start
    fails and the transaction restores and stays.
 
 The installer itself does not roll back; the transaction around it does.
 
+The snapshot ends with its switch. What stays is the
+[`upgrade_backup`](../../packages/perdura/src/perdura/infra/persistence/instance/upgrade_backup.py),
+which every start takes before it converts stores of an older format, whichever
+way the version was installed:
+
+- **When.** The start holds the Instance lock and has inspected every store. The
+  upgrade publishes the Instance store first, so a start begins a conversion
+  exactly when that store is of an older format. Only then it takes a backup; a
+  start that goes on with a conversion a kill cut off keeps the one it began
+  with. When the start runs inside a version switch, the backup links to the
+  stores of the snapshot and copies none again, unless one was written since.
+- **What.** Every store, a damaged one as its bytes lie; and links to the files a
+  converted Instance may remove or replace while the older version reads them:
+  stored content, `python-values`, namespaces and the secrets directory. The
+  manifest names the version, the commit if a switch knows it, the damaged stores
+  and the Contexts whose store was missing. Files in workspaces, `config.yml`,
+  the API token, MCP sign-ins and `remote-access.json` are not part of it: the
+  conversion does not change them, and the older version reads or ignores them.
+  With the Linux keyring as secret backend the values are in the keyring, and one
+  replaced since has to be entered again.
+- **Where.** `_instance/superseded/upgrade-backup`, readable by the owner only and
+  closed to Task code like the rest of `_instance`. It holds what the Instance
+  held, secrets and deleted workspaces included, and deserves the same care.
+- **Failure.** A backup that cannot be completed, also for want of disk space,
+  ends the start with one sentence and leaves every store as it was.
+- **How long.** Until the next conversion has completed its own, or
+  `perdura update --remove-backup`. It is never removed for its age. The start
+  that took it, or the update, names it once; `perdura status` names it always.
+
+`perdura update --rollback` returns to the backup when the last conversion is what
+separates the Instance from the version before; after a later update that
+converted nothing it first returns to the version that update left. It says what
+is lost and asks, or needs `--yes` without a terminal. The present stores, changed
+secrets and the workspaces created since move to
+`_instance/superseded/set-aside-<time>`, the stores of the backup take their
+place, the Instance store last, and the checkout returns to the recorded commit.
+`restore.json` beside them records the return. While its stores are not all back
+no Host of this version starts, and the older one refuses the newer Instance
+store; the next `--rollback` goes on from there. A backup from a direct start
+knows no commit: the command restores the stores and names the version to
+install, and starts nothing. `--remove-backup` removes what was set aside too.
+
 A desktop app upgrades only by replacement with the next release's app. Its
 Runtime upgrades `~/.perdura` forward like any other Runtime, so after a newer
 app or source checkout has opened the store, an older app is refused by the
-storage generation gate rather than rolled back.
+storage generation gate rather than rolled back. The backup is taken there too;
+`perdura update --rollback` restores it, and the older app then opens it.
 
 The Runtime answers product update-summary queries from its last successful
 GitHub release lookup for six hours and from its last failed lookup for at

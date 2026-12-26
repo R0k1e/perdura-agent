@@ -17,6 +17,8 @@ from perdura.infra.persistence.instance.store_layout import (
     DOMAIN_DB_NAME,
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_message_log_path,
+    instance_upgrade_backup_retired_root,
+    instance_upgrade_backup_staging_root,
     instance_upgrade_snapshot_staging_root,
 )
 from perdura.kernel.messaging.message_log import MessageLogOperationFailed
@@ -126,7 +128,12 @@ def reclaim_store_reservations(instance_root: Path) -> None:
     if any(path.is_symlink() for path in (instance_root, *instance_root.parents)):
         return
     _reclaim_directory_reservations(instance_message_log_path(instance_root).parent)
-    _reclaim_snapshot_staging(instance_root)
+    for unpublished in (
+        instance_upgrade_snapshot_staging_root(instance_root),
+        instance_upgrade_backup_staging_root(instance_root),
+        instance_upgrade_backup_retired_root(instance_root),
+    ):
+        _reclaim_unpublished_copy(unpublished)
     contexts = instance_root / "contexts"
     if not contexts.is_dir() or contexts.is_symlink():
         return
@@ -173,8 +180,7 @@ def _reclaim_namespace_staging(namespace_root: Path) -> None:
             shutil.rmtree(child)
 
 
-def _reclaim_snapshot_staging(instance_root: Path) -> None:
-    staging_root = instance_upgrade_snapshot_staging_root(instance_root)
+def _reclaim_unpublished_copy(staging_root: Path) -> None:
     if (
         not staging_root.exists()
         or staging_root.is_symlink()

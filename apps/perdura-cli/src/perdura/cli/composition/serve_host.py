@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import suppress
 from functools import partial
+from pathlib import Path
 
 import typer
 from loguru import logger
@@ -21,6 +22,11 @@ from perdura.cli.process_logging import configure_process_logging
 from perdura.infra.config.paths import current_instance_selection
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.diagnostics.loop_watchdog import install_faulthandler
+from perdura.infra.persistence.instance.upgrade_backup import (
+    backup_announcement,
+    mark_backup_announced,
+    unannounced_backup,
+)
 from perdura.infra.process.process_liveness import capture_process_identity
 from perdura.infra.runtime.host_restart import (
     HOST_RESTART_EXIT_STATUS,
@@ -44,6 +50,19 @@ def _report_ready(ready_fd: int) -> None:
             os.write(ready_fd, b"\0")
     finally:
         os.close(ready_fd)
+
+
+def _announce_backup(instance_dir: Path) -> None:
+    """Tell the person once where the backup of a conversion lies."""
+
+    try:
+        backup = unannounced_backup(instance_dir)
+        if backup is not None:
+            typer.echo(backup_announcement(instance_dir, backup), err=True)
+            mark_backup_announced(instance_dir)
+    except (OSError, ValueError) as error:
+        # The Host is ready; `perdura status` names the backup as well.
+        logger.warning("[upgrade] the backup was not announced: {}", error)
 
 
 def run_application_host(
@@ -102,6 +121,11 @@ def run_application_host(
                 open_browser=open_browser,
             )
 
+    def report_ready() -> None:
+        _announce_backup(instance_selection.paths.instance_dir)
+        if ready_fd is not None:
+            _report_ready(ready_fd)
+
     served = run_server_on_hosts(
         listener_hosts(selection.host),
         paths=instance_selection.paths,
@@ -110,7 +134,7 @@ def run_application_host(
         stop_on_stdin_eof=stop_on_stdin_eof,
         check_and_stop=check_and_stop,
         on_bound=publish_bound_port,
-        on_ready=None if ready_fd is None else partial(_report_ready, ready_fd),
+        on_ready=None if check_and_stop else report_ready,
     )
     if served.restart is not None:
         return HOST_RESTART_EXIT_STATUS
