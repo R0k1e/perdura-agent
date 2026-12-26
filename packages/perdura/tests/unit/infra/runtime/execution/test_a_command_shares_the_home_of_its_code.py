@@ -95,6 +95,8 @@ async def test_a_command_joins_the_private_home_where_one_is_built(
         im_operations=AsyncMock(),
         scoped_im=MagicMock(effective_sessions=AsyncMock()),
     )
+    drivers = runtime.configurations.runtime_for.return_value.driver_registry
+    drivers.is_operation_of_foreign_package.return_value = False
     request = MagicMock()
     request.name = "shell.new_session"
 
