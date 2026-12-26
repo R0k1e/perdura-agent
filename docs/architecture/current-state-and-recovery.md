@@ -229,9 +229,11 @@ the input in its context.
 
 An input whose own row is damaged is left out the same way: what it says and
 whose work it belongs to are unknown, so it starts nothing, and the Agent goes
-on with the others. The Agent reads its name once, the attention list shows it,
-and a Message it brought states the row as `unreadable`, so the person sees in
-the conversation that it was not answered. Failed work that answers such an
+on with the others. The Agent reads its name once with the Channel it came
+from, which its lookup still says, and can tell whoever wrote it: nothing else
+reaches a person in a chat app. The attention list shows it, and a Message it
+brought states the row as `unreadable`, so the person sees in the Dashboard's
+conversation that it was not answered. Failed work that answers such an
 input is not tried again. The attention list also shows an open delegation
 whose row is damaged before anything of it has come back.
 

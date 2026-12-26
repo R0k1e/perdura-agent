@@ -16,6 +16,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.damaged_rows import damaged_rows
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
@@ -47,6 +48,7 @@ from perdura.infra.transport.gateway.webhook.ingress import (
     ConfiguredWebhookIngressAuthenticator,
 )
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.rows import INPUT
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
 from perdura.kernel.instance.webhook_delivery_commands import WebhookAuthKind
@@ -293,6 +295,15 @@ class _Chat:
         # would share the next work with the chat.
         await self.read_what_came_first()
         await self.person.rests(self.context)
+
+
+async def _controls(chat: _Chat, action: str) -> None:
+    now = await chat.person.view(f"/api/v1/contexts/{chat.context}/state")
+    await chat.person.change(
+        "POST",
+        f"/api/v1/contexts/{chat.context}:{action}",
+        {"expected_revision": now["control_revision"]},
+    )
 
 
 @asynccontextmanager
@@ -762,6 +773,42 @@ async def test_a_press_that_has_no_effect_is_answered_in_the_chat(
         await phone.handed_over()
         await chat.person.rests(chat.context)
         assert len([row for row in phone.received if "answer" in str(row["text"])]) == 2
+
+
+async def test_the_agent_reads_that_a_message_of_the_chat_was_lost_and_can_say_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the Agent can tell a person in a chat app that their message was lost."""
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        await _controls(chat, "pause")
+        phone.writes("The lost one")
+        await chat.holds("The lost one")
+        state = await chat.person.host.read(
+            read_test_context_state, ContextId(chat.context)
+        )
+        (lost,) = state.open_inputs
+        key = str(lost.message_id)
+        chat.script.when(
+            "Anything new?",
+            f"await me.get({key!r}).reply('Please write that again.')",
+        )
+        with damaged_rows(tmp_path / "instance", chat.context, INPUT.name, keys=(key,)):
+            await _controls(chat, "resume")
+            phone.writes("Anything new?")
+            await phone.reads_text("Please write that again.")
+            asked = chat.script.asked()
+            assert f"message {key} of channel {lost.channel_id} cannot be read" in asked
+            await chat.person.rests(chat.context)
+        assert not [
+            row
+            for row in phone.received
+            if "cannot be read" in str(row["text"]) or "damaged" in str(row["text"])
+        ]
 
 
 async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(

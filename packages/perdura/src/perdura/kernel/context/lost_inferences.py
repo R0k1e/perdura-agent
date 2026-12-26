@@ -37,14 +37,9 @@ def newest_inference(rows: RowReader) -> InferenceAdmission | StoredRowInvalid |
 def inference_phase(rows: RowReader, inference_id: str) -> InferencePhase | None:
     """How far an Inference is, also when its row is damaged."""
 
-    return next(
-        (
-            phase
-            for phase in InferencePhase
-            if inference_id in _keys(rows, "phase", phase.value)
-        ),
-        None,
-    )
+    number = rows.number(INFERENCE, inference_id)
+    phase = None if number is None else rows.found_by(INFERENCE, number, "phase")
+    return None if phase is None else InferencePhase(phase)
 
 
 def lost_inferences(rows: RowReader) -> tuple[StoredRowInvalid, ...]:

@@ -538,7 +538,7 @@ async def test_a_damaged_message_is_left_out_and_everyone_learns_it(
             (shown,) = await _waiting_on_the_page(host, workspace)
             assert shown["subject"] == key
             prompt = json.dumps(inference.received_payloads[-1])
-            assert prompt.count(f"message {key} cannot be read") == 1
+            assert prompt.count(f"message {key} of channel ") == 1
             left = [said for said in warned if "is left out" in said]
             assert len(left) == 1 and key in left[0], warned
             await _pages(host, workspace)

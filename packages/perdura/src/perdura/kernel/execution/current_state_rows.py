@@ -70,6 +70,7 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
 )
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.damaged_inputs import (
+    channel_of_lost_input,
     is_message_of_this_context,
     lost_inputs,
     sound_inputs,
@@ -297,15 +298,22 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             )
         )
     for damage in lost_inputs(reading.rows):
-        what = (
-            "message" if is_message_of_this_context(reading.rows, damage) else "input"
+        own = is_message_of_this_context(reading.rows, damage)
+        what = "message" if own else "input"
+        channel_id = channel_of_lost_input(reading.rows, damage)
+        where = "" if channel_id is None else f" of channel {channel_id}"
+        told = (
+            "whoever wrote it there may not know: answer them if they should, "
+            f"with me.get({damage.key!r}).reply(text)"
+            if own and channel_id is not None
+            else "tell whoever waits for it"
         )
         entries.append(
             _entry(
                 f"inbox:unreadable:{damage.key}",
                 INBOX_KIND,
-                f"{what} {damage.key} cannot be read: its stored row is damaged, so it "
-                "starts no work; tell whoever waits for it",
+                f"{what} {damage.key}{where} cannot be read: its stored row is "
+                f"damaged, so it starts no work; {told}",
             )
         )
     return tuple(entries)

@@ -13,7 +13,7 @@ from perdura.kernel.context.rows import INFERENCE, INPUT, MESSAGE
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
-from perdura.primitive.identities import MessageId
+from perdura.primitive.identities import ChannelId, MessageId
 
 # An Inference that ended so did not answer what it took.
 _UNANSWERED = (InferencePhase.FAILED, InferencePhase.PAUSED)
@@ -60,6 +60,16 @@ def lost_input_of(rows: RowReader, message_id: MessageId) -> StoredRowInvalid | 
     return next((item for item in lost_inputs(rows) if item.key in brought), None)
 
 
+def channel_of_lost_input(
+    rows: RowReader, damage: StoredRowInvalid
+) -> ChannelId | None:
+    """The Channel a damaged input came from, which its lookup still says."""
+
+    number = rows.number(INPUT, damage.key)
+    channel_id = None if number is None else rows.found_by(INPUT, number, "channel")
+    return None if channel_id is None else ChannelId(channel_id)
+
+
 def answers_lost_input(rows: RowReader, admission: InferenceAdmission) -> bool:
     """Whether what this Inference answers does not read, so none can go on."""
 
@@ -81,6 +91,7 @@ def is_message_of_this_context(rows: RowReader, damage: StoredRowInvalid) -> boo
 
 __all__ = [
     "answers_lost_input",
+    "channel_of_lost_input",
     "is_message_of_this_context",
     "lost_input_of",
     "lost_inputs",

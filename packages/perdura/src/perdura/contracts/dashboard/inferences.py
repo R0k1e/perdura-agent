@@ -113,8 +113,10 @@ class DashboardInferenceListView(BaseModel):
     cursor: MessageLogCursor
     observed_at: OccurredAt
     items: tuple[DashboardInferenceSummaryView, ...]
-    # The Inferences left out, each by its stored row that does not read.
-    unreadable: tuple[UnreadableRecord, ...] = ()
+    # The Inferences whose stored rows do not read; left out while there are none.
+    unreadable: tuple[UnreadableRecord, ...] = Field(
+        default=(), exclude_if=lambda records: not records
+    )
     next_cursor: MessageLogCursor | None = None
 
     @model_validator(mode="after")
