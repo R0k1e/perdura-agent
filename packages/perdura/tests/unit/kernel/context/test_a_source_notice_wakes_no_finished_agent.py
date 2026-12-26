@@ -60,6 +60,7 @@ from perdura.kernel.context.events.source_failure import (
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
 from perdura.kernel.context.rows import INPUT
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.inbox.next_inference import next_inference
 from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ChannelId, ContextId, MessageId, OccurredAt
@@ -258,6 +259,11 @@ async def test_a_notice_waits_for_the_next_input_once_the_work_has_ended(
             MESSAGE_COMMANDS, POST_MESSAGE, post("hello"), command_id="hello"
         )
         assert await _wakes(store, "hello")
+        # The Inference that answers the message reads the notice beside it.
+        due = await store.read(lambda rows: next_inference(rows, _DEFINITIONS))
+        assert due is not None
+        assert due.message is not None
+        assert due.claimed == (_NOTICE,)
         await store.log.close()
 
 

@@ -88,6 +88,8 @@ class _Waiting:
 
     messages: tuple[InboxEntry, ...]
     events: tuple[InboxEntry, ...]
+    # The first event that wakes the Agent. Any Inference reads all of them.
+    waking: InboxEntry | None
     # A message of someone else waits, also one that wakes nobody.
     said: bool
 
@@ -132,21 +134,21 @@ def next_inference(
     waiting = _waiting(rows, definitions)
     if not waiting.said and (control := _control(rows)) is not None:
         return control
-    if waiting.events and not (
+    if waiting.waking is not None and not (
         # A pending message leads the events beside it. Work that goes on after
         # an Inference ran full keeps an Inference of its own, and goes first.
         waiting.said and not any(map(_goes_on, waiting.events))
     ):
-        return _events(waiting)
+        return _events(waiting, waiting.waking)
     if (
-        not waiting.events
+        waiting.waking is None
         and has_not_begun(rows)
         and not (waiting.said and context_of(rows).layer is AgentRole.WORKSPACE)
     ):
         return _opening(rows)
     if waiting.messages:
         return _message(rows, waiting)
-    return _events(waiting) if waiting.events else None
+    return None if waiting.waking is None else _events(waiting, waiting.waking)
 
 
 def forgotten_work(
@@ -260,13 +262,14 @@ def _waiting(
     own = context_endpoint_id(context_of(rows).context_id)
     messages: list[InboxEntry] = []
     events: list[InboxEntry] = []
+    waking: InboxEntry | None = None
     said = False
     for entry in sound_inputs(rows, "unclaimed"):
         if entry.channel_id is None:
-            if entry_wakes(rows, entry, definitions) and not work_waits_for(
-                rows, entry
-            ):
+            if refusing_damage(rows, entry) is None and not work_waits_for(rows, entry):
                 events.append(entry)
+                if waking is None and entry_wakes(rows, entry, definitions):
+                    waking = entry
             continue
         posted = message_row(rows, entry.source_message_id)
         if posted.sender_endpoint_id == own or refusing_damage(rows, entry) is not None:
@@ -276,7 +279,9 @@ def _waiting(
             rows, entry, definitions
         ):
             messages.append(entry)
-    return _Waiting(messages=tuple(messages), events=tuple(events), said=said)
+    return _Waiting(
+        messages=tuple(messages), events=tuple(events), waking=waking, said=said
+    )
 
 
 def input_wakes_agent(
@@ -312,18 +317,19 @@ def _control(rows: RowReader) -> NextInference | None:
     )
 
 
-def _events(waiting: _Waiting) -> NextInference:
-    """One Inference reads every waking event that waits now.
+def _events(waiting: _Waiting, lead: InboxEntry) -> NextInference:
+    """One Inference reads every event that waits now.
 
     Such are the settlements of all the code that a Host stop ended.
     """
 
-    first, *others = waiting.events
     return NextInference(
         message=None,
-        wake=first.message_id,
-        occurred_at=first.at,
-        claimed=tuple(entry.message_id for entry in others),
+        wake=lead.message_id,
+        occurred_at=lead.at,
+        claimed=tuple(
+            entry.message_id for entry in waiting.events if entry is not lead
+        ),
     )
 
 
@@ -339,7 +345,7 @@ def _opening(rows: RowReader) -> NextInference:
 
 
 def _message(rows: RowReader, waiting: _Waiting) -> NextInference:
-    """The oldest message leads, and claims every other input that wakes.
+    """The oldest message leads, and claims every other input that waits.
 
     Then none of them wakes an Inference of its own afterwards.
     """

@@ -13,6 +13,8 @@ from perdura.abi.context import (
 )
 from perdura.abi.notice.message import MessageSource
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
     CodeGoalRevision,
     InferenceAdmission,
     InferencePhase,
@@ -40,7 +42,11 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import INFERENCE, ContextTransaction
-from perdura.kernel.inbox.claims import goal_revision, receive_own_fact
+from perdura.kernel.inbox.claims import (
+    end_old_news,
+    goal_revision,
+    receive_own_fact,
+)
 from perdura.kernel.inbox.damaged_inputs import answers_lost_input
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -93,6 +99,10 @@ def change_metadata(tx: ContextTransaction, data: ChangeContextMetadata) -> None
         source=data.source,
     )
     if revised:
+        # What code of the earlier instructions reported is over with them.
+        end_old_news(
+            tx, lambda entry: entry.name in {CODE_RUN_SETTLED, CODE_RUN_STILL_RUNNING}
+        )
         receive_own_fact(tx)
         _stop_active(
             tx,

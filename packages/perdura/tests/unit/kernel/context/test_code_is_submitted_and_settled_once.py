@@ -38,7 +38,9 @@ from perdura.kernel.context import code_run_commands
 from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
 from perdura.kernel.context.code_run_definitions import (
     CODE_RUN_NAMESPACE_OBSERVED,
+    REMIND_CODE_RUN,
     SETTLE_CODE_RUN,
+    RemindCodeRun,
     SettleCodeRun,
     SubmitCodeRun,
 )
@@ -50,6 +52,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
     InferenceAdmission,
@@ -62,6 +65,12 @@ from perdura.kernel.context.context_sections import (
     ContextEdit,
     ContextEditEntry,
     ContextSegmentEdit,
+)
+from perdura.kernel.context.control_commands import CONTROL_COMMANDS
+from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
 )
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.rows import (
@@ -328,6 +337,78 @@ async def test_code_of_replaced_instructions_ends_cancelled(tmp_path) -> None:
     assert settled.detail == CODE_RUN_GOAL_CHANGED
     assert not settled.wakes and not settled.claimed_inline
     assert await store.read(lambda rows: rows.get(NAMESPACE, "singleton")) is None
+    await store.log.close()
+
+
+async def _remind(store: ContextStore, name: str, number: int) -> None:
+    await store.run(
+        INFERENCE_COMMANDS,
+        REMIND_CODE_RUN,
+        RemindCodeRun(
+            reminder=CodeRunStillRunning(
+                code_run_id=CodeRunId(name),
+                context_id=CONTEXT,
+                claim_id=MessageId(f"{name}-claim"),
+                ordinal=number,
+                elapsed_seconds=60.0 * number,
+            ),
+            message_id=MessageId(f"{name}-reminder-{number}"),
+            occurred_at=OccurredAt(2.5),
+            source=SOURCE,
+        ),
+        command_id=f"{name}-reminder-{number}",
+    )
+
+
+async def _waiting(store: ContextStore) -> list[str]:
+    held = await store.read(lambda rows: rows.where(INPUT, "unclaimed", "1"))
+    return [str(entry.message_id) for entry in held]
+
+
+async def _two_running(tmp_path) -> ContextStore:
+    store = await open_context_store(tmp_path / "domain.db", _inference())
+    for turn, name in enumerate(("one", "two")):
+        submission = _submission(name, turn=turn)
+        await _submit(
+            store, submission.model_copy(update={"progress_reminder_seconds": 60.0})
+        )
+        await store.step(lambda tx, name=name: tx.put(_claim(name)))
+    return store
+
+
+async def test_a_reminder_ends_with_the_code_it_is_about(tmp_path) -> None:
+    store = await _two_running(tmp_path)
+    await _remind(store, "one", 1)
+    await _remind(store, "two", 1)
+
+    await _settle(store, _settles("one", awaited=False))
+
+    assert await _waiting(store) == ["two-reminder-1", "one-settled"]
+    await store.log.close()
+
+
+async def test_new_instructions_end_what_earlier_code_reported(tmp_path) -> None:
+    store = await _two_running(tmp_path)
+    await _settle(store, _settles("one", awaited=False))
+    await _remind(store, "two", 1)
+
+    await store.run(
+        CONTROL_COMMANDS,
+        CHANGE_CONTEXT_METADATA,
+        ChangeContextMetadata(
+            context_id=CONTEXT,
+            expected_revision=0,
+            instructions="Keep the garden.",
+            message_id=MessageId("instructed"),
+            occurred_at=OccurredAt(4.0),
+            source=SOURCE,
+        ),
+        command_id="instruct",
+    )
+    # The earlier code may run on for a moment. It tells nothing any more.
+    await _remind(store, "two", 2)
+
+    assert await _waiting(store) == ["instructed"]
     await store.log.close()
 
 

@@ -212,7 +212,9 @@ the first message's inference is admitted and claims every other pending
 message, whatever it replies to, and every pending event input with it; its
 input names each claimed message by its id and channel, so each gets its own
 reply. Work that goes on, such as that of an inference that ran full, keeps
-its own inference first. A settlement returned inline
+its own inference first. An input that has become old news ends unread: a
+reminder once its code has ended, and what code of earlier instructions
+reported once the instructions are replaced. A settlement returned inline
 as the `code` tool's result is already claimed and wakes nothing. While a
 Context's execution stops, or its start settles the CodeRuns a previous Host
 left running, no inference is admitted, though messages still move: those

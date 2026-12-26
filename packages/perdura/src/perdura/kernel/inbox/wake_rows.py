@@ -24,9 +24,6 @@ from perdura.abi.plugin.events import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
-    CODE_RUN_STILL_RUNNING,
-    CodeRunStillRunning,
     InferencePhase,
 )
 from perdura.kernel.context.events.source_failure import (
@@ -41,9 +38,7 @@ from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
-    CODE_RUN_CLAIM,
     DELEGATION,
-    GOAL_REVISION,
     INFERENCE,
     MEMBERSHIP,
     MESSAGE,
@@ -53,7 +48,6 @@ from perdura.kernel.context.rows import (
     context_of,
     last_ended_turn,
 )
-from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.skill.commands import (
     RUN_SKILL_ACTIVATED,
     RUN_SKILL_DEACTIVATED,
@@ -108,8 +102,6 @@ def entry_wakes(
             name in {RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED}
             and not _changed_a_begun_run(rows, entry, definitions)
         )
-        or (name == CODE_RUN_SETTLED and not _settlement_is_news(rows, entry))
-        or (name == CODE_RUN_STILL_RUNNING and not _still_runs(rows, entry))
         or (name == HANDLE_READY and _restates_to_a_resting_agent(rows, entry))
     ):
         return False
@@ -244,19 +236,6 @@ def _changed_a_begun_run(
     )
 
 
-def _settlement_is_news(rows: RowReader, entry: InboxEntry) -> bool:
-    settlement = settlement_of(rows, entry.body)
-    return settlement.wakes and settlement.claim.goal_revision == _goal(rows)
-
-
-def _still_runs(rows: RowReader, entry: InboxEntry) -> bool:
-    """A reminder about a CodeRun that has since settled says nothing new."""
-
-    reminder = CodeRunStillRunning.model_validate(entry.body)
-    claim = rows.get(CODE_RUN_CLAIM, str(reminder.claim_id))
-    return claim is not None and claim.goal_revision == _goal(rows)
-
-
 def _restates_to_a_resting_agent(rows: RowReader, entry: InboxEntry) -> bool:
     """Whether a readiness only restates a result that settled before it.
 
@@ -280,11 +259,6 @@ def _restates_to_a_resting_agent(rows: RowReader, entry: InboxEntry) -> bool:
         and call.terminal_message_id is not None
         and entry.meta.caused_by != call.terminal_message_id
     )
-
-
-def _goal(rows: RowReader) -> int:
-    revision = rows.get(GOAL_REVISION, "singleton")
-    return 0 if revision is None else revision.value
 
 
 __all__ = ["entry_wakes", "work_has_ended"]

@@ -51,6 +51,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
     SUBMIT_CODE_RUN,
     CodeRunClaim,
     CodeRunNameCollision,
@@ -59,6 +60,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     CodeRunSettled,
     CodeRunSettlement,
+    CodeRunStillRunning,
     CodeRunSubmission,
     InferenceAdmission,
     InferencePhase,
@@ -149,6 +151,7 @@ from perdura.kernel.execution.progress import (
 )
 from perdura.kernel.inbox.claims import (
     end_inputs,
+    end_old_news,
     goal_revision,
     receive_own_fact,
     release_inputs,
@@ -301,6 +304,14 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
             if fact.progress is None
             else SubscriptionHoldReason.CONSECUTIVE_FAILURES,
         )
+    end_old_news(
+        tx,
+        lambda entry: (
+            entry.name == CODE_RUN_STILL_RUNNING
+            and CodeRunStillRunning.model_validate(entry.body).claim_id
+            == claim.claim_id
+        ),
+    )
     if fact.wakes:
         receive_own_fact(tx)
     release_inputs(tx, fact.unread_answers)

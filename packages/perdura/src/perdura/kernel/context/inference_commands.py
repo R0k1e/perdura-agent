@@ -532,6 +532,7 @@ def remind_code_run(tx: ContextTransaction, data: RemindCodeRun) -> None:
     submission = None if claim is None else tx.get(CODE_RUN, str(claim.code_run_id))
     if (
         reminder.context_id != tx.context.context_id
+        or claim is None
         or submission is None
         or submission.code_run_id != reminder.code_run_id
         # A blocked event loop is told whatever the reminder interval.
@@ -548,7 +549,8 @@ def remind_code_run(tx: ContextTransaction, data: RemindCodeRun) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    if claim.goal_revision == goal_revision(tx):
+        receive_own_fact(tx)
 
 
 def put_turn(

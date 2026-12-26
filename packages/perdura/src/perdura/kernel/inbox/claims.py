@@ -14,9 +14,14 @@ stays live until its consumer has ended:
   model is told who did, so it ends with a turn that ended after it arrived;
 - an Inference, once it and its CodeRuns have ended. One that failed or paused
   keeps its inputs until the Inference that goes on with them has ended.
+
+An input nobody claimed ends in the transaction that makes it old news: a
+reminder when its code settles, and what code of replaced instructions reported.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -289,6 +294,18 @@ def end_inputs(tx: ContextTransaction) -> None:
             )
         if ended:
             tx.put(entry.model_copy(update={"ended": True}))
+
+
+def end_old_news(tx: ContextTransaction, is_old: Callable[[InboxEntry], bool]) -> None:
+    """End each input nobody took that says nothing new after this commit."""
+
+    tx.put(
+        *(
+            entry.model_copy(update={"ended": True})
+            for entry in sound_inputs(tx, "unclaimed")
+            if is_old(entry)
+        )
+    )
 
 
 def calling_code(
@@ -585,6 +602,7 @@ __all__ = [
     "claimed_answer",
     "consume_returned_input",
     "end_inputs",
+    "end_old_news",
     "goal_revision",
     "receive_input",
     "receive_own_fact",
