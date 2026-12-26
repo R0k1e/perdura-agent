@@ -1,0 +1,130 @@
+[change]
+schema_version = 2
+id = "a-code-call-takes-one-path"
+
+[change.source]
+kind = "human_direction"
+summary = "A call of code is prepared, checked, held, run, committed and ended by one piece of code each. Package commands, mailbox connects, rounds of a messaging setup, web searches and downloads run as the work of the call that asked for them, instead of recording and ending a second Operation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Directed on 2026-12-25 that one fact has one definition and one stored form. The coordinator of that work accepted the design of the single call path under this direction, with all its steps, and on 2026-12-26 asked for it on the line that stores a CodeRun once."
+
+[change.contract]
+version = 1
+approved_base = "9b40e16744c37e01d2b02fd064685e5df07985e5" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A package command is one Operation. The runtime owns its work, its time, its cancel and its one end."
+acceptance = ["An install, a removal and a listing each leave one Operation.", "A failed command states the installer's own reason.", "An Agent can cancel its running command, and it ends as cancelled."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A mailbox connect is one Operation, and the runtime owns its work, its time, its cancel and its one end."
+acceptance = ["A connect leaves one Operation.", "Two connects of one account end with one connection.", "A connect that fails, is cancelled or runs out of time leaves no connection behind."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Work whose Host stops, or whose result could not be written, has an unknown outcome and is not repeated."
+acceptance = ["A Context released during an install or a connect reads an unknown outcome after the next start, and nothing runs again.", "Finished work whose result could not be written is not reported as failed."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "An environment that a stopped package command had begun to change is not used."
+acceptance = ["The next start of the Context rebuilds it, with what was installed before the command.", "An environment the installer had not touched stays."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Each round of a messaging setup is the work of its call. The login session, which several rounds wait for and whose success commits with the account, keeps one Operation of its own."
+acceptance = ["A begin or a refresh leaves two Operations, its own and the session's, and a settle leaves one.", "A session ends once: with the account it made, or with why it made none.", "A setup that a stopped Host left open ends at the next start of its Context, as completed when its account exists and else with the advice to set it up again."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Code of the call path that no caller reaches is gone."
+acceptance = ["The names of the port that a package written for release 0.1.4 could use stay.", "Every Context operation of an Agent answers as before."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "One check says whether a call is still live, one hold serves its reads and its commit, and one function commits what a call prepared."
+acceptance = ["A grant or a permission taken back between the claim and the commit refuses the call, and nothing is written.", "A stored long argument is not read again for each check.", "Both permission checks stay, at the claim and in the hold of the commit."]
+
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "A call whose permission is taken back after its claim fails without asking the person."
+acceptance = ["A Channel rule taken back between claim and commit leaves no approval card.", "A call that lacks a permission before its claim asks and waits as before."]
+
+[[change.contract.requirements]]
+id = "REQ-009"
+outcome = "A web search is one Operation, and the runtime owns its work, its time, its cancel and its one end."
+acceptance = ["A search goes on when its code failed, was cancelled or finished, and when its Context is paused.", "It stops when its Context closes, and refuses when its service, its key or a permission changed before the key is read.", "The state read directly after a cancel says cancelled."]
+
+[[change.contract.requirements]]
+id = "REQ-010"
+outcome = "A download is one Operation, and the runtime owns its work, its time, its cancel and its one end."
+acceptance = ["A download goes on when its code failed, was cancelled or lost its process, when instructions change and when the Web Plugin is turned off.", "It fails and leaves no file when its network permission is taken back.", "A download that the Host stopped has an unknown outcome and leaves no partial file.", "A finished download can be read while the Web Plugin is off.", "The state read directly after a cancel says cancelled.", "Downloads and searches recorded earlier stay readable."]
+
+[[change.contract.requirements]]
+id = "REQ-011"
+outcome = "Code waits for its work as long as the work takes, and reading the sources a call rests on is not counted as the time of the call."
+acceptance = ["Code that waits for a long command is not ended by the limit of a single call.", "A call with slow sources keeps its whole time for its own work."]
+
+[[change.contract.requirements]]
+id = "REQ-012"
+outcome = "A message that a provider owns is posted once and can be found by a later call."
+acceptance = ["A repeated post under one identity with the same text answers as the first did.", "Another text under a used identity is refused and nothing is written."]
+
+[[change.contract.requirements]]
+id = "REQ-013"
+outcome = "A secret handed to a call does not appear in the error of that call."
+acceptance = ["The error names the secret by its reference in the place of its value."]
+
+[[change.contract.requirements]]
+id = "REQ-014"
+outcome = "Code that ended beside a call that waits for a person ends as itself."
+acceptance = ["The code is reported with its own end while the approval card stays open.", "A person who approves later starts the call, and a person who refuses ends it."]
+
+[[change.contract.requirements]]
+id = "REQ-015"
+outcome = "The files of a call are registered in one place, and every Host operation is prepared through one method."
+acceptance = ["A file given twice under one identity is stored once.", "A package written for release 0.1.4 reaches every port method that release let it use."]
+
+[change.contract.autonomy]
+allowed = ["Replace how calls are prepared, checked, run and recorded", "Port tests of behaviour and delete tests that only state the replaced internals"]
+requires_confirmation = ["Losing a user-visible feature", "Changing the public Plugin interface or a public schema", "Reducing the two permission checks to one"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005"]
+action = "Run package commands, mailbox connects and setup rounds as the work of their calls."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-006"]
+action = "Remove the unreached parts."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-007", "REQ-008"]
+action = "Give the call one live check, one hold and one commit function, and decide before a card is posted."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-009", "REQ-010"]
+action = "Run a search and a download as the work of their calls."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-011", "REQ-012"]
+action = "Give the recorded call its own object, and take waiting for work and reading sources out of its time."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-013", "REQ-014"]
+action = "Mask handed secrets in errors, and give code beside a waiting call its own end."
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-015"]
+action = "Register the files of a call in one place and prepare every Host operation through one method."
