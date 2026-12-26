@@ -107,7 +107,9 @@ follows a Channel is sent the Messages each logged fact names, read again.
 An Inference is one row under its admitted Inference
 identity. Its admission freezes its input, model, configuration reference and
 request authority before dispatch. Its lifecycle stays queued during the
-model and code tool loop, including when the Host stops and restarts. A
+model and code tool loop, including when the Host stops and restarts. What
+fails after the stop began failed because of it, whatever the error: it is not
+recorded as a failure, and the next Host takes the same inference up. A
 committed end or explicit failure, cancellation or pause advances that row
 with the exact terminal Message and occurrence time. The Inference claims its
 canonical input at admission, after routing and existing CodeRun awaits and

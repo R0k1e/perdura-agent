@@ -42,7 +42,6 @@ from perdura.abi.plugin.events import (
     event_task_argument,
 )
 from perdura.abi.plugin.provider_stream_liveness import (
-    ProviderRequestStopped,
     provider_stop_marked,
 )
 from perdura.abi.runtime_diagnostics import (
@@ -652,6 +651,21 @@ class ContextLanes:
     async def _fail_inference(
         self, admission: InferenceAdmission, error: Exception
     ) -> None:
+        """Record why an Inference failed, unless the Host stops.
+
+        The stop takes away what an Inference needs, so a failure after it began
+        says nothing of the Inference. It stays queued, and the next Host takes
+        it up.
+        """
+
+        if provider_stop_marked():
+            logger.info(
+                "[context-execution] host stop left a queued inference context_id={} inference_id={} after={!r}",
+                self.context_id,
+                admission.origin.operation_id,
+                error,
+            )
+            return
         if not await self._is_active(admission):
             return
         request = error if isinstance(error, InferenceRequestFailed) else None
@@ -708,14 +722,6 @@ class ContextLanes:
                         raise ValueError(
                             "Inference returned without settling its admitted execution"
                         )
-                except ProviderRequestStopped:
-                    # A Host stop leaves the same admission queued. User controls
-                    # have an actual terminal fact and cancel only this dispatch.
-                    logger.info(
-                        "[context-execution] host stop left a queued inference context_id={} inference_id={}",
-                        self.context_id,
-                        admission.origin.operation_id,
-                    )
                 except Exception as error:
                     await self._fail_inference(admission, error)
         finally:
