@@ -55,6 +55,9 @@ allocation size, so a read of the local hop is sized for the local hop.
 """
 
 
+type SocketOpened = Callable[[Callable[[], None]], None]
+"""Takes what closes one socket, before anything waits on that socket."""
+
 _BEARER_VALUE_PATTERN = r"[A-Za-z0-9._~+/=-]+"
 _BEARER = re.compile(
     rf"\bbearer(?:[ \t]+|%20|\+){_BEARER_VALUE_PATTERN}", re.IGNORECASE
@@ -324,6 +327,7 @@ class EmailEgressSocket:
         egress: HostConfiguredEgressPort,
         *,
         read_timeout_seconds: float | None = None,
+        opened: SocketOpened | None = None,
     ) -> None:
         endpoint = egress.endpoint
         port = endpoint.port
@@ -343,6 +347,9 @@ class EmailEgressSocket:
             name=f"email-egress-{endpoint.host}-{port}"
         )
         self._portal: BlockingPortal = self._portal_context.__enter__()
+        if opened is not None:
+            # Before the dial and the greeting, which both wait for the server.
+            opened(self.close)
         try:
             carried.setblocking(False)
             # Every blocking read and write the mail client makes is bounded by
@@ -554,6 +561,7 @@ def open_imap_client(
     security: EmailSecurity,
     ssl_context: ssl.SSLContext,
     read_timeout_seconds: float | None = None,
+    opened: SocketOpened | None = None,
 ) -> _EgressIMAP4:
     """One live IMAP client for the single endpoint ``egress`` owns.
 
@@ -561,7 +569,9 @@ def open_imap_client(
     named it.
     """
 
-    egress_socket = EmailEgressSocket(egress, read_timeout_seconds=read_timeout_seconds)
+    egress_socket = EmailEgressSocket(
+        egress, read_timeout_seconds=read_timeout_seconds, opened=opened
+    )
     try:
         client = _EgressIMAP4(
             egress_socket,
@@ -587,6 +597,7 @@ def open_smtp_client(
     ssl_context: ssl.SSLContext,
     local_hostname: str,
     read_timeout_seconds: float | None = None,
+    opened: SocketOpened | None = None,
 ) -> smtplib.SMTP:
     """One live SMTP client for the single endpoint ``egress`` owns.
 
@@ -594,7 +605,9 @@ def open_smtp_client(
     named it.
     """
 
-    egress_socket = EmailEgressSocket(egress, read_timeout_seconds=read_timeout_seconds)
+    egress_socket = EmailEgressSocket(
+        egress, read_timeout_seconds=read_timeout_seconds, opened=opened
+    )
     try:
         client = _EgressSMTP(
             egress_socket,

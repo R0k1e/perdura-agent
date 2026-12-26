@@ -101,11 +101,10 @@ class MailConnectAttempt:
         return max(self._deadline - time.monotonic(), 0.001)
 
     def opened(self, close: Callable[[], None]) -> None:
-        """Record one client this worker just built.
+        """Record one socket this worker is about to wait on.
 
-        A client opened after the attempt was cancelled is closed here and
-        never returned, which is the case an abandoned thread would otherwise
-        leak.
+        One opened after the attempt was cancelled is closed here and never
+        used, which is the case an abandoned thread would otherwise leak.
         """
 
         with self._lock:

@@ -1,18 +1,15 @@
 """The host-resident driver behind ``comms.email.connect``.
 
-One attempt per account in a Context, shared by its callers, acquires
-the live adapter, its inbound consumer and the canonical connection together or
-leaves nothing behind. Submission, completion, cancellation and Context release are
-the shared async Handle mechanisms (``RunOwnedOperationPort`` and
-``HandleCompletionTasks``); this driver adds only the attempt. It starts no
-timer: the connect's one deadline is enforced by the adapter's own scope over
-its worker thread, and stated here as the operation's durable timeout.
+A connect acquires the live adapter, its inbound consumer and the canonical
+connection together or leaves nothing behind. The runtime runs it, cancels it
+and records its one end; this driver states only what it does and keeps the
+connections it made. The connects of one account that a Context has under way
+share one attempt, which stops when the last of them has left.
 """
 
 import asyncio
-import secrets
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Coroutine, Mapping
+from dataclasses import dataclass
 from functools import partial
 
 import anyio
@@ -20,17 +17,20 @@ from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.operation_identity import OperationId
-from perdura.abi.execution.run_owned_operations import (
-    RunOwnedOperationPort,
-    require_run_owned_operations,
+from perdura.abi.execution.handle_work import (
+    HandleWork,
+    HandleWorkCancellation,
+    HandleWorkFailed,
+    PreparedHandleWork,
+    handle_token,
 )
+from perdura.abi.execution.operation_identity import OperationId
+from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
-    SyscallResult,
 )
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import FileAccess
@@ -71,12 +71,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.security import SecretMaskedError
 from perdura.abi.plugin.upstream_error import upstream_error_text
-from perdura.abi.tool.handle_ready import (
-    EmailConnectIdentity,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
-)
 from perdura.abi.tool.handle_status import ResultState, SessionState
 from perdura.plugins.builtin.email.execution_provider import (
     email_access,
@@ -91,18 +85,11 @@ from perdura.plugins.builtin.email.transport import (
     MailOAuthAuthenticationRefused,
     mail_connect_timeout_seconds,
 )
-from perdura.plugins.tool.handle_completion_tasks import (
-    CompletionSettlement,
-    HandleCompletionTasks,
-    HandleOperationCancelled,
-    await_operation_outcome,
-)
 from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict, Field
 
 _CONNECT_OPERATION = "email.connect"
 _CONNECT_CANCEL_OPERATION = "email.connect_cancel"
-_CONNECT_ID_BYTES = 6
 
 
 class EmailConnectRequest(BaseModel):
@@ -122,13 +109,16 @@ class EmailConnectCancelRequest(BaseModel):
     name: str = Field(min_length=1)
 
 
+type _AttemptKey = tuple[IMProfileOwner, ContextId, str]
+
+
 @dataclass
 class _ConnectAttempt:
-    """One acquisition of one connection name, and everyone waiting on it."""
+    """One acquisition of one connection name, and how many calls wait for it."""
 
     task: asyncio.Task[JsonObject]
     transport: PreparedEmailTransport
-    waiters: dict[OperationId, asyncio.Future[JsonObject]] = field(default_factory=dict)
+    callers: int = 0
 
 
 @dataclass
@@ -150,14 +140,11 @@ class _HeldLease:
 
 
 class EmailConnectDriver:
-    """Runs each ``comms.email.connect`` as a background attempt on the Handle path."""
+    """Connects accounts, and holds each connection until its Context leaves it."""
 
     def __init__(self) -> None:
-        self._completions = HandleCompletionTasks()
         self._leases: dict[tuple[ContextId, str], _HeldLease] = {}
-        self._attempts: dict[
-            tuple[IMProfileOwner, ContextId, str], _ConnectAttempt
-        ] = {}
+        self._attempts: dict[_AttemptKey, _ConnectAttempt] = {}
 
     @property
     def held_handle_types(self) -> frozenset[str]:
@@ -210,7 +197,7 @@ class EmailConnectDriver:
                 cls.email_connect,
                 prepare=KernelPreparationBinding(cls.prepare_connect, owner_type=cls),
                 module=EMAIL_TOOL_MODULE,
-                # Returns a Handle; the server attempt runs in its own task.
+                # Bounds what precedes the Handle; the attempt has its own time.
                 ceiling=SyscallCeiling.LOCAL,
             ),
             kernel_op(
@@ -228,10 +215,10 @@ class EmailConnectDriver:
         )
 
     async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
+        """An opened Context holds no connection until it connects one."""
 
     async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
+        await self._stop_attempts(context_id)
         # Host exit leaves the durable lease for the next Host and lets
         # owner shutdown close the sockets. Archive and every other
         # departure still remove the lease, then release the transport.
@@ -240,7 +227,7 @@ class EmailConnectDriver:
         await self._release_held(context_id, durable=True)
 
     async def shutdown(self) -> None:
-        """Stop attempts and close sockets this owner still holds.
+        """Stop attempts and close the sockets this owner still holds.
 
         The durable connection is not removed here. Context departure does
         that in ``release_context`` before this owner is shut down, so a
@@ -248,25 +235,21 @@ class EmailConnectDriver:
         in place and reaches this shutdown with the sockets still held.
         """
 
-        failures: list[Exception] = []
-        for key in tuple(self._attempts):
-            attempt = self._attempts.get(key)
-            if attempt is None:
-                continue
-            attempt.task.cancel()
-            try:
-                await asyncio.wait({attempt.task})
-            except Exception as error:
-                failures.append(error)
-                continue
-            if self._attempts.get(key) is attempt:
-                self._attempts.pop(key, None)
-        try:
-            await self._release_held(None, durable=False)
-        except Exception as error:
-            failures.append(error)
-        if failures:
-            raise failures[0]
+        await self._stop_attempts(None)
+        await self._release_held(None, durable=False)
+
+    async def _stop_attempts(self, context_id: ContextId | None) -> None:
+        """Leave no attempt that could hold a connection after this release."""
+
+        stopping = [
+            attempt.task
+            for key, attempt in self._attempts.items()
+            if context_id is None or key[1] == context_id
+        ]
+        for task in stopping:
+            task.cancel()
+        if stopping:
+            await asyncio.wait(stopping)
 
     async def _release_held(
         self, context_id: ContextId | None, *, durable: bool
@@ -340,9 +323,7 @@ class EmailConnectDriver:
                 transport.ca_cert_path, target, target.observe_route()
             )
 
-        async def execute(
-            prepared: PreparedEmailConnect, current: StepKernelCtx
-        ) -> JsonObject:
+        async def begin(current: StepKernelCtx) -> HandleWork:
             data = None
             selected = None
             if certificate is not None:
@@ -351,16 +332,18 @@ class EmailConnectDriver:
                 ) as route:
                     data = certificate.capture(route)
                     selected = certificate.selection
-            return await self.email_connect(
-                prepared,
+            return await self._begin(
+                transport,
                 current,
                 certificate_selection=selected,
                 ca_certificate_data=data,
             )
 
-        return PreparedEffect(
+        return PreparedHandleWork(
             provider_input=PreparedEmailConnect(transport=transport),
-            _execute=execute,
+            begin=begin,
+            # The adapter keeps it, once for every call that shares the attempt.
+            kept_timeout_seconds=mail_connect_timeout_seconds(),
             requirements=(
                 PermissionRequirement(object=account, level=PermissionLevel.READ_WRITE),
                 *((certificate.requirement,) if certificate is not None else ()),
@@ -370,7 +353,7 @@ class EmailConnectDriver:
                 if certificate is not None
                 else ()
             ),
-            _close=certificate.source.close if certificate is not None else None,
+            release=certificate.source.close if certificate is not None else None,
         )
 
     async def prepare_cancel(
@@ -399,86 +382,63 @@ class EmailConnectDriver:
         )
 
     async def email_connect(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> JsonObject:
+        raise RuntimeError("Email connections begin only as prepared work")
+
+    async def _begin(
         self,
-        prepared: PreparedEmailConnect,
+        selection: PreparedEmailTransport,
         ctx: StepKernelCtx,
         *,
-        certificate_selection: EmailCertificateSelection | None = None,
-        ca_certificate_data: str | None = None,
-    ) -> JsonObject:
-        """Admit exactly the frozen account before starting its background attempt."""
-        selection = prepared.transport
+        certificate_selection: EmailCertificateSelection | None,
+        ca_certificate_data: str | None,
+    ) -> HandleWork:
+        """Attempt exactly the frozen account, or join the attempt under way."""
+
         name = selection.account.profile_name
         context = await email_operation_context(ctx, name=name)
         access = email_access(ctx)
         if context.owner != selection.account.owner:
             raise PermissionError("Email account changed after connection preparation")
-        operations = require_run_owned_operations(ctx)
-        resolver = await operations.materialize_secrets(selection.secret_selection)
+        resolver = await require_run_owned_operations(ctx).materialize_secrets(
+            selection.secret_selection
+        )
         transport = MaterializedEmailTransport(
             selection, resolver, certificate_selection, ca_certificate_data
         )
-
-        connect_id = secrets.token_hex(_CONNECT_ID_BYTES)
-        context_id = ctx.context_id
-        run_id = ctx.run_id
-        operation_id = OperationId(f"handle:email:{context_id}:{connect_id}")
-        identity = EmailConnectIdentity(connect_id=connect_id, name=name)
-        await operations.submit_handle_operation(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_CONNECT_OPERATION,
-                timeout_seconds=mail_connect_timeout_seconds(),
-            )
-        )
-        try:
-            waiter = self._join(
-                transport=transport,
-                caller_context_id=context_id,
+        details: JsonObject = {
+            "connect_id": handle_token(ctx.operation_id),
+            "name": name,
+        }
+        key = (context.owner, ctx.context_id, name)
+        attempt = self._join(
+            key,
+            selection,
+            partial(
+                self._acquire,
                 name=name,
-                operation_id=operation_id,
                 port=access.email_operations,
                 connections=access.email_connections,
                 context=context,
-            )
-        except Exception as error:
-            await CompletionSettlement(
-                operations=operations, identity=identity, operation=_CONNECT_OPERATION
-            ).settle_failed(operation_id, error)
-            raise
-        # The Handle's own cancel() and a Context release remove this caller the
-        # same way, so releasing a Context reuses the one closer.
-        self._completions.register_context_work(
-            operation_id,
-            context_id=context_id,
-            run_id=run_id,
-            close=partial(self._leave, context.owner, name, context_id, operation_id),
+                operation_id=ctx.operation_id,
+                transport=transport,
+            ),
         )
-        waiter.add_done_callback(
-            lambda finished: self._completions.schedule(
-                operation_id,
-                partial(
-                    self._complete,
-                    finished,
-                    operations=operations,
-                    operation_id=operation_id,
-                    identity=identity,
-                ),
-                context_id=context_id,
-                run_id=run_id,
-                settlement=CompletionSettlement(
-                    operations=operations,
-                    identity=identity,
-                    operation=_CONNECT_OPERATION,
-                ),
-            )
+
+        async def run() -> JsonValue:
+            try:
+                return await self._wait(key, attempt)
+            except Exception as failure:
+                if isinstance(_cause(failure), TimeoutError):
+                    raise TimeoutError from failure
+                raise HandleWorkFailed(_refused(failure, details)) from failure
+
+        return HandleWork(
+            handle=details,
+            run=run,
+            stopped=lambda outcome: _stopped(outcome, details),
         )
-        return {
-            "operation_id": str(operation_id),
-            "connect_id": connect_id,
-            "name": name,
-        }
 
     async def email_connect_cancel(
         self,
@@ -486,116 +446,52 @@ class EmailConnectDriver:
         ctx: StepKernelCtx,
     ) -> JsonObject:
         """Stop the owning Context's frozen in-flight connection attempt."""
-        operation_id = prepared.operation_id
-        connect_id = prepared.connect_id
-        name = prepared.name
-        record = require_run_owned_operations(ctx).handle_operation_record(operation_id)
+        operations = require_run_owned_operations(ctx)
+        record = operations.handle_operation_record(prepared.operation_id)
         if record is None or record.context_id != ctx.context_id:
             raise RuntimeError("Email connection operation belongs to another Context")
-        if record.result is not None or record.error is not None:
-            return {"ok": True, "cancelled": False, "connect_id": connect_id}
-        await self._leave(
-            (await email_operation_context(ctx, name=name)).owner,
-            name,
-            ctx.context_id,
-            operation_id,
-        )
-        return {
-            "ok": True,
-            "cancelled": True,
-            "status": ResultState.CANCELLED.value,
-            "connect_id": connect_id,
-        }
+        if not isinstance(operations, HandleWorkCancellation):
+            raise TypeError("Cancelling a connection requires its running effects")
+        answer: JsonObject = {"ok": True, "connect_id": prepared.connect_id}
+        if not await operations.cancel_handle_work(prepared.operation_id):
+            return {**answer, "cancelled": False}
+        return {**answer, "cancelled": True, "status": ResultState.CANCELLED.value}
 
     def _join(
         self,
-        *,
-        name: str,
-        caller_context_id: ContextId,
-        operation_id: OperationId,
-        port: EmailOperationPort,
-        connections: EmailConnectionLifecyclePort,
-        context: EmailOperationContext,
-        transport: MaterializedEmailTransport,
-    ) -> asyncio.Future[JsonObject]:
-        """Attach this caller to the one attempt for ``name``, starting it if new."""
+        key: _AttemptKey,
+        selection: PreparedEmailTransport,
+        acquire: Callable[[], Coroutine[object, object, JsonObject]],
+    ) -> _ConnectAttempt:
+        """Count this call into the one attempt for its account, starting it if new."""
 
-        key = (context.owner, caller_context_id, name)
         attempt = self._attempts.get(key)
-        if (
-            attempt is not None
-            and not attempt.task.done()
-            and attempt.transport != transport.selection
-        ):
+        if attempt is None or attempt.task.done():
+            attempt = _ConnectAttempt(
+                task=asyncio.create_task(acquire(), name=f"email-connect:{key[-1]}"),
+                transport=selection,
+            )
+            self._attempts[key] = attempt
+        elif attempt.transport != selection:
             raise ValueError(
                 "Email profile already has an in-flight connection with another frozen configuration"
             )
-        if attempt is None or attempt.task.done():
-            task = asyncio.create_task(
-                self._acquire(
-                    name=name,
-                    port=port,
-                    connections=connections,
-                    context=context,
-                    operation_id=operation_id,
-                    transport=transport,
-                ),
-                name=f"email-connect:{name}",
-            )
-            attempt = _ConnectAttempt(task=task, transport=transport.selection)
-            self._attempts[key] = attempt
-            task.add_done_callback(partial(self._settle_waiters, key))
-        waiter: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
-        attempt.waiters[operation_id] = waiter
-        return waiter
+        attempt.callers += 1
+        return attempt
 
-    async def _leave(
-        self,
-        owner: IMProfileOwner,
-        name: str,
-        context_id: ContextId,
-        operation_id: OperationId,
-    ) -> None:
-        """Remove one caller; the attempt stops when its last caller has gone."""
+    async def _wait(self, key: _AttemptKey, attempt: _ConnectAttempt) -> JsonObject:
+        """The result of the attempt; the last call to leave stops it."""
 
-        key = (owner, context_id, name)
-        attempt = self._attempts.get(key)
-        if attempt is None:
-            return
-        waiter = attempt.waiters.pop(operation_id, None)
-        if waiter is not None and not waiter.done():
-            waiter.cancel()
-        if attempt.waiters:
-            return
-        self._attempts.pop(key, None)
-        attempt.task.cancel()
-        await asyncio.wait({attempt.task})
-
-    def _settle_waiters(
-        self,
-        key: tuple[IMProfileOwner, ContextId, str],
-        finished: asyncio.Task[JsonObject],
-    ) -> None:
-        attempt = self._attempts.pop(key, None)
-        if attempt is None:
-            # The last caller left: its own cancellation already answered it,
-            # and retrieving the outcome here keeps a failure from surfacing as
-            # an unretrieved task exception.
-            if not finished.cancelled():
-                finished.exception()
-            return
-        for waiter in attempt.waiters.values():
-            if waiter.done():
-                continue
-            if finished.cancelled():
-                waiter.cancel()
-                continue
-            error = finished.exception()
-            if error is None:
-                waiter.set_result(finished.result())
-                continue
-            waiter.set_exception(error)
-        attempt.waiters.clear()
+        try:
+            return await asyncio.shield(attempt.task)
+        finally:
+            attempt.callers -= 1
+            if not attempt.callers:
+                if self._attempts.get(key) is attempt:
+                    del self._attempts[key]
+                attempt.task.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.wait({attempt.task})
 
     async def _acquire(
         self,
@@ -668,114 +564,73 @@ class EmailConnectDriver:
                     type(error).__qualname__,
                 )
 
-    @staticmethod
-    async def _complete(
-        finished: asyncio.Future[JsonObject],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: EmailConnectIdentity,
-    ) -> None:
-        try:
-            output = await await_operation_outcome(finished)
-        except HandleOperationCancelled:
-            status = OperationOutcome.CANCELLED
-            error = _connect_error(
-                SyscallErrorCategory.EXTERNAL,
-                "email_connect_cancelled",
-                "Email connection attempt was cancelled",
-                identity,
-            )
-        except TimeoutError:
-            status = OperationOutcome.TIMED_OUT
-            error = _connect_error(
-                SyscallErrorCategory.TIMEOUT,
-                "email_connect_timed_out",
-                (
-                    "Email connection attempt ran out of time after "
-                    f"{mail_connect_timeout_seconds():g} seconds"
-                ),
-                identity,
-            )
-        except Exception as failure:
-            status = OperationOutcome.FAILED
-            cause = failure.error if isinstance(failure, SecretMaskedError) else failure
-            if isinstance(cause, MicrosoftSignInRequired):
-                error = cause.syscall_error(
-                    {"connect_id": identity.connect_id, "name": identity.name}
-                )
-            elif (
-                isinstance(cause, MicrosoftSignInError)
-                and cause.status is MicrosoftSignInStatus.GRANT_REVOKED
-            ):
-                error = MicrosoftSignInRequired().syscall_error(
-                    {"connect_id": identity.connect_id, "name": identity.name}
-                )
-            else:
-                details: JsonObject = {}
-                server_said = ""
-                if (
-                    isinstance(cause, MailOAuthAuthenticationRefused)
-                    and cause.reply is not None
-                ):
-                    details["server_reply"] = cause.reply.model_dump(
-                        mode="json", exclude_none=True
-                    )
-                    # The reply is already stripped of the token; the Agent
-                    # needs the server's own words to tell the refusals apart.
-                    server_said = (
-                        f" The server replied {cause.reply.code}: "
-                        f"{cause.reply.text.strip()}"
-                    )
-                    if cause.user is not None:
-                        server_said += f" Authenticated as {cause.user}."
-                    if cause.granted_scope is not None:
-                        server_said += f" The sign-in grants: {cause.granted_scope}."
-                stated = upstream_error_text(
-                    body=None,
-                    text=str(cause),
-                    error_type=type(cause).__name__,
-                    credentials=failure.mask.forms
-                    if isinstance(failure, SecretMaskedError)
-                    else (),
-                )
-                error = _connect_error(
-                    SyscallErrorCategory.EXTERNAL,
-                    "email_connect_failed",
-                    f"Email connection failed: {type(cause).__name__}: "
-                    f"{stated.message}.{server_said}",
-                    identity,
-                    details=details,
-                )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=_CONNECT_OPERATION,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=output),
-                )
-            )
-            return
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_CONNECT_OPERATION,
-                status=status,
-                error=error,
-            )
+
+def _stopped(outcome: OperationOutcome, details: JsonObject) -> SyscallError:
+    if outcome is OperationOutcome.CANCELLED:
+        return _connect_error(
+            SyscallErrorCategory.EXTERNAL,
+            "email_connect_cancelled",
+            "Email connection attempt was cancelled",
+            details,
         )
+    return _connect_error(
+        SyscallErrorCategory.TIMEOUT,
+        "email_connect_timed_out",
+        "Email connection attempt ran out of time after "
+        f"{mail_connect_timeout_seconds():g} seconds",
+        details,
+    )
+
+
+def _cause(failure: Exception) -> BaseException:
+    return failure.error if isinstance(failure, SecretMaskedError) else failure
+
+
+def _refused(failure: Exception, details: JsonObject) -> SyscallError:
+    """Why an account did not connect, in the server's own words when it spoke."""
+
+    cause = _cause(failure)
+    if isinstance(cause, MicrosoftSignInRequired):
+        return cause.syscall_error(details)
+    if (
+        isinstance(cause, MicrosoftSignInError)
+        and cause.status is MicrosoftSignInStatus.GRANT_REVOKED
+    ):
+        return MicrosoftSignInRequired().syscall_error(details)
+    server_said = ""
+    if isinstance(cause, MailOAuthAuthenticationRefused) and cause.reply is not None:
+        details = {
+            **details,
+            "server_reply": cause.reply.model_dump(mode="json", exclude_none=True),
+        }
+        # The reply is already stripped of the token; the Agent needs the
+        # server's own words to tell the refusals apart.
+        server_said = (
+            f" The server replied {cause.reply.code}: {cause.reply.text.strip()}"
+        )
+        if cause.user is not None:
+            server_said += f" Authenticated as {cause.user}."
+        if cause.granted_scope is not None:
+            server_said += f" The sign-in grants: {cause.granted_scope}."
+    stated = upstream_error_text(
+        body=None,
+        text=str(cause),
+        error_type=type(cause).__name__,
+        credentials=failure.mask.forms
+        if isinstance(failure, SecretMaskedError)
+        else (),
+    )
+    return _connect_error(
+        SyscallErrorCategory.EXTERNAL,
+        "email_connect_failed",
+        f"Email connection failed: {type(cause).__name__}: "
+        f"{stated.message}.{server_said}",
+        details,
+    )
 
 
 def _connect_error(
-    category: SyscallErrorCategory,
-    code: str,
-    summary: str,
-    identity: EmailConnectIdentity,
-    *,
-    details: JsonObject | None = None,
+    category: SyscallErrorCategory, code: str, summary: str, details: JsonObject
 ) -> SyscallError:
     return SyscallError(
         category=category,
@@ -784,11 +639,7 @@ def _connect_error(
         agent_sentence=stated_text_sentence(
             None, summary, FailureClause.DID_NOT_COMPLETE, subject="This call"
         ),
-        details={
-            "connect_id": identity.connect_id,
-            "name": identity.name,
-            **(details or {}),
-        },
+        details=details,
     )
 
 

@@ -2,36 +2,29 @@
 
 Scenarios: a-refused-profile-fails-in-the-submitting-step,
 two-connects-of-one-name-make-one-attempt,
-a-released-job-stops-its-connect-and-commits-nothing,
+a-released-context-stops-its-connect-and-commits-nothing,
 a-failed-registration-rolls-the-acquisition-back and
 a-failed-attempt-never-closes-a-connection-that-already-existed. The real Task boundary
 and the real mail servers are exercised elsewhere; what this file adds is the driver's
-own contract with a recording Task-owned operation port, so every outcome is
-observed as the completion it commits.
+own contract through the Host's runner, so every outcome is read from the
+Operation of its call.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from types import SimpleNamespace
 
-import anyio
 import pytest
-from helpers.run_owned_operations import UnexpectedRunOwnedOperations
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.handle_work import HandleWorkHost
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    StepOperationOrigin,
     SyscallErrorCategory,
-    SyscallName,
-    SyscallRequest,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
     EmailConnection,
@@ -61,26 +54,21 @@ from perdura.abi.plugin.secret_materialization import (
     MaterializedSecretBindings,
     SecretMaterializationRequest,
 )
-from perdura.abi.plugin.security import SecretBindingMetadata, SecretResolverPort
-from perdura.abi.tool.handle_ready import (
-    EmailConnectIdentity,
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleCompletionWithResult,
-    HandleOperationSubmission,
+from perdura.abi.plugin.security import (
+    SecretBindingMetadata,
+    SecretMask,
+    SecretMaskedError,
+    SecretResolverPort,
 )
 from perdura.app.secret_materialization import materialized_secret_resolver
 from perdura.plugins.builtin.email.connect_driver import EmailConnectDriver
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    MessageId,
-    OccurredAt,
     OperationId,
     RunId,
     SecretBindingId,
     SecretName,
-    StepId,
 )
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
@@ -139,19 +127,24 @@ class _Config:
         )
 
 
-class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
-    """A Task-owned operation port that records every handle operation."""
+class _ConnectOperations(HandleWorkHost):
+    """The operations of a Context whose accounts may hold stored secrets."""
 
-    def __init__(self, *, run_id: RunId = _RUN_ID) -> None:
-        self._run_id = run_id
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.completions: list[HandleCompletion] = []
-        self.completed = asyncio.Event()
+    def __init__(self) -> None:
+        super().__init__()
         self.bindings: dict[str, SecretBindingMetadata] = {}
         self.values: dict[str, str] = {}
         self.metadata_accounts: list[MessagingAccountPermissionObject] = []
         self.materializations: list[SecretMaterializationRequest] = []
         self.materialization_failure: Exception | None = None
+
+    @property
+    def settled(self) -> list[OperationRecord]:
+        return [
+            record
+            for record in self.records.values()
+            if record.phase is OperationPhase.SETTLED
+        ]
 
     async def read_messaging_secret_bindings(
         self, account: MessagingAccountPermissionObject
@@ -175,64 +168,6 @@ class _RecordingHandleOperations(UnexpectedRunOwnedOperations):
                 )
             )
         )
-
-    async def submit_handle_operation(
-        self, submission: HandleOperationSubmission
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        self.completed.set()
-
-    def handle_operation_record(
-        self, operation_id: OperationId
-    ) -> OperationRecord | None:
-        submission = self.submissions.get(operation_id)
-        if submission is None:
-            return None
-        terminal = next(
-            (
-                completion
-                for completion in self.completions
-                if completion.operation_id == operation_id
-            ),
-            None,
-        )
-        return OperationRecord(
-            operation_id=operation_id,
-            context_id=_CONTEXT_ID,
-            run_id=self._run_id,
-            origin=StepOperationOrigin(step_id=StepId("step-email-connect-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-email-connect-1"),
-            deadline_at=OccurredAt(600.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.EXECUTING,
-        ).model_copy(
-            update=(
-                {}
-                if terminal is None
-                else _settled_fields(terminal) | {"phase": OperationPhase.SETTLED}
-            )
-        )
-
-
-def _settled_fields(completion: HandleCompletion) -> dict[str, object]:
-    fields: dict[str, object] = {
-        "outcome": completion.status,
-        "terminal_message_id": MessageId("terminal-email-connect-1"),
-        "terminal_at": OccurredAt(2.0),
-    }
-    if isinstance(completion, HandleCompletionWithResult):
-        fields["result"] = completion.result
-    else:
-        fields["error"] = completion.error
-    return fields
 
 
 class _Port:
@@ -279,10 +214,7 @@ class _Port:
             raise self.failure
         return EmailConnectResult(
             connection=_connection(
-                name,
-                selection=None
-                if transport is None
-                else transport.selection.secret_selection,
+                name, selection=transport.selection.secret_selection
             ),
             acquired=self.acquired,
             output={
@@ -403,7 +335,7 @@ def _connection(
 def _ctx(
     port: _Port,
     connections: _Connections,
-    operations: _RecordingHandleOperations,
+    operations: _ConnectOperations,
     *,
     config: _Config | None = None,
     run_id: RunId = _RUN_ID,
@@ -430,12 +362,6 @@ def _ctx(
     )
 
 
-async def _until(predicate: Callable[[], bool]) -> None:
-    async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while not predicate():
-            await asyncio.sleep(0)
-
-
 def test_the_driver_owns_the_connect_and_cancel_ops_and_a_context_scope() -> None:
     driver = EmailConnectDriver()
 
@@ -450,54 +376,45 @@ def test_the_driver_owns_the_connect_and_cancel_ops_and_a_context_scope() -> Non
 
 
 async def _connect(driver, arguments, context):
-    prepared = await driver.prepare_connect(arguments, context)
-    await context.require_permissions(prepared.requirements)
-    return await prepared.invoke(context)
-
-
-async def _cancel(driver, arguments, context):
-    prepared = await driver.prepare_cancel(arguments, context)
-    await context.require_permissions(
-        prepared.requirements, ownership=prepared.ownership
+    return await context.run_owned_operations.call(
+        driver.prepare_connect, "email.connect", arguments, context
     )
-    return await prepared.invoke(context)
+
+
+async def _cancel(driver, started, context):
+    return await context.run_owned_operations.call(
+        driver.prepare_cancel,
+        "email.connect_cancel",
+        {
+            "operation_id": started["operation_id"],
+            "connect_id": started["connect_id"],
+            "name": started["name"],
+        },
+        context,
+    )
 
 
 @pytest.mark.asyncio
-async def test_a_submission_returns_its_handle_before_the_server_answers() -> None:
+async def test_a_connect_gives_its_handle_before_the_server_answers() -> None:
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
 
-    metadata = await _connect(
+    started = await _connect(
         driver, {"name": "main"}, _ctx(port, connections, operations)
     )
 
     assert not port.allow_connection.is_set()
-    assert operations.completions == []
-    (submission,) = operations.submissions.values()
-    identity = EmailConnectIdentity(connect_id=str(metadata["connect_id"]), name="main")
-    # The record holds the identity and the one deadline a connect owns, and
-    # carries no credential to be read back out of the ledger.
-    assert submission == HandleOperationSubmission(
-        operation_id=OperationId(str(metadata["operation_id"])),
-        identity=identity,
-        operation="email.connect",
-        timeout_seconds=30.0,
-    )
-    assert metadata == {
-        "operation_id": str(submission.operation_id),
-        "connect_id": identity.connect_id,
-        "name": "main",
-    }
+    assert operations.settled == []
+    assert set(started) == {"operation_id", "connect_id", "name"}
+    assert started["name"] == "main"
 
     port.allow_connection.set()
-    await operations.completed.wait()
-    (completion,) = operations.completions
-    assert isinstance(completion, HandleCompletionWithResult)
-    assert completion.status is OperationOutcome.SUCCEEDED
-    assert completion.result.value == {
+    ended = await operations.ended(started["operation_id"])
+    assert ended.outcome is OperationOutcome.SUCCEEDED
+    assert ended.result is not None
+    assert ended.result.value == {
         "connection_id": str(_connection("main").connection_id),
         "name": "main",
         "email_address": "ops@example.com",
@@ -532,7 +449,7 @@ async def test_a_refused_profile_fails_in_the_submitting_step(
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
 
     with pytest.raises(ValueError):
         await _connect(
@@ -541,7 +458,7 @@ async def test_a_refused_profile_fails_in_the_submitting_step(
             _ctx(port, connections, operations, config=_Config(profile)),
         )
 
-    assert operations.submissions == {}
+    assert operations.records == {}
     assert port.connects == []
 
 
@@ -550,7 +467,7 @@ async def test_an_inline_configuration_field_is_refused_in_the_submitting_step()
     None
 ):
     driver = EmailConnectDriver()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
 
     with pytest.raises(ValueError):
         await _connect(
@@ -559,33 +476,60 @@ async def test_an_inline_configuration_field_is_refused_in_the_submitting_step()
             _ctx(_Port(), _Connections(), operations),
         )
 
-    assert operations.submissions == {}
+    assert operations.records == {}
 
 
 @pytest.mark.asyncio
-async def test_two_connects_of_one_name_make_one_attempt() -> None:
+@pytest.mark.parametrize("failure", [None, RuntimeError("login refused")])
+async def test_two_connects_of_one_name_make_one_attempt(
+    failure: Exception | None,
+) -> None:
     driver = EmailConnectDriver()
     port = _Port()
+    port.failure = failure
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     context = _ctx(port, connections, operations)
 
     first = await _connect(driver, {"name": "main"}, context)
     second = await _connect(driver, {"name": "main"}, context)
     await port.started.wait()
-
-    assert port.connects == ["main"]
     port.allow_connection.set()
-    await _until(lambda: len(operations.completions) == 2)
-    assert {str(completion.operation_id) for completion in operations.completions} == {
-        str(first["operation_id"]),
-        str(second["operation_id"]),
-    }
-    assert all(
-        completion.status is OperationOutcome.SUCCEEDED
-        for completion in operations.completions
-    )
+
+    for started in (first, second):
+        ended = await operations.ended(started["operation_id"])
+        assert ended.outcome is (
+            OperationOutcome.SUCCEEDED if failure is None else OperationOutcome.FAILED
+        )
+    assert first["operation_id"] != second["operation_id"]
+    # A refused login is not tried a second time for the second call.
+    assert port.connects == ["main"]
+    assert connections.registered == (["main"] if failure is None else [])
     await driver.release_context(_CONTEXT_ID)
+
+
+@pytest.mark.asyncio
+async def test_a_changed_profile_does_not_join_the_attempt_under_way() -> None:
+    driver = EmailConnectDriver()
+    port = _Port()
+    connections = _Connections()
+    operations = _ConnectOperations()
+    first = await _connect(
+        driver, {"name": "main"}, _ctx(port, connections, operations)
+    )
+    changed = _Config({"fields": {"smtp_host": "other.example.test"}})
+
+    with pytest.raises(ValueError, match="another frozen configuration"):
+        await _connect(
+            driver,
+            {"name": "main"},
+            _ctx(port, connections, operations, config=changed),
+        )
+
+    port.allow_connection.set()
+    ended = await operations.ended(first["operation_id"])
+    assert ended.outcome is OperationOutcome.SUCCEEDED
+    assert port.connects == ["main"]
 
 
 @pytest.mark.asyncio
@@ -593,43 +537,25 @@ async def test_one_caller_cancelling_leaves_the_attempt_for_the_others() -> None
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     context = _ctx(port, connections, operations)
-
     leaving = await _connect(driver, {"name": "main"}, context)
     staying = await _connect(driver, {"name": "main"}, context)
     await port.started.wait()
 
-    status = await _cancel(
-        driver,
-        {
-            "operation_id": leaving["operation_id"],
-            "connect_id": leaving["connect_id"],
-            "name": "main",
-        },
-        context,
-    )
+    status = await _cancel(driver, leaving, context)
 
     assert status["cancelled"] is True
     assert not port.cancelled
     port.allow_connection.set()
-    await _until(lambda: len(operations.completions) == 2)
-    outcomes = {
-        str(completion.operation_id): completion.status
-        for completion in operations.completions
-    }
-    assert outcomes[str(leaving["operation_id"])] is OperationOutcome.CANCELLED
-    assert outcomes[str(staying["operation_id"])] is OperationOutcome.SUCCEEDED
+    left = await operations.ended(leaving["operation_id"])
+    stayed = await operations.ended(staying["operation_id"])
+    assert left.outcome is OperationOutcome.CANCELLED
+    assert stayed.outcome is OperationOutcome.SUCCEEDED
+    assert port.connects == ["main"]
+    assert connections.registered == ["main"]
     # A second cancel changes nothing.
-    again = await _cancel(
-        driver,
-        {
-            "operation_id": leaving["operation_id"],
-            "connect_id": leaving["connect_id"],
-            "name": "main",
-        },
-        context,
-    )
+    again = await _cancel(driver, leaving, context)
     assert again["cancelled"] is False
     await driver.release_context(_CONTEXT_ID)
 
@@ -639,27 +565,19 @@ async def test_the_last_caller_leaving_stops_the_attempt() -> None:
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     context = _ctx(port, connections, operations)
-
     started = await _connect(driver, {"name": "main"}, context)
     await port.started.wait()
 
-    await _cancel(
-        driver,
-        {
-            "operation_id": started["operation_id"],
-            "connect_id": started["connect_id"],
-            "name": "main",
-        },
-        context,
-    )
+    await _cancel(driver, started, context)
 
     assert port.cancelled
     assert connections.registered == []
-    await _until(lambda: len(operations.completions) == 1)
-    (completion,) = operations.completions
-    assert completion.status is OperationOutcome.CANCELLED
+    ended = await operations.ended(started["operation_id"])
+    assert ended.outcome is OperationOutcome.CANCELLED
+    assert ended.error is not None
+    assert ended.error.code == "email_connect_cancelled"
 
 
 @pytest.mark.asyncio
@@ -667,18 +585,16 @@ async def test_a_released_context_stops_its_connect_and_commits_nothing() -> Non
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
-
+    operations = _ConnectOperations()
     await driver.open_context(_CONTEXT_ID)
     await _connect(driver, {"name": "main"}, _ctx(port, connections, operations))
     await port.started.wait()
 
+    await operations.running.release_context(_CONTEXT_ID)
     await driver.release_context(_CONTEXT_ID)
 
     assert port.cancelled
-    port.allow_connection.set()
-    await asyncio.sleep(0)
-    assert operations.completions == []
+    assert operations.settled == []
     assert connections.registered == []
 
 
@@ -696,7 +612,7 @@ async def test_a_failed_registration_rolls_the_acquisition_back(
     driver = EmailConnectDriver()
     port = _Port()
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     context = _ctx(port, connections, operations)
     if break_registration == "raises":
         connections.register_failure = RuntimeError("the instance log refused")
@@ -707,19 +623,10 @@ async def test_a_failed_registration_rolls_the_acquisition_back(
     port.allow_connection.set()
     await connections.register_started.wait()
     if break_registration == "never_returns":
-        await _cancel(
-            driver,
-            {
-                "operation_id": started["operation_id"],
-                "connect_id": started["connect_id"],
-                "name": "main",
-            },
-            context,
-        )
+        await _cancel(driver, started, context)
 
-    await _until(lambda: len(operations.completions) == 1)
-    (completion,) = operations.completions
-    assert completion.status is expected
+    ended = await operations.ended(started["operation_id"])
+    assert ended.outcome is expected
     # Whatever the attempt created is gone: the adapter it cached and the
     # consumer it started are released through the port's own disconnect.
     assert port.disconnects == ["main"]
@@ -734,15 +641,16 @@ async def test_a_failed_attempt_never_closes_a_connection_that_already_existed()
     port = _Port()
     connections = _Connections(registered=("main",))
     port.acquired = False
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     connections.register_failure = RuntimeError("the instance log refused")
 
-    await _connect(driver, {"name": "main"}, _ctx(port, connections, operations))
+    started = await _connect(
+        driver, {"name": "main"}, _ctx(port, connections, operations)
+    )
     port.allow_connection.set()
 
-    await _until(lambda: len(operations.completions) == 1)
-    (completion,) = operations.completions
-    assert completion.status is OperationOutcome.FAILED
+    ended = await operations.ended(started["operation_id"])
+    assert ended.outcome is OperationOutcome.FAILED
     assert port.disconnects == []
     assert connections.registered == ["main"]
 
@@ -752,15 +660,21 @@ async def test_a_failed_attempt_never_closes_a_connection_that_already_existed()
     ("failure", "outcome", "category"),
     [
         (TimeoutError(), OperationOutcome.TIMED_OUT, SyscallErrorCategory.TIMEOUT),
+        # The port carries what a live adapter raised with the mask of its secrets.
+        (
+            SecretMaskedError(TimeoutError(), SecretMask(())),
+            OperationOutcome.TIMED_OUT,
+            SyscallErrorCategory.TIMEOUT,
+        ),
         (
             RuntimeError("[AUTHENTICATIONFAILED] refused"),
             OperationOutcome.FAILED,
             SyscallErrorCategory.EXTERNAL,
         ),
     ],
-    ids=("timed-out", "refused-login"),
+    ids=("timed-out", "timed-out-behind-the-mask", "refused-login"),
 )
-async def test_an_attempt_that_did_not_connect_is_a_settled_completion(
+async def test_an_attempt_that_did_not_connect_ends_its_operation(
     failure: BaseException,
     outcome: OperationOutcome,
     category: SyscallErrorCategory,
@@ -769,17 +683,18 @@ async def test_an_attempt_that_did_not_connect_is_a_settled_completion(
     port = _Port()
     port.failure = failure
     connections = _Connections()
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
 
-    await _connect(driver, {"name": "main"}, _ctx(port, connections, operations))
+    started = await _connect(
+        driver, {"name": "main"}, _ctx(port, connections, operations)
+    )
     port.allow_connection.set()
 
-    await _until(lambda: len(operations.completions) == 1)
-    (completion,) = operations.completions
-    assert isinstance(completion, HandleCompletionWithError)
-    assert completion.status is outcome
-    assert completion.error.category is category
-    assert _PASSWORD not in completion.error.developer.summary
+    ended = await operations.ended(started["operation_id"])
+    assert ended.outcome is outcome
+    assert ended.error is not None
+    assert ended.error.category is category
+    assert _PASSWORD not in ended.error.developer.summary
     assert connections.registered == []
 
 
@@ -934,23 +849,25 @@ async def test_a_cancelled_shutdown_keeps_the_running_attempt() -> None:
     port = _Port()
     port.hold_through_one_cancel = True
     connections = _Connections(registered=("held",))
-    operations = _RecordingHandleOperations()
+    operations = _ConnectOperations()
     context = _ctx(port, connections, operations)
     driver.adopt(_connection("held"), SimpleNamespace(), port, connections)
-    await _connect(driver, {"name": "main"}, context)
+    first = await _connect(driver, {"name": "main"}, context)
     await port.started.wait()
     stopping = asyncio.create_task(driver.shutdown())
-    await anyio.sleep(0)
+    await asyncio.sleep(0)
     stopping.cancel()
     with pytest.raises(asyncio.CancelledError):
         await stopping
 
-    await _connect(driver, {"name": "main"}, context)
-    await anyio.sleep(0)
+    second = await _connect(driver, {"name": "main"}, context)
+    await asyncio.sleep(0)
     assert port.connects == ["main"]
     assert port.disconnects == []
     port.allow_connection.set()
-    await _until(lambda: len(operations.completions) == 2)
+    for started in (first, second):
+        ended = await operations.ended(started["operation_id"])
+        assert ended.outcome is OperationOutcome.SUCCEEDED
     await driver.shutdown()
     assert "held" in port.disconnects
     assert "held" in connections.registered
@@ -969,7 +886,7 @@ async def test_an_instance_profile_keeps_its_typed_owner_in_account_authority() 
             )
 
     context = _ctx(
-        _Port(), _Connections(), _RecordingHandleOperations(), config=InstanceConfig()
+        _Port(), _Connections(), _ConnectOperations(), config=InstanceConfig()
     )
     prepared = await EmailConnectDriver().prepare_connect({"name": "main"}, context)
     assert prepared.requirements[0].object.owner == IMProfileOwner.instance()
@@ -977,10 +894,8 @@ async def test_an_instance_profile_keeps_its_typed_owner_in_account_authority() 
 
 
 @pytest.mark.asyncio
-async def test_connect_freezes_metadata_and_materializes_before_admitting_handle() -> (
-    None
-):
-    operations = _RecordingHandleOperations()
+async def test_connect_freezes_metadata_and_materializes_before_it_connects() -> None:
+    operations = _ConnectOperations()
     binding = SecretBindingMetadata(
         name=SecretName("email-password"),
         owner=IMProfileOwner.instance(),
@@ -998,15 +913,17 @@ async def test_connect_freezes_metadata_and_materializes_before_admitting_handle
         prepared = await driver.prepare_connect({"name": "main"}, context)
         assert len(operations.metadata_accounts) == 1
         assert operations.materializations == []
-        assert operations.submissions == {}
+        assert operations.records == {}
         config._profile["fields"] = {
             "password": "changed-config",
             "smtp_host": "changed.example.test",
         }
-        await prepared.invoke(context)
-        await asyncio.wait_for(
-            operations.completed.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS
-        )
+
+        async def as_prepared(_arguments, _context):
+            return prepared
+
+        started = await operations.call(as_prepared, "email.connect", {}, context)
+        await operations.ended(started["operation_id"])
         assert operations.materializations[0].bindings == (binding,)
         actual = port.transports[0]
         assert actual.selection.service.smtp_host == "smtp.example.test"
@@ -1021,8 +938,8 @@ async def test_connect_freezes_metadata_and_materializes_before_admitting_handle
 
 
 @pytest.mark.asyncio
-async def test_materializer_refusal_precedes_handle_and_transport() -> None:
-    operations = _RecordingHandleOperations()
+async def test_a_refused_secret_ends_the_call_before_any_server_is_asked() -> None:
+    operations = _ConnectOperations()
     operations.materialization_failure = PermissionError(
         "Isolated materializer refused"
     )
@@ -1033,6 +950,5 @@ async def test_materializer_refusal_precedes_handle_and_transport() -> None:
             {"name": "main"},
             _ctx(port, _Connections(), operations),
         )
-    assert operations.submissions == {}
     assert port.connects == []
     assert len(operations.materializations) == 1

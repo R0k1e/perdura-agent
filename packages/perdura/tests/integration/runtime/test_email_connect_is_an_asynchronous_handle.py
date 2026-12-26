@@ -302,19 +302,12 @@ class _HoldingInference(QueuedInferenceServer):
 
 
 def _connect_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
-    """The durable email connect Handle operations, told apart by their identity.
-
-    The submitting syscall is an ordinary recorded operation with the same name;
-    only the Handle operation's request arguments carry an ``email_connect``
-    identity.
-    """
+    """The Operations of the connects, one for each call."""
 
     return tuple(
         operation
         for operation in snapshot.operations
-        if isinstance(operation.request.arguments, dict)
-        and isinstance(operation.request.arguments.get("identity"), dict)
-        and operation.request.arguments["identity"].get("kind") == "email_connect"
+        if str(operation.request.name) == "email.connect"
     )
 
 

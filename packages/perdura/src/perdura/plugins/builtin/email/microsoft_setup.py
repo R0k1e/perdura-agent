@@ -42,7 +42,6 @@ from perdura.plugins.builtin.email.microsoft_oauth import (
 from perdura.plugins.builtin.email.provider import build_provider_declaration
 from perdura.plugins.builtin.email.setup_defaults import is_microsoft_mailbox
 from perdura.plugins.builtin.email.transport import (
-    close_mail_socket,
     identify_imap_client,
     mail_connect_timeout_seconds,
     mail_egress,
@@ -71,8 +70,8 @@ def _verify_mailbox(
         security=EmailSecurity.TLS,
         ssl_context=ssl.create_default_context(),
         read_timeout_seconds=attempt.remaining_seconds(),
+        opened=attempt.opened,
     )
-    attempt.opened(partial(close_mail_socket, client))
     try:
         client.authenticate_oauth(username, access)
         identify_imap_client(client)

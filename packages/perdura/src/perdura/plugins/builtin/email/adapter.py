@@ -586,9 +586,8 @@ class StandardEmailAdapter:
             read_timeout_seconds=(
                 None if attempt is None else attempt.remaining_seconds()
             ),
+            opened=None if attempt is None else attempt.opened,
         )
-        if attempt is not None:
-            attempt.opened(partial(close_mail_socket, smtp_client))
         try:
             smtp_client.login(self._username, self._password)
         except BaseException:
@@ -630,9 +629,8 @@ class StandardEmailAdapter:
             read_timeout_seconds=(
                 None if attempt is None else attempt.remaining_seconds()
             ),
+            opened=None if attempt is None else attempt.opened,
         )
-        if attempt is not None:
-            attempt.opened(partial(close_mail_socket, imap_client))
         try:
             if access is None:
                 imap_client.login(self._username, self._password)
