@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-delete-waits-for-its-readers"
+
+[change.source]
+kind = "human_direction"
+summary = "Deleting a damaged Workspace was refused on a loaded Linux machine because a file changed between its copy and the comparison. The test of commands that outlive a killed Host took the number a command wrote inside its sandbox for its number outside, and could have killed a foreign process."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the stability work these repairs belong to. On 2026-12-27 the coordinating Agent, not the owner, assigned both. How they are made is the implementer's choice and was not put before the owner."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Nothing of the Host has the store of a Workspace open once its copy or its removal begins."
+acceptance = ["A read that began before a deletion ends before the copy begins.", "A read that is still queued when the deletion begins does not open the store.", "The resource curve and the diagnosis archive follow the same rule."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The test of a command that outlives its Host knows the command by its identity outside the sandbox, on every platform."
+acceptance = ["No test signals a process by a number written inside a sandbox.", "The test finds the running command before it kills the Host, and in the process record of the Instance."]
+
+[change.contract.autonomy]
+allowed = ["Change how the Host counts the reads of a store", "Change the tests"]
+requires_confirmation = ["Any change of what a deletion keeps or removes"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Admit every read of a Context's store at one place, which a deletion closes and waits for."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Take the identities of the command from the processes of the broker."
