@@ -45,7 +45,9 @@ async def test_conversation_full_activity_interleaves_real_code_runs_and_message
             ),
             "Done.",
         ),
-    ):
+    ) as inference:
+        # The work the first program opened stays open.
+        inference.answer_when("work.idle_reminded", "Noted.")
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             channel = str(operator_channel_id(ContextId(context)))
