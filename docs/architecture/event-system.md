@@ -542,7 +542,10 @@ exactly one of three ways:
    have missed; a restart counts afresh (`infra/runtime/source_retries.py`).
    A Context that cannot be told is told on a later retry, without keeping the
    others from being told, and each one told of an outage is told of its end,
-   also when a person ended it by connecting again (`SourceNotices`).
+   also when a person ended it by connecting again (`SourceNotices`). For email
+   and IM connections, whom to tell is read from the notices in the Context's
+   own log, so the next Host tells the end of an outage that an earlier one told
+   of, and does not tell that outage again.
 
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are

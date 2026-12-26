@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.email_delivery import email_delivery_account, email_delivery_credentials
 from helpers.instance_rows import instance_rows
+from helpers.source_notices import NotedContexts
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.email import (
     EmailConnection,
@@ -37,8 +38,7 @@ from perdura.infra.runtime.gateway.email_operation_port import (
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import InstanceSettingsState
-from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.identities import ContextId, OperationId, RunId
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
     context_id=ContextId("context"), run_id=RunId("run")
@@ -78,16 +78,6 @@ class _Factory:
 @dataclass(frozen=True)
 class _Runtime:
     state: object
-
-
-def _source_facts() -> SimpleNamespace:
-    """A Context writer that records the source facts it is asked to commit."""
-
-    return SimpleNamespace(
-        submit=AsyncMock(),
-        command_time=lambda: OccurredAt(1.0),
-        new_deadline=lambda: create_local_deadline(5.0),
-    )
 
 
 def _connection(owner: IMProfileOwner, address: str) -> EmailConnection:
@@ -212,7 +202,7 @@ async def test_owner_configuration_failure_retains_rows_and_restores_another_con
         ),
         connections=SimpleNamespace(remove=AsyncMock()),
         prepare_lease=AsyncMock(return_value=MagicMock()),
-        source_failures=_source_facts(),
+        source_failures=NotedContexts(),
     )
     assert runtime.state.gateways.email_connections == connections
     assert len(factory.adapters) == 1
@@ -268,7 +258,7 @@ async def test_mismatched_restore_revokes_adapter_and_remains_unavailable():
         ),
         connections=SimpleNamespace(remove=AsyncMock()),
         prepare_lease=AsyncMock(return_value=MagicMock()),
-        source_failures=_source_facts(),
+        source_failures=NotedContexts(),
     )
     assert factory.adapters == []
     assert runtime.state.gateways.email_connections == (connection,)

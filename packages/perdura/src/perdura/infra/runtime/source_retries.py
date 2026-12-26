@@ -6,22 +6,22 @@ cuts every few minutes worked in between, so it is tried again at once: nobody
 should wait for a message. Its cuts are still not worth an Agent's attention
 each time, so its notices come ever more rarely until it stays up. The next one
 that is told states what was kept back. That count lives in memory: after a
-restart it starts afresh.
+restart it starts afresh. What each Context was told does not.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
-from typing import NamedTuple, Protocol
+from typing import NamedTuple
 from uuid import uuid4
 
 import anyio
 from loguru import logger
+from perdura.app.source_supervision import SupervisedSource, tell_unavailable
 from perdura.infra.runtime.context_observer_supervisor import OBSERVER_RESTART_POLICY
 from perdura.infra.temporal import render_utc_iso_timestamp
-from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.instance.context_provisioning import ContextGoneError
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF, SourceBackoff
 from perdura.primitive.identities import ContextId
@@ -129,46 +129,23 @@ class SourceRetries:
         self._episode = None
 
 
-class StateSource(Protocol):
-    """Commit one fact about the source to one Context."""
-
-    async def __call__(
-        self,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None: ...
-
-
 class SourceNotices:
-    """The retries of one source, and what each of its Contexts has heard.
+    """The retries of one source, and the notices of it to its Contexts.
 
     A Context that cannot be told that the source is away is told after a later
     failure. One that was told hears of the end, when it can, even if the source
     went away again before that. None of them keeps another from being told.
+    What each was told is read from its own notices, so a restart loses nothing.
     """
 
-    def __init__(
-        self,
-        contexts: Callable[[], Awaitable[tuple[ContextId, ...]]],
-        state: StateSource,
-    ) -> None:
+    def __init__(self, source: SupervisedSource | None) -> None:
         self.retries = SourceRetries()
-        self._contexts = contexts
-        self._state = state
+        self._source = source
         # The outage to tell: its occurrence and its reason.
         self._outage: tuple[str, str] | None = None
-        # The outage each Context was told of and has not heard the end of.
-        self._told: dict[ContextId, str] = {}
-
-    @property
-    def end_is_owed(self) -> bool:
-        return bool(self._told)
 
     def start_afresh(self) -> None:
-        """A person took the source in hand: only what the Contexts heard stays."""
+        """A person took the source in hand: its retries and notices begin anew."""
 
         self.retries = SourceRetries()
         self._outage = None
@@ -180,60 +157,67 @@ class SourceNotices:
         episode = self.retries.episode_to_tell()
         if episode is not None:
             self._outage = episode.episode_id, episode.reason(reason)
-        if self._outage is not None:
+        if self._outage is not None and self._source is not None:
             occurrence, told_reason = self._outage
-            for context_id in await self._contexts():
-                if context_id not in self._told and await self._tell(
-                    context_id, SourceHandling.UNAVAILABLE, occurrence, told_reason
-                ):
-                    self._told[context_id] = occurrence
+            for context_id in await self._source.routed():
+                await self._told(
+                    context_id,
+                    tell_unavailable(
+                        self._source.runtime,
+                        context_id,
+                        self._source.identity,
+                        occurrence=occurrence,
+                        reason=told_reason,
+                    ),
+                )
         return delay
 
     async def restored(self) -> None:
         """Return once each Context that was told of an outage heard of its end."""
 
         self.retries.started()
+        left = () if self._source is None else self._source.possible()
         attempts = 0
-        while True:
-            for context_id, occurrence in tuple(self._told.items()):
-                if await self._tell(context_id, SourceHandling.RESTORED, occurrence):
-                    del self._told[context_id]
-                    self._end_outage()
-            if not self._told:
-                self._end_outage()
-                return
-            attempts += 1
-            await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(attempts))
+        while left:
+            left = tuple(
+                [
+                    context_id
+                    for context_id in left
+                    if not await self._told(
+                        context_id,
+                        self._tell_end(context_id),
+                        # One that stays unreadable is not worth a warning a minute.
+                        level="DEBUG" if attempts else "WARNING",
+                    )
+                ]
+            )
+            if left:
+                attempts += 1
+                await anyio.sleep(SOURCE_RETRY_BACKOFF.delay(attempts))
+        self._end_outage()
+
+    async def _tell_end(self, context_id: ContextId) -> None:
+        if self._source is not None and await self._source.tell_restored(context_id):
+            self._end_outage()
 
     def _end_outage(self) -> None:
         self.retries.told_restored()
         self._outage = None
 
-    async def _tell(
-        self,
-        context_id: ContextId,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
+    async def _told(
+        self, context_id: ContextId, notice: Awaitable[None], *, level: str = "WARNING"
     ) -> bool:
         """Whether nothing is left to tell this Context."""
 
         try:
-            # What was committed is also remembered, or the next notice errs.
+            # A notice begun is ended, or a source that comes and goes tells none.
             with anyio.CancelScope(shield=True):
-                await self._state(
-                    context_id,
-                    handling=handling,
-                    occurrence=occurrence,
-                    reason=reason,
-                )
+                await notice
         except ContextGoneError:
             return True
         except Exception as error:
-            logger.opt(exception=error).warning(
-                "[source] a Context was not told yet context_id={} handling={}",
-                context_id,
-                handling.value,
+            logger.opt(exception=error).log(
+                level, "[source] a Context was not told yet context_id={}", context_id
             )
             return False
         return True

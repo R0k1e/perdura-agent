@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from email.message import EmailMessage
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.damaged_rows import damaged_rows
 from helpers.host_state import host_server_state
@@ -12,7 +15,9 @@ from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.person_at_the_host import AgentScript, Person, member
 from helpers.queued_inference import configure_local_provider
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.rows import INPUT
 from perdura.kernel.execution.handle_authorities import (
@@ -246,3 +251,51 @@ async def test_a_mail_whose_row_is_damaged_is_told_to_the_agent_which_answers_it
                 assert "lin@example.test" in str(sent.parsed["To"])
                 assert "Please write that again." in sent.parsed.as_string()
                 await person.rests(context)
+
+
+def _notices(store: Path, context: str) -> list[str]:
+    with closing(sqlite3.connect(context_store_path(store, ContextId(context)))) as log:
+        return [
+            name
+            for (name,) in log.execute(
+                "SELECT name FROM message_log WHERE name LIKE 'event.source_%' "
+                "ORDER BY seq"
+            )
+        ]
+
+
+async def test_the_end_of_an_outage_is_told_by_a_later_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    with (
+        AgentScript() as script,
+        ScriptedIMAPServer(mailbox={}, idle_silent=True) as inbox,
+        ScriptedSMTPServer() as outbox,
+    ):
+        await configure_local_provider(store, script.port, monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.personal()
+            script.when("Set up the mailbox", _set_up(inbox.port, outbox.port))
+            await person.write(context, "Set up the mailbox")
+            await person.allows(context, "Set up.", "always")
+            script.when("Answer mail from now on", _TAKE_MAIL)
+            await person.write(context, "Answer mail from now on")
+            await person.allows(context, "Attached.", "always")
+            await person.rests(context)
+
+        async def told(*notices: str) -> None:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while _notices(store, context) != list(notices):
+                    await anyio.sleep(0.05)
+
+        away, back = "event.source_unavailable", "event.source_restored"
+        inbox.refuse_login = True
+        for _host in range(2):
+            async with open_lane_host(store):
+                await told(away)
+        inbox.refuse_login = False
+        for _host in range(2):
+            async with open_lane_host(store):
+                await told(away, back)

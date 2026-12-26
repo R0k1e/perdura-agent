@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -58,6 +60,7 @@ from perdura.app.gateway_ingress_use_cases import (
     normalize_im_event,
 )
 from perdura.app.interaction_rendering import render_interaction_request
+from perdura.app.source_supervision import SupervisedSource, tell_unavailable
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.communication.interaction_commands import ResolveInteraction
 from perdura.kernel.communication.message_commands import (
@@ -868,29 +871,68 @@ async def test_a_dead_connection_is_stated_to_every_context_it_routes_to(
     assert set(routed) == {_CONTEXT, ContextId("context-2")}
     assert await service.source_contexts(other) == ()
 
-    for _attempt in range(2):
+    source = service.source(_profile())
+    assert set(source.possible()) == set(routed)
+    for _host in range(2):
         for context_id in routed:
-            await service.state_source(
-                _profile(),
+            await tell_unavailable(
+                source.runtime,
                 context_id,
-                handling=SourceHandling.UNAVAILABLE,
+                source.identity,
                 occurrence="episode-1",
                 reason="provider websocket closed",
             )
+    # Another connection that comes back ends nothing, and this one ends it once.
+    for context_id in routed:
+        assert not await service.source(other).tell_restored(context_id)
+        assert await source.tell_restored(context_id)
+        assert not await source.tell_restored(context_id)
 
     stated = [
-        (context_id, RecordSourceFailure.model_validate(command.data), command)
+        (context_id, RecordSourceFailure.model_validate(command.data))
         for context_id, command in runtime.submitted
     ]
-    assert {context_id for context_id, _fact, _command in stated} == set(routed)
-    assert all(fact.owner_context_id == context_id for context_id, fact, _c in stated)
-    assert all(fact.source.kind is SourceKind.IM for _c, fact, _cmd in stated)
-    assert all(fact.source.name == "main" for _c, fact, _cmd in stated)
-    # Stating the same episode again commits under the same identities.
-    first, second = stated[:2], stated[2:]
-    assert [c.command_id for _x, _f, c in first] == [
-        c.command_id for _x, _f, c in second
-    ]
+    assert all(fact.owner_context_id == context_id for context_id, fact in stated)
+    assert all(fact.source.kind is SourceKind.IM for _c, fact in stated)
+    assert all(fact.source.name == "main" for _c, fact in stated)
+    for context_id in routed:
+        assert [fact.handling for told, fact in stated if told == context_id] == [
+            SourceHandling.UNAVAILABLE,
+            SourceHandling.RESTORED,
+        ]
+    await runtime.aclose()
+
+
+async def test_a_damaged_notice_hides_no_other_outage_and_no_end(
+    tmp_path: Path,
+) -> None:
+    runtime = await _runtime(tmp_path, (_CONTEXT, _CHANNEL))
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
+    source = service.source(_profile())
+    other = service.source(_profile().model_copy(update={"connection_name": "another"}))
+
+    async def tell(of: SupervisedSource, occurrence: str) -> None:
+        await tell_unavailable(
+            runtime, _CONTEXT, of.identity, occurrence=occurrence, reason="closed"
+        )
+
+    await tell(other, "episode-1")
+    await tell(source, "episode-2")
+    with closing(sqlite3.connect(tmp_path / f"{_CONTEXT}.db")) as store, store:
+        store.execute(
+            "UPDATE message_log SET data_json = X'7B' WHERE seq = "
+            "(SELECT max(seq) FROM message_log WHERE name = 'event.source_unavailable')"
+        )
+
+    # The damaged notice may be of this outage or not: it is told, and then ended.
+    await tell(source, "episode-3")
+    await tell(source, "episode-4")
+    assert await source.tell_restored(_CONTEXT)
+    assert await other.tell_restored(_CONTEXT)
+    assert not await source.tell_restored(_CONTEXT)
+    assert len(runtime.submitted) == 5
     await runtime.aclose()
 
 

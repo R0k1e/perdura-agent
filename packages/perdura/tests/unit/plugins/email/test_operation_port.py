@@ -14,8 +14,10 @@ from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
+from helpers.source_notices import NotedContexts
 from loguru import logger
 from perdura.abi.context import ContextRevision
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
     EmailAddress,
@@ -101,7 +103,6 @@ from perdura.kernel.context.models import (
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.email.execution_provider import (
     EmailOperationContext,
     email_operation_context,
@@ -111,7 +112,6 @@ from perdura.plugins.builtin.im.config_provider import IMPluginConfigProvider
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    OccurredAt,
     OperationId,
     PluginName,
     PluginVersion,
@@ -868,11 +868,7 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects(
         config=_Config(),
         owner=IMProfileOwner.context(ContextId("owner")),
     )
-    facts = SimpleNamespace(
-        submit=AsyncMock(),
-        command_time=lambda: OccurredAt(1.0),
-        new_deadline=lambda: create_local_deadline(5.0),
-    )
+    facts = NotedContexts()
 
     async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
         del connection
@@ -894,20 +890,16 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects(
     )
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while facts.submit.await_count < 2 * failures:
-                await anyio.sleep(0.02)
+            await facts.until(2 * failures)
         assert port.holds_connection(result.connection, context)
     finally:
         await port.aclose()
 
-    reported = [call.args for call in facts.submit.await_args_list]
-    assert {context_id for context_id, _command in reported} == {
-        _EMAIL_EXECUTION_OWNER.context_id
-    }
-    assert [command.data.handling for _context_id, command in reported] == [
-        SourceHandling.UNAVAILABLE,
-        SourceHandling.RESTORED,
-    ] * failures
+    assert (
+        facts.heard(_EMAIL_EXECUTION_OWNER.context_id)
+        == facts.handlings()
+        == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED] * failures
+    )
     assert delays.asked == list(range(1, failures + 1))
     assert replacement.calls[0] == "connect"
 
@@ -922,20 +914,25 @@ async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
         config=_Config(),
         owner=IMProfileOwner.context(ContextId("owner")),
     )
-    heard: list[SourceHandling] = []
-    refusals = 0
 
-    async def submit(_context_id: ContextId, command: Command, **_kept: object) -> None:
-        nonlocal refusals
-        # Each notice is refused once before it can be told.
-        if refusals == len(heard):
-            refusals += 1
-            raise OSError("the Context cannot be read")
-        heard.append(command.data.handling)
+    class RefusesOnce(NotedContexts):
+        """Each notice is refused once before it can be told."""
+
+        refusals = 0
+
+        async def submit(
+            self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> None:
+            if self.refusals == len(self.commands):
+                self.refusals += 1
+                raise OSError("the Context cannot be written")
+            await super().submit(context_id, command, deadline=deadline)
+
+    facts = RefusesOnce()
 
     async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
         del connection
-        if not heard:
+        if not facts.commands:
             raise OSError("provider still down")
         return _transport(context)
 
@@ -943,11 +940,7 @@ async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
         _SequenceFactory([_FailingStreamAdapter(), _QuietStreamAdapter()]),
         inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
         retained_transport=retained,
-        source_failures=SimpleNamespace(
-            submit=submit,
-            command_time=lambda: OccurredAt(1.0),
-            new_deadline=lambda: create_local_deadline(5.0),
-        ),
+        source_failures=facts,
     )
     await port.connect(
         "main",
@@ -957,11 +950,10 @@ async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
     )
     try:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while len(heard) < 2:
-                await anyio.sleep(0.01)
+            await facts.until(2)
     finally:
         await port.aclose()
-    assert heard == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
 
 
 @pytest.mark.anyio
@@ -979,7 +971,7 @@ async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
         config=_Config(),
         owner=IMProfileOwner.context(ContextId("owner")),
     )
-    told = AsyncMock()
+    facts = NotedContexts()
 
     async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
         del connection
@@ -989,11 +981,7 @@ async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
         _SequenceFactory([_RepeatingAdapter(), _QuietStreamAdapter()]),
         inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
         retained_transport=retained,
-        source_failures=SimpleNamespace(
-            submit=told,
-            command_time=lambda: OccurredAt(1.0),
-            new_deadline=lambda: create_local_deadline(5.0),
-        ),
+        source_failures=facts,
     )
     logged: list[str] = []
     sink = logger.add(logged.append, level="CRITICAL", format="{message}")
@@ -1005,8 +993,7 @@ async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
             transport=_transport(context),
         )
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while told.await_count < 2:
-                await anyio.sleep(0.01)
+            await facts.until(2)
     finally:
         logger.remove(sink)
         await port.aclose()
@@ -1015,3 +1002,34 @@ async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
     assert "LOGIN refused for" in entry
     assert "in events" in entry
     assert "with secret" not in entry
+
+
+@pytest.mark.anyio
+async def test_the_next_host_tells_the_end_of_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=3600)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    facts = NotedContexts()
+    for adapter, notices in ((_FailingStreamAdapter(), 1), (_QuietStreamAdapter(), 2)):
+        port = StandardEmailOperationPort(
+            _SequenceFactory([adapter]),
+            inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+            source_failures=facts,
+        )
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await facts.until(notices)
+        finally:
+            await port.aclose()
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]

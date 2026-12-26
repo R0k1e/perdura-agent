@@ -2,7 +2,6 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from types import TracebackType
 from typing import NamedTuple, Protocol, Self, runtime_checkable
 from uuid import uuid4
@@ -86,6 +85,7 @@ from perdura.app.prepared_communication_targets import (
     approval_review_notice,
 )
 from perdura.app.provider_request import SendAttempt
+from perdura.app.source_supervision import SupervisedSource
 from perdura.infra.plugin.validation_rules import check_python_dependencies
 from perdura.infra.runtime.gateway.im_connection_retry import (
     INITIAL_CONNECT_ATTEMPTS,
@@ -93,7 +93,6 @@ from perdura.infra.runtime.gateway.im_connection_retry import (
 )
 from perdura.infra.runtime.gateway.im_operation_port import IMTransportControlPort
 from perdura.infra.runtime.source_retries import SourceNotices
-from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.instance.im_discovery_models import IMDiscoveryRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import (
@@ -210,19 +209,7 @@ class IMSourceFailurePort(Protocol):
     reconnect, that it is restored.
     """
 
-    async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
-        """Every Context it routes to that can be read now."""
-        ...
-
-    async def state_source(
-        self,
-        profile: GatewayProfile,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None: ...
+    def source(self, profile: GatewayProfile) -> SupervisedSource: ...
 
 
 class GatewayProfileFailureReporter(Protocol):
@@ -489,10 +476,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
             if (refused := self._refused.get(profile.profile_id)) is not None:
                 raise IMAccountCannotConnect(refused[1])
-        self._tell_owed_end(profile)
+        self._tell_the_end(profile)
 
-    def _tell_owed_end(self, profile: GatewayProfile) -> None:
-        if self._notices(profile).end_is_owed and profile.profile_id in self._live:
+    def _tell_the_end(self, profile: GatewayProfile) -> None:
+        """Tell who was told of an outage, by an earlier Host too, that it is over."""
+
+        if profile.profile_id in self._live:
             self._start_reconnect(profile, "")
 
     async def restore(self, profile: GatewayProfile) -> None:
@@ -518,8 +507,10 @@ class IMAdapterRuntime(IMTransportControlPort):
                     if settings == self._saved_settings(profile):
                         return
                     del self._disconnected[profile.profile_id]
+                was_live = profile.profile_id in self._live
                 await self._connect_serialized(profile, attempts=1)
-            self._tell_owed_end(profile)
+            if not was_live:
+                self._tell_the_end(profile)
         except Exception as error:
             if self.profile_status(profile.profile_id) is not (
                 GatewayProfileRuntimeStatus.FAILED
@@ -1288,35 +1279,10 @@ class IMAdapterRuntime(IMTransportControlPort):
     def _notices(self, profile: GatewayProfile) -> SourceNotices:
         notices = self._source_notices.get(profile.profile_id)
         if notices is None:
-            notices = SourceNotices(
-                partial(self._source_contexts, profile),
-                partial(self._state_source, profile),
-            )
+            port = self._source_failures
+            notices = SourceNotices(None if port is None else port.source(profile))
             self._source_notices[profile.profile_id] = notices
         return notices
-
-    async def _source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
-        port = self._source_failures
-        return () if port is None else await port.source_contexts(profile)
-
-    async def _state_source(
-        self,
-        profile: GatewayProfile,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None:
-        port = self._source_failures
-        if port is not None:
-            await port.state_source(
-                profile,
-                context_id,
-                handling=handling,
-                occurrence=occurrence,
-                reason=reason,
-            )
 
     async def _close_live(self, live: _LiveAdapter) -> None:
         live.cancel_scope.cancel()

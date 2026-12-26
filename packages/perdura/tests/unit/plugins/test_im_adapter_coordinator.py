@@ -12,6 +12,7 @@ import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
+from helpers.source_notices import NotedContexts
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, ProviderDeliveryError
 from perdura.abi.plugin.gateway import (
@@ -854,29 +855,6 @@ async def test_an_explicit_connect_waits_for_a_starting_background_reconnect(
 
 
 @dataclass
-class _ToldContexts:
-    """The notices a connection sent to its one Context."""
-
-    told: list[tuple[SourceHandling, str]] = field(default_factory=list)
-
-    async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
-        del profile
-        return (ContextId("ctx-1"),)
-
-    async def state_source(
-        self,
-        profile: GatewayProfile,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None:
-        del profile, context_id, occurrence
-        self.told.append((handling, reason))
-
-
-@dataclass
 class _SecondNoticeWaits:
     """Every retry comes at once; the notice due after the first one waits an hour."""
 
@@ -903,7 +881,7 @@ async def test_a_notice_tells_the_context_which_outages_it_did_not_hear_of(
         "perdura.infra.runtime.source_retries.SOURCE_NOTICE_BACKOFF",
         waits,
     )
-    contexts = _ToldContexts()
+    contexts = NotedContexts(routed=(ContextId("ctx-1"),))
     # The connection fails three times and then stays.
     runtime = IMAdapterRuntime(
         builder=_HeldReceivers(
@@ -917,12 +895,11 @@ async def test_a_notice_tells_the_context_which_outages_it_did_not_hear_of(
     async with runtime:
         await runtime.connect(_HELD_PROFILE)
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while len(contexts.told) < 4:
-                await anyio.sleep(0.01)
+            await contexts.until(4)
 
     away, back = SourceHandling.UNAVAILABLE, SourceHandling.RESTORED
-    assert [handling for handling, _reason in contexts.told] == [away, back] * 2
-    first, second = (reason for handling, reason in contexts.told if handling is away)
+    assert contexts.handlings() == [away, back] * 2
+    first, second = (fact.reason for _, fact in contexts.facts if fact.handling is away)
     assert "unreported" not in first
     assert second.startswith("1 outage since ")
     assert second.endswith(f" went unreported; now: {first}")

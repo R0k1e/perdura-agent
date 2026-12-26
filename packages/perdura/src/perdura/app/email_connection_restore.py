@@ -21,13 +21,9 @@ from perdura.app.plugin_host.runtime_config_binding import (
     InstanceRuntimeConfigState,
 )
 from perdura.app.source_supervision import (
-    SourceFailureRuntime,
-    state_source_failure,
-)
-from perdura.kernel.context.events.source_failure import (
-    SourceHandling,
-    SourceIdentity,
-    SourceKind,
+    SourceNoticeRuntime,
+    email_source,
+    tell_unavailable,
 )
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
 from perdura.primitive.identities import ContextId, OperationId
@@ -61,7 +57,7 @@ async def restore_email_connections(
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
     ],
-    source_failures: SourceFailureRuntime,
+    source_failures: SourceNoticeRuntime,
 ) -> tuple[UnrestoredEmailConnection, ...]:
     """Reconcile retained Context ownership before opening any transport.
 
@@ -91,9 +87,7 @@ async def restore_email_connections(
                 reason,
             )
             failed = UnrestoredEmailConnection(connection, uuid4().hex, reason)
-            failed.told = await _state_email_source(
-                source_failures, failed, SourceHandling.UNAVAILABLE
-            )
+            await _tell_unavailable(source_failures, failed)
             unrestored.append(failed)
     return tuple(unrestored)
 
@@ -109,11 +103,12 @@ async def retry_email_restores(
     prepare_lease: Callable[
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
     ],
-    source_failures: SourceFailureRuntime,
+    source_failures: SourceNoticeRuntime,
 ) -> None:
     """Retry each unrestored connection with backoff until it is restored or gone.
 
     Its Context is told what it could not be told before, on the same retries.
+    The connection that works again tells it the end.
     """
 
     pending = list(unrestored)
@@ -127,59 +122,44 @@ async def retry_email_restores(
             if failed.connection not in retained:
                 continue
             try:
-                if not failed.restored:
-                    await _restore_email_connection(
-                        failed.connection,
-                        runtime=runtime,
-                        email=email,
-                        configuration=configuration,
-                        contexts=contexts,
-                        connections=connections,
-                        prepare_lease=prepare_lease,
-                    )
+                await _restore_email_connection(
+                    failed.connection,
+                    runtime=runtime,
+                    email=email,
+                    configuration=configuration,
+                    contexts=contexts,
+                    connections=connections,
+                    prepare_lease=prepare_lease,
+                )
             except Exception as error:
                 logger.warning(
                     "[email-restore] retry failed; connection_id={} exception_type={}",
                     failed.connection.connection_id,
                     type(error).__qualname__,
                 )
-                failed.told = failed.told or await _state_email_source(
-                    source_failures, failed, SourceHandling.UNAVAILABLE
-                )
-                still.append(failed)
-                continue
-            failed.restored = True
-            if failed.told and not await _state_email_source(
-                source_failures, failed, SourceHandling.RESTORED
-            ):
+                await _tell_unavailable(source_failures, failed)
                 still.append(failed)
         pending = still
 
 
-@dataclass
+@dataclass(frozen=True)
 class UnrestoredEmailConnection:
     connection: EmailConnection
     episode: str
     reason: str
-    # Whether its Context was told that it is unavailable.
-    told: bool = False
-    restored: bool = False
 
 
-async def _state_email_source(
-    source_failures: SourceFailureRuntime,
-    failed: UnrestoredEmailConnection,
-    handling: SourceHandling,
-) -> bool:
-    """Whether the Context was told."""
+async def _tell_unavailable(
+    source_failures: SourceNoticeRuntime, failed: UnrestoredEmailConnection
+) -> None:
+    """Tell its Context, unless it knows; a later retry tells one that cannot hear."""
 
     connection = failed.connection
     try:
-        await state_source_failure(
+        await tell_unavailable(
             source_failures,
-            context_id=connection.execution.context_id,
-            source=SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
-            handling=handling,
+            connection.execution.context_id,
+            email_source(connection),
             occurrence=f"{connection.connection_id}:{failed.episode}",
             reason=failed.reason,
         )
@@ -188,8 +168,6 @@ async def _state_email_source(
             "[email-restore] source fact not committed; connection_id={}",
             connection.connection_id,
         )
-        return False
-    return True
 
 
 async def _restore_email_connection(

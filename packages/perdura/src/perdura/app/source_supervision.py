@@ -14,28 +14,51 @@ A source failure is handled exactly one of three ways:
    `SOURCE_RETRY_BACKOFF` until it starts, when they receive
    `event.source_restored`.
 
-This module holds the one submission of a source fact; the backoff every
+This module holds the one submission of a source fact, and the one reading of
+what a Context was told: its notices are Messages of its own log, so a Host that
+starts again knows whom to tell of the end. The backoff every
 source waits by is `perdura.primitive.backoff.SOURCE_RETRY_BACKOFF`. Each source decides which handling a failure is,
 because only it knows what its errors mean.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.email import EmailConnection
 from perdura.kernel.context.events.source_failure import (
+    EVENT_SOURCE_RESTORED,
+    EVENT_SOURCE_UNAVAILABLE,
     MAX_SOURCE_ITEM_CHARS,
     RECORD_SOURCE_FAILURE,
     RecordSourceFailure,
     SourceHandling,
     SourceIdentity,
+    SourceKind,
+    SourceRestored,
+    SourceUnavailable,
     bounded_source_text,
     derive_source_failure_command_id,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.kernel.messaging.message_log import (
+    MessageLogDecodeFailed,
+    MessageLogPage,
+    PositionedMessage,
+)
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+)
+
+_NOTICE_PAGE = 256
 
 
 class SourceFailureRuntime(Protocol):
@@ -50,6 +73,122 @@ class SourceFailureRuntime(Protocol):
         *,
         deadline: LocalDeadline,
     ) -> object: ...
+
+
+class SourceNoticeRuntime(SourceFailureRuntime, Protocol):
+    """Writes the notices of a source to a Context, and reads what it was told."""
+
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage: ...
+
+
+async def _notices(
+    runtime: SourceNoticeRuntime,
+    context_id: ContextId,
+    name: MessageName,
+    after: LogPosition,
+) -> AsyncIterator[PositionedMessage]:
+    """The notices of one name that can be read; a damaged one hides no other."""
+
+    limit = _NOTICE_PAGE
+    while True:
+        try:
+            page = await runtime.read_by_name(
+                context_id, name, after=after, limit=limit
+            )
+        except MessageLogDecodeFailed as damaged:
+            # A page fails as a whole: go up to the damaged row one by one.
+            if limit == 1:
+                after, limit = damaged.position, _NOTICE_PAGE
+            else:
+                limit = 1
+            continue
+        if not page:
+            return
+        for notice in page:
+            yield notice
+        after, _, _ = page[-1]
+
+
+async def _outage_told(
+    runtime: SourceNoticeRuntime, context_id: ContextId, source: SourceIdentity
+) -> MessageId | None:
+    """The notice by which a Context still believes this source to be away."""
+
+    told: MessageId | None = None
+    told_at = LogPosition(0)
+    async for position, _, message in _notices(
+        runtime, context_id, EVENT_SOURCE_UNAVAILABLE, told_at
+    ):
+        fact = message.data
+        if isinstance(fact, SourceUnavailable) and fact.source == source:
+            told, told_at = message.meta.id, position
+    if told is not None:
+        async for _, _, message in _notices(
+            runtime, context_id, EVENT_SOURCE_RESTORED, told_at
+        ):
+            fact = message.data
+            if isinstance(fact, SourceRestored) and fact.source == source:
+                return None
+    return told
+
+
+async def tell_unavailable(
+    runtime: SourceNoticeRuntime,
+    context_id: ContextId,
+    source: SourceIdentity,
+    *,
+    occurrence: str,
+    reason: str,
+) -> None:
+    """Tell a Context of an outage, unless it knows the source to be away."""
+
+    if await _outage_told(runtime, context_id, source) is None:
+        await state_source_failure(
+            runtime,
+            context_id=context_id,
+            source=source,
+            handling=SourceHandling.UNAVAILABLE,
+            occurrence=occurrence,
+            reason=reason,
+        )
+
+
+@dataclass(frozen=True)
+class SupervisedSource:
+    """One source, and the Contexts that hear when it goes away and comes back."""
+
+    runtime: SourceNoticeRuntime
+    identity: SourceIdentity
+    # Those to tell of an outage, as far as they can be read now.
+    routed: Callable[[], Awaitable[tuple[ContextId, ...]]]
+    # Those that may have been told of one, also by an earlier Host.
+    possible: Callable[[], tuple[ContextId, ...]]
+
+    async def tell_restored(self, context_id: ContextId) -> bool:
+        """Tell a Context the end of the outage it knows of; whether there was one."""
+
+        told = await _outage_told(self.runtime, context_id, self.identity)
+        if told is None:
+            return False
+        await state_source_failure(
+            self.runtime,
+            context_id=context_id,
+            source=self.identity,
+            handling=SourceHandling.RESTORED,
+            occurrence=str(told),
+        )
+        return True
+
+
+def email_source(connection: EmailConnection) -> SourceIdentity:
+    return SourceIdentity(kind=SourceKind.EMAIL, name=connection.name)
 
 
 async def state_source_failure(
@@ -102,5 +241,9 @@ async def state_source_failure(
 
 __all__ = [
     "SourceFailureRuntime",
+    "SourceNoticeRuntime",
+    "SupervisedSource",
+    "email_source",
     "state_source_failure",
+    "tell_unavailable",
 ]

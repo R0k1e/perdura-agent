@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from email.utils import formataddr
+from functools import partial
 from hashlib import sha256
 from typing import NamedTuple, Protocol
 
@@ -13,6 +14,7 @@ from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.email import EmailAddress, EmailEvent
 from perdura.abi.plugin.endpoint import (
@@ -74,7 +76,7 @@ from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace, reaching
 from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.app.resource_use_cases import ResourceApplicationService
-from perdura.app.source_supervision import state_source_failure
+from perdura.app.source_supervision import SupervisedSource, state_source_failure
 from perdura.kernel.communication.card_queries import (
     approval_refusal,
     code_waits_on_card,
@@ -141,6 +143,7 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
+    MessageLogPage,
     PositionedMessage,
 )
 from perdura.kernel.messaging.rows import RowReader
@@ -159,6 +162,7 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     EndpointId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -181,6 +185,15 @@ class CommunicationIngressRuntime(BackendGatewayCommandAccess, ContextReads, Pro
     async def now(self, context_id: ContextId) -> ContextNow: ...
 
     def new_deadline(self) -> LocalDeadline: ...
+
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage: ...
 
     async def submit(
         self,
@@ -1027,28 +1040,18 @@ class CommunicationIngressService:
                 found.append(context_id)
         return tuple(found)
 
-    async def state_source(
-        self,
-        profile: GatewayProfile,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None:
-        """Commit one supervision fact about an IM connection to one Context."""
+    def source(self, profile: GatewayProfile) -> SupervisedSource:
+        """An IM connection as the Contexts it routes to hear of it."""
 
-        await state_source_failure(
+        return SupervisedSource(
             self._runtime,
-            context_id=context_id,
-            source=SourceIdentity(
+            SourceIdentity(
                 kind=SourceKind.IM,
                 platform=profile.platform,
                 name=profile.connection_name,
             ),
-            handling=handling,
-            occurrence=f"{profile.profile_id}:{occurrence}",
-            reason=reason,
+            routed=partial(self.source_contexts, profile),
+            possible=self._candidate_context_ids,
         )
 
     async def _ingress_routes(

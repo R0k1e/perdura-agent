@@ -7,7 +7,6 @@ import contextlib
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from functools import partial
 from typing import Protocol, runtime_checkable
 
 import anyio
@@ -52,15 +51,11 @@ from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.app.email_delivery_use_cases import EmailDeliveryUseCases
 from perdura.app.provider_request import SendAttempt
 from perdura.app.source_supervision import (
-    SourceFailureRuntime,
-    state_source_failure,
+    SourceNoticeRuntime,
+    SupervisedSource,
+    email_source,
 )
 from perdura.infra.runtime.source_retries import SourceNotices
-from perdura.kernel.context.events.source_failure import (
-    SourceHandling,
-    SourceIdentity,
-    SourceKind,
-)
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
@@ -245,7 +240,7 @@ class StandardEmailOperationPort(EmailOperationPort):
             [EmailConnection], Awaitable[MaterializedEmailTransport]
         ]
         | None = None,
-        source_failures: SourceFailureRuntime | None = None,
+        source_failures: SourceNoticeRuntime | None = None,
     ) -> None:
         self._factory = factory
         self._source_failures = source_failures
@@ -276,18 +271,15 @@ class StandardEmailOperationPort(EmailOperationPort):
         if inbound is None or connection_id not in self._adapters:
             return
         connection = self._adapters[connection_id].connection
-        notices = SourceNotices(
-            partial(self._source_contexts, connection),
-            partial(self._state_source, connection),
-        )
+        notices = SourceNotices(self._source(connection))
         while True:
             live = self._adapters.get(connection_id)
             if live is None:
                 return
             async with anyio.create_task_group() as telling:
-                if notices.end_is_owed:
-                    # Mail is read while a Context still has to hear of the end.
-                    telling.start_soon(notices.restored)
+                # Mail is read while a Context still has to hear of the end of an
+                # outage, one that an earlier Host told of included.
+                telling.start_soon(notices.restored)
                 try:
                     await self._drain(connection_id, name, live.adapter, inbound)
                     reason = "the inbound mail stream ended"
@@ -394,31 +386,20 @@ class StandardEmailOperationPort(EmailOperationPort):
         )
         return True
 
-    async def _source_contexts(
-        self, connection: EmailConnection
-    ) -> tuple[ContextId, ...]:
+    def _source(self, connection: EmailConnection) -> SupervisedSource | None:
         if self._source_failures is None:
-            return ()
-        return (connection.execution.context_id,)
+            return None
+        context_ids = (connection.execution.context_id,)
 
-    async def _state_source(
-        self,
-        connection: EmailConnection,
-        context_id: ContextId,
-        *,
-        handling: SourceHandling,
-        occurrence: str,
-        reason: str = "",
-    ) -> None:
-        if self._source_failures is not None:
-            await state_source_failure(
-                self._source_failures,
-                context_id=context_id,
-                source=SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
-                handling=handling,
-                occurrence=f"{connection.connection_id}:{occurrence}",
-                reason=reason,
-            )
+        async def routed() -> tuple[ContextId, ...]:
+            return context_ids
+
+        return SupervisedSource(
+            self._source_failures,
+            email_source(connection),
+            routed=routed,
+            possible=lambda: context_ids,
+        )
 
     async def binding_changed(self, connection: EmailConnection) -> None:
         live = self._adapters.get(connection.connection_id)

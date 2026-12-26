@@ -5,6 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.resource import MediaType, ResourceDigest
 from perdura.app.resource_use_cases import ResourceApplicationService
@@ -24,6 +25,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
+    MessageLogPage,
     PositionedMessage,
 )
 from perdura.kernel.resource.models import (
@@ -141,6 +143,18 @@ class StoredIngress:
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
         return await self.contexts[context_id].get_message(message_id)
+
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage:
+        return await self.contexts[context_id].read_by_name(
+            name, after=after, limit=limit
+        )
 
     def context_resource_service(
         self, context_id: ContextId

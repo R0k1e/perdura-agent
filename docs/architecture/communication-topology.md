@@ -363,12 +363,12 @@ fails. The profile is marked failed through its Instance failure fact, and each
 Context it routes to -- every Context with a channel membership on one of its
 endpoints, and the owning Context of a Context-scoped profile -- receives
 `event.source_unavailable` once per episode
-(`CommunicationIngressService.source_contexts` and `state_source`). The
+(`CommunicationIngressService.source`). The
 runtime then reconnects in the background with `SOURCE_RETRY_BACKOFF`,
 building each attempt from the profile's retained configuration; while it does,
 the Dashboard guide says so. A reconnect that becomes ready commits
-`event.source_restored` to the same Contexts. An explicit connect replaces the
-background reconnect, and an explicit disconnect, a profile disabled in its
+`event.source_restored` to every Context that still knows it as unavailable.
+An explicit connect replaces the background reconnect, and an explicit disconnect, a profile disabled in its
 configuration, the release of its owning Context or a Host stop ends it. A
 visit that restores the saved accounts of a Context leaves an explicitly
 disconnected one alone until its saved settings change or its setup runs
