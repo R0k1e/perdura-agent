@@ -21,6 +21,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.dashboard_projection_families import families_for_message_names
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
@@ -325,3 +326,62 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
                 names = observed.message_names.get(owner, frozenset())
         assert families_for_message_names(names) != families_for_message_names([])
         await changes.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_owner_that_opens_while_the_lifetime_ends_ends_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost Instance root stops the owners while requests are still served."""
+
+    owner = ContextId("personal")
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+    supervisor = ContextSupervisor(
+        diagnostics=BindableRuntimeDiagnosticSink(),
+        activity=LogAdvanceHub(location="Context integration activity"),
+        instance_root=tmp_path,
+        directory=lambda: directory,
+        artifacts=bare_context_artifacts(tmp_path),
+        clock=lambda: OccurredAt(1),
+        mailbox_capacity=4,
+        command_timeout_seconds=5,
+        shutdown_timeout_seconds=5,
+    )
+    opens, stopped = anyio.Event(), anyio.Event()
+    validate = SQLiteMessageLog.validate_typed_history
+
+    async def held(log: SQLiteMessageLog) -> None:
+        opens.set()
+        await stopped.wait()
+        await validate(log)
+
+    monkeypatch.setattr(SQLiteMessageLog, "validate_typed_history", held)
+
+    async def request() -> None:
+        with pytest.raises(ActorClosedError):
+            await supervisor.ensure_context(directory.entries[0])
+
+    async def serve() -> None:
+        async with supervisor.running():
+            requests.start_soon(request)
+            await opens.wait()
+
+    async with anyio.create_task_group() as requests:
+        requests.start_soon(serve)
+        await opens.wait()
+        await anyio.wait_all_tasks_blocked()
+        stopped.set()

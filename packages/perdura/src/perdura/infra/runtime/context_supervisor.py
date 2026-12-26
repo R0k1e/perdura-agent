@@ -1167,6 +1167,10 @@ class ContextSupervisor:
                 owner = _Owner(actor, log)
                 self._owners[context_id] = owner
                 self._stops[context_id] = stop
+                if self._task_group is None:
+                    # The lifetime ended while this owner opened, and told only
+                    # the owners it knew to stop.
+                    stop.set()
                 self._opening_steps.pop(context_id, None)
                 if self._unavailable.pop(context_id, None) is not None:
                     logger.info(
