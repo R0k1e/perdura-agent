@@ -214,6 +214,8 @@ async def test_a_replaced_folder_is_told_and_the_other_is_watched_on(
         await runtime.code_ran()
         await bindings.reconcile(_CONTEXT)
         await _until("the Agent to be told", lambda: _told(runtime))
+        [told] = [c.data for c in runtime.submitted if c.name == RECORD_SOURCE_FAILURE]
+        assert str(replaced) in RecordSourceFailure.model_validate(told).reason
         await _watching()
         (kept / "deep" / "later.log").write_text("another\n")
         await _read_again()

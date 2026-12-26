@@ -1179,7 +1179,8 @@ class FileWatchAuthority:
                     except (FileNotFoundError, NotADirectoryError):
                         continue
                     except (OSError, ValueError) as error:
-                        unread[subscription_id] = OSError(str(error))
+                        source_folder = record.subscription.source.directory
+                        unread[subscription_id] = OSError(f"{source_folder}: {error}")
                 yield HeldFileWatches(selected, unread)
             finally:
                 for source in selected.values():

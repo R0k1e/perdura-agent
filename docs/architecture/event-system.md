@@ -553,7 +553,10 @@ handling a failure is, because only it knows what its errors mean; the shared
 part is the backoff and the facts.
 
 A file watcher the OS refuses (`EMFILE`, `ENOSPC`, or a running watcher that
-failed) is that third case for its Context's file sources: the binding states
+failed), or whose Context's watches cannot be read, is that third case for its
+Context's file sources: a folder that cannot be read is no sign that its files
+are gone. When only one watch cannot be read, the fact names its folder and the
+others go on; a folder that is not there yet is no failure. The binding states
 it, keeps everything else, and asks for the watch again with the backoff; a
 watcher that starts ends the episode.
 
