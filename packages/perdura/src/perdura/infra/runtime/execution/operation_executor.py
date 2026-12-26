@@ -517,6 +517,8 @@ class RunOwnedOperationExecutor(
     sources: CallSources | None = None
     _posted_message_ids: list[MessageId] = field(default_factory=list, init=False)
     _committed: list[CommandId] = field(default_factory=list, init=False)
+    # What the start of this call was granted.
+    _started_with: list[PermissionRequirement] = field(default_factory=list, init=False)
 
     def for_operation(self, operation_id: str) -> "RunOwnedOperationExecutor":
         """These operations, acting for the ongoing Operation this call started."""
@@ -578,12 +580,7 @@ class RunOwnedOperationExecutor(
     async def require_callable_availability(
         self, name: str, *, provider_owner: str
     ) -> None:
-        if self.coordinator.held_by_current_task():
-            await self._require_callable_availability_held(
-                name, provider_owner=provider_owner
-            )
-            return
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             await self._require_callable_availability_held(
                 name, provider_owner=provider_owner
             )
@@ -591,8 +588,7 @@ class RunOwnedOperationExecutor(
     async def _require_callable_availability_held(
         self, name: str, *, provider_owner: str
     ) -> None:
-        self.coordinator.require_held()
-        state = await self._validate_source()
+        state = await self.live_held()
         source = await self.read(self._source)
         if str(source.request.name) != name:
             raise ContextAccessDenied(
@@ -624,22 +620,29 @@ class RunOwnedOperationExecutor(
                 "Registered operation is not available to this caller and target"
             )
 
-    async def _admitted_preparation(self) -> ContextNow:
-        """Read this operation before or after the effect barrier.
+    async def live_held(self) -> ContextNow:
+        """The Context of this call, while the call may still act in it.
 
-        Matching the recorded request is preparation, not a provider command.
-        Provider commands keep ``access.now`` and still require
-        ``EXECUTING``. Preparation uses its own typed admission port.
+        It answers before and after the start of the effect. A provider command
+        asks ``access.now``, which answers for a started call only.
         """
 
-        return await self.access.preparation_state(self.caller)
+        self.coordinator.require_held()
+        state = await self.access.preparation_state(self.caller)
+        await self.read(self._source)
+        return state
 
     async def validate(self, name: str, arguments: JsonObject) -> ContextNow:
-        self.coordinator.require_held()
-        state = await self._admitted_preparation()
-        operation = await self.read(self._source)
+        """`live_held`, for a call recorded with this name and these arguments."""
+
+        state = await self.live_held()
+        await self._require_recorded(name, arguments)
+        return state
+
+    async def _require_recorded(self, name: str, arguments: JsonObject) -> None:
+        source = await self.read(self._source)
         require_recorded_call(
-            operation.request,
+            source.request,
             SyscallName(name),
             arguments,
             secret_parameters=await self._secret_parameters(name),
@@ -647,7 +650,6 @@ class RunOwnedOperationExecutor(
                 context_store_root(self.instance_root, self.context_id)
             ),
         )
-        return state
 
     def _source(self, rows: RowReader) -> NativeOperationRecord:
         operation = rows.get(OPERATION, str(self.operation_id))
@@ -725,6 +727,10 @@ class RunOwnedOperationExecutor(
             level=PermissionLevel.READ,
         )
 
+    async def _may_read_context_held(self, reason: str) -> None:
+        read = self._context_read_requirement()
+        await self._require_permissions_held((read,), ownership=(read,), reason=reason)
+
     async def _prepare_canonical_code_held(
         self, arguments: JsonObject
     ) -> _PreparedCanonicalCode:
@@ -738,10 +744,7 @@ class RunOwnedOperationExecutor(
             not isinstance(created, str) or not created.strip()
         ):
             raise ValueError("run.canonical_code requires a valid defining identity")
-        read = self._context_read_requirement()
-        await self._require_permissions_held(
-            (read,), ownership=(read,), reason="Read the actual Context code metadata"
-        )
+        await self._may_read_context_held("Read the actual Context code metadata")
         record = await self.read(partial(_code_run_named, identity=identity.strip()))
         if record is None:
             raise ValueError("run.canonical_code: this Context ran no such code")
@@ -756,10 +759,7 @@ class RunOwnedOperationExecutor(
             await self._validate_prepared_read_source(
                 prepared.call_operation_id, RunOperation.CANONICAL_CODE.value
             )
-            read = self._context_read_requirement()
-            await self._require_permissions_held(
-                (read,), ownership=(read,), reason="Read the prepared Context code"
-            )
+            await self._may_read_context_held("Read the prepared Context code")
             record, archived, defining = await self.read(
                 lambda rows: (
                     rows.get(CODE_RUN_RECORD, str(prepared.code_run_id)),
@@ -798,7 +798,7 @@ class RunOwnedOperationExecutor(
         self, operation_id: OperationId, name: str
     ) -> ContextNow:
         self.coordinator.require_held()
-        state = await self._validate_source()
+        state = await self.live_held()
         source = await self.read(self._source)
         if operation_id != self.operation_id or str(source.request.name) != name:
             raise ContextAccessDenied(
@@ -854,22 +854,6 @@ class RunOwnedOperationExecutor(
             requirements=(context_read, read),
             ownership=(context_read, read),
         )
-
-    async def _validate_source(self) -> ContextNow:
-        # Preparation and the permission check run before the effect barrier,
-        # while the operation is still REQUEST_COMMITTED.
-        state = await self._admitted_preparation()
-        source = await self.read(self._source)
-        arguments = resolve_json_value(
-            source.request.arguments,
-            repository=FilesystemPythonValueRepository(
-                context_store_root(self.instance_root, self.context_id)
-            ),
-        )
-        if not isinstance(arguments, dict):
-            raise ValueError("Recorded operation requires object arguments")
-        await self.validate(str(source.request.name), arguments)
-        return state
 
     def _communication(
         self, *, goal_epoch: int | None = None
@@ -1023,42 +1007,54 @@ class RunOwnedOperationExecutor(
         if cross_context:
             return prepared
 
-        async def execute(
+        return self._committed_under_hold(prepared)
+
+    def _committed_under_hold(self, prepared: PreparedEffectPort) -> PreparedEffect:
+        """The one commit of a prepared effect.
+
+        The call is checked once more, live and permitted, in the hold its
+        effect commits in.
+        """
+
+        async def commit(
             _caller: ContextCaller, execution: StepKernelCtx
         ) -> SyscallResult | JsonValue:
-            async with self.coordinator.hold():
-                await self._validate_source()
+            async with self.coordinator.held():
                 await self._require_permissions_held(
                     prepared.requirements,
-                    reason="Execute the exact prepared Channel effect",
+                    reason="Execute the exact prepared effect",
                     ownership=prepared.ownership,
                     disclosure=prepared.disclosure,
+                    refusal_aliases=prepared.refusal_aliases,
+                    display=prepared.display,
                 )
                 return await prepared.invoke(execution)
 
         return PreparedEffect(
             provider_input=self.caller,
-            _execute=execute,
+            _execute=commit,
             requirements=prepared.requirements,
             ownership=prepared.ownership,
             disclosure=prepared.disclosure,
             target_evidence=prepared.target_evidence,
+            refusal_aliases=prepared.refusal_aliases,
+            _close=prepared.close,
+            display=prepared.display,
         )
 
     async def _execute_cross_context_channel_send(
         self, prepared: PreparedCrossContextChannelSend, ctx: StepKernelCtx
     ) -> JsonValue:
         async def admit() -> tuple[None, ContextId]:
-            await self._validate_source()
+            await self.live_held()
             return None, prepared.target_context_id
 
         async def send_held(
             _admitted: None, _restored: ContextNow | None
         ) -> JsonObject | None:
-            await self._validate_source()
             await self._require_permissions_held(
                 prepared.requirements,
-                reason="Execute the exact prepared Channel effect",
+                reason="Execute the exact prepared effect",
                 ownership=prepared.ownership,
             )
             await self._communication().require_delivery_accounts(ctx, prepared.targets)
@@ -1173,18 +1169,7 @@ class RunOwnedOperationExecutor(
     async def accepted_channel_send_result(
         self, arguments: JsonObject
     ) -> JsonObject | None:
-        source = await self.read(self._source)
-        require_recorded_call(
-            source.request,
-            SyscallName(ChannelOperation.SEND.value),
-            arguments,
-            secret_parameters=await self._secret_parameters(
-                ChannelOperation.SEND.value
-            ),
-            repository=FilesystemPythonValueRepository(
-                context_store_root(self.instance_root, self.context_id)
-            ),
-        )
+        await self._require_recorded(ChannelOperation.SEND.value, arguments)
         return await self._communication().accepted_channel_send_result(arguments)
 
     def im_session_binding(
@@ -1216,7 +1201,7 @@ class RunOwnedOperationExecutor(
         activation_id: OperationId | None = None,
     ) -> SentMessageDelivery:
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
             return await self._communication().post_owned_message(
                 channel_id=channel_id,
                 identity=identity,
@@ -1229,7 +1214,7 @@ class RunOwnedOperationExecutor(
         self, intent: EmailOutboundIntent
     ) -> EmailOutboundQueuedReceipt:
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
             return await self._communication().submit_outbound_email(intent)
 
     async def stage_attachments(
@@ -1237,11 +1222,8 @@ class RunOwnedOperationExecutor(
     ) -> tuple[ResourceAttachment, ...]:
         if not files:
             return ()
-        if self.coordinator.held_by_current_task():
+        async with self.coordinator.held():
             staged = await self._read_attachment_sources_held(files)
-        else:
-            async with self.coordinator.hold():
-                staged = await self._read_attachment_sources_held(files)
         attachments = []
         for index, item in enumerate(staged):
             if isinstance(item, ResourceAttachment):
@@ -1258,17 +1240,14 @@ class RunOwnedOperationExecutor(
             attachments.append(
                 ResourceAttachment(resource_id=resource_id, name=item.name)
             )
-        if self.coordinator.held_by_current_task():
-            await self._validate_source()
-        else:
-            async with self.coordinator.hold():
-                await self._validate_source()
+        async with self.coordinator.held():
+            await self.live_held()
         return tuple(attachments)
 
     async def _read_attachment_sources_held(
         self, files: tuple[str, ...]
     ) -> tuple[ResourceAttachment | SubmissionFile, ...]:
-        await self._validate_source()
+        await self.live_held()
         staged: dict[str, ResourceAttachment | SubmissionFile] = {}
         for path in dict.fromkeys(files):
             if path.startswith("result:"):
@@ -1286,11 +1265,14 @@ class RunOwnedOperationExecutor(
         if files and self.sources is not None:
             # Registering the files is already an effect.
             await self.sources.confirm_held()
-        if self.coordinator.held_by_current_task():
-            staged = await self._stage_workdir_files_held(files)
-        else:
-            async with self.coordinator.hold():
-                staged = await self._stage_workdir_files_held(files)
+        async with self.coordinator.held():
+            await self.live_held()
+            staged = tuple(
+                [
+                    await self._submission_files().read_held(self.caller, path)
+                    for path in files
+                ]
+            )
         canonical = {}
         for path, content in zip(files, staged, strict=True):
             canonical.setdefault(content.canonical_path or path, content)
@@ -1322,18 +1304,6 @@ class RunOwnedOperationExecutor(
             )
         return reader
 
-    async def _stage_workdir_files_held(
-        self, files: tuple[str, ...]
-    ) -> tuple[SubmissionFile, ...]:
-        self.coordinator.require_held()
-        await self._validate_source()
-        return tuple(
-            [
-                await self._submission_files().read_held(self.caller, path)
-                for path in files
-            ]
-        )
-
     async def prepare_event(
         self, operation: EventOperation, request: EventRequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
@@ -1343,16 +1313,8 @@ class RunOwnedOperationExecutor(
         )
         async with self.coordinator.hold():
             state = await self.validate(operation.value, arguments)
-            read = PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
-                ),
-                level=PermissionLevel.READ,
-            )
-            await self._require_permissions_held(
-                (read,),
-                ownership=(read,),
-                reason="Read the actual Context event and credential declarations",
+            await self._may_read_context_held(
+                "Read the actual Context event and credential declarations"
             )
             queries = self.services.configurations
             if queries is None:
@@ -1391,32 +1353,7 @@ class RunOwnedOperationExecutor(
                 self, webhooks=webhooks, file_sources=self.services.file_sources
             ).prepare(operation, request, ctx)
 
-        async def execute(
-            _request: EventRequest, execution: StepKernelCtx
-        ) -> SyscallResult | JsonValue:
-            async with self.coordinator.hold():
-                await self._validate_source()
-                await self._require_permissions_held(
-                    prepared.requirements,
-                    reason="Execute the exact prepared Context subscription effect",
-                    ownership=prepared.ownership,
-                    disclosure=prepared.disclosure,
-                    refusal_aliases=prepared.refusal_aliases,
-                    display=prepared.display,
-                )
-                return await prepared.invoke(execution)
-
-        return PreparedEffect(
-            provider_input=request,
-            _execute=execute,
-            requirements=prepared.requirements,
-            ownership=prepared.ownership,
-            disclosure=prepared.disclosure,
-            target_evidence=prepared.target_evidence,
-            refusal_aliases=prepared.refusal_aliases,
-            _close=prepared.close,
-            display=prepared.display,
-        )
+        return self._committed_under_hold(prepared)
 
     async def prepare_interaction(
         self, operation: InteractionOperation, arguments: JsonObject, ctx: StepKernelCtx
@@ -1430,59 +1367,40 @@ class RunOwnedOperationExecutor(
             or operation is not InteractionOperation.GET
             or value.query.settle_seconds == 0
         ):
-
-            async def commit(
-                _caller: ContextCaller, execution: StepKernelCtx
-            ) -> SyscallResult | JsonValue:
-                if self.coordinator.held_by_current_task():
-                    return await self._invoke_interaction_held(prepared, execution)
-                async with self.coordinator.hold():
-                    return await self._invoke_interaction_held(prepared, execution)
-
-            return PreparedEffect(
-                provider_input=self.caller,
-                _execute=commit,
-                requirements=prepared.requirements,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                target_evidence=prepared.target_evidence,
-            )
+            return self._committed_under_hold(prepared)
 
         async def observe(
             query: PreparedInteractionQuery, execution: StepKernelCtx
         ) -> JsonValue:
             subscription = self.contexts.subscribe(self.context_id)
 
-            async def read() -> JsonValue:
-                while True:
-                    async with self.coordinator.hold():
-                        await self._validate_source()
-                        await execution.require_permissions(
-                            prepared.requirements,
-                            ownership=prepared.ownership,
-                            disclosure=prepared.disclosure,
-                            reason="Read this exact retained interaction result",
-                        )
-                        interactions = self._interactions()
-                        result = await interactions.query_result(query, execution)
-                        if not await interactions.is_open(query.query):
-                            return result
-                    await subscription.receive()
-
-            try:
-                if query.query.settle_seconds is None:
-                    return await read()
-                with anyio.move_on_after(query.query.settle_seconds):
-                    return await read()
+            async def read() -> tuple[JsonValue, bool]:
                 async with self.coordinator.hold():
-                    await self._validate_source()
-                    await execution.require_permissions(
+                    await self._require_permissions_held(
                         prepared.requirements,
                         ownership=prepared.ownership,
                         disclosure=prepared.disclosure,
                         reason="Read this exact retained interaction result",
                     )
-                    return await self._interactions().query_result(query, execution)
+                    interactions = self._interactions()
+                    return (
+                        await interactions.query_result(query, execution),
+                        await interactions.is_open(query.query),
+                    )
+
+            async def answered() -> JsonValue:
+                while True:
+                    result, is_open = await read()
+                    if not is_open:
+                        return result
+                    await subscription.receive()
+
+            try:
+                if query.query.settle_seconds is None:
+                    return await answered()
+                with anyio.move_on_after(query.query.settle_seconds):
+                    return await answered()
+                return (await read())[0]
             finally:
                 with anyio.CancelScope(shield=True):
                     await subscription.aclose()
@@ -1495,19 +1413,6 @@ class RunOwnedOperationExecutor(
             disclosure=prepared.disclosure,
             target_evidence=prepared.target_evidence,
         )
-
-    async def _invoke_interaction_held(
-        self, prepared: PreparedEffectPort, execution: StepKernelCtx
-    ) -> SyscallResult | JsonValue:
-        self.coordinator.require_held()
-        await self._validate_source()
-        await self._require_permissions_held(
-            prepared.requirements,
-            reason="Execute the exact prepared authenticated interaction",
-            ownership=prepared.ownership,
-            disclosure=prepared.disclosure,
-        )
-        return await prepared.invoke(execution)
 
     def _require_live_source(self, rows: RowReader) -> None:
         require_live_call(
@@ -1607,7 +1512,7 @@ class RunOwnedOperationExecutor(
     ) -> GrantedObject:
         """Grant the requirements once, waiting outside the hold for a decision."""
 
-        async def attempt() -> GrantedObject:
+        async def attempt(*, waits: bool = True) -> GrantedObject:
             return await self._require_permissions_held(
                 requirements,
                 reason=reason,
@@ -1615,10 +1520,11 @@ class RunOwnedOperationExecutor(
                 disclosure=disclosure,
                 refusal_aliases=refusal_aliases,
                 display=display,
+                waits=waits,
             )
 
         if self.coordinator.held_by_current_task():
-            return await attempt()
+            return await attempt(waits=False)
         return await self._grant_waiting(attempt)
 
     async def admit_prepared_effect(
@@ -1650,6 +1556,7 @@ class RunOwnedOperationExecutor(
             if self.sources is not None:
                 await self.sources.confirm_held()
             await claim()
+            self._started_with.extend(requirements)
             return granted
 
         if self.coordinator.held_by_current_task():
@@ -1667,9 +1574,16 @@ class RunOwnedOperationExecutor(
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        waits: bool = False,
     ) -> GrantedObject:
-        self.coordinator.require_held()
-        state = await self._validate_source()
+        """Grant the requirements, or post the card of what is missing and refuse.
+
+        Nobody waits for a card posted by the commit of a started call. What
+        the call was started with and has lost since is refused without one,
+        unless this caller `waits`.
+        """
+
+        state = await self.live_held()
         if (await self.read(self._source)).authorization is not None:
             await complete_recorded_ancestor_reviews(
                 contexts=self.contexts,
@@ -1693,6 +1607,7 @@ class RunOwnedOperationExecutor(
                 refusal_aliases=refusal_aliases,
                 display=display,
                 revision=self.permission_revision(),
+                started_with=() if waits else tuple(self._started_with),
             )
         )
 
@@ -1935,9 +1850,7 @@ class RunOwnedOperationExecutor(
     async def prepare_search_service(
         self, provider: WebSearchProvider
     ) -> ConfiguredSearchAdmission:
-        if self.coordinator.held_by_current_task():
-            return await self._prepare_search_service_held(provider)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._prepare_search_service_held(provider)
 
     async def _prepare_search_service_held(
@@ -1945,7 +1858,7 @@ class RunOwnedOperationExecutor(
     ) -> ConfiguredSearchAdmission:
         self.coordinator.require_held()
         await self._read_web_search_service_held(provider)
-        state = await self._validate_source()
+        state = await self.live_held()
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("Search requires current configuration")
@@ -1971,7 +1884,7 @@ class RunOwnedOperationExecutor(
         admission: SearchAdmission,
     ) -> None:
         async with self.coordinator.hold():
-            state = await self._validate_source()
+            state = await self.live_held()
             if submission.operation != "web.search":
                 raise ContextAccessDenied("Search admission requires a search Handle")
             source, held = await self.read(
@@ -2019,12 +1932,7 @@ class RunOwnedOperationExecutor(
             raise ContextAccessDenied(
                 "Native search admission does not cover these exact objects"
             )
-        context_read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
-            ),
-            level=PermissionLevel.READ,
-        )
+        context_read = self._context_read_requirement()
         decision = resolve_context_permissions(
             lineage,
             (context_read, *requirements),
@@ -2129,9 +2037,7 @@ class RunOwnedOperationExecutor(
         selected: SelectedProviderModelMetadata,
         host_egress: HostConfiguredEgressFactory,
     ) -> PreparedProviderSearchPort:
-        if self.coordinator.held_by_current_task():
-            return await self._prepare_provider_search_held(selected, host_egress)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._prepare_provider_search_held(selected, host_egress)
 
     async def _prepare_provider_search_held(
@@ -2140,19 +2046,11 @@ class RunOwnedOperationExecutor(
         host_egress: HostConfiguredEgressFactory,
     ) -> PreparedProviderSearchPort:
         self.coordinator.require_held()
-        state = await self._validate_source()
+        state = await self.live_held()
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("Provider search requires current configuration")
-        read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
-            ),
-            level=PermissionLevel.READ,
-        )
-        await self._require_permissions_held(
-            (read,), ownership=(read,), reason="Read the actual selected model service"
-        )
+        await self._may_read_context_held("Read the actual selected model service")
         lineage = await queries.lineage_for_held(state)
         configuration = await queries.prepared_lineage(lineage)
         if self._configured_search_service_held(configuration, lineage) is not None:
@@ -2336,18 +2234,8 @@ class RunOwnedOperationExecutor(
     async def _read_web_search_service_held(
         self, provider: WebSearchProvider
     ) -> PreparedWebSearchService:
-        state = await self._validate_source()
-        read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
-            ),
-            level=PermissionLevel.READ,
-        )
-        await self._require_permissions_held(
-            (read,),
-            ownership=(read,),
-            reason="Read the actual configured search service",
-        )
+        state = await self.live_held()
+        await self._may_read_context_held("Read the actual configured search service")
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("Search preparation requires current configuration")
@@ -2364,26 +2252,16 @@ class RunOwnedOperationExecutor(
     async def read_messaging_secret_bindings(
         self, account: MessagingAccountPermissionObject
     ) -> dict[str, SecretBindingMetadata]:
-        if self.coordinator.held_by_current_task():
-            return await self._read_messaging_secret_bindings_held(account)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._read_messaging_secret_bindings_held(account)
 
     async def _read_messaging_secret_bindings_held(
         self, account: MessagingAccountPermissionObject
     ) -> dict[str, SecretBindingMetadata]:
         self.coordinator.require_held()
-        state = await self._validate_source()
-        read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID, context_id=self.context_id
-            ),
-            level=PermissionLevel.READ,
-        )
-        await self._require_permissions_held(
-            (read,),
-            ownership=(read,),
-            reason="Read the actual selected messaging profile's credential metadata",
+        state = await self.live_held()
+        await self._may_read_context_held(
+            "Read the actual selected messaging profile's credential metadata"
         )
         queries = self.services.configurations
         if queries is None:
@@ -2450,9 +2328,7 @@ class RunOwnedOperationExecutor(
     async def _current_secret_bindings(
         self, names: tuple[str, ...]
     ) -> tuple[SecretBindingMetadata, ...]:
-        if self.coordinator.held_by_current_task():
-            return await self._current_secret_bindings_held(names)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._current_secret_bindings_held(names)
 
     async def _current_secret_bindings_held(
@@ -2464,7 +2340,7 @@ class RunOwnedOperationExecutor(
             raise RuntimeError(
                 "Host secret use requires its canonical configuration reader"
             )
-        state = await self._validate_source()
+        state = await self.live_held()
         configuration = queries.resolve_lineage(await queries.lineage_for_held(state))
         instance = self.services.instance_state()
         selected: list[SecretBindingMetadata] = []
@@ -2484,9 +2360,7 @@ class RunOwnedOperationExecutor(
     ) -> SecretResolverPort:
         if not request.bindings and request.account is None and request.service is None:
             return materialized_secret_resolver(MaterializedSecretBindings(()))
-        if self.coordinator.held_by_current_task():
-            return await self._materialize_secrets_held(request)
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             return await self._materialize_secrets_held(request)
 
     async def _materialize_secrets_held(
@@ -2497,7 +2371,7 @@ class RunOwnedOperationExecutor(
     ) -> SecretResolverPort:
         self.coordinator.require_held()
         state = (
-            await self._validate_source()
+            await self.live_held()
             if admitted is None
             else await self.contexts.now(self.context_id)
         )
@@ -2580,7 +2454,7 @@ class RunOwnedOperationExecutor(
 
     async def publish_file_shown(self, fact: FileShowDetection, content: bytes) -> None:
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
         if sha256(content).hexdigest() != fact.sha256:
             raise ValueError("Shown content does not match its immutable digest")
         resource_id = await self.services.resources.register(
@@ -2599,7 +2473,7 @@ class RunOwnedOperationExecutor(
             resource_path=await self.services.resources.materialize_path(resource_id),
         )
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
             command_id = self.command_id("file.shown")
             await self.submit(
                 Command(
@@ -2615,7 +2489,7 @@ class RunOwnedOperationExecutor(
 
     async def publish_observation_shown(self, fact: ObservationShownFact) -> None:
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
             command_id = self.command_id("observation.shown")
             await self.submit(
                 Command(
@@ -2667,27 +2541,7 @@ class RunOwnedOperationExecutor(
                         )
             prepared = await RunWorkOperations(self).prepare(operation, request, ctx)
 
-        async def execute(
-            _request: WorkRequest, execution: StepKernelCtx
-        ) -> SyscallResult | JsonValue:
-            async with self.coordinator.hold():
-                await self._validate_source()
-                await self._require_permissions_held(
-                    prepared.requirements,
-                    reason="Execute the exact prepared Context Work effect",
-                    ownership=prepared.ownership,
-                    disclosure=prepared.disclosure,
-                )
-                return await prepared.invoke(execution)
-
-        return PreparedEffect(
-            provider_input=request,
-            _execute=execute,
-            requirements=prepared.requirements,
-            ownership=prepared.ownership,
-            disclosure=prepared.disclosure,
-            target_evidence=prepared.target_evidence,
-        )
+        return self._committed_under_hold(prepared)
 
     async def _prepare_operation_result_held(
         self, state: ContextNow, arguments: JsonObject, operation: OperationOperation
@@ -2707,10 +2561,7 @@ class RunOwnedOperationExecutor(
             raise ContextAccessDenied(
                 "A Handle another Context returned has no readable result"
             )
-        read = self._context_read_requirement()
-        await self._require_permissions_held(
-            (read,), ownership=(read,), reason="Read the actual Handle owner metadata"
-        )
+        await self._may_read_context_held("Read the actual Handle owner metadata")
         prepared = _PreparedOperationResult(
             call_operation_id=self.operation_id,
             operation=operation,
@@ -2816,12 +2667,7 @@ class RunOwnedOperationExecutor(
         state = await self._validate_prepared_read_source(
             prepared.call_operation_id, prepared.operation.value
         )
-        context_read = self._context_read_requirement()
-        await self._require_permissions_held(
-            (context_read,),
-            ownership=(context_read,),
-            reason="Read the actual Handle owner metadata",
-        )
+        await self._may_read_context_held("Read the actual Handle owner metadata")
         record = await self._operation_result_target_held(state, prepared)
         read = self._operation_result_requirement(prepared)
         await self._require_permissions_held(
@@ -2937,7 +2783,7 @@ class RunOwnedOperationExecutor(
         refusal_aliases: FilesystemRefusalAliases = (),
     ) -> WebTransferGrant:
         async with self.coordinator.hold():
-            state = await self._validate_source()
+            state = await self.live_held()
             source, goal_epoch = await self.read(
                 lambda rows: (self._source(rows), self._goal_epoch(rows))
             )
@@ -3149,10 +2995,7 @@ class RunOwnedOperationExecutor(
     async def submit_handle_operation(
         self, submission: HandleOperationSubmission
     ) -> None:
-        if self.coordinator.held_by_current_task():
-            await self._submit_handle_operation_held(submission)
-            return
-        async with self.coordinator.hold():
+        async with self.coordinator.held():
             await self._submit_handle_operation_held(submission)
 
     async def _submit_handle_operation_held(
@@ -3161,7 +3004,7 @@ class RunOwnedOperationExecutor(
         self.coordinator.require_held()
         admission = submission.host_admission
         if admission is not None:
-            await self._validate_source()
+            await self.live_held()
             source = await self.read(
                 partial(self._require_web_transfer_source, admission=admission)
             )
@@ -3463,7 +3306,7 @@ class RunOwnedOperationExecutor(
         self, completion: HandleCompletion
     ) -> None:
         async with self.coordinator.hold():
-            await self._validate_source()
+            await self.live_held()
             record = await self._completed_by(completion)
             if record.outcome is None:
                 await self._end(record.operation_id, _end_of(completion))

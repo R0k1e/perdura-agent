@@ -169,6 +169,10 @@ from pydantic import (
 from returns.result import Result
 
 _INTERACTION_REQUEST = TypeAdapter(InteractionRequest)
+_TAKEN_BACK = (
+    "A permission this call started with was taken back before the call took "
+    "effect, so the call was stopped. A new call can ask for it again."
+)
 
 
 class InteractionQueryIntent(BaseModel):
@@ -792,8 +796,12 @@ class RunInteractionOperations:
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        started_with: tuple[PermissionRequirement, ...] = (),
     ) -> Result[GrantedObject, Refusal]:
-        """Resolve the requirements once; a missing one posts its card and refuses."""
+        """Resolve the requirements once; a missing one posts its card and refuses.
+
+        One of `started_with` posts none: the call had it and lost it.
+        """
         return await grant_objects(
             lambda: self._evaluate_permissions(
                 requirements,
@@ -802,6 +810,7 @@ class RunInteractionOperations:
                 disclosure=disclosure,
                 refusal_aliases=refusal_aliases,
                 display=display,
+                started_with=started_with,
             ),
             requirements,
             revision=revision,
@@ -816,6 +825,7 @@ class RunInteractionOperations:
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
+        started_with: tuple[PermissionRequirement, ...] = (),
     ) -> None:
         decision = await self.live_permissions.resolve(
             requirements, ownership=ownership, refusal_aliases=refusal_aliases
@@ -849,6 +859,10 @@ class RunInteractionOperations:
                     refusal=decision.refusal,
                 )
             return
+        if any(requirement in started_with for requirement in vector):
+            raise PermissionDeniedError(
+                vector, disclosure=disclosure, refusal=_TAKEN_BACK
+            )
         if not waits:
             # Never does not ask and does not need a live interactive origin.
             # One remediation card names the leaving for an operator who can

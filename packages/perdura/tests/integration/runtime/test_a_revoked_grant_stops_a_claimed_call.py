@@ -167,6 +167,18 @@ async def _revoke_operator_channel(
     )
 
 
+def _stopped_without_a_card(state: ContextView, excerpt: str) -> None:
+    """The Agent is told, and nobody is asked for a call that has ended."""
+
+    assert "was taken back" in excerpt, excerpt
+    assert not [
+        message
+        for message in state.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and message.content.request.intent.value == "approval"
+    ]
+
+
 def _catch_call(call_expression: str) -> str:
     return (
         "try:\n"
@@ -210,6 +222,7 @@ async def test_revoked_channel_grant_between_claim_and_commit_posts_no_message(
             if isinstance(msg.content, TextMessageContent)
         ]
         assert "must-not-be-posted" not in texts
+        _stopped_without_a_card(state, excerpt)
         failed = [
             op
             for op in state.operations
@@ -252,6 +265,7 @@ async def test_revoked_channel_grant_between_claim_and_commit_posts_no_interacti
             and msg.content.request.intent.value == "confirmation"
         ]
         assert confirmation_cards == []
+        _stopped_without_a_card(state, excerpt)
         failed = [
             op
             for op in state.operations

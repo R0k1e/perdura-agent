@@ -117,7 +117,11 @@ A later exact requirement replaces the note; a recorded grant
 does not stand in for a different card. Two operations that ask for the same
 authority each run once. A second dispatcher cannot pass the effect-start
 barrier. A denied missing grant is reconsidered in place for later work and
-does not reopen the stopped operation. A card keeps every current blocker,
+does not reopen the stopped operation. The requirements are checked twice: with
+the effect start, and again in the hold the prepared effect commits in. A
+requirement that the start was granted and the commit finds missing was taken
+back in between: the call is refused without a card, because nobody waits for
+one, and a new call asks again. A card keeps every current blocker,
 refreshes a moved revision, and refuses a conflicting object until the
 operator checks the current rule and decides on the facts it shows then. The wait is
 recorded on that operation before
