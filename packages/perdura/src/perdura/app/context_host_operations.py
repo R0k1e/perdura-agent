@@ -13,7 +13,6 @@ from perdura.abi.execution.context_operations import (
     ContextCreateReceipt,
     ContextEnableRequest,
     ContextFetchRequest,
-    ContextHistoryRequest,
     ContextHostOperation,
     ContextListRequest,
     ContextPluginConfigureRequest,
@@ -574,8 +573,8 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Context sends require their prepared Channel targets"
                 )
-            case ContextHostOperation.DELEGATE:
-                raise PermissionError("delegate runs in CodeRuns only")
+            case ContextHostOperation.DELEGATE | ContextHostOperation.HISTORY:
+                raise PermissionError(f"{operation.value} runs in CodeRuns only")
             case ContextHostOperation.CREATE | ContextHostOperation.OPEN:
                 raise RuntimeError(
                     "Context creation requires its prepared folder admission"
@@ -738,18 +737,6 @@ class ContextHostOperations:
                 )
             case ContextHostOperation.FETCH:
                 raise RuntimeError("Context fetches require their prepared destination")
-            case ContextHostOperation.HISTORY:
-                request = require_context_request(request, ContextHistoryRequest)
-                return await self._reads.history(
-                    caller,
-                    context_id=request.context_id,
-                    limit=request.limit,
-                    step_seq=request.step_seq,
-                    arguments=arguments,
-                    before=request.before,
-                    work_item_id=request.work_item_id,
-                    refs=request.refs,
-                )
             case _:
                 assert_never(operation)
 

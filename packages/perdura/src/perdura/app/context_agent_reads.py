@@ -182,51 +182,6 @@ class ContextAgentReads:
                 context_id=context_id, query=query, plane=plane, limit=limit
             )
 
-    async def history(
-        self,
-        caller: ContextCaller,
-        *,
-        context_id: ContextId,
-        limit: int,
-        step_seq: int | None,
-        arguments: JsonObject,
-        before: MessageId | None = None,
-        work_item_id: WorkItemId | None = None,
-        refs: tuple[str, ...] = (),
-    ) -> JsonObject:
-        if refs:
-            async with self._coordinator.hold():
-                await self._access.validate_call(
-                    caller, ContextHostOperation.HISTORY, arguments
-                )
-                await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-                page = await context_execution_history(
-                    self._access, context_id, limit=limit, refs=refs
-                )
-                return page.response(context_id)
-        if before is not None and step_seq is not None:
-            raise ValueError("History cursor and Step index cannot be combined")
-        if work_item_id is not None and step_seq is not None:
-            raise ValueError("WorkItem history and Step index cannot be combined")
-        if limit < 1 or (step_seq is not None and step_seq < 0):
-            raise ValueError(
-                "Run history requires a positive limit and nonnegative Step index"
-            )
-        async with self._coordinator.hold():
-            await self._access.validate_call(
-                caller, ContextHostOperation.HISTORY, arguments
-            )
-            await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            page = await context_execution_history(
-                self._access,
-                context_id,
-                limit=limit,
-                step_seq=step_seq,
-                before=before,
-                work_item_id=work_item_id,
-            )
-            return page.response(context_id)
-
 
 def _numbered_history_item(rows: RowReader, step_seq: int) -> JsonObject:
     """The CodeRun a released build ran as its Step of this number."""
@@ -375,7 +330,7 @@ async def context_execution_history(
     before: MessageId | None = None,
     work_item_id: WorkItemId | None = None,
     refs: tuple[str, ...] = (),
-    timezone_name: str | None = None,
+    timezone_name: str | None,
 ) -> ContextHistoryPage:
     """Project exact execution facts after the caller has been authorized."""
     if refs:

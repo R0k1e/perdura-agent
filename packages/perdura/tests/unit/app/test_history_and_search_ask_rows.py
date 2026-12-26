@@ -27,7 +27,10 @@ from perdura.app.context_actor_access import (
     require_context_control_access,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_agent_reads import ContextAgentReads
+from perdura.app.context_agent_reads import (
+    ContextAgentReads,
+    context_execution_history,
+)
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.kernel.context.archived_code_run import (
@@ -95,7 +98,7 @@ class _Admitted:
 
 class _Reads:
     def __init__(self, context: LivedContext) -> None:
-        admitted = _Admitted(context)
+        self._admitted = admitted = _Admitted(context)
         self.reads = ContextAgentReads(
             access=cast("ContextExecutionAccess", admitted),
             messages=admitted,
@@ -104,15 +107,14 @@ class _Reads:
         )
 
     async def history(self, *, limit: int = 20, **asked: object) -> JsonObject:
-        step = asked.pop("step_seq", None)
-        return await self.reads.history(
-            CALLER,
-            context_id=OWN,
+        page = await context_execution_history(
+            self._admitted,
+            OWN,
             limit=limit,
-            step_seq=cast("int | None", step),
-            arguments={},
+            timezone_name=None,
             **cast("dict", asked),
         )
+        return page.response(OWN)
 
     async def finds(
         self, query: str, plane: SearchPlane, limit: int | None = None
