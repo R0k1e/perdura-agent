@@ -64,6 +64,7 @@ from perdura.primitive.identities import (
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict
 
+from ..payload_bytes import decode_payload_bytes
 from ..retired_partitions import RetiredPartition
 from .retired import append_retired
 from .retired_work import append_settlements
@@ -94,7 +95,12 @@ class _SuspendTarget(_Shape):
     timeout_seconds: float
 
 
+class _Fired(_Shape):
+    schedule_id: str
+
+
 class _Purpose(_Shape):
+    schedule_id: str
     purpose: str
     phase: str
 
@@ -218,18 +224,22 @@ def _wakes(connection: sqlite3.Connection) -> list[_Wake]:
             released_records(connection, partition) if partition in held else iter(())
         )
 
-    (last_step,) = connection.execute(
-        "SELECT coalesce(max(seq), 0) FROM message_log WHERE name = 'step.started'"
-    ).fetchone()
-    # Each deadline to look at, and whether it fired with no Step to read it.
-    deadlines: list[tuple[_Deadline, bool]] = []
-    for record in records(RetiredPartition.SCHEDULE):
-        kept = _Purpose.model_validate_json(record.body)
-        unread = kept.phase == "fired" and record.changed > last_step
-        if kept.purpose in {"work_deadline", "suspend_deadline"} and (
-            unread or kept.phase == "pending"
-        ):
-            deadlines.append((_Deadline.model_validate_json(record.body), unread))
+    # A record names the position its state was saved at, which can be later than
+    # its fact, so the log says whether a Step came after the firing.
+    unread = {
+        _Fired.model_validate_json(decode_payload_bytes(payload)).schedule_id
+        for (payload,) in connection.execute(
+            "SELECT data_json FROM message_log WHERE name = 'schedule.fired' AND seq > "
+            "(SELECT coalesce(max(seq), 0) FROM message_log WHERE name = 'step.started')"
+        )
+    }
+    deadlines = [
+        _Deadline.model_validate_json(record.body)
+        for record in records(RetiredPartition.SCHEDULE)
+        if (kept := _Purpose.model_validate_json(record.body)).purpose
+        in {"work_deadline", "suspend_deadline"}
+        and (kept.phase == "pending" or kept.schedule_id in unread)
+    ]
     if not deadlines or any(
         _Metadata.model_validate_json(record.body).lifecycle != "open"
         for record in records(RetiredPartition.METADATA)
@@ -243,12 +253,13 @@ def _wakes(connection: sqlite3.Connection) -> list[_Wake]:
     *_, newest = records(RetiredPartition.RUN)
     latest = _Run.model_validate_json(newest.body)
     wakes: list[_Wake] = []
-    for deadline, unread in deadlines:
+    for deadline in deadlines:
+        fired = deadline.schedule_id in unread
         if isinstance(target := deadline.target, _WorkTarget):
             item = items[target.work_item_id]
-            if unread or _waits_on(target, item):
+            if fired or _waits_on(target, item):
                 wakes.append(_work_wake(deadline, item, latest.invocation.run_id))
-        elif unread or _still_suspended(target, latest):
+        elif fired or _still_suspended(target, latest):
             wakes.append(_suspend_wake(deadline, target))
     return wakes
 
