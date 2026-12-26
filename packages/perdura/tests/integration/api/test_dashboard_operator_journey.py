@@ -546,8 +546,9 @@ async def test_access_opens_for_the_person_who_has_just_signed_in(
         assert published.is_file()
 
 
+@pytest.mark.parametrize("seen_by", ["the person checks again", "the person returns"])
 async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    seen_by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tailscale = tmp_path / "bin"
     install_tailscale(tailscale, monkeypatch)
@@ -566,8 +567,19 @@ async def test_access_can_be_chosen_once_the_host_is_able_to_open_it(
         ).to_be_visible()
         # The person signs the computer in from a terminal, not from this page.
         (tailscale / "state.in").touch()
-        await connection.get_by_role("button", name="Re-check").click()
+        if seen_by == "the person returns":
+            # A look during a read that began before the sign-in starts no other.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while await anywhere.get_attribute("aria-pressed") == "true":
+                    await page.evaluate(_LOOK, "visible")
+                    await anyio.sleep(0.2)
+        else:
+            # The page also refreshes by itself, and offers no check once it knows.
+            await connection.get_by_role("button", name="Re-check").evaluate_all(
+                "buttons => buttons.forEach((button) => button.click())"
+            )
         await expect(anywhere).to_have_attribute("aria-pressed", "false")
+        await expect(connection.get_by_role("button", name="Re-check")).to_have_count(0)
         await expect(connection).not_to_contain_text("Access from anywhere is ready.")
         assert not (tailscale / "state.on").exists()
         await anywhere.click()
