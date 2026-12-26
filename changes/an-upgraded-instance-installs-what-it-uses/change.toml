@@ -13,7 +13,7 @@ statement = "Authorized automatic once-only installation of missing on-demand Pl
 
 [change.contract]
 version = 1
-approved_base = "6268bd13bf5756ef111e286f07e12f21162b8db2" # pragma: allowlist secret
+approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
