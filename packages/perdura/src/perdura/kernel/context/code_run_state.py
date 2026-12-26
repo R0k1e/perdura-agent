@@ -438,6 +438,8 @@ class CodeRunClaim(BaseModel):
     context_id: ContextId
     claim_id: MessageId
     goal_revision: int = Field(default=0, ge=0)
+    # What people had asked of the Context when its lane took this code.
+    control_revision: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     # Absent when the code runs under the flags of its own request.
     limit: CodeRunLimit | None = Field(
         default=None, exclude_if=lambda value: value is None

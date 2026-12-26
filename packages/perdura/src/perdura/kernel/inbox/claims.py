@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_owned_operations import OperationOperation
@@ -58,6 +58,7 @@ from perdura.kernel.context.delegation import (
 )
 from perdura.kernel.context.lost_inferences import inference_phase
 from perdura.kernel.context.message_migrations import context_message_version
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.operation_source import only_waits
 from perdura.kernel.context.rows import (
@@ -361,21 +362,20 @@ def calling_code(
         or context.paused
         or claim.context_id != context.context_id
         or claim.goal_revision != goal_revision(rows)
-        or stopped_since_request(rows, operation)
+        or ended_by_cancel(context, claim)
     ):
         return None
     return claim
 
 
-def stopped_since_request(rows: RowReader, operation: NativeOperationRecord) -> bool:
-    """Whether a person cancelled the Context's work after this call began."""
+def ended_by_cancel(context: ContextMetadata, claim: CodeRunClaim) -> bool:
+    """Whether a person cancelled the Context's work after this code was taken.
 
-    context = context_of(rows)
-    cancelled_at = context.last_cancelled_at
-    if cancelled_at is None and context.control_action is ContextControlAction.CANCEL:
-        # Written before the latest cancel had a time of its own.
-        cancelled_at = context.control_occurred_at
-    return cancelled_at is not None and cancelled_at >= operation.requested_at
+    It ends the code and with it every call that has not started, also one the
+    code asks for before its process hears of the cancel.
+    """
+
+    return context.last_cancel_revision > claim.control_revision
 
 
 def goal_revision(rows: RowReader) -> int:
@@ -476,18 +476,24 @@ def _claim_of_ended_code(
         or authorization.goal_epoch != context_of(rows).permission_goal_epoch
     ):
         return None
+    ended = settlement_of(rows, claim_id)
+    if ended is None or (
+        ended.outcome is CodeRunOutcome.INTERRUPTED
+        and any(
+            call.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+            and call.name not in WAIT_ONLY_SYSCALLS
+            for call in ended.operations
+        )
+    ):
+        return None
+    return ended.claim
+
+
+def settlement_of(rows: RowReader, claim_id: str) -> CodeRunSettlement | None:
+    """How the code of one claim ended, None while it has not."""
+
     for record in rows.where(CODE_RUN_RECORD, "claim", claim_id):
-        ended = rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
-        if ended is None or (
-            ended.outcome is CodeRunOutcome.INTERRUPTED
-            and any(
-                call.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
-                and call.name not in WAIT_ONLY_SYSCALLS
-                for call in ended.operations
-            )
-        ):
-            return None
-        return ended.claim
+        return rows.get(CODE_RUN_SETTLEMENT, str(record.code_run_id))
     return None
 
 
@@ -639,13 +645,14 @@ __all__ = [
     "end_inputs",
     "end_old_news",
     "end_untold",
+    "ended_by_cancel",
     "goal_revision",
     "receive_input",
     "receive_own_fact",
     "release_answer",
     "release_inputs",
+    "settlement_of",
     "settlement_wakes",
-    "stopped_since_request",
     "take_awaited_input",
     "take_past_agent",
 ]

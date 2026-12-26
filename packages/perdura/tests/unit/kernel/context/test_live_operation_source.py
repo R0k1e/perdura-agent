@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from helpers.lived_context import LivedContext, open_lived_context
-from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
@@ -40,7 +40,6 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
-    OccurredAt,
     OperationId,
     PluginContentDigest,
     PluginName,
@@ -276,11 +275,7 @@ async def _unknown_code(asking: _Asking) -> None:
         pytest.param(_record(paused=True), id="paused"),
         pytest.param(_record(permission_goal_epoch=7), id="another-goal"),
         pytest.param(
-            _record(
-                control_action=ContextControlAction.CANCEL,
-                control_occurred_at=OccurredAt(10_000_000_000),
-            ),
-            id="cancelled",
+            _record(control_revision=1, last_cancel_revision=1), id="cancelled"
         ),
         pytest.param(_revised, id="revised"),
         pytest.param(_unknown_code, id="unknown-code"),
@@ -309,6 +304,19 @@ async def test_no_later_control_revives_a_cancelled_call(
     if restarted:
         asking.context = await asking.context.reopened(tmp_path / "domain.db")
     assert not await asking.continues()
+
+
+async def test_cancelled_code_asks_for_nothing_more(asking: _Asking) -> None:
+    """Its process may not have heard of the cancel yet."""
+
+    await asking.context.cancels()
+    with pytest.raises(ContextCommandRefused):
+        await asking.context.calls(
+            asking.claim,
+            "web.download",
+            {},
+            phase=OperationPhase.REQUEST_COMMITTED,
+        )
 
 
 async def test_a_call_made_after_a_cancel_waits_on(asking: _Asking) -> None:

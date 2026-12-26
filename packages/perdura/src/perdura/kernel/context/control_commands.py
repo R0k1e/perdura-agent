@@ -145,7 +145,6 @@ def control_context(tx: ContextTransaction, data: ControlContext) -> None:
     }
     if action is ContextControlAction.CANCEL:
         updates["last_cancel_revision"] = revision
-        updates["last_cancelled_at"] = data.occurred_at
     if action in {ContextControlAction.PAUSE, ContextControlAction.RESUME}:
         updates["paused"] = action is ContextControlAction.PAUSE
     tx.put(context.model_copy(update=updates))

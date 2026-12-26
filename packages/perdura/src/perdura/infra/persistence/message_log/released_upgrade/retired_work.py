@@ -1100,6 +1100,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         for step in steps
     )
     ends = _claimed_command_ends(connection)
+    controls = _control_revisions(connection)
     return RetiredWork(
         admissions=tuple(
             admission
@@ -1126,6 +1127,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                 record,
                 archived,
                 context_id=ContextId(str(root[1])),
+                control_revision=controls(record.claim_id),
                 goes_on=_run_goes_on(endings.get(step.run_id)),
             )
             for step, record, archived in zip(steps, records, archive, strict=True)
@@ -1147,6 +1149,7 @@ def _settled(
     archived: ArchivedCodeRun,
     *,
     context_id: ContextId,
+    control_revision: int,
     goes_on: bool,
 ) -> CodeRunSettlement:
     """How a converted CodeRun ended, as every reader of a settlement reads it.
@@ -1163,6 +1166,7 @@ def _settled(
             code_run_id=record.code_run_id,
             context_id=context_id,
             claim_id=record.claim_id,
+            control_revision=control_revision,
         ),
         outcome=outcome,
         detail=archived.error.summary
@@ -1200,6 +1204,28 @@ def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:
             # instructions in force now, as a restart of the release ran it.
             return len(replaced)
         return bisect_left(replaced, at)
+
+    return revision
+
+
+def _control_revisions(
+    connection: sqlite3.Connection,
+) -> Callable[[MessageId | None], int]:
+    """How often a person had controlled the Context when a Step started."""
+
+    controlled = [
+        int(seq)
+        for (seq,) in connection.execute(
+            "SELECT seq FROM message_log WHERE name = ? ORDER BY seq",
+            ("context.controlled",),
+        )
+    ]
+
+    def revision(started: MessageId | None) -> int:
+        at = _position_of(connection, started)
+        # A start the log does not hold counts as before every control, so a
+        # cancel of the release still ends what its code asked for.
+        return 0 if at is None else bisect_left(controlled, at)
 
     return revision
 

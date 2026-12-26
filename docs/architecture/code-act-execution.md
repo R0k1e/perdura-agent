@@ -104,8 +104,11 @@ inside a Host call, for a WorkItem or for an approval, ends as soon as its code
 is cancelled, so the process stays. The end of a wait for an approval does not
 end the call: however its code ended, the call and its card stay open across
 Host restarts, a later approval carries it out once, and the model reads its
-outcome as an Inbox input. A cancel of the Agent's work ends every call that
-waited then, and no later Pause or Resume revives one.
+outcome as an Inbox input. A person's cancel of the Agent's work ends every
+call of its code that has not started, also one the code asks for before its
+process hears of the cancel, and no later Pause or Resume revives one. Code
+taken after the cancel is not touched: each claim keeps the control revision
+it was taken under.
 
 Every call of code is answered. A new call refused before anything of it was
 written, or whose earlier file writes or reads could not be recorded, reads

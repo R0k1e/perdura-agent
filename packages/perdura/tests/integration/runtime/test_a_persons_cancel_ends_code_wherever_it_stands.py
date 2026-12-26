@@ -5,7 +5,7 @@ process is told of the cancel a moment later. Each test holds the code at one
 place, cancels, and lets the refusal arrive first, as on a loaded machine.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -29,9 +29,12 @@ from perdura.abi.execution.sandbox_submission import SandboxSubmission
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     RecordedSyscallOutcome,
+    SandboxSyscallReply,
+    SandboxSyscallRequest,
     SyscallRequest,
 )
 from perdura.infra.coderun.code_residency import ContextCodeEffects
+from perdura.infra.runtime.effects.runner import ContextEffects
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunFileLimit,
     SandboxCodeRunResult,
@@ -56,38 +59,25 @@ pytestmark = pytest.mark.anyio
 
 
 class _HeldCall:
-    """The first call of one name, held after its request and before its start."""
+    """The first call of one name, held where a test asks for it."""
 
     def __init__(self, name: str) -> None:
         self._name = name
         self.reached = anyio.Event()
         self.may_start = anyio.Event()
 
-    async def hold(self, request: SyscallRequest) -> None:
-        if str(request.name) == self._name and not self.reached.is_set():
+    async def hold(self, name: str) -> None:
+        if name == self._name and not self.reached.is_set():
             self.reached.set()
             await self.may_start.wait()
 
 
-def _hold(monkeypatch: pytest.MonkeyPatch, name: str) -> _HeldCall:
-    held = _HeldCall(name)
-    carry_out = ContextCodeEffects.__call__
+def _tell_the_process_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the process hear of a cancel only once its code has ended."""
+
     run = SandboxProcess.run_code
     cancel = SandboxProcess.cancel_code
     code_ended = anyio.Event()
-
-    async def carry_out_later(
-        self: ContextCodeEffects,
-        request: SyscallRequest,
-        *,
-        operation_id: OperationId,
-        origin: CodeRunOperationOrigin,
-        entry: EffectEntry,
-    ) -> RecordedSyscallOutcome:
-        await held.hold(request)
-        return await carry_out(
-            self, request, operation_id=operation_id, origin=origin, entry=entry
-        )
 
     async def run_and_tell(
         self: SandboxProcess,
@@ -115,9 +105,31 @@ def _hold(monkeypatch: pytest.MonkeyPatch, name: str) -> _HeldCall:
             await code_ended.wait()
         return await cancel(self, token)
 
-    monkeypatch.setattr(ContextCodeEffects, "__call__", carry_out_later)
     monkeypatch.setattr(SandboxProcess, "run_code", run_and_tell)
     monkeypatch.setattr(SandboxProcess, "cancel_code", cancel_after_the_refusal)
+
+
+def _hold(monkeypatch: pytest.MonkeyPatch, name: str) -> _HeldCall:
+    """Hold a call after its request and before its start."""
+
+    held = _HeldCall(name)
+    _tell_the_process_last(monkeypatch)
+    carry_out = ContextCodeEffects.__call__
+
+    async def carry_out_later(
+        self: ContextCodeEffects,
+        request: SyscallRequest,
+        *,
+        operation_id: OperationId,
+        origin: CodeRunOperationOrigin,
+        entry: EffectEntry,
+    ) -> RecordedSyscallOutcome:
+        await held.hold(str(request.name))
+        return await carry_out(
+            self, request, operation_id=operation_id, origin=origin, entry=entry
+        )
+
+    monkeypatch.setattr(ContextCodeEffects, "__call__", carry_out_later)
     return held
 
 
@@ -137,6 +149,12 @@ async def _running_code(
 async def _state(host: LaneHost, context: str, predicate, what: str) -> ContextView:
     return await wait_for_context_state(
         host_server_state(host.app), context_id=context, predicate=predicate, what=what
+    )
+
+
+def _said(text: str) -> Callable[[ContextView], bool]:
+    return lambda state: any(
+        getattr(message.content, "text", None) == text for message in state.messages
     )
 
 
@@ -194,6 +212,36 @@ async def test_code_cancelled_in_a_call_is_recorded_as_cancelled(
     assert stopped.detail == "The operator cancelled this CodeRun"
 
 
+async def test_cancelled_code_sends_nothing_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Host takes the request after the cancel, before the process hears of it."""
+
+    held = _HeldCall("communication.channel.send")
+    _tell_the_process_last(monkeypatch)
+    ask = ContextEffects.__call__
+
+    async def ask_later(
+        self: ContextEffects, request: SandboxSyscallRequest
+    ) -> SandboxSyscallReply:
+        await held.hold(str(request.name))
+        return await ask(self, request)
+
+    monkeypatch.setattr(ContextEffects, "__call__", ask_later)
+    code = "await me.dashboard.send('Too late')"
+    async with _running_code(tmp_path, monkeypatch, code) as (host, context):
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await held.reached.wait()
+            await _cancel(host, context)
+        finally:
+            held.may_start.set()
+        stopped = await _settled(host, context)
+        ended = await _state(host, context, lambda _: True, "what the code sent")
+    assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback
+    assert not _said("Too late")(ended)
+
+
 @pytest.mark.parametrize(
     "between",
     [
@@ -207,15 +255,7 @@ async def test_code_cancelled_between_two_calls_is_recorded_as_cancelled(
 ) -> None:
     code = f"import asyncio\nawait me.dashboard.send('Here')\n{between}"
     async with _running_code(tmp_path, monkeypatch, code) as (host, context):
-        await _state(
-            host,
-            context,
-            lambda state: any(
-                getattr(message.content, "text", None) == "Here"
-                for message in state.messages
-            ),
-            "the code to have made its call",
-        )
+        await _state(host, context, _said("Here"), "the code to have made its call")
         await _cancel(host, context)
         stopped = await _settled(host, context)
     assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback

@@ -245,6 +245,21 @@ def _goal_revision(connection: sqlite3.Connection) -> int:
     )
 
 
+def _last_cancel(connection: sqlite3.Connection) -> int:
+    """The control revision of the latest cancel, 0 when there was none."""
+
+    return max(
+        (
+            revision
+            for revision, (_position, _name, _at, fact) in enumerate(
+                _facts(connection, ("context.controlled",)), start=1
+            )
+            if fact["action"] == "cancel"
+        ),
+        default=0,
+    )
+
+
 def _operations(connection: sqlite3.Connection) -> Iterator[StoredJson]:
     """Every Operation once, as the open ones say it now."""
 
@@ -365,6 +380,8 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     for name, partition in _COPIED.items():
         for record in tuple(released_records(connection, partition)):
             fields = record.fields
+            if name == kinds.CONTEXT.name:
+                fields = {**fields, "last_cancel_revision": _last_cancel(connection)}
             if name == kinds.MESSAGE.name:
                 fields = with_unreached_author(fields)
             rows.put(kinds.CONTEXT_KINDS.named(name), fields)

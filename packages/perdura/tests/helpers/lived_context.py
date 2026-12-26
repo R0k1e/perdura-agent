@@ -374,6 +374,7 @@ class LivedContext(StoredContext):
             context_id=submission.context_id,
             claim_id=MessageId(f"{name}:claimed"),
             goal_revision=revision,
+            control_revision=(await self.store.read(context_record)).control_revision,
         )
         await self.happens(
             CLAIM_CODE_RUN,

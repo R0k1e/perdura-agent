@@ -50,10 +50,11 @@ from perdura.kernel.inbox.claims import (
     claimed_answer,
     consume_returned_input,
     end_inputs,
+    ended_by_cancel,
     goal_revision,
     receive_own_fact,
     release_answer,
-    stopped_since_request,
+    settlement_of,
     take_awaited_input,
 )
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
@@ -102,6 +103,22 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
         _require_live_source(tx, held, has_handle=has_handle)
 
 
+def _reports_by_itself(rows: RowReader, operation: NativeOperationRecord) -> bool:
+    """Whether the end of a call is news, because its code no longer awaits it.
+
+    A call that ends because a person cancelled the Context's work tells
+    nobody: it must not start work.
+    """
+
+    origin = operation.origin
+    if not isinstance(origin, CodeRunOperationOrigin) or not outlived_its_code(
+        rows, operation
+    ):
+        return False
+    ended = settlement_of(rows, str(origin.claim_message_id))
+    return ended is None or not ended_by_cancel(context_of(rows), ended.claim)
+
+
 def outlived_its_code(rows: RowReader, operation: NativeOperationRecord) -> bool:
     """Whether a call waited for an approval and its code has ended by now."""
 
@@ -129,12 +146,8 @@ def _write_end(tx: ContextTransaction, operation: NativeOperationRecord) -> None
     if operation.outcome is OperationOutcome.SUCCEEDED:
         _keep_result(tx, operation)
         _consume_input(tx, operation)
-    # Nobody awaits a call that outlived its code. One that ends because a
-    # person stopped the Context's work tells nobody: it must not start work.
-    if (
-        context_of(tx).lifecycle is ContextLifecycle.OPEN
-        and outlived_its_code(tx, operation)
-        and not stopped_since_request(tx, operation)
+    if context_of(tx).lifecycle is ContextLifecycle.OPEN and _reports_by_itself(
+        tx, operation
     ):
         receive_own_fact(tx, SyscallEnded(operation_id=operation.operation_id))
     if (send := send_of(operation)) is not None:
@@ -291,10 +304,14 @@ def _require_live_source(
 
 
 def runs_now(rows: RowReader, origin: CodeRunOperationOrigin) -> bool:
-    """Whether the code that makes this call runs, under the current goal."""
+    """Whether the code that makes this call runs and may still ask for work."""
 
     claim = _claimed(rows, origin)
-    return claim is not None and claim.goal_revision == goal_revision(rows)
+    return (
+        claim is not None
+        and claim.goal_revision == goal_revision(rows)
+        and not ended_by_cancel(context_of(rows), claim)
+    )
 
 
 def _claimed(rows: RowReader, origin: CodeRunOperationOrigin) -> CodeRunClaim | None:

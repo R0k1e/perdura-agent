@@ -177,7 +177,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     error_category,
 )
-from perdura.kernel.inbox.claims import goal_revision
+from perdura.kernel.inbox.claims import ended_by_cancel, goal_revision
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
@@ -352,7 +352,6 @@ class _HeldAuthority:
 @dataclass
 class _RunningCode:
     claim: CodeRunClaim
-    control_revision: int
     authority: _HeldAuthority
     execute: ExecuteCodeRun
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
@@ -1062,7 +1061,10 @@ class ContextLanes:
         return clip_cell(event, _EVENT_CHARS)
 
     async def _claim_code_run(
-        self, submission: CodeRunSubmission, limit: CodeRunLimit | None
+        self,
+        submission: CodeRunSubmission,
+        limit: CodeRunLimit | None,
+        now: ContextNow,
     ) -> CodeRunClaim:
         command_id = derive_downstream_command_id(
             MessageId(str(submission.code_run_id)), CLAIM_CODE_RUN
@@ -1072,6 +1074,7 @@ class ContextLanes:
             context_id=self.context_id,
             claim_id=derive_message_id(command_id, 0),
             goal_revision=submission.goal_revision,
+            control_revision=now.record.control_revision,
             limit=limit,
         )
         await self._submit_retry(
@@ -1116,20 +1119,16 @@ class ContextLanes:
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             return False
 
-    async def _ended_before_code(
-        self, claim: CodeRunClaim, control_revision: int
-    ) -> bool:
+    async def _ended_before_code(self, claim: CodeRunClaim) -> bool:
         """Settle claimed code that must not start any more; whether it was."""
 
         work = await self._work()
         if not self._stopping and _may_run(claim, work):
             return False
-        await self._end_unstarted_code(claim, control_revision, work)
+        await self._end_unstarted_code(claim, work)
         return True
 
-    async def _end_unstarted_code(
-        self, claim: CodeRunClaim, control_revision: int, work: LaneWork
-    ) -> None:
+    async def _end_unstarted_code(self, claim: CodeRunClaim, work: LaneWork) -> None:
         """Settle a claim whose code was not sent to its process.
 
         A Context that moved on, or a person who stopped it, cancelled it. The
@@ -1143,7 +1142,7 @@ class ContextLanes:
             detail = "The Context stopped or its goal changed before code execution"
         elif (asked := work.cancelled.get(claim.code_run_id)) is not None:
             detail = asked
-        elif work.now.record.last_cancel_revision > control_revision:
+        elif ended_by_cancel(work.now.record, claim):
             detail = _OPERATOR_CANCELLED
         else:
             outcome = CodeRunOutcome.INTERRUPTED
@@ -1352,7 +1351,7 @@ class ContextLanes:
         resident_security = RequestFlags()
         idle_seconds = self._residency.code_idle_reclaim_seconds
         # The claim whose code is not yet running, for a stop to settle.
-        opening: tuple[CodeRunClaim, int] | None = None
+        opening: CodeRunClaim | None = None
         try:
             async with AsyncExitStack() as residency, anyio.create_task_group() as runs:
                 try:
@@ -1463,22 +1462,21 @@ class ContextLanes:
                                 # settled, or the Context lost its authority.
                                 await _receive_unless(subscription, self._code_ended)
                                 continue
-                        control_revision = now.record.control_revision
                         try:
                             async with self._code_value_lock:
                                 # A stop between the claim and its note here
                                 # would leave code that never ran as running.
                                 with anyio.CancelScope(shield=True):
                                     claim = await self._claim_code_run(
-                                        submission, limit
+                                        submission, limit, now
                                     )
-                                    opening = claim, control_revision
+                                    opening = claim
                         except ContextCommandRefused:
                             later = await self._contexts.now(self.context_id)
                             if later.record.lifecycle is not ContextLifecycle.OPEN:
                                 continue
                             raise
-                        if await self._ended_before_code(*opening):
+                        if await self._ended_before_code(opening):
                             continue
                         if isinstance(code, StoredRowInvalid):
                             await self._settle_code_run(
@@ -1542,7 +1540,7 @@ class ContextLanes:
                                 self._resident = _HeldAuthority(
                                     process_policy, resident_security, now.position
                                 )
-                                if await self._ended_before_code(*opening):
+                                if await self._ended_before_code(opening):
                                     break
                                 if execute is None:
                                     await residency.enter_async_context(
@@ -1552,7 +1550,7 @@ class ContextLanes:
                                         factory(submission, file_policy=file_policy)
                                     )
                                     self._code_residency_broken = False
-                                if await self._ended_before_code(*opening):
+                                if await self._ended_before_code(opening):
                                     break
                                 opened = execute
                             except Exception as error:
@@ -1562,12 +1560,12 @@ class ContextLanes:
                                 if not (changed and execute is not None):
                                     await residency.aclose()
                                     execute = None
-                                if await self._ended_before_code(*opening):
+                                if await self._ended_before_code(opening):
                                     break
                                 if provider_stop_marked():
                                     # The stop took what the start needed.
                                     await self._end_unstarted_code(
-                                        *opening, await self._work()
+                                        opening, await self._work()
                                     )
                                     break
                                 if changed:
@@ -1594,7 +1592,6 @@ class ContextLanes:
                             continue
                         active = _RunningCode(
                             claim=claim,
-                            control_revision=control_revision,
                             authority=_HeldAuthority(
                                 file_policy, security, now.position
                             ),
@@ -1610,23 +1607,19 @@ class ContextLanes:
             with anyio.CancelScope(shield=True):
                 try:
                     if opening is not None:
-                        await self._end_left_opening(*opening)
+                        await self._end_left_opening(opening)
                     await self._release_code_work()
                 finally:
                     await subscription.aclose()
 
-    async def _end_left_opening(
-        self, claim: CodeRunClaim, control_revision: int
-    ) -> None:
+    async def _end_left_opening(self, claim: CodeRunClaim) -> None:
         """Settle the claim a stop cut while its process still opened."""
 
         try:
             if await self._read(
                 lambda rows: open_code_run(rows, claim.code_run_id) is not None
             ):
-                await self._end_unstarted_code(
-                    claim, control_revision, await self._work()
-                )
+                await self._end_unstarted_code(claim, await self._work())
         except (ContextCommandRefused, ContextRuntimeUnavailableError):
             # The next start of this Context settles what it could not record.
             logger.warning(
@@ -1665,7 +1658,7 @@ class ContextLanes:
                 )
             # A closing Context can claim cancelled submissions only to settle
             # them; no runtime is opened and no code is sent to the sandbox.
-            claim = await self._claim_code_run(submission, None)
+            claim = await self._claim_code_run(submission, None, work.now)
             await self._settle_code_run(
                 ended_without_result(
                     claim,
@@ -1993,7 +1986,7 @@ class ContextLanes:
                 )
             elif asked is not None:
                 active.cancel(asked)
-            elif work.now.record.last_cancel_revision > active.control_revision:
+            elif ended_by_cancel(work.now.record, claim):
                 active.cancel(_OPERATOR_CANCELLED)
             else:
                 active.authority.widen(read.policy, read.position)

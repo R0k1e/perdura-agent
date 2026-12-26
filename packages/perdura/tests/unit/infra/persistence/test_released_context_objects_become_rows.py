@@ -25,6 +25,10 @@ from perdura.infra.persistence.message_log.released_upgrade.context_rows import 
 from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
     create_object_tables,
 )
+from perdura.infra.persistence.message_log.released_upgrade.retired_work import (
+    convert_retired_work,
+    read_retired_work,
+)
 from perdura.infra.persistence.message_log.released_upgrade.settled_inbox import (
     settle_inbox,
 )
@@ -39,6 +43,8 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
+    CODE_RUN_SETTLEMENT,
+    CONTEXT,
     GOAL_REVISION,
     INPUT,
     MESSAGE,
@@ -49,6 +55,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.inbox.claims import ended_by_cancel
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
 from pydantic import JsonValue
@@ -116,8 +123,10 @@ def _position(connection: sqlite3.Connection) -> LogPosition:
     return owner.position
 
 
-def _append_fact(connection: sqlite3.Connection, identity: str, payload: str) -> None:
-    """Commit one more `context.metadata_changed`, framed as the last fact is."""
+def _append_fact(
+    connection: sqlite3.Connection, name: str, identity: str, payload: str
+) -> None:
+    """Commit one more fact of this name, framed as the last fact is."""
 
     connection.execute("CREATE TEMP TABLE fact AS SELECT * FROM message_log LIMIT 0")
     connection.execute(
@@ -125,9 +134,8 @@ def _append_fact(connection: sqlite3.Connection, identity: str, payload: str) ->
     )
     connection.execute(
         "UPDATE fact SET seq = seq + 1, message_id = ?, command_id = ?, "
-        "batch_index = 0, batch_size = 1, name = 'context.metadata_changed', "
-        "data_json = ?",
-        (identity, identity, encode_payload_bytes(payload)),
+        "batch_index = 0, batch_size = 1, name = ?, data_json = ?",
+        (identity, identity, name, encode_payload_bytes(payload)),
     )
     connection.execute("INSERT INTO message_log SELECT * FROM fact")
     connection.execute("DROP TABLE fact")
@@ -389,12 +397,54 @@ def test_revised_instructions_are_counted_under_both_of_their_names(
 ) -> None:
     for number, revised in enumerate((None, "Count the pears."), start=1):
         _append_fact(
-            released, f"changed-{number}", json.dumps({"title": "Fruit", name: revised})
+            released,
+            "context.metadata_changed",
+            f"changed-{number}",
+            json.dumps({"title": "Fruit", name: revised}),
         )
 
     (revision,) = _written(released).all(GOAL_REVISION)
 
     assert revision.value == 1
+
+
+def test_a_cancel_of_the_release_still_ends_the_code_before_it(
+    released: sqlite3.Connection,
+) -> None:
+    """A later pause was all that the release itself remembered."""
+
+    for number, action in enumerate(("cancel", "pause"), start=1):
+        _append_fact(
+            released,
+            "context.controlled",
+            f"controlled-{number}",
+            json.dumps({"action": action}),
+        )
+
+    rows = _written(released)
+
+    (context,) = rows.all(CONTEXT)
+    ended = rows.all(CODE_RUN_SETTLEMENT)
+    assert context.last_cancel_revision == 1
+    assert ended
+    assert all(ended_by_cancel(context, end.claim) for end in ended)
+
+
+def test_code_the_release_started_after_a_control_says_so(tmp_path: Path) -> None:
+    store = _with_most("context.step")
+    shutil.copy(store, tmp_path / "domain.db")
+    with closing(sqlite3.connect(tmp_path / "domain.db")) as connection:
+        connection.execute(
+            "UPDATE message_log SET name = 'context.controlled' "
+            "WHERE seq = (SELECT MIN(seq) FROM message_log)"
+        )
+        for transform in RELEASED_UPGRADE_TRANSFORMS:
+            if transform is convert_retired_work:
+                break
+            transform(connection)
+        work = read_retired_work(connection)
+    assert work is not None
+    assert {end.claim.control_revision for end in work.settled} == {1}
 
 
 def test_a_record_of_a_kind_no_release_wrote_refuses_the_store(

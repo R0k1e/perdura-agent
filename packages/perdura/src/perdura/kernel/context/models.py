@@ -146,13 +146,10 @@ class ContextMetadata(BaseModel):
     )
     paused: bool = False
     control_revision: int = Field(default=0, ge=0)
-    # The latest cancel remains visible after later pause or resume controls.
+    # The latest cancel, also after later controls: none of them revives what the
+    # code it ended had asked for.
     last_cancel_revision: int = Field(
         default=0, ge=0, exclude_if=lambda value: value == 0
-    )
-    # When that cancel was, so that no later control revives a call it ended.
-    last_cancelled_at: OccurredAt | None = Field(
-        default=None, exclude_if=lambda value: value is None
     )
     control_action: ContextControlAction | None = None
     control_execution_id: RunId | None = None
