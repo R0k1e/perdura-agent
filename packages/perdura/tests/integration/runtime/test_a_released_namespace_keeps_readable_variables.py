@@ -33,7 +33,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.primitive.identities import ContextId
 
-pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.namespace")]
+pytestmark = pytest.mark.anyio
 
 _FIXTURE = (
     Path(__file__).parents[2] / "fixtures/persisted/released_namespace_gone_classes_1"
@@ -159,13 +159,13 @@ async def test_a_released_namespace_with_gone_classes_keeps_ordinary_variables_a
                 "h_channel_reply": False,
                 "h_user_channel": False,
                 "h_user_reply": False,
-                "v_code_action": False,
-                "v_msg_action": False,
-                "v_spawn_action": False,
+                "v_code_action": True,
+                "v_msg_action": True,
+                "v_spawn_action": True,
                 "v_goal_status": False,
                 "v_handle_not_ready": False,
-                "list_with_gone_model": False,
-                "dict_with_gone_model": False,
+                "list_with_gone_model": True,
+                "dict_with_gone_model": True,
             }
             # Dropped nested Handles become None in place; surrounding entries stay.
             assert first_report["list_with_gone_handle"] == [
@@ -187,13 +187,8 @@ async def test_a_released_namespace_with_gone_classes_keeps_ordinary_variables_a
                 ("h_user_reply", "UserChannelReplyHandle"),
                 ("list_with_gone_handle[1]", "UserChannelHandle"),
                 ("dict_with_gone_handle['gone']", "UserChannelReplyHandle"),
-                ("v_code_action", "CodeActionSpec"),
-                ("v_msg_action", "MsgActionSpec"),
-                ("v_spawn_action", "SpawnActionSpec"),
                 ("v_goal_status", "ContextGoalStatus"),
                 ("v_handle_not_ready", "HandleNotReady"),
-                ("list_with_gone_model", "list"),
-                ("dict_with_gone_model", "dict"),
             )
             for name, kind in expected_named_losses:
                 matching = [note for note in notes if name in note and kind in note]

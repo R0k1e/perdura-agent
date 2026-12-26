@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import io
-import pickle
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from enum import StrEnum, unique
 from hashlib import sha256
 from pickle import PickleBuffer
-from types import MappingProxyType
 from typing import Annotated, BinaryIO, NewType, Protocol, Self
 
 import cloudpickle
@@ -111,72 +109,9 @@ def dump_namespace_recording_memo(
     return pickler.memo.copy()
 
 
-_MOVED_NAMESPACE_MODULE_EXPORTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    (
-        "perdura.abi.execution.context_operations",
-        "perdura.abi.execution.context_operation_names",
-        ("ContextHostOperation",),
-    ),
-    (
-        "perdura.abi.execution.run_owned_operations",
-        "perdura.abi.execution.operation_names",
-        ("OperationOperation",),
-    ),
-    (
-        "perdura.abi.notice.agent_context",
-        "perdura.abi.notice.data_plane_observation",
-        (
-            "AgentDataPlaneBufferOverLimitOmission",
-            "AgentDataPlaneFunction",
-            "AgentDataPlaneHandleObservation",
-            "AgentDataPlaneHandleOperation",
-            "AgentDataPlaneNamespaceObservation",
-            "AgentDataPlaneUnserializableOmission",
-            "AgentDataPlaneVariable",
-            "CheckpointOmissionKind",
-        ),
-    ),
-    (
-        "perdura.abi.plugin.permission",
-        "perdura.abi.plugin.capability",
-        ("FilesystemObjectExtent", "PermissionLevel"),
-    ),
-    (
-        "perdura.abi.tool.handle_ready",
-        "perdura.abi.tool.handle_status",
-        ("HandleIdentityKind",),
-    ),
-)
-
-_MOVED_NAMESPACE_GLOBALS: Mapping[tuple[str, str], tuple[str, str]] = MappingProxyType(
-    {
-        (old_module, name): (new_module, name)
-        for old_module, new_module, names in _MOVED_NAMESPACE_MODULE_EXPORTS
-        for name in names
-    }
-)
-
-
-def resolve_moved_namespace_global(module: str, name: str) -> tuple[str, str]:
-    """Map a released persisted global ``(module, name)`` to its current home.
-
-    Namespaces persisted by v0.1.4 name classes by the module they lived in
-    when pickled. Relocating here keeps released stores readable without
-    keeping forwarding names or importing Host-only modules into the sandbox.
-    """
-
-    return _MOVED_NAMESPACE_GLOBALS.get((module, name), (module, name))
-
-
-class _NamespaceUnpickler(pickle.Unpickler):
-    def find_class(self, module: str, name: str) -> object:
-        resolved_module, resolved_name = resolve_moved_namespace_global(module, name)
-        return super().find_class(resolved_module, resolved_name)
-
-
 def load_namespace(data: bytes) -> object:
     """Decode a Python graph inside the execution subprocess only."""
-    return _NamespaceUnpickler(io.BytesIO(data)).load()
+    return cloudpickle.loads(data)
 
 
 KernelBindingPath = tuple[str, ...]
@@ -776,5 +711,4 @@ __all__ = [
     "dump_namespace_recording_memo",
     "render_namespace_path",
     "resolve_kernel_binding",
-    "resolve_moved_namespace_global",
 ]

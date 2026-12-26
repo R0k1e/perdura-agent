@@ -51,7 +51,6 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceReduction,
     dump_namespace_into,
     dump_namespace_recording_memo,
-    resolve_moved_namespace_global,
 )
 from perdura.primitive.text import clip_cell
 
@@ -183,8 +182,7 @@ class _ValueGraphUnpickler(pickle.Unpickler):
             return self._nested_handle
         if module == __name__ and name == _value_graph_parts.__name__:
             return self._parts
-        resolved_module, resolved_name = resolve_moved_namespace_global(module, name)
-        return super().find_class(resolved_module, resolved_name)
+        return super().find_class(module, name)
 
     def _namespace_reference(self) -> object:
         return self._current_namespace

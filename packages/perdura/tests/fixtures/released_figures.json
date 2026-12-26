@@ -163,6 +163,22 @@
       "spend": [null, null, null, null, null]
     }
   ],
+  "released_namespace_gone_classes_1/instance": [
+    {
+      "steps": [],
+      "runs": [],
+      "spend": [null, null, null, null, null]
+    },
+    {
+      "steps": [
+        [1798243091.9360378, 1798243095.314962, "completed", "fake-model", 32, 50, 10, null, null, 5, null]
+      ],
+      "runs": [
+        ["succeeded", 1798243091.9360378, 1798243095.314962, 82, 10, null, null, 5, null]
+      ],
+      "spend": [10, null, null, 5, null]
+    }
+  ],
   "released_open_calls_1/opened_helper/instance": [
     {
       "steps": [],
