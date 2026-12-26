@@ -6,7 +6,7 @@ from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.routing import INPUT_ROUTED, ROUTE_INPUT, RouteInput
 from perdura.kernel.context.rows import INPUT, ContextTransaction
-from perdura.kernel.inbox.claims import claim_input
+from perdura.kernel.inbox.claims import take_past_agent
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import CommandName
 
@@ -19,15 +19,20 @@ def route_input(tx: ContextTransaction, data: RouteInput) -> None:
     """
 
     routed = data.routed
-    if not any(
-        entry.claimed_by is None and not entry.ended
-        for entry in tx.where(INPUT, "source", str(routed.input_message_id))
-    ):
+    entry = next(
+        (
+            entry
+            for entry in tx.where(INPUT, "source", str(routed.input_message_id))
+            if entry.claimed_by is None and not entry.ended
+        ),
+        None,
+    )
+    if entry is None:
         raise ContextCommandRefused("The input has already been taken")
     if routed.refused is None:
-        claim_input(
+        take_past_agent(
             tx,
-            routed.input_message_id,
+            entry,
             InputClaim(
                 kind=InputClaimKind.ROUTED, consumer_id=str(routed.target_context_id)
             ),

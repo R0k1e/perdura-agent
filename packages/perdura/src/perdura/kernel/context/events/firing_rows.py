@@ -95,8 +95,8 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.inbox.claims import (
-    end_inputs,
     receive_own_fact,
+    take_past_agent,
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.message_log import StoredRowInvalid
@@ -341,7 +341,7 @@ def claim_message(tx: ContextTransaction, data: ClaimMessageForSubscription) -> 
     taken = InputClaim(
         kind=InputClaimKind.SUBSCRIPTION, consumer_id=str(data.subscription_id)
     )
-    tx.put(entry.model_copy(update={"claimed_by": taken}))
+    take_past_agent(tx, entry, taken)
     _fire(
         tx,
         record,
@@ -352,7 +352,6 @@ def claim_message(tx: ContextTransaction, data: ClaimMessageForSubscription) -> 
         caused_by=data.input_message_id,
         claimed_input=data.input_message_id,
     )
-    end_inputs(tx)
 
 
 def fire_for_work(tx: ContextTransaction, value: WorkItemEventValue) -> None:

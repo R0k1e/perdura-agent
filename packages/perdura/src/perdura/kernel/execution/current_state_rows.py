@@ -17,7 +17,6 @@ from enum import StrEnum, unique
 from perdura.abi.context_observation import (
     subscription_line,
 )
-from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.plugin.events import (
     SubscriptionHoldReason,
@@ -54,7 +53,7 @@ from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_CLAIM,
     DELEGATION,
-    INFERENCE,
+    INPUT,
     MESSAGE,
     NAMESPACE,
     NAMESPACE_VIEW,
@@ -728,57 +727,31 @@ def workspace_directory_entries(reading: StateReading) -> tuple[ContextEntry, ..
 
 
 def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
-    """Messages routed or claimed without waking this Agent since it last ran."""
+    """Messages taken past this Agent that no turn has told it of."""
 
     rows = reading.rows
-    # At most one of the two newest is the inference now rendering its prompt.
-    ended = rows.sound(
-        INFERENCE, RowPage(lookup=("ended_turn", "1"), limit=2, newest_first=True)
-    )
-    previous = next(
-        (
-            admission.lifecycle.settled_at
-            for _number, admission in ended
-            if admission.origin.operation_id != reading.current_inference
-            and admission.lifecycle is not None
-        ),
-        None,
-    )
-    routed = []
-    # One routed or claimed before the last turn ended has ended.
-    for item in sound_inputs(rows, "live"):
-        if item.claimed_by is None or item.claimed_by.kind in {
-            InputClaimKind.CODE,
-            InputClaimKind.INFERENCE,
-            InputClaimKind.RUN,
-        }:
-            continue
-        posted = rows.get(MESSAGE, str(item.source_message_id))
-        if posted is None or (
-            previous is not None and float(posted.occurred_at) <= float(previous)
-        ):
-            continue
-        routed.append((item.claimed_by, posted))
-    if not routed:
+    counts = rows.counts(INPUT, "untold")
+    latest = sorted(
+        (number, str(entry.source_message_id), taker)
+        for taker in counts
+        for number, entry in rows.sound(
+            INPUT,
+            RowPage(lookup=("untold", taker), limit=_ROUTED_LATEST, newest_first=True),
+        )
+    )[-_ROUTED_LATEST:]
+    if not latest:
         return ()
-    counts: dict[tuple[str, str], int] = {}
-    for claim, _ in routed:
-        key = (claim.kind.value, claim.consumer_id)
-        counts[key] = counts.get(key, 0) + 1
-    lines = [
-        f"{kind} {consumer}: {count}" for (kind, consumer), count in counts.items()
-    ]
-    latest = routed[-_ROUTED_LATEST:]
+    lines = [f"{taker}: {count}" for taker, count in counts.items()]
     # The messages themselves are in the tail; this says who took them.
     lines.extend(
-        f"  {posted.message_id} -> {claim.consumer_id}" for claim, posted in latest
+        f"  {message} -> {taker.partition(' ')[2]}" for _, message, taker in latest
     )
     return (
         _entry(
             "routed",
             ROUTED_KIND,
             "Routed since your last inference:\n" + "\n".join(lines),
-            tuple(str(posted.message_id) for _, posted in latest),
+            tuple(message for _, message, _ in latest),
         ),
     )
 

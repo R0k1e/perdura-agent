@@ -22,7 +22,7 @@ CONTEXT_LOOKUPS: dict[str, PersistedStructure] = {
         digest="d272259cdb475abb993a2eea6d7bea37b86d4e232e716527ab1a37168d680727"  # pragma: allowlist secret
     ),
     "input": PersistedStructure(
-        digest="fed7aa93d31911b26683a92d9bdc261691d050c964bc49099651dbd73124e208"  # pragma: allowlist secret
+        digest="d8b7e1eea8c26721cc3145e1bb8c938935b9e448b478fb62c3ef3a46153a4808"  # pragma: allowlist secret
     ),
     "inference": PersistedStructure(
         digest="f5424930329a04c80faa2753fc8efd2b0c957b9ed430a06dd7dea9686248dfc4"  # pragma: allowlist secret

@@ -70,8 +70,8 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     ContextTransaction,
+    active_inference,
     context_of,
-    last_ended_turn,
 )
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.frame import inbox_frame
@@ -90,7 +90,6 @@ from perdura.primitive.identities import (
 )
 
 _OPEN_PHASES = frozenset({OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING})
-_TOLD_AFTER = frozenset({InputClaimKind.SUBSCRIPTION, InputClaimKind.ROUTED})
 
 
 def find_input(rows: RowReader, message_id: MessageId) -> InboxEntry | None:
@@ -194,17 +193,38 @@ def receive_own_fact(tx: ContextTransaction, fact: InputFact) -> None:
     )
 
 
-def claim_input(
-    tx: ContextTransaction, source_message_id: MessageId, claim: InputClaim
-) -> InboxEntry | None:
-    """Make `claim` the consumer of a Message's input, if it has none."""
+def take_past_agent(
+    tx: ContextTransaction, entry: InboxEntry, taken_by: InputClaim
+) -> None:
+    """End an input that something else acts on; the next turn tells who took it."""
 
-    for entry in tx.where(INPUT, "source", str(source_message_id)):
-        if entry.claimed_by is None:
-            claimed = entry.model_copy(update={"claimed_by": claim})
-            tx.put(claimed)
-            return claimed
-    return None
+    open_turn = active_inference(tx)
+    untold = tx.get(MESSAGE, str(entry.source_message_id)) is not None
+    tx.put(
+        entry.model_copy(
+            update={
+                "claimed_by": taken_by,
+                "ended": True,
+                "untold": untold,
+                "taken_during": open_turn.origin.operation_id
+                if untold and open_turn is not None
+                else None,
+            }
+        )
+    )
+
+
+def end_untold(tx: ContextTransaction, turn: OperationId) -> None:
+    """A turn told the Agent who took the inputs its prompt named."""
+
+    tx.put(
+        *(
+            entry.model_copy(update={"untold": False, "taken_during": None})
+            for taker in tx.counts(INPUT, "untold")
+            for entry in sound_inputs(tx, "untold", taker)
+            if entry.taken_during != turn
+        )
+    )
 
 
 def take_awaited_input(tx: ContextTransaction, wait: NativeOperationRecord) -> None:
@@ -281,23 +301,17 @@ def claimed_answer(
 def end_inputs(tx: ContextTransaction) -> None:
     """End every live input whose consumer can no longer act on it."""
 
-    told: LogPosition | None = None
-    asked = False
     for entry in sound_inputs(tx, "live"):
         claim = entry.claimed_by
         if claim is None:
             continue
-        if claim.kind in _TOLD_AFTER:
-            if not asked:
-                told, asked = _last_turn_end(tx), True
-            ended = _was_told(tx, entry, told)
-        elif claim.kind is InputClaimKind.CODE:
+        if claim.kind is InputClaimKind.CODE:
             ended = _code_ended(tx, claim.consumer_id)
         elif claim.kind is InputClaimKind.INFERENCE:
             ended = _inference_ended(tx, claim.consumer_id)
         else:
             raise ValueError(
-                "An input read by a Run was ended by the conversion; "
+                "An input nothing here still acts on was ended when it was taken; "
                 f"message_id={entry.message_id!r}"
             )
         if ended:
@@ -587,33 +601,6 @@ def _code_claim(wait: NativeOperationRecord) -> InputClaim:
     return InputClaim(kind=InputClaimKind.CODE, consumer_id=str(wait.operation_id))
 
 
-def _was_told(
-    tx: ContextTransaction, entry: InboxEntry, last: LogPosition | None
-) -> bool:
-    """Whether a turn that ended after this input arrived told who took it.
-
-    A Message can arrive long after it was sent, so its time does not say.
-    """
-
-    return tx.get(MESSAGE, str(entry.source_message_id)) is None or (
-        last is not None and entry.position <= last
-    )
-
-
-def _last_turn_end(tx: ContextTransaction) -> LogPosition | None:
-    """Where in the log the latest turn that is no Maintenance ended.
-
-    One Inference is active at a time, so the latest admitted ended latest.
-    """
-
-    last = last_ended_turn(tx)
-    return (
-        None
-        if last is None or last.lifecycle is None
-        else last.lifecycle.settled_position
-    )
-
-
 def _code_ended(tx: ContextTransaction, operation_id: str) -> bool:
     operation = tx.get(OPERATION, operation_id)
     if (
@@ -647,11 +634,11 @@ def _inference_ended(tx: ContextTransaction, inference_id: str) -> bool:
 __all__ = [
     "awaits_now",
     "calling_code",
-    "claim_input",
     "claimed_answer",
     "consume_returned_input",
     "end_inputs",
     "end_old_news",
+    "end_untold",
     "goal_revision",
     "receive_input",
     "receive_own_fact",
@@ -660,4 +647,5 @@ __all__ = [
     "settlement_wakes",
     "stopped_since_request",
     "take_awaited_input",
+    "take_past_agent",
 ]

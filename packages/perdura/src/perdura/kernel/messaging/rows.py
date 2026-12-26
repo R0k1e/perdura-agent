@@ -10,6 +10,7 @@ what a Command costs depends on the rows it names, never on how many exist.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -378,6 +379,14 @@ class RowReader:
 
         self._require_lookup(kind, lookup)
         return self._asking(kind.name).count(kind.name, (lookup, value), after or 0)
+
+    def counts[RowT: BaseModel](
+        self, kind: StoredKind[RowT], lookup: str
+    ) -> Counter[str]:
+        """How many rows each value of a lookup has. It reads no row."""
+
+        self._require_lookup(kind, lookup)
+        return Counter(self._store.values(kind.name, lookup))
 
     def keys[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str, value: str

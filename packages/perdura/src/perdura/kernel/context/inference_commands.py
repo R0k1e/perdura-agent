@@ -109,6 +109,7 @@ from perdura.kernel.context.section_rows import (
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.inbox.claims import (
     end_inputs,
+    end_untold,
     goal_revision,
     receive_own_fact,
     sound_input,
@@ -177,7 +178,6 @@ def end_lifecycle(
                     phase=phase,
                     terminal_message_id=fact_id,
                     settled_at=at,
-                    settled_position=tx.position,
                     failure=None if failure is None else failure.failure,
                 )
             }
@@ -185,6 +185,8 @@ def end_lifecycle(
     )
     close_maintenance(tx, admission.origin.operation_id, phase)
     end_inputs(tx)
+    if not admission.maintenance and not phase.unanswered:
+        end_untold(tx, admission.origin.operation_id)
 
 
 def end_inference(tx: ContextTransaction, data: EndInference) -> None:

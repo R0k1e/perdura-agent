@@ -24,6 +24,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     SchemaVersion,
 )
@@ -68,6 +69,12 @@ class InboxEntry(BaseModel):
     )
     # Its consumer has ended, so nothing acts on this input any more.
     ended: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Something took it past the Agent, whom no turn has told of it yet.
+    untold: bool = Field(default=False, exclude_if=lambda value: not value)
+    # The turn that was open then, whose prompt was written without it.
+    taken_during: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _require_own_frame(self) -> Self:

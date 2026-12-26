@@ -374,6 +374,12 @@ INPUT = RecordKind(
     lambda row: (str(row.message_id),),
     lookups={
         "live": lambda row: _when(not row.ended),
+        # Who took what the Agent has not been told of.
+        "untold": lambda row: (
+            f"{row.claimed_by.kind.value} {row.claimed_by.consumer_id}"
+            if row.untold and row.claimed_by is not None
+            else None
+        ),
         "unclaimed": lambda row: _when(row.claimed_by is None and not row.ended),
         "claimed_by": lambda row: (
             None if row.claimed_by is None else str(row.claimed_by.consumer_id)

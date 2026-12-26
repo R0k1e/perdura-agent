@@ -1,6 +1,11 @@
 """An input is claimed by one consumer, given back unread, and then ended."""
 
+from functools import partial
+from pathlib import Path
+
+import pytest
 from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
+from helpers.rows_read import record_rows_read
 from helpers.work_rows import queued_inference
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
@@ -49,13 +54,17 @@ from perdura.kernel.context.rows import (
     OPERATION,
     ContextTransaction,
 )
+from perdura.kernel.execution.current_state_rows import (
+    StateReading,
+    current_state_entries,
+)
 from perdura.kernel.inbox.claims import (
-    claim_input,
     claimed_answer,
     end_inputs,
     receive_input,
     release_answer,
     take_awaited_input,
+    take_past_agent,
 )
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
@@ -191,22 +200,6 @@ async def test_waiting_code_takes_an_answer_whichever_comes_first(tmp_path) -> N
     await store.log.close()
 
 
-async def test_a_claimed_input_refuses_every_later_consumer(tmp_path) -> None:
-    store = await open_context_store(tmp_path / "domain.db", _claim("a"), _wait("a"))
-    await store.step(lambda tx: _receive(tx, "answer"))
-    taken: list[InboxEntry | None] = []
-
-    await store.step(
-        lambda tx: taken.append(claim_input(tx, MessageId("answer"), _SUBSCRIPTION))
-    )
-
-    assert taken == [None]
-    entry = await _entry(store, "answer")
-    assert entry.claimed_by is not None
-    assert entry.claimed_by.kind is InputClaimKind.CODE
-    await store.log.close()
-
-
 async def test_an_answer_nobody_read_goes_to_the_next_wait(tmp_path) -> None:
     store = await open_context_store(
         tmp_path / "domain.db", _claim("a"), _claim("b"), _wait("a")
@@ -251,40 +244,80 @@ async def test_an_input_ends_with_the_code_that_read_it(tmp_path) -> None:
     await store.log.close()
 
 
-async def test_a_late_message_is_told_by_a_turn_that_ended_after_it(tmp_path) -> None:
-    """When it was sent says nothing: another Context can deliver it much later."""
+async def test_the_next_turn_tells_what_was_taken_past_the_agent(tmp_path) -> None:
+    """One turn's prompt was written without what was taken while it was open."""
 
     store = await open_context_store(tmp_path / "domain.db")
-    turn = queued_inference("turn")
+    await store.step(lambda tx: _receive(tx, "mail"))
 
-    def end(tx: ContextTransaction, name: str) -> None:
+    def take(tx: ContextTransaction) -> None:
+        tx.put(queued_inference("open"))
+        entry = tx.get(INPUT, "mail")
+        assert entry is not None
+        take_past_agent(tx, entry, _SUBSCRIPTION)
+
+    def end(tx: ContextTransaction, name: str, phase: InferencePhase) -> None:
         end_lifecycle(
             tx,
-            turn,
-            InferencePhase.SUCCEEDED,
-            fact_id=MessageId(name),
-            # After every time a message here was sent.
+            queued_inference(name),
+            phase,
+            fact_id=MessageId(f"{name}-ended"),
             at=OccurredAt(50.0),
         )
 
-    await store.step(lambda tx: end(tx, "before"))
-
-    def arrive(tx: ContextTransaction) -> None:
-        _receive(tx, "late")
-        late = tx.get(INPUT, "late")
-        assert late is not None
-        tx.put(
-            late.model_copy(
-                update={"claimed_by": _SUBSCRIPTION, "position": tx.position}
-            )
+    async def told() -> tuple[str, ...]:
+        shown = await store.read(lambda rows: current_state_entries(StateReading(rows)))
+        return tuple(
+            name for entry in shown if entry.id == "routed" for name in entry.sources
         )
 
-    await store.step(lambda _tx: None)
-    await store.step(arrive)
-    await store.step(end_inputs)
-    assert not (await _entry(store, "late")).ended
-    await store.step(lambda tx: end(tx, "after"))
-    assert (await _entry(store, "late")).ended
+    await store.step(take)
+    taken = await _entry(store, "mail")
+    assert taken.claimed_by == _SUBSCRIPTION
+    assert taken.ended
+    for name, phase in (
+        ("open", InferencePhase.SUCCEEDED),
+        ("paused", InferencePhase.PAUSED),
+    ):
+        await store.step(partial(end, name=name, phase=phase))
+        assert await told() == ("mail",)
+    await store.step(partial(end, name="next", phase=InferencePhase.SUCCEEDED))
+    assert await told() == ()
+    await store.log.close()
+
+
+async def test_a_long_mailbox_is_taken_and_told_by_what_is_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subscription may take thousands of mails between two turns."""
+
+    path = tmp_path / "domain.db"
+    store = await open_context_store(path)
+    seen = record_rows_read(monkeypatch)
+
+    def take(tx: ContextTransaction, name: str) -> None:
+        entry = tx.get(INPUT, name)
+        assert entry is not None
+        take_past_agent(tx, entry, _SUBSCRIPTION)
+
+    async def takes(number: int) -> tuple[dict[str, int], dict[str, int], str]:
+        name = f"mail-{number}"
+        await store.step(partial(_receive, name=name))
+        seen.take(path)
+        await store.step(partial(take, name=name))
+        taking = seen.take(path)
+        shown = await store.read(lambda rows: current_state_entries(StateReading(rows)))
+        (told,) = (entry.text for entry in shown if entry.id == "routed")
+        return taking, seen.take(path), told
+
+    first = await takes(0)
+    for number in range(1, 40):
+        last = await takes(number)
+    assert last[0] == first[0]
+    assert last[1][INPUT.name] == 5
+    assert "subscription rule-1: 40" in last[2]
+    assert "mail-39" in last[2]
+    assert "mail-34" not in last[2]
     await store.log.close()
 
 

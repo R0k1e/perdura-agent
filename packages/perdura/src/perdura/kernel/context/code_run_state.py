@@ -57,7 +57,6 @@ from perdura.primitive.identities import (
     ContextId,
     EndpointId,
     InferenceAddress,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -170,10 +169,6 @@ class InferenceLifecycle(BaseModel):
     phase: InferencePhase = InferencePhase.QUEUED
     terminal_message_id: MessageId | None = None
     settled_at: OccurredAt | None = None
-    # The last position of the log when it ended: it was told what stood there.
-    settled_position: LogPosition | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     failure: RunFailure | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

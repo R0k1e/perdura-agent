@@ -34,7 +34,6 @@ from perdura.kernel.context.rows import (
     CONTEXT,
     CONTEXT_KINDS,
     EVENT_OCCURRENCE,
-    INFERENCE,
     INPUT,
     SUBSCRIPTION,
     UNAVAILABLE_SOURCE,
@@ -145,46 +144,6 @@ async def test_a_work_item_a_released_build_left_created_opens_active(
     assert [(item.goal, item.phase) for item in items] == [
         ("Keep the log", WorkPhase.ACTIVE)
     ]
-
-
-@pytest.mark.parametrize(
-    ("scenario", "ended_by_the_upgrade"),
-    [("two_steps", False), ("idle_maintenance", True)],
-)
-async def test_an_ended_inference_says_where_in_the_log_it_ended(
-    tmp_path: Path, scenario: str, ended_by_the_upgrade: bool
-) -> None:
-    """An input that arrived earlier was told to it; a later one was not."""
-
-    root = tmp_path / "instance"
-    shutil.copytree(_RELEASED / scenario / "instance", root)
-    stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
-    released = {store: len(_log(store)) for store in stores}
-
-    await run_message_log_generation_upgrades(
-        root, (root / "_instance/db/domain.db", *stores)
-    )
-
-    ended: list[bool] = []
-    for store in stores:
-        with closing(
-            sqlite3.connect(f"file:{store}?immutable=1", uri=True)
-        ) as connection:
-            position_of = dict(
-                connection.execute("SELECT message_id, seq FROM message_log")
-            )
-        with _rows(store) as rows:
-            for admission in rows.all(INFERENCE):
-                lifecycle = admission.lifecycle
-                assert lifecycle is not None
-                terminal = lifecycle.terminal_message_id
-                if terminal is None:
-                    assert lifecycle.settled_position is None
-                    continue
-                position = position_of[terminal]
-                assert lifecycle.settled_position == position
-                ended.append(position > released[store])
-    assert ended_by_the_upgrade in ended
 
 
 def _event_times(store: Path, name: str) -> dict[str, float]:

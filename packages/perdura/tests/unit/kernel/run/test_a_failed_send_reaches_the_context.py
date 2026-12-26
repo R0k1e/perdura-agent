@@ -23,9 +23,8 @@ from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.delivery import DeliveryErrorCategory
 from perdura.app.directory_rows import directory_facts
-from perdura.kernel.context.rows import INPUT
+from perdura.kernel.context.rows import INPUT, ContextTransaction
 from perdura.kernel.delivery.models import DeliveryError
-from perdura.kernel.inbox.claims import claim_input
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     OperationEnd,
@@ -145,15 +144,14 @@ async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it(
     (alert,) = await _alerts(store)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
 
-    await store.step(
-        lambda tx: claim_input(
-            tx,
-            _NOTICE,
-            InputClaim(
-                kind=InputClaimKind.INFERENCE,
-                consumer_id="inference-reading-the-notice",
-            ),
+    def claim(tx: ContextTransaction) -> None:
+        notice = tx.get(INPUT, str(_NOTICE))
+        assert notice is not None
+        reader = InputClaim(
+            kind=InputClaimKind.INFERENCE, consumer_id="inference-reading-the-notice"
         )
-    )
+        tx.put(notice.model_copy(update={"claimed_by": reader}))
+
+    await store.step(claim)
     assert await _alerts(store) == ()
     await store.log.close()
