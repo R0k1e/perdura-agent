@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "upgraded-agents-rest-and-keys-stay-out"
+
+[change.source]
+kind = "human_direction"
+summary = "Two finished changes, released-store-tests-wait-for-what-they-state and keys-stay-out-of-what-is-stored, meet on the joined line."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the approvals recorded in the two changes it joins; this record adds no scope to them. The coordinating Agent, not the owner, asked on 2026-12-26 to join them and to look at the log and error paths that came to the line since the second one began."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Both changes hold together on the joined line."
+acceptance = ["The tests of both changes pass.", "Choosing Local only keeps the order of its steps, and what Tailscale says is masked before it is logged or stored."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "No credential passes through a log or an error that came to the line since."
+acceptance = ["Mail reading, account connection, installs and processes state a failure without the credential they used."]
+
+[change.contract.autonomy]
+allowed = ["Mask at the entry point all of these pass, where there is one", "Reuse the line's test helper for a refused Tailscale"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Take the commits of both changes, settle where they meet, then follow each new log and error path to what it can carry."
