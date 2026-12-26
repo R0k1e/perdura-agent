@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "listing-and-spawn-say-what-holds"
+
+[change.source]
+kind = "human_direction"
+summary = "The first listing of a workspace counts what it left out without saying that it did not open every folder, and the signature of spawn in a shell session promises a limit of 30 seconds that a call without timeout does not have."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized the core closure, which repairs what an Agent is told wrongly about its workspace, its commands and its calls."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The first listing of a workspace says how many folders it did not open."
+acceptance = ["A folder beyond the opened ones and a folder inside an opened one are both counted.", "No further folder is read for it."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The signature of spawn in a shell session states what a call without timeout does."
+acceptance = ["A call without timeout has no limit, as in v0.1.4, and the signature and the description say so.", "shell.spawn keeps its limit of 30 seconds and its signature."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Two facts stay true: a queued MCP call counts as started only when its session sends it, and a request names a configured MCP server in one place."
+acceptance = ["A test fails when a queued call departs before it is sent.", "A test fails when a request repeats a server."]
+
+[change.contract.autonomy]
+allowed = ["Choose the wording"]
+requires_confirmation = ["Changing when a command ends"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Write each test first, then repair the listing and the signature."
