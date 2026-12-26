@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -24,7 +25,10 @@ from helpers.controlled_child_process import (
     controlled_child_process,
     earlier_process,
 )
-from perdura.abi.execution.sandbox import SandboxProcessHome
+from perdura.abi.execution.sandbox import (
+    SandboxProcessHome,
+    credential_mask_layer,
+)
 from perdura.infra.process import process_liveness
 from perdura.infra.process.managed_process import (
     ManagedProcess,
@@ -135,6 +139,34 @@ async def test_reclaim_discards_scratch_keeps_upper_and_clears_the_record(
     assert (Path(process_home.upper) / "kept.txt").is_file()
     # The debt is consumed: a second start finds nothing.
     assert not shutdown_debt_path(tmp_path).exists()
+
+
+async def test_reclaim_changes_nothing_a_masked_link_leads_to(tmp_path: Path) -> None:
+    """The masks keep a linked folder of the Host home as the link it is."""
+
+    process_home = _process_home(tmp_path, "task-a")
+    _write_scratch(process_home)
+    dotfiles = Path(process_home.host_home) / "dotfiles"
+    dotfiles.mkdir()
+    dotfiles.chmod(0o755)
+    masks = Path(credential_mask_layer(process_home))
+    masks.mkdir(parents=True)
+    (masks / ".docker").symlink_to(dotfiles)
+    await _publish_debt(
+        tmp_path,
+        ShutdownDebtRecord(
+            entries=(
+                UnreleasedProcessHome(
+                    runtime_identity="task-a", process_home=process_home
+                ),
+            )
+        ),
+    )
+
+    await reclaim_shutdown_debt(tmp_path)
+
+    assert not masks.exists()
+    assert stat.S_IMODE(dotfiles.stat().st_mode) == 0o755
 
 
 async def test_reclaim_on_a_clean_instance_is_silent(tmp_path: Path) -> None:

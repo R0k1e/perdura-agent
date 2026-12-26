@@ -1528,6 +1528,7 @@ async def test_a_credential_file_stays_hidden_while_the_person_makes_and_replace
     host_home = tmp_path / "home"
     store = host_home / "dotfiles"
     store.mkdir(parents=True)
+    store.chmod(0o755)
     (host_home / ".docker").symlink_to(store)
     (store / "config.json").write_text("invented-first")
     (store / "daemon.json").write_text("ordinary-neighbour")
@@ -1588,6 +1589,8 @@ async def test_a_credential_file_stays_hidden_while_the_person_makes_and_replace
             assert (code != 0, "invented" in output) == (True, False), output
     finally:
         await registry.aclose()
+    # The masks held the same link; their removal reached no folder through it.
+    assert stat.S_IMODE(store.stat().st_mode) == 0o755
 
 
 @pytest.mark.asyncio

@@ -718,7 +718,11 @@ def _discard_overlay_scratch(process_home: SandboxProcessHome) -> None:
 
 
 def _discard_scratch_tree(work: Path) -> None:
-    """Delete one tree of overlay scratch, with the entries nobody may enter."""
+    """Delete one tree of overlay scratch, with the entries nobody may enter.
+
+    A credential mask keeps a linked folder of the Host home as a link. A link is
+    deleted and never followed: what it leads to is not scratch.
+    """
 
     if work.is_dir():
         work.chmod(0o700)
@@ -727,8 +731,10 @@ def _discard_scratch_tree(work: Path) -> None:
             # because a directory with no permissions cannot be listed and would
             # otherwise never be reached at all.
             for name in (".", *subdirectories):
-                with suppress(FileNotFoundError):
-                    Path(directory, name).chmod(0o700)
+                child = Path(directory, name)
+                if not child.is_symlink():
+                    with suppress(FileNotFoundError):
+                        child.chmod(0o700)
         with suppress(FileNotFoundError):
             shutil.rmtree(work)
 
