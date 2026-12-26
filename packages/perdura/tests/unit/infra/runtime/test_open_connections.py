@@ -1,9 +1,19 @@
 """An open connection lasts as long as its own destination stays allowed."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import cast
+
 import anyio
+import httpx
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.network import NetworkDestinationRequirement
+from perdura.abi.execution.network import (
+    NetworkDestinationRequirement,
+    NetworkEgressPort,
+    NetworkHttpExchange,
+    NetworkHttpResponseHead,
+)
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.host_egress import NetworkEgressDenied
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
@@ -25,6 +35,7 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.plugins.network_httpx import EgressAsyncTransport
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -300,3 +311,80 @@ async def test_only_work_the_revocation_cut_is_refused(ended: bool) -> None:
         with pytest.raises(NetworkEgressDenied, match="taken back"):
             await request()
         assert received == []
+
+
+class _HeldExchange:
+    """An egress whose one answer stays open, as long as its connection does."""
+
+    def __init__(self, connections: OpenConnections) -> None:
+        self._connections = connections
+
+    @asynccontextmanager
+    async def open_http(self, head, body):
+        del head, body
+
+        async def blocks() -> AsyncIterator[bytes]:
+            yield b"first"
+            await anyio.sleep_forever()
+
+        async with self._connections.admitted(
+            _OWNER, _FILES, _requirement(_FILES), _admitted
+        ):
+            yield NetworkHttpExchange(
+                head=NetworkHttpResponseHead(
+                    status_code=200, headers=(), url="https://files.example.test"
+                ),
+                body=blocks(),
+            )
+
+
+@pytest.mark.parametrize("waits_for", ["the next block", "something else"])
+async def test_a_client_reads_why_its_answer_was_cut(waits_for: str) -> None:
+    """Wherever the reader of an open answer waits, it learns of the refusal."""
+
+    policy = _Policy(_FILES)
+    connections = OpenConnections(policy.read)
+    reading = anyio.Event()
+    read: list[str] = []
+
+    async def take_back() -> None:
+        await reading.wait()
+        policy.current = _allowing()
+        await connections.authority_changed(_OWNER)
+
+    async with (
+        anyio.create_task_group() as group,
+        httpx.AsyncClient(
+            transport=EgressAsyncTransport(
+                cast("NetworkEgressPort", _HeldExchange(connections))
+            )
+        ) as client,
+    ):
+        group.start_soon(take_back)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            try:
+                async with client.stream("GET", "https://files.example.test") as answer:
+                    async for block in answer.aiter_raw():
+                        assert block == b"first"
+                        reading.set()
+                        if waits_for == "something else":
+                            await anyio.sleep_forever()
+            except NetworkEgressDenied as denied:
+                read.append(str(denied))
+    # Asked out here, because the group would take a bare cancellation as its own.
+    assert len(read) == 1
+    assert "taken back" in read[0]
+
+
+async def test_a_reader_that_is_stopped_itself_reads_no_refusal() -> None:
+    connections = OpenConnections(_Policy(_FILES).read)
+    async with httpx.AsyncClient(
+        transport=EgressAsyncTransport(
+            cast("NetworkEgressPort", _HeldExchange(connections))
+        )
+    ) as client:
+        with anyio.CancelScope() as reader:
+            async with client.stream("GET", "https://files.example.test") as answer:
+                async for _block in answer.aiter_raw():
+                    reader.cancel()
+    assert reader.cancelled_caught

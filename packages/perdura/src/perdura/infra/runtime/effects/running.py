@@ -363,6 +363,12 @@ class RunningEffects:
         running = self._running.get(operation_id)
         return running is not None and running.row.context_id == context_id
 
+    def gave_handle(self, operation_id: OperationId) -> bool:
+        """Whether this call answered with its Handle and works on."""
+
+        running = self._running.get(operation_id)
+        return running is not None and running.work is not None
+
     async def join(self, operation_id: OperationId) -> EffectAnswer | None:
         """The answer of a call that runs already, None when none does."""
 

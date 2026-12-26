@@ -30,6 +30,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationRecord,
     RecordedSyscallCancelled,
+    RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallOutcomeUnknown,
     RecordedSyscallSuccess,
@@ -306,6 +307,8 @@ class ContextEffects:
                     request, operation_id=operation_id, origin=origin, entry=entry
                 ),
             )
+            if await self._closed_under(operation_id, outcome):
+                return self._stopped_by_its_close(operation_id, request)
             return self._unknown_once_started(row, request, outcome)
         except EffectNotAdmitted:
             raise
@@ -336,6 +339,41 @@ class ContextEffects:
                     ),
                 ),
             )
+
+    async def _closed_under(
+        self, operation_id: OperationId, outcome: RecordedSyscallOutcome
+    ) -> bool:
+        """Whether work behind a Handle lost its rights by its Context's close.
+
+        A closing Context allows nothing, so its work may read a refusal before
+        the close stops it. It was stopped, as all work of that Context is.
+        """
+
+        return (
+            isinstance(outcome, RecordedSyscallFailure)
+            and outcome.error.category is SyscallErrorCategory.POLICY
+            and self.running.gave_handle(operation_id)
+            and await self.contexts.read(
+                self.context_id, lambda rows: rows.context.lifecycle
+            )
+            is not ContextLifecycle.OPEN
+        )
+
+    def _stopped_by_its_close(
+        self, operation_id: OperationId, request: SyscallRequest
+    ) -> RecordedSyscallOutcome:
+        return RecordedSyscallOutcomeUnknown(
+            error=authorization_policy_error(
+                code="context_closed_under_work",
+                summary="The Context closed while the work ran",
+                sentence=call_outcome_sentence(
+                    self._label(request),
+                    CallOutcome.OUTCOME_UNKNOWN,
+                    "its Agent was closed while it ran",
+                ),
+                operation_id=operation_id,
+            )
+        )
 
     def _unknown_once_started(
         self, row: EffectRow, request: SyscallRequest, outcome: RecordedSyscallOutcome
