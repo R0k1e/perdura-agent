@@ -13,7 +13,10 @@ and replaced, never written in place, so work on the converted Instance does not
 reach the backup. Files in workspaces are not part of it, and the manifest names
 what could not be read. While `perdura update` switches the
 version, its snapshot already holds the same stores; the backup links to those
-instead of copying them again.
+instead of copying them again. The two stay apart because they answer different
+questions: the snapshot undoes a failed switch whatever that did, the backup undoes
+a conversion. Only the version that converts knows which files it replaces, so that
+version takes the backup, not the one that runs the update.
 
 It stays until the next conversion has completed its own backup or a person
 removes it. Going back moves the stores of the backup into place and sets the
@@ -231,6 +234,12 @@ def described_limits(
     return " ".join(limits) if limits else None
 
 
+def described_context(context: MissingContext) -> str:
+    if context.title is None:
+        return context.context_id
+    return f"{' '.join(context.title.split())} ({context.context_id})"
+
+
 def _described_gaps(
     instance_root: Path, manifest: UpgradeBackupManifest
 ) -> tuple[str, ...]:
@@ -245,12 +254,7 @@ def _described_gaps(
             f"{instance_upgrade_backup_root(instance_root) / _MANIFEST_NAME}"
         )
     if manifest.missing:
-        names = ", ".join(
-            context.context_id
-            if context.title is None
-            else f"{' '.join(context.title.split())} ({context.context_id})"
-            for context in manifest.missing
-        )
+        names = ", ".join(map(described_context, manifest.missing))
         gaps.append(f"workspaces whose store was missing or could not be read: {names}")
     if manifest.missing is None:
         gaps.append(
@@ -946,6 +950,7 @@ __all__ = [
     "backup_announcement",
     "conversion_is_due",
     "described_contents",
+    "described_context",
     "described_limits",
     "described_size",
     "described_time",

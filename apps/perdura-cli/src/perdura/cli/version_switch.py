@@ -40,6 +40,7 @@ from perdura.infra.persistence.instance.upgrade_backup import (
     UpgradeBackupManifest,
     UpgradeRestore,
     backup_announcement,
+    described_context,
     described_version,
     discard_upgrade_backup,
     finish_upgrade_restore,
@@ -133,6 +134,8 @@ class StepFailed(Exception):
         self.summary = summary
         self.exit_code = exit_code
         self.detail = detail
+        # The Contexts the installed Host names as not opening, if it got so far.
+        self.refused: frozenset[str] = frozenset()
         super().__init__(summary)
 
 
@@ -316,19 +319,20 @@ class _OpenReport(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     opened: tuple[str, ...]
+    refused: tuple[_UnreadableContext, ...] = ()
     already_unreadable: tuple[_UnreadableContext, ...] = ()
 
 
-def _already_unreadable(log_path: Path) -> tuple[_UnreadableContext, ...]:
-    """The Contexts a passed check names as damaged before the switch."""
+def _open_report(log_path: Path) -> _OpenReport | None:
+    """What a check reported, whatever its Host logged around it."""
 
     with log_path.open("r", encoding="utf-8", errors="replace") as stream:
-        for line in reversed(deque(stream, maxlen=_LOG_TAIL_LINES)):
+        for line in stream:
             try:
-                return _OpenReport.model_validate_json(line).already_unreadable
+                return _OpenReport.model_validate_json(line)
             except ValidationError:
                 continue
-    return ()
+    return None
 
 
 def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> None:
@@ -352,10 +356,13 @@ def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> Non
         anyio.run(_start_check_and_stop, launcher, instance_root, log_path)
     except StepFailed as failure:
         failure.detail = _log_tail(log_path)
+        report = _open_report(log_path)
+        if report is not None:
+            failure.refused = frozenset(item.context_id for item in report.refused)
         raise
-    unreadable = _already_unreadable(log_path)
+    report = _open_report(log_path)
     log_path.unlink()
-    for context in unreadable:
+    for context in () if report is None else report.already_unreadable:
         _report(
             f"Warning: Context {context.context_id} was already unreadable before "
             "this command and stays unavailable; its data was not changed. "
@@ -471,6 +478,13 @@ def _return_checkout(
     revision: str,
     aside: Path,
 ) -> int:
+    """Bring the version back to its stores, which are back already.
+
+    Its check does not decide whether that is done: the stores are the ones this
+    version left, so a repeat would find the same again.
+    """
+
+    failed_check: StepFailed | None = None
     try:
         left = _revision(checkout)
         if left != revision:
@@ -483,7 +497,10 @@ def _return_checkout(
                 "recording the previous version",
             )
         _run_step(checkout.install_command(), f"installing {_short(revision)}")
-        confirm_installed_host(checkout, instance_root)
+        try:
+            confirm_installed_host(checkout, instance_root)
+        except StepFailed as failure:
+            failed_check = failure
     except (StepFailed, KeyboardInterrupt) as failure:
         described = (
             _describe(failure) if isinstance(failure, StepFailed) else "interrupted."
@@ -503,6 +520,19 @@ def _return_checkout(
         f"Rolled back to {_short(revision)} and to the Instance it left. What the "
         f"Instance held until now is in {aside}."
     )
+    if failed_check is not None:
+        damaged = {item.context_id: item for item in restore.backup.missing or ()}
+        if not failed_check.refused or not failed_check.refused <= damaged.keys():
+            _report(
+                "The version and its Instance are back, but the check of them "
+                f"failed: {_describe(failed_check)}"
+            )
+            return failed_check.exit_code
+        for context_id in sorted(failed_check.refused):
+            _report(
+                f"Warning: workspace {described_context(damaged[context_id])} was "
+                "already damaged before the conversion and stays unavailable."
+            )
     _say("Start Perdura with: perdura start")
     return 0
 

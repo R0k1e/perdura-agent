@@ -564,7 +564,10 @@ secrets and the workspaces created since move to
 place, the Instance store last, and the checkout returns to the recorded commit.
 `restore.json` beside them records the return. While its stores are not all back
 no Host of this version starts, and the older one refuses the newer Instance
-store; the next `--rollback` goes on from there. A backup from a direct start
+store; the next `--rollback` goes on from there. Once the stores and the version
+are back the return is complete, whatever the check of that version finds: a
+workspace the backup names as damaged is a warning, any other failure is
+reported with its cause and exit code. A backup from a direct start
 knows no commit: the command restores the stores and names the version to
 install, and starts nothing. `--remove-backup` removes what was set aside too.
 

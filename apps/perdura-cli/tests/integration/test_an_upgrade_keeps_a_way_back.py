@@ -54,6 +54,11 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_backup_root,
     instance_upgrade_snapshot_root,
 )
+from perdura.infra.persistence.instance.upgrade_backup import (
+    described_limits,
+    read_upgrade_backup,
+    read_upgrade_restore,
+)
 from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
@@ -869,6 +874,10 @@ for store in stores:
     with closing(sqlite3.connect(store)) as connection:
         if connection.execute("PRAGMA user_version").fetchone() != (1,):
             sys.exit("fixture build does not know this format")
+verdict = instance.parent / "check-verdict"
+if verdict.is_file():
+    print(verdict.read_text())
+    sys.exit(1)
 """
 
 
@@ -986,6 +995,66 @@ def test_going_back_is_finished_after_its_installer_failed(
     ).read_text() == (_RELEASED_BUILD_LAUNCHER)
 
 
+def _refusal(context_id: str) -> str:
+    """The report with which v0.1.4 ends a check that could not open a Context."""
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "opened": [],
+            "refused": [{"context_id": context_id, "reason": "fixture refusal"}],
+        }
+    )
+
+
+def _converted_with_a_lost_context(fixture: SourceFixture) -> tuple[str, str]:
+    """An update that converted; the released commit and the Context it lacked."""
+
+    released = _released_checkout(fixture)
+    _remove(_context_store(fixture.instance))
+    _commit(fixture.publisher, {"launcher": _WORKING_LAUNCHER}, "Converting build")
+    assert _update(fixture) == 0
+    backup = read_upgrade_backup(fixture.instance)
+    assert backup is not None
+    assert backup.missing is not None
+    (lost,) = backup.missing
+    return released, lost.context_id
+
+
+def test_going_back_ends_with_a_context_damaged_before_the_conversion(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    released, lost = _converted_with_a_lost_context(source_fixture)
+    (source_fixture.instance.parent / "check-verdict").write_text(_refusal(lost))
+    capsys.readouterr()
+
+    assert _update(source_fixture, "--rollback") == 0
+
+    assert lost in capsys.readouterr().err
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == released
+    assert _revisions(source_fixture.instance) == {1}
+    assert read_upgrade_restore(source_fixture.instance) is None
+
+
+@pytest.mark.parametrize("verdict", [_refusal("another-context"), "fixture refusal"])
+def test_going_back_ends_and_names_a_failure_that_is_not_the_known_damage(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str], verdict: str
+) -> None:
+    released, lost = _converted_with_a_lost_context(source_fixture)
+    (source_fixture.instance.parent / "check-verdict").write_text(verdict)
+    capsys.readouterr()
+
+    assert _update(source_fixture, "--rollback") != 0
+
+    said = capsys.readouterr().err
+    assert "fixture refusal" in said
+    assert lost not in said
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == released
+    assert _revisions(source_fixture.instance) == {1}
+    # Nothing is left to finish, so nothing refuses the next command.
+    assert read_upgrade_restore(source_fixture.instance) is None
+
+
 def _start_and_stop(fixture: SourceFixture) -> str:
     """One ordinary `perdura start`, stopped once it is ready."""
 
@@ -1051,26 +1120,35 @@ def test_a_person_reads_what_the_backup_lacks(
 ) -> None:
     _previous_format(source_fixture.instance)
     context = next((source_fixture.instance / "contexts").glob("*/domain.db")).parent
+    secrets = source_fixture.instance / "secrets"
+    secrets.mkdir(exist_ok=True)
+    (secrets / "keyring_index.json").write_text('["LEDGER_TOKEN"]')
     closed = context / "python-values/closed"
     closed.mkdir(parents=True)
     closed.chmod(0)
     try:
         said = _start_and_stop(source_fixture)
-        manifest = str(_backup(source_fixture) / "manifest.json")
-        assert manifest in said
+        backup = read_upgrade_backup(source_fixture.instance)
+        assert backup is not None
+        limits = described_limits(source_fixture.instance, backup)
+        assert limits is not None
+        assert "keyring" in limits
+        assert str(_backup(source_fixture) / "manifest.json") in limits
+        assert limits in said
         retained = _retained(source_fixture)
         assert retained is not None
         assert retained["left_out"] == [
             closed.relative_to(source_fixture.instance).as_posix()
         ]
         assert retained["missing_contexts"] == []
+        assert retained["secrets_in_keyring"] is True
         returncode, shown, stderr = _run_perdura(source_fixture.instance, "status")
         assert returncode == 0, stderr
-        assert manifest in shown
+        assert limits in shown
 
         capsys.readouterr()
         assert _update(source_fixture, "--rollback") == 0
-        assert manifest in capsys.readouterr().out
+        assert limits in capsys.readouterr().out
     finally:
         closed.chmod(0o700)
     assert _revisions(source_fixture.instance) == {1}
