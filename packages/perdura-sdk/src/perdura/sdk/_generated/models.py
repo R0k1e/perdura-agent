@@ -1351,8 +1351,9 @@ class OperationOutcome(StrEnum):
     Single vocabulary for every surface that names an ending: the durable
     ledger record, the recorded wire union an Agent reads back, the readiness
     fact a parked Handle owner resumes on, and the terminal Command that
-    commits it. ``OUTCOME_UNKNOWN`` is the only ending that leaves the external
-    effect possibly applied, so it is the only one a retry can duplicate.
+    commits it. An ending names what ended the operation. Whether a retry can
+    duplicate its effect is ``OperationOutcomeCertainty``: work that ran until
+    its limit, or until it was cancelled, may have applied a part of it.
     """
 
     SUCCEEDED = "succeeded"

@@ -21506,7 +21506,7 @@
         "type": "object"
       },
       "OperationOutcome": {
-        "description": "The closed set of ways one operation can end.\n\nSingle vocabulary for every surface that names an ending: the durable\nledger record, the recorded wire union an Agent reads back, the readiness\nfact a parked Handle owner resumes on, and the terminal Command that\ncommits it. ``OUTCOME_UNKNOWN`` is the only ending that leaves the external\neffect possibly applied, so it is the only one a retry can duplicate.",
+        "description": "The closed set of ways one operation can end.\n\nSingle vocabulary for every surface that names an ending: the durable\nledger record, the recorded wire union an Agent reads back, the readiness\nfact a parked Handle owner resumes on, and the terminal Command that\ncommits it. An ending names what ended the operation. Whether a retry can\nduplicate its effect is ``OperationOutcomeCertainty``: work that ran until\nits limit, or until it was cancelled, may have applied a part of it.",
         "enum": [
           "succeeded",
           "failed",
@@ -21518,7 +21518,7 @@
         "type": "string"
       },
       "OperationOutcomeCertainty": {
-        "description": "What the durable operation facts establish about execution.\n\nWhat a reader needs in order to decide whether repeating the operation is\nsafe. It is derived from the record of the operation, never stored there: a\ncopy could only agree or be wrong. ``RUNNING`` is work under a Handle, which\ngoes on without the code that started it and records its own end.",
+        "description": "What the durable operation facts establish about execution.\n\nWhat a reader needs in order to decide whether repeating the operation is\nsafe. It is derived from the record of the operation, never stored there: a\ncopy could only agree or be wrong. ``RUNNING`` is work under a Handle, which\ngoes on without the code that started it and records its own end.\n``MAY_HAVE_RUN`` is every other operation that started and has no terminal\nresult.",
         "enum": [
           "not_started",
           "running",
