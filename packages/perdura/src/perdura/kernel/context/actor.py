@@ -147,6 +147,7 @@ class ContextActor:
             try:
                 await self._serve_requests()
             finally:
+                self._mailbox.end()
                 self._stopped.set()
 
     async def _serve_requests(self) -> None:

@@ -9,10 +9,12 @@ again, and a Command interrupted while committing leaves nothing behind.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import anyio
 import pytest
+from anyio.abc import TaskGroup
 from helpers.instance_actor import committed_rows, open_instance_log, running_instance
 from helpers.instance_rows import views
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -35,7 +37,7 @@ from perdura.kernel.instance.gateways import (
     RegisterGatewaySession,
     RemoveGatewaySession,
 )
-from perdura.kernel.instance.rows import InstanceRows
+from perdura.kernel.instance.rows import InstanceRows, InstanceTransaction
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
     ChangeInstanceSettings,
@@ -43,7 +45,9 @@ from perdura.kernel.instance.settings_models import (
 )
 from perdura.kernel.instance.setup import CHANGE_SETUP_PHASE_NAME, ChangeSetupPhase
 from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.command_registry import CommandFingerprint
 from perdura.kernel.messaging.message_log import CommandIdReuseDetected
+from perdura.kernel.messaging.rows import RowStore
 from perdura.primitive.identities import CommandId, LogPosition, MessageId, OccurredAt
 from perdura.primitive.setup_phase import SetupPhase
 from pydantic import BaseModel
@@ -264,3 +268,68 @@ async def test_a_command_interrupted_while_committing_leaves_nothing(
 
     assert _snapshot(path) == before
     assert views(await _recover(path)) == views(recovered)
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_a_writer_stopped_inside_a_command_answers_everyone_who_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    """The stop covers the writer and the caller it took a Command from."""
+
+    path = tmp_path / "domain.db"
+    async with running_instance(path) as actor:
+        await actor.ref.ask(_settings(1, 5), deadline=actor_test_deadline())
+    before = _snapshot(path)
+
+    log = await open_instance_log(path)
+    execute = log.execute
+    inside = anyio.Event()
+
+    async def cut_off(
+        command: Command,
+        fingerprint: CommandFingerprint,
+        run: Callable[[RowStore, LogPosition], InstanceTransaction],
+    ) -> None:
+        if recorded:
+            await execute(command, fingerprint, run)
+        inside.set()
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(log, "execute", cut_off)
+    answers: dict[str, str] = {}
+
+    async def ask(actor: InstanceActor, who: str, command: Command) -> None:
+        with pytest.raises(ActorClosedError) as answer:
+            await actor.ref.ask(command, deadline=actor_test_deadline())
+        answers[who] = str(answer.value)
+
+    async def serve(others: TaskGroup) -> None:
+        async with running_instance(log) as actor:
+            others.start_soon(ask_behind, actor)
+            await ask(actor, "cut off", _settings(2, 6))
+
+    async def ask_behind(actor: InstanceActor) -> None:
+        await inside.wait()
+        await ask(actor, "queued", _settings(3, 7))
+        await ask(actor, "late", _settings(4, 8))
+
+    async with anyio.create_task_group() as others:
+        async with anyio.create_task_group() as host:
+            host.start_soon(serve, others)
+            await inside.wait()
+            await anyio.wait_all_tasks_blocked()
+            host.cancel_scope.cancel()
+
+    unknown = "InstanceActor has closed; whether this ask took effect is not known here"
+    assert answers == {
+        "cut off": unknown,
+        "queued": unknown,
+        "late": "InstanceActor is closed and rejects new asks",
+    }
+    assert (_snapshot(path) != before) is recorded
+    # Whoever repeats the Command by its own identity gets it done once.
+    async with running_instance(path) as actor:
+        await actor.ref.ask(_settings(2, 6), deadline=actor_test_deadline())
+        once = _snapshot(path)
+        await actor.ref.ask(_settings(2, 6), deadline=actor_test_deadline())
+    assert _snapshot(path) == once != before

@@ -13,7 +13,6 @@ from perdura.kernel.actor.log_advance_observer import (
     ObserverPublishFailure,
 )
 from perdura.kernel.actor.ref import (
-    ActorFaultedError,
     ActorMailbox,
     ActorRef,
     ActorRequest,
@@ -164,18 +163,6 @@ class InstanceActor:
             host_timezone=self._state.host_timezone,
         )
 
-    async def _reject_buffered_requests(self, fault: BaseException) -> None:
-        rejection = ActorFaultedError(
-            "InstanceActor faulted and rejected a queued ask; "
-            f"cause={type(fault).__name__}: {fault}"
-        )
-        while True:
-            try:
-                request = await self._mailbox.receive()
-            except (anyio.EndOfStream, anyio.ClosedResourceError):
-                return
-            await request.fail(rejection)
-
     async def _serve(self) -> None:
         try:
             while True:
@@ -203,11 +190,11 @@ class InstanceActor:
                         self._on_fault(exc)
                     await request.fail(exc)
                     await self._mailbox.fault(exc)
-                    await self._reject_buffered_requests(exc)
                     return
                 except Exception as exc:
                     await request.fail(exc)
         finally:
+            self._mailbox.end()
             self._stopped.set()
 
     async def quiesce(self) -> None:

@@ -12,6 +12,7 @@ from pathlib import Path
 import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
+from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
 from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.notice.message import (
@@ -1149,14 +1150,20 @@ class ContextSupervisor:
                 open_request=self._artifacts.open_request,
             )
             async with actor.running():
-                await adopt_legacy_values(
-                    actor,
-                    log,
-                    context_id,
-                    context_store_path(self._instance_root, context_id).parent,
-                    clock=self._clock,
-                    command_timeout_seconds=self._command_timeout_seconds,
-                )
+                try:
+                    await adopt_legacy_values(
+                        actor,
+                        log,
+                        context_id,
+                        context_store_path(self._instance_root, context_id).parent,
+                        clock=self._clock,
+                        command_timeout_seconds=self._command_timeout_seconds,
+                    )
+                except ActorClosedError:
+                    # A stop ended the actor under the adoption, which the next
+                    # opening repeats. It is no failure of this owner.
+                    await checkpoint_if_cancelled()
+                    raise
                 owner = _Owner(actor, log)
                 self._owners[context_id] = owner
                 self._stops[context_id] = stop

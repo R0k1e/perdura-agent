@@ -14,11 +14,13 @@ import json
 import os
 import shutil
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
 from multiprocessing.connection import Connection
 from pathlib import Path
 
+import anyio
 import perdura.infra.runtime.value_adoption as value_adoption
 import pytest
 from helpers.context_view import view_context
@@ -48,6 +50,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_store_root,
 )
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -57,14 +60,19 @@ from perdura.infra.runtime.python_value_repository import (
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.rows import VALUE
+from perdura.kernel.context.value_commands import ADOPT_VALUES
 from perdura.kernel.context.value_index import StoredValue, ValueKind
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.python_value import (
     PYTHON_VALUE_FORMAT_ID,
     PYTHON_VALUE_FORMAT_REVISION,
 )
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.command_registry import CommandFingerprint
+from perdura.kernel.messaging.row_commands import CommittedCommand
+from perdura.kernel.messaging.rows import RowStore, Transaction
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import ContextId, LogPosition, OccurredAt
 
 pytestmark = pytest.mark.anyio
 
@@ -316,7 +324,53 @@ async def test_old_values_are_adopted_once_whatever_a_kill_interrupts(
     assert legacy_values_root(owner).is_dir()
     assert set(values) <= {path.name for path in legacy_values_root(owner).iterdir()}
     assert _adoptions(database) == (0 if cut == "stored" else 1)
+    await _adopts_each_value_once(root, context_id, values)
 
+
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_a_host_stopped_inside_the_adoption_ends_and_loses_no_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    root = tmp_path / "instance"
+    context_id, values = _prepare_upgraded_store(root)
+    execute = SQLiteMessageLog.execute
+    inside = anyio.Event()
+
+    async def cut_off[TxT: Transaction](
+        log: SQLiteMessageLog,
+        command: Command,
+        fingerprint: CommandFingerprint,
+        run: Callable[[RowStore, LogPosition], TxT],
+    ) -> CommittedCommand[TxT]:
+        if command.name != ADOPT_VALUES:
+            return await execute(log, command, fingerprint, run)
+        if recorded:
+            await execute(log, command, fingerprint, run)
+        inside.set()
+        await anyio.sleep_forever()
+
+    with monkeypatch.context() as stopping:
+        stopping.setattr(SQLiteMessageLog, "execute", cut_off)
+        app = create_test_http_app(root)
+        async with app.router.lifespan_context(app), anyio.create_task_group() as opens:
+            runtime = host_server_state(app).services.runtime
+            opens.start_soon(runtime.require_owner, context_id)
+            await inside.wait()
+            opens.cancel_scope.cancel()
+
+    assert _adoptions(context_store_path(root, context_id)) == int(recorded)
+    assert set(values) <= {
+        path.name
+        for path in legacy_values_root(context_store_root(root, context_id)).iterdir()
+    }
+    await _adopts_each_value_once(root, context_id, values)
+
+
+async def _adopts_each_value_once(
+    root: Path, context_id: ContextId, values: dict[str, bytes]
+) -> None:
+    owner = context_store_root(root, context_id)
+    database = context_store_path(root, context_id)
     for _ in range(2):
         app = create_test_http_app(root)
         async with app.router.lifespan_context(app):

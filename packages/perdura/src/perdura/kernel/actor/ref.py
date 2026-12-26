@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from math import inf
@@ -402,35 +402,38 @@ class ActorMailbox[InputT, ReplyT]:
         await self._send_stream.aclose()
 
     async def close(self) -> None:
-        await self.close_ingress()
-        fault = self._endpoint_state.fault
-        if fault is None:
-            rejection: BaseException = ActorClosedError(
-                f"{self._endpoint_state.actor_name} closed before processing the ask"
-            )
-        else:
-            rejection = ActorFaultedError(
-                f"{self._endpoint_state.actor_name} faulted before processing the ask; "
-                f"cause={type(fault).__name__}: {fault}"
-            )
-        pending = tuple(self._endpoint_state.pending.values())
-        for reply_send in pending:
-            try:
-                reply_send.send_nowait(_ActorFailure(rejection))
-            except (
-                anyio.BrokenResourceError,
-                anyio.ClosedResourceError,
-                anyio.WouldBlock,
-            ):
-                pass
-            finally:
-                await reply_send.aclose()
-        while True:
-            try:
-                await self._receive_stream.receive()
-            except (anyio.EndOfStream, anyio.ClosedResourceError):
-                break
+        self.end()
         await self._receive_stream.aclose()
+
+    def end(self) -> None:
+        """Take nothing more and answer everyone who still waits.
+
+        Whoever serves the mailbox calls this on its way out, also when it is
+        cancelled, so it awaits nothing. The caller of a started request waits
+        under a shield: without an answer it would wait for ever, and with it
+        the lifetime both may stand in. A started request may have taken effect.
+        """
+
+        self._endpoint_state.closed = True
+        self._send_stream.close()
+        name = self._endpoint_state.actor_name
+        unknown = "whether this ask took effect is not known here"
+        fault = self._endpoint_state.fault
+        answer: BaseException = (
+            ActorClosedError(f"{name} has closed; {unknown}")
+            if fault is None
+            else ActorFaultedError(
+                f"{name} has faulted; {unknown}; cause={type(fault).__name__}: {fault}"
+            )
+        )
+        for reply_send in tuple(self._endpoint_state.pending.values()):
+            with suppress(
+                anyio.BrokenResourceError, anyio.ClosedResourceError, anyio.WouldBlock
+            ):
+                reply_send.send_nowait(_ActorFailure(answer))
+            reply_send.close()
+        # An ask that waits for room in the mailbox is refused.
+        self._receive_stream.close()
 
 
 __all__ = [
