@@ -133,6 +133,26 @@ async def test_a_send_that_did_not_arrive_is_tried_again_when_it_is_due(
     assert len({key for _, key in gateway.sent}) == 1
 
 
+async def test_what_waits_for_one_send_goes_on_before_the_next(tmp_path: Path) -> None:
+    runtime = await sending_contexts(
+        tmp_path,
+        sending_context(
+            requested_send("1"),
+            requested_send("2", endpoint_id=EndpointId("im:slack:work:other")),
+        ),
+    )
+    gateway = AnsweringGateway(_delivered(), _delivered("receipt-2"))
+    made: list[int] = []
+
+    async def after_send(_context_id: ContextId) -> None:
+        made.append(len(gateway.sent))
+
+    await sending_host(runtime, gateway).reconcile(
+        SENDING_CONTEXT, after_send=after_send
+    )
+    assert made == [1, 2]
+
+
 async def test_a_later_send_of_the_same_code_waits_until_the_earlier_one_ended(
     tmp_path: Path,
 ) -> None:

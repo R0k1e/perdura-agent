@@ -101,16 +101,23 @@ route -- fails the profile at stage `ingress` and disconnects its adapter, as
 a transport failure does at stage `consume`. A refused answer leaves its
 request's lifecycle as it was; no Message tells the owning Task.
 
-An interaction response names its request one of two ways. A Feishu card
-carries the canonical request MessageId. A Telegram button carries only its
-action and value, within the callback-data budget enforced by the Telegram
-adapter: the press states the card message it was pressed on, and ingress
-resolves that provider message id to the request through the request's
-accepted send on that Endpoint, the same receipt match that
-threads a provider reply. The reference is Context state, so a press after a
-restart resolves; a press on a message no delivery recorded is refused as
-`unknown_request`. Each Telegram button answers in the intent of the request
-its card renders.
+A button names its request by the canonical MessageId, so a press can arrive
+before the send of its card is recorded, or after a restart that never learned
+how that send ended. A Telegram button names a choice by the number of its option
+in the stored request, which keeps it within the callback-data limit. The id gives
+no right: the card must have been sent to the pressed Endpoint, and as the
+pressed provider message once the receipt is known. A press on a card of
+an earlier release states only that provider message, and ingress resolves it
+through the receipt, as it does for a provider reply. Anything else is refused as
+`unknown_request`. The person whose answer was refused is told so once in the
+chat, without a word about the request, which others there may not know. This also
+holds for a committed webhook delivery, which a refused event ends.
+
+A provider reply names only a provider message. While a send to its Endpoint is
+under way and the named message is unknown, the reply waits in the pending index
+described below, with the later messages of that conversation behind it in order;
+other conversations go on. When the send has ended the reply is committed with what
+it answers, or without it if the provider's receipt was never learned.
 
 Gateway ingress keeps provider route identity separate from display metadata.
 Validated `IMEvent.title` and `IMEvent.display_name` are committed in the
@@ -142,7 +149,7 @@ Once its full source identity has a reservation, a provider retry stays in this
 source lifecycle. It can resume incomplete registration, but cannot enter ordinary
 bound ingress after cancellation, consumption or a later binding change.
 
-Later unbound messages and exhausted admission limits are explicitly refused,
+Later messages without a destination and exhausted admission limits are explicitly refused,
 without disconnecting the live profile or evicting an accepted first message.
 The bounds are 64 pending messages per profile, 256 per Instance and 64 MiB total,
 in addition to existing message and attachment limits. Successful consumption,

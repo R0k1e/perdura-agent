@@ -39,6 +39,9 @@ from perdura.abi.plugin.interaction_protocol import (
     ApprovalRequest,
     ApprovalResponse,
     ApprovalRuleChange,
+    ChooseOneRequest,
+    ChooseOneResponse,
+    InteractionIntent,
     InteractionResponse,
 )
 from perdura.abi.plugin.permission import (
@@ -62,7 +65,10 @@ from perdura.app.gateway_session_use_cases import (
     GatewaySessionUseCases,
 )
 from perdura.app.im_discovery_source import IMDiscoverySource, im_discovery_command_id
-from perdura.app.im_ingress_envelope import NormalizedIngressEnvelope
+from perdura.app.im_ingress_envelope import (
+    AnswerNotTaken,
+    NormalizedIngressEnvelope,
+)
 from perdura.app.im_setup_conversation import bind_setup_conversation
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.reclaimed_workspace_reopening import deliver_to_workspace, reaching
@@ -142,6 +148,8 @@ from perdura.kernel.operation.outbound_rows import (
     activation_awaiting_person,
     delivered_message,
     latest_activation,
+    send_under_way,
+    sent_as,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -233,6 +241,7 @@ class _Arrival(NamedTuple):
 
     reply_to: MessageId | None
     card: _Card | None
+    option: ChooseOneResponse | None = None
 
 
 class _AnswerSource(NamedTuple):
@@ -348,6 +357,7 @@ def normalize_im_event(
         )
     )
     content, interaction_parent = _content(event)
+    option = event.raw.get("selected_option") if isinstance(event.raw, dict) else None
     return NormalizedIngressEnvelope(
         profile=profile,
         endpoint_id=im_session_endpoint_id(
@@ -366,6 +376,7 @@ def normalize_im_event(
         interaction_parent=interaction_parent,
         review_shown_rules=isinstance(event.raw, dict)
         and event.raw.get("review_shown_rules") is True,
+        selected_option=option if isinstance(option, int) else None,
         occurred_at=occurred_at,
         provider_addressing=_provider_addressing(event),
     )
@@ -519,18 +530,36 @@ class CommunicationIngressService:
                 submitted_effect_count=0,
                 preserved=True,
             )
+        behind: set[EndpointId] = set()
         for context_id in self._candidate_context_ids():
-            await self.catch_up(context_id)
-        result = await self.ingest(envelope)
+            behind |= await self.catch_up(context_id)
+        if (
+            envelope.endpoint_id in behind or await self._waits_for_a_send(envelope)
+        ) and await self._kept_until_the_send_ends(profile, event, envelope):
+            return CommunicationIngressResult(
+                endpoint_id=envelope.endpoint_id,
+                route_count=1,
+                submitted_effect_count=0,
+                preserved=True,
+            )
+        try:
+            result = await self.ingest(envelope)
+        except InboundEventRefused as refusal:
+            if isinstance(envelope.content, InteractionResponseContent):
+                raise await self._not_taken(envelope, refusal) from refusal.__cause__
+            raise
         if (
             result.route_count == 0
             and envelope.source_account is not None
             and envelope.content is not None
         ):
             if isinstance(envelope.content, InteractionResponseContent):
-                raise InboundEventRefused(
-                    InboundEventRefusalKind.UNKNOWN_REQUEST,
-                    "An unrouted interaction response has no authorized request",
+                raise await self._not_taken(
+                    envelope,
+                    InboundEventRefused(
+                        InboundEventRefusalKind.UNKNOWN_REQUEST,
+                        "An unrouted interaction response has no authorized request",
+                    ),
                 )
             retained = await self._retain_discovery(profile, event, envelope)
             result = result.model_copy(update={"preserved": True})
@@ -560,15 +589,91 @@ class CommunicationIngressService:
             )
         return result
 
+    async def _waits_for_a_send(self, envelope: NormalizedIngressEnvelope) -> bool:
+        """Whether a message answers one whose send is not recorded yet.
+
+        A button names its request itself, so its press waits for nothing.
+        """
+
+        if (
+            envelope.provider_reply_to_message_id is None
+            or envelope.content is None
+            or isinstance(envelope.content, InteractionResponseContent)
+        ):
+            return False
+        routes = await self._ingress_routes(
+            envelope.endpoint_id, account=envelope.source_account
+        )
+        return len(routes) == 1 and await self._runtime.read(
+            routes[0][0], lambda rows: _answers_a_send_under_way(rows, envelope)
+        )
+
+    async def _kept_until_the_send_ends(
+        self,
+        profile: GatewayProfile,
+        event: IMEvent,
+        envelope: NormalizedIngressEnvelope,
+    ) -> bool:
+        """Keep a message for `catch_up`; False when it has to go on as it is.
+
+        The other chats of the connection go on meanwhile. What cannot be kept
+        reaches the Agent now, without what it answers.
+        """
+
+        if envelope.source_account is None or isinstance(
+            envelope.content, InteractionResponseContent
+        ):
+            return False
+        try:
+            await self._retain_discovery(profile, event, envelope, behind_a_send=True)
+        except InboundEventRefused as refusal:
+            logger.warning("[gateway-ingress] message not kept: {}", refusal.detail)
+            return False
+        # The send may have ended before the message was kept.
+        for context_id in self._candidate_context_ids():
+            await self.catch_up(context_id)
+        return True
+
+    async def _not_taken(
+        self, envelope: NormalizedIngressEnvelope, refusal: InboundEventRefused
+    ) -> AnswerNotTaken:
+        """Say what the person who answered is told.
+
+        Others may read the chat, so nothing of the request is repeated.
+        """
+
+        if refusal.kind is InboundEventRefusalKind.UNKNOWN_REQUEST:
+            return AnswerNotTaken(
+                refusal,
+                told="Your answer was not taken: this card is no longer in use.",
+            )
+        routes = await self._ingress_routes(
+            envelope.endpoint_id, account=envelope.source_account
+        )
+        answered = [
+            await self._runtime.read(
+                context_id, lambda rows: _is_answered(rows, envelope)
+            )
+            for context_id, _channel_id in routes
+        ]
+        return AnswerNotTaken(
+            refusal,
+            told="This request already has an answer."
+            if any(answered)
+            else "Your answer was not taken: this request is no longer open.",
+        )
+
     async def _retain_discovery(
         self,
         profile: GatewayProfile,
         event: IMEvent,
         envelope: NormalizedIngressEnvelope,
+        *,
+        behind_a_send: bool = False,
     ) -> IMDiscoveryRecord | None:
         try:
             return await IMDiscoverySource(self._runtime).retain(
-                profile, event, envelope
+                profile, event, envelope, behind_a_send=behind_a_send
             )
         except IMDiscoveryRefused as refusal:
             raise InboundEventRefused(
@@ -576,14 +681,28 @@ class CommunicationIngressService:
                 f"reason={refusal.kind.value}",
             ) from refusal
 
-    async def catch_up(self, context_id: ContextId) -> None:
-        """Replay one canonical source under the binding's admission boundary."""
+    async def catch_up(self, context_id: ContextId) -> set[EndpointId]:
+        """Replay each kept source under the binding's admission boundary.
+
+        Answers the chats whose messages still wait for a send of this Context.
+        Each of them keeps its order: a later message waits behind an earlier.
+        """
+
+        behind: set[EndpointId] = set()
         for record in self._runtime.state.gateways.im_discoveries:
+            header = record.header
+            if (
+                im_session_endpoint_id(
+                    header.account.platform, header.account.profile_name, header.chat_id
+                )
+                in behind
+            ):
+                continue
 
             async def admit(
                 record: IMDiscoveryRecord = record,
             ) -> tuple[_IMDiscoveryAdmission | None, ContextId | None]:
-                return await self._admit_discovery(record, context_id)
+                return await self._admit_discovery(record, context_id, behind)
 
             async def deliver(
                 admitted: _IMDiscoveryAdmission | None, _restored: ContextNow | None
@@ -598,9 +717,13 @@ class CommunicationIngressService:
                 await deliver(admitted, None)
             else:
                 await deliver_to_workspace(workspaces.hold, workspaces, admit, deliver)
+        return behind
 
     async def _admit_discovery(
-        self, previous: IMDiscoveryRecord, requested_context: ContextId
+        self,
+        previous: IMDiscoveryRecord,
+        requested_context: ContextId,
+        behind: set[EndpointId],
     ) -> tuple[_IMDiscoveryAdmission | None, ContextId | None]:
         record = next(
             (
@@ -650,10 +773,16 @@ class CommunicationIngressService:
         )
         if activation is not None and activation.outcome is OperationOutcome.CANCELLED:
             return None, None
+        envelope = await source.read(record)
+        if await self._runtime.read(
+            context_id, lambda rows: _answers_a_send_under_way(rows, envelope)
+        ):
+            behind.add(endpoint_id)
+            return None, None
         return _IMDiscoveryAdmission(
             record=record,
             context_id=context_id,
-            envelope=await source.read(record),
+            envelope=envelope,
             channel_id=channel_id,
             pending_operation=(
                 activation.operation_id
@@ -1008,9 +1137,11 @@ class CommunicationIngressService:
                 route_count=1,
                 submitted_effect_count=0,
             )
-        reply_to, card = arrival
+        reply_to, card, option = arrival
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
+        if option is not None and isinstance(content, InteractionResponseContent):
+            content = content.model_copy(update={"response": option})
         always_entries: tuple[AlwaysAllowEntry, ...] = ()
         once_entries: tuple[AlwaysAllowEntry, ...] = ()
         request_epoch = 0
@@ -1371,7 +1502,7 @@ def _arrival(rows: RowReader, envelope: NormalizedIngressEnvelope) -> _Arrival:
         or not isinstance(asked.content, InteractionRequestContent)
         or not isinstance(asked.content.request, ApprovalRequest)
     ):
-        return _Arrival(reply_to, None)
+        return _Arrival(reply_to, None, _pressed_option(envelope, asked))
     return _Arrival(
         reply_to,
         _Card(
@@ -1381,6 +1512,48 @@ def _arrival(rows: RowReader, envelope: NormalizedIngressEnvelope) -> _Arrival:
             answer=response_to(rows, asked.message_id),
             asked_by_code=code_waits_on_card(rows, asked.message_id),
         ),
+    )
+
+
+def _pressed_option(
+    envelope: NormalizedIngressEnvelope, asked: PostedCommunicationMessage | None
+) -> ChooseOneResponse | None:
+    """The option a button names by its number, read from the stored request."""
+
+    number = envelope.selected_option
+    if number is None:
+        return None
+    request = (
+        asked.content.request
+        if asked is not None and isinstance(asked.content, InteractionRequestContent)
+        else None
+    )
+    if not isinstance(request, ChooseOneRequest) or number >= len(request.options):
+        raise InboundEventRefused(
+            InboundEventRefusalKind.MALFORMED_RESPONSE,
+            f"The request has no option of this number; number={number}",
+            request_reference=_request_reference(envelope),
+        )
+    return ChooseOneResponse(
+        intent=InteractionIntent.CHOOSE_ONE,
+        selected_value=request.options[number].value,
+    )
+
+
+def _is_answered(rows: RowReader, envelope: NormalizedIngressEnvelope) -> bool:
+    parent = envelope.interaction_parent or _delivered_message_id(rows, envelope)
+    return parent is not None and response_to(rows, parent) is not None
+
+
+def _answers_a_send_under_way(
+    rows: RowReader, envelope: NormalizedIngressEnvelope
+) -> bool:
+    """Whether the message it answers may be the one still being sent there."""
+
+    return (
+        envelope.provider_reply_to_message_id is not None
+        and _delivered_message_id(rows, envelope) is None
+        and send_under_way(rows, envelope.endpoint_id)
     )
 
 
@@ -1523,9 +1696,9 @@ async def _shown_rule_review(
 def _content(event: IMEvent) -> tuple[MessageContent | None, MessageId | None]:
     raw = event.raw if isinstance(event.raw, dict) else {}
     if raw.get("interaction_kind") == "interaction_response":
-        # A response names its request one of two ways: by the canonical
-        # MessageId the card carried, or by the provider message it was given
-        # on, which `_reply_to` resolves from the request's delivery receipt.
+        # A response names its request by the canonical MessageId the card
+        # carried, by the provider message it was given on, or by both.
+        # `_reply_to` resolves and compares them.
         request_id = str(raw.get("request_message_id") or "").strip()
         response = raw.get("response")
         if not isinstance(response, dict) or not (
@@ -1629,7 +1802,17 @@ def _reply_to(
     if not isinstance(envelope.content, InteractionResponseContent):
         return parent_id
     parent = None if parent_id is None else rows.get(MESSAGE, str(parent_id))
-    if parent is None or not isinstance(parent.content, InteractionRequestContent):
+    pressed = envelope.provider_reply_to_message_id
+    if (
+        parent is None
+        or not isinstance(parent.content, InteractionRequestContent)
+        # The id in a button gives no right: its card went to this chat, as the
+        # message that was pressed.
+        or (
+            pressed is not None
+            and not sent_as(rows, parent.message_id, envelope.endpoint_id, pressed)
+        )
+    ):
         raise InboundEventRefused(
             InboundEventRefusalKind.UNKNOWN_REQUEST,
             "CommunicationIngressService interaction response names no "

@@ -8,6 +8,7 @@ from helpers.instance_rows import after_commands, run_command, with_views
 from helpers.instance_state import (
     build_empty_instance_state,
 )
+from helpers.instance_with_entries import InstanceWithEntries
 from helpers.stored_ingress import (
     StoredIngress,
     agent_posts,
@@ -16,6 +17,8 @@ from helpers.stored_ingress import (
     routed,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.notice.message import Message
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
@@ -36,17 +39,29 @@ from perdura.abi.plugin.gateway import (
     IMIngressMechanism,
     gateway_profile_id,
 )
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest, InteractionIntent
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.permission import (
+    FilesystemObjectExtent,
+    FilesystemPermissionObject,
+    MessagingAccountPermissionObject,
+    PermissionLevel,
+    PermissionRequest,
+    PermissionRequirement,
+)
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.plugin.webhook import WebhookDeliveryReceived, WebhookIMSource
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.webhook_ingress_saga import (
     CommittedWebhookIngressSaga,
     WebhookIngressFailureKind,
 )
+from perdura.kernel.communication.interaction_commands import RESOLVE_INTERACTION
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ImEndpointDescriptor,
+    InteractionRequestContent,
+    MessageContentKind,
 )
 from perdura.kernel.context.events.firing_rows import subscription_row
 from perdura.kernel.context.events.source_failure import (
@@ -55,6 +70,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceHandling,
 )
 from perdura.kernel.context.events.subscription_rows import SUBSCRIPTION_COMMANDS
+from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.instance.gateways import InstanceGatewayState
@@ -481,6 +497,106 @@ async def test_removed_endpoint_is_routed_with_no_effect(open_runtime) -> None:
     assert result.submitted_effect_count == 0
     assert result.failures == ()
     assert runtime.submitted == []
+
+
+class _AlwaysAllowPlanner:
+    def plan(
+        self,
+        endpoint: WebhookEndpointConfig,
+        committed,
+        *,
+        connection_name: str,
+        agent_identity: str = "",
+    ) -> tuple[CommittedIMIngressIntent, ...]:
+        del agent_identity
+        return (
+            CommittedIMIngressIntent(
+                connection_name="main",
+                event=IMEvent(
+                    chat_id="100",
+                    sender_id="9",
+                    sender_name="Bob",
+                    text="",
+                    event_id="callback_query:1",
+                    reply_to_message_id="900",
+                    raw={
+                        "interaction_kind": "interaction_response",
+                        "request_message_id": "asked",
+                        "response": {"intent": "approval", "decision": "always"},
+                    },
+                ),
+            ),
+        )
+
+
+_REPORTS = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target="/srv/reports")
+_WRITE_REPORTS = PermissionRequest(
+    requirements=(
+        PermissionRequirement(
+            object=FilesystemPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                namespace=FilesystemNamespace.HOST,
+                owner_context_id=None,
+                path=_REPORTS.target,
+                extent=FilesystemObjectExtent.DIRECTORY,
+            ),
+            level=PermissionLevel.READ_WRITE,
+        ),
+    ),
+    reason="Write",
+)
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_press_that_came_by_webhook_is_taken_or_told(
+    open_runtime, asked: bool
+) -> None:
+    """A press that is refused ends its delivery; nothing tries it again."""
+
+    runtime = await open_runtime(bound=True)
+    if asked:
+        await agent_posts(
+            runtime,
+            _CONTEXT_ID,
+            ChannelId("channel-1"),
+            "asked",
+            content=InteractionRequestContent(
+                kind=MessageContentKind.INTERACTION_REQUEST,
+                context_id=_CONTEXT_ID,
+                run_id=None,
+                request=ApprovalRequest(
+                    intent=InteractionIntent.APPROVAL,
+                    title="Write",
+                    permissions=(_WRITE_REPORTS,),
+                    goal_epoch=INITIAL_PERMISSION_GOAL_EPOCH,
+                    always_allow=(_REPORTS,),
+                ),
+            ),
+        )
+    settings = InstanceWithEntries()
+    told: list[tuple[str, str]] = []
+
+    result = await CommittedWebhookIngressSaga(
+        _AlwaysAllowPlanner(),
+        enrich=_unchanged_event,
+        approval_grants=HostApprovalGrants(),
+        always_allow=AlwaysAllowSettings(settings),
+        tell_untaken=lambda _profile, chat_id, text: told.append((chat_id, text)),
+    ).execute(runtime, runtime.committed)
+
+    if asked:
+        assert [command.name for _, command in runtime.submitted] == [
+            RESOLVE_INTERACTION
+        ]
+        assert settings.state.settings.always_allow == (_REPORTS,)
+        assert told == [] and result.failures == ()
+    else:
+        assert runtime.submitted == []
+        assert [item.kind for item in result.failures] == [
+            WebhookIngressFailureKind.INGRESS_REFUSED
+        ]
+        ((chat_id, text),) = told
+        assert chat_id == "100" and "no longer in use" in text
 
 
 async def test_a_refused_reply_is_told_to_the_context_it_answered(open_runtime) -> None:

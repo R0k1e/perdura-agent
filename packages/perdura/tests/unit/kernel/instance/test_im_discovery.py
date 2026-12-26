@@ -276,6 +276,21 @@ def test_another_event_cannot_replace_the_first_input_in_the_same_slot(
     assert require_im_discovery(state.gateways, header.source_key).header == header
 
 
+def test_a_conversation_keeps_every_message_that_waits_for_a_send_in_order() -> None:
+    waiting = [
+        _header(provider_key=key).model_copy(update={"behind_a_send": True})
+        for key in ("second", "first", "third")
+    ]
+    state = _state(waiting[0])
+    for header in waiting:
+        state = _reserve(state, header)
+    assert [row.header.provider_key for row in state.gateways.im_discoveries] == [
+        "second",
+        "first",
+        "third",
+    ]
+
+
 def test_another_authenticated_account_uses_its_own_slot_without_replacing_the_old_one() -> (
     None
 ):

@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.message_sends import message_send
 from helpers.network_egress import configured_transport_egress
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport, card_values
@@ -78,7 +79,11 @@ from perdura.kernel.context.events.source_failure import (
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import PERMISSION_RULE
+from perdura.kernel.context.rows import (
+    OPERATION,
+    PERMISSION_RULE,
+    ContextTransaction,
+)
 from perdura.kernel.context.security_commands import (
     CHANGE_CONTEXT_PERMISSIONS,
     ChangeContextPermissions,
@@ -89,6 +94,7 @@ from perdura.kernel.instance.gateways import (
     RegisterGatewaySession,
 )
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.kernel.messaging.rows import row_key
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.plugins.builtin.telegram.adapter import (
     TelegramAdapter,
@@ -715,6 +721,67 @@ async def test_an_option_pressed_on_a_telegram_choice_reaches_the_run_as_its_ans
     answer = _committed_choice_answer(runtime)
     assert answer.selected_value == "tea"
     assert answer.custom_text == ""
+    await runtime.aclose()
+
+
+@pytest.mark.parametrize(
+    ("asked_in", "receipt", "option", "refused"),
+    [
+        ("777", "900", 1, None),
+        # The send of the card is not recorded yet.
+        ("777", None, 1, None),
+        ("777", "901", 1, InboundEventRefusalKind.UNKNOWN_REQUEST),
+        ("888", "900", 1, InboundEventRefusalKind.UNKNOWN_REQUEST),
+        ("888", None, 1, InboundEventRefusalKind.UNKNOWN_REQUEST),
+        ("777", "900", 2, InboundEventRefusalKind.MALFORMED_RESPONSE),
+    ],
+)
+async def test_the_id_in_a_button_gives_no_right(
+    tmp_path: Path,
+    asked_in: str,
+    receipt: str | None,
+    option: int,
+    refused: InboundEventRefusalKind | None,
+) -> None:
+    """The card went to the chat of the press, as the message that was pressed."""
+
+    runtime, profile = await _context_asking_a_choice(tmp_path, "telegram", "777")
+    sent = message_send(
+        _CHOICE_REQUEST_ID,
+        context_id=_CHOICE_CONTEXT,
+        endpoint_id=im_session_endpoint_id("telegram", "main", asked_in),
+        receipt=receipt,
+    )
+
+    def replace_the_send(tx: ContextTransaction) -> None:
+        """The posted request already has a send to its own chat."""
+
+        for row in tx.where(OPERATION, "sends_message", row_key(_CHOICE_REQUEST_ID)):
+            tx.delete(row)
+        tx.put(sent)
+
+    await runtime.contexts[_CHOICE_CONTEXT].store.step(replace_the_send)
+    event = parse_telegram_callback_query(
+        {
+            "id": "callback-1",
+            "data": f"option|{option}|{_CHOICE_REQUEST_ID}",
+            "from": {"id": 42, "first_name": "Alice"},
+            "message": {"message_id": 900, "chat": {"id": 777}},
+        }
+    )
+    assert event is not None
+    envelope = normalize_im_event(profile, event, occurred_at=runtime.command_time())
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
+    if refused is None:
+        await service.ingest(envelope)
+        assert _committed_choice_answer(runtime).selected_value == "coffee"
+    else:
+        with pytest.raises(InboundEventRefused) as error:
+            await service.ingest(envelope)
+        assert error.value.kind is refused
+        assert runtime.submitted == []
     await runtime.aclose()
 
 

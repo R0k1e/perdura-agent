@@ -41,7 +41,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="eaacd3942d61a856f85eaf44bd9408154b199b8a450ccbffc32a1790dea21695"
     ),
     "im_discovery": PersistedStructure(
-        digest="8aae8c849142c031e37f80ca9b8cd3b7034e80a68c0f74f00e7d5b69f3c76f4f"
+        digest="4ee17ed8d4738c7c13bb8614906a3c0fb5e75719ac8892b2421fec085488313d"
     ),
     "gateway_profile": PersistedStructure(
         digest="b9220e2a8ee0db0190a10f85d01d95d14af38c5be72ecf79cba2b745b7fdc1d8"
@@ -92,7 +92,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="c689b5533a71e55c5cd332f679f1fc4f1451898dbb50575c71af906163f88ada"
     ),
     MessageName("gateway.im_discovery_reserved"): PersistedStructure(
-        digest="175474c6bc230cd884f714cbbad3614e65f6a6863dec45345db2894c7b293e3f"
+        digest="8fe6699b446bcb71afa4256ffc527451eee6ffe857797c0e555d11aec195252d"
     ),
     MessageName("gateway.im_discovery_retained"): PersistedStructure(
         digest="127cb950ecd7c0cf4a566eac8d143f3e9af331ee35aaa31086ead78e82253d30"

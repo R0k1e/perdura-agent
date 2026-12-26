@@ -16,7 +16,10 @@ from perdura.abi.plugin.gateway import (
     GatewayProfile,
     IMAccountPermissionIdentity,
     IMEvent,
+    InboundEventRefusalKind,
+    InboundEventRefused,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.context_actor_access import (
     ContextOwnerFailure,
     ContextRuntimeUnavailableError,
@@ -26,6 +29,7 @@ from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressService,
     ingress_rejection_reason,
 )
+from perdura.app.im_ingress_envelope import AnswerNotTaken
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.kernel.context.events.models import WebhookEventValue
@@ -53,6 +57,7 @@ class WebhookIngressFailureKind(StrEnum):
     ENDPOINT_AMBIGUOUS = "endpoint_ambiguous"
     TARGET_EFFECT_FAILED = "target_effect_failed"
     INGRESS_POLICY_REJECTED = "ingress_policy_rejected"
+    INGRESS_REFUSED = "ingress_refused"
     IM_SOURCE_UNVERIFIED = "im_source_unverified"
 
 
@@ -79,6 +84,12 @@ class WebhookIngressSagaRuntime(CommunicationIngressRuntime, Protocol):
 
 class CommittedIMIngressEnricher(Protocol):
     async def __call__(self, profile: GatewayProfile, event: IMEvent) -> IMEvent: ...
+
+
+class UntakenAnswers(Protocol):
+    def __call__(self, profile: GatewayProfile, chat_id: str, told: str) -> None:
+        """Start telling the person in the chat; it holds up no delivery."""
+        ...
 
 
 @runtime_checkable
@@ -113,7 +124,11 @@ class CommittedWebhookIngressSaga:
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces | None = None,
         refused_inputs: RefusedInputs | None = None,
+        always_allow: AlwaysAllowSettings | None = None,
+        tell_untaken: UntakenAnswers | None = None,
     ) -> None:
+        self._always_allow = always_allow
+        self._tell_untaken = tell_untaken
         self._refused_inputs = refused_inputs
         self._approval_grants = approval_grants
         self._planner = planner
@@ -285,13 +300,34 @@ class CommittedWebhookIngressSaga:
                 raise ValueError(
                     "IM webhook enrichment changed the frozen account identity"
                 )
-            ingress_result = await CommunicationIngressService(
-                runtime,
-                workspaces=self._workspaces,
-                approval_grants=self._approval_grants,
-                always_allow=None,
-                refused_inputs=self._refused_inputs,
-            ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
+            try:
+                ingress_result = await CommunicationIngressService(
+                    runtime,
+                    workspaces=self._workspaces,
+                    approval_grants=self._approval_grants,
+                    always_allow=self._always_allow,
+                    refused_inputs=self._refused_inputs,
+                ).ingest_provider_event(profile, event, occurred_at=committed.meta.at)
+            except InboundEventRefused as refusal:
+                if refusal.kind is InboundEventRefusalKind.DISCOVERY_PRESERVATION:
+                    # It can be kept later, so the delivery stays.
+                    raise
+                if (
+                    isinstance(refusal, AnswerNotTaken)
+                    and self._tell_untaken is not None
+                ):
+                    self._tell_untaken(profile, event.chat_id, refusal.told)
+                failures.append(
+                    WebhookIngressFailure(
+                        kind=WebhookIngressFailureKind.INGRESS_REFUSED,
+                        endpoint_id=str(delivery.endpoint_id),
+                        caused_by=str(committed.meta.id),
+                        match_count=0,
+                        error_type=refusal.kind.value,
+                        error_message=refusal.detail,
+                    )
+                )
+                continue
             if ingress_result is None:
                 failures.append(
                     WebhookIngressFailure(

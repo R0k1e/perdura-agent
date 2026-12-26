@@ -7,15 +7,19 @@ page, writes on the phone and reads the Agent's answers there.
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import anyio
 import pytest
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import configure_local_provider
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
@@ -23,22 +27,46 @@ from helpers.scripted_vendors import ScriptedVendors
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.channel import ChannelOperation
+from perdura.abi.plugin.gateway import IMIngressMechanism, gateway_profile_id
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
+    MessagingAccountPermissionObject,
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.security import SecretBindingMetadata
+from perdura.abi.plugin.webhook import WebhookEndpointId, WebhookSecretRef
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
+from perdura.infra.transport.gateway.webhook.ingress import (
+    ConfiguredWebhookIngressAuthenticator,
+)
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ChangeAlwaysAllow
+from perdura.kernel.instance.webhook_delivery_commands import WebhookAuthKind
+from perdura.kernel.instance.webhooks import (
+    RECEIVE_WEBHOOK_DELIVERY,
+    REGISTER_WEBHOOK_ENDPOINT,
+    ReceiveWebhookDelivery,
+    RegisterWebhookEndpoint,
+    WebhookEndpointConfig,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    SecretBindingId,
+    SecretName,
+)
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -77,6 +105,29 @@ for _ in range(2):
     ran = await shell.external(["/bin/echo", "word"], justification="Say it.")
     said.append(ran["stdout"].strip())
 await message.reply(f"It said {' '.join(said)}.")"""
+
+_SAY_IT_TWICE_AT_ONCE = """import asyncio
+
+message = me.get(message_id)
+ran = await asyncio.gather(
+    *(
+        shell.external(["/bin/echo", "word"], justification="Say it.")
+        for _ in range(2)
+    )
+)
+await message.reply(f"It said {' '.join(end['stdout'].strip() for end in ran)}.")"""
+
+_LONG_VALUE = "the-value-of-an-option-fills-the-button-42"
+
+_CHOOSE_THERE = f"""message = me.get(message_id)
+choice = await message.request_choice(
+    "Which color?",
+    options=[
+        {{"value": "red", "label": "Red"}},
+        {{"value": {_LONG_VALUE!r}, "label": "Blue"}},
+    ],
+)
+await message.reply("Chosen: " + choice["value"])"""
 
 _SAY_ONE = """message = me.get(message_id)
 ran = await shell.external(["/bin/echo", "one"], justification="Say one.")"""
@@ -133,7 +184,9 @@ class _Chat:
     vendors: ScriptedVendors
     context: str
 
-    async def setup(self, platform: str, fields: Json) -> Json:
+    async def setup(
+        self, platform: str, fields: Json, *, owner: Json | None = None
+    ) -> Json:
         """Start the setup of an account on the Plugins page."""
 
         return await self.person.change(
@@ -142,7 +195,7 @@ class _Chat:
             {
                 "platform": platform,
                 "name": "main",
-                "owner": {"scope": "context", "owner_id": self.context},
+                "owner": owner or {"scope": "context", "owner_id": self.context},
                 "fields": fields,
             },
         )
@@ -508,6 +561,207 @@ async def test_an_answer_for_good_in_the_chat_is_asked_for_once(
         assert not chat.vendors.refused
 
 
+@pytest.mark.parametrize(
+    ("program", "card", "button", "answer"),
+    [
+        (_SAY_IT_TWICE, "Say it.", "Always allow", "It said word word."),
+        (_CHOOSE_THERE, "Which color?", "Blue", f"Chosen: {_LONG_VALUE}"),
+    ],
+    ids=["always-allow", "a-choice"],
+)
+async def test_a_press_before_its_card_is_recorded_is_taken(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    program: str,
+    card: str,
+    button: str,
+    answer: str,
+) -> None:
+    """Telegram shows a card before it tells the Host that it is there."""
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        chat.script.when("Go on", program)
+        with phone.withholding_receipts():
+            phone.writes("Go on")
+            phone.presses(await phone.reads_text(card), button)
+            await phone.handed_over()
+        await phone.reads_text(answer)
+        assert len([row for row in phone.received if "reply_markup" in row]) == 1
+
+
+async def test_a_reply_to_a_message_still_being_sent_keeps_what_it_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        chat.script.when("Say one", 'await me.get(message_id).reply("One.")')
+        with phone.withholding_receipts():
+            phone.writes("Say one")
+            phone.writes("I mean this one", answers=await phone.reads_text("One."))
+            phone.writes("And this comes after it")
+            # Nothing on this connection waits for the send.
+            await phone.handed_over()
+            assert "I mean this one" not in await chat.texts()
+        await chat.posted("And this comes after it")
+        texts = await chat.texts()
+        assert texts.index("I mean this one") < texts.index("And this comes after it")
+        state = await chat.person.host.read(
+            read_test_context_state, ContextId(chat.context)
+        )
+        ids = {
+            message.content.text: message
+            for message in state.messages
+            if isinstance(message.content, TextMessageContent)
+        }
+        assert ids["I mean this one"].reply_to == ids["One."].message_id
+
+
+def _host_until_told_to_die(root: Path, connection: Connection, cut: str) -> None:
+    async def run() -> None:
+        async with open_lane_host(root):
+            while not Path(cut).exists():
+                await anyio.sleep(0.05)
+            hold_host_at_cut(connection, b"")
+
+    anyio.run(run)
+
+
+async def test_one_answer_for_good_also_ends_the_wait_of_a_call_that_asks_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two calls wait with a card each when the entry reaches Settings."""
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        chat.script.when("Say it twice", _SAY_IT_TWICE_AT_ONCE)
+        phone.writes("Say it twice")
+
+        async def both() -> list[Json] | None:
+            cards = await chat.person.cards(chat.context)
+            return cards if len(cards) == 2 else None
+
+        await chat.person.until(both, "a card of each call", context=chat.context)
+        phone.presses(await phone.reads_text("Say it."), "Always allow")
+        await phone.reads_text("It said word word.")
+
+
+@pytest.mark.parametrize("answers", ["a button", "a reply"])
+async def test_an_answer_to_a_message_whose_receipt_died_with_the_host_arrives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: str
+) -> None:
+    """Telegram showed the message, and the Host died before it recorded that."""
+
+    phone = TelegramPhone()
+    store = tmp_path / "instance"
+    die = tmp_path / "die"
+    with (
+        ScriptedVendors(tmp_path / "vendors", {phone.host: phone.answer}) as vendors,
+        AgentScript() as script,
+    ):
+        await configure_local_provider(store, script.port, monkeypatch)
+        vendors.route(monkeypatch)
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            context = await person.personal()
+            phone.belongs_to(person, context)
+            chat = _Chat(person, script, vendors, context)
+            await chat.setup("telegram", {"token": phone.token})
+            phone.writes("Hello bot")
+            await chat.activate("telegram", phone)
+        script.when("Go on", _SAY_IT_TWICE)
+        script.when("Say one", 'await me.get(message_id).reply("One.")')
+        said, shown = (
+            ("Go on", "Say it.") if answers == "a button" else ("Say one", "One.")
+        )
+
+        async def there() -> Json | None:
+            return next(
+                (row for row in phone.received if shown in str(row["text"])), None
+            )
+
+        with phone.withholding_receipts():
+            async with anyio.create_task_group() as killing:
+                killing.start_soon(
+                    kill_host_at_cut, _host_until_told_to_die, store, str(die)
+                )
+                phone.writes(said)
+                message = await person.until(there, "the message on the phone")
+                if answers == "a reply":
+                    phone.writes("I mean this one", answers=message)
+                    await phone.handed_over()
+                die.touch()
+        if answers == "a button":
+            phone.presses(message, "Always allow")
+        async with open_lane_host(store) as host:
+            person = Person(host)
+            phone.belongs_to(person, context)
+            if answers == "a button":
+                # The code ended with its Host; the call it had asked for ran.
+                async def ran() -> bool | None:
+                    return (
+                        any(
+                            _allowed_command_ran(run)
+                            for run in await person.code_runs(context)
+                        )
+                        or None
+                    )
+
+                await person.until(ran, "the allowed command to run")
+                assert not [
+                    row for row in phone.received if "not taken" in str(row["text"])
+                ]
+            else:
+                chat = _Chat(person, script, vendors, context)
+                await chat.posted("I mean this one")
+                assert (await chat.texts()).count("I mean this one") == 1
+
+
+def _allowed_command_ran(run: Json) -> bool:
+    calls = run["calls"]
+    assert isinstance(calls, list), run
+    return any(call[:2] == ("shell.external", "succeeded") for call in calls)
+
+
+def _with_a_button(card: Json, label: str, callback_data: str) -> Json:
+    button = {"text": label, "callback_data": callback_data}
+    return {**card, "reply_markup": {"inline_keyboard": [[button]]}}
+
+
+async def test_a_press_that_has_no_effect_is_answered_in_the_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        chat.script.when("Go on", _CHOOSE_THERE)
+        phone.writes("Go on")
+        card = await phone.reads_text("Which color?")
+        # A card of an earlier release names only the value it answers with.
+        phone.presses(_with_a_button(card, "Red", "choice|cmVk"), "Red")
+        await phone.reads_text("Chosen: red")
+
+        phone.presses(card, "Blue")
+        await phone.reads_text("This request already has an answer.")
+        phone.presses(_with_a_button(card, "Red", "option|0|m_forged"), "Red")
+        told = await phone.reads_text("this card is no longer in use")
+        assert "color" not in str(told["text"])
+        await phone.handed_over()
+        await chat.person.rests(chat.context)
+        assert len([row for row in phone.received if "answer" in str(row["text"])]) == 2
+
+
 async def test_a_wechat_chat_carries_questions_and_keeps_its_reply_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -574,3 +828,99 @@ await me.dashboard.send(f"Left: {left['attached']}, {session.status}")""",
         )
         left = await chat.person.told(chat.context, "Left: ")
         assert left == "Left: False, discovered"
+
+
+async def _comes_by_webhook(host: LaneHost, update: Json) -> None:
+    """Commit one delivery of the live Telegram account, as its endpoint does."""
+
+    entry = host_server_state(host.app).webhook_authenticator
+    assert isinstance(entry, ConfiguredWebhookIngressAuthenticator)
+    assert entry.im_accounts is not None
+    owner = IMProfileOwner.instance()
+    profile_id = gateway_profile_id(owner, "telegram", "main")
+    identity = entry.im_accounts.bound_account_permission_identity(
+        profile_id=profile_id, owner=owner
+    )
+    secret = SecretBindingMetadata(
+        name=SecretName("TELEGRAM_WEBHOOK"),
+        owner=owner,
+        binding_identity=SecretBindingId("scripted-binding"),
+    )
+    config = WebhookEndpointConfig(
+        endpoint_id=WebhookEndpointId("telegram-updates"),
+        provider="telegram",
+        public_base_url="https://perdura.test",
+        enabled_mechanisms=(IMIngressMechanism.WEBHOOK,),
+        auth_kind=WebhookAuthKind.TELEGRAM_CREDENTIAL,
+        credential_ref=WebhookSecretRef(str(secret.name)),
+        credential_binding=secret,
+        profile_id=profile_id,
+        im_account=MessagingAccountPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID,
+            owner=owner,
+            platform="telegram",
+            profile_name="main",
+            account_identity=identity.principal,
+            service_identity=identity.service,
+        ),
+    )
+    now = OccurredAt(time.time())
+    await entry.runtime.submit_instance(
+        Command(
+            command_id=CommandId("register-telegram-updates"),
+            name=REGISTER_WEBHOOK_ENDPOINT,
+            data=RegisterWebhookEndpoint(
+                config=config,
+                message_id=MessageId("telegram-updates-registered"),
+                occurred_at=now,
+            ),
+        )
+    )
+    source = entry.snapshot_im_source(config).unwrap()
+    await entry.runtime.submit_instance(
+        Command(
+            command_id=CommandId("receive-telegram-update"),
+            name=RECEIVE_WEBHOOK_DELIVERY,
+            data=ReceiveWebhookDelivery(
+                endpoint_id=config.endpoint_id,
+                delivery_id=None,
+                event_name="callback_query",
+                payload=update,
+                headers=(),
+                im_source=source,
+                message_id=MessageId("telegram-update-received"),
+                occurred_at=now,
+            ),
+        )
+    )
+
+
+async def test_a_refused_press_that_came_by_webhook_is_told_in_the_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup(
+            "telegram",
+            {"token": phone.token},
+            owner=IMProfileOwner.instance().model_dump(mode="json"),
+        )
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        host = chat.person.host
+        await host.on_loop(
+            _comes_by_webhook,
+            host,
+            {
+                "callback_query": {
+                    "id": "press-by-webhook",
+                    "from": {"id": int(phone.chat_id), "first_name": "Ada"},
+                    "message": {
+                        "message_id": 7,
+                        "chat": {"id": int(phone.chat_id), "type": "private"},
+                    },
+                    "data": "option|0|m_forged",
+                }
+            },
+        )
+        await phone.reads_text("this card is no longer in use")

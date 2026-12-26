@@ -6,7 +6,11 @@ from collections.abc import Iterable, Mapping
 from enum import StrEnum, unique
 from typing import NamedTuple
 
-from perdura.abi.execution.syscall import MessageOperationOrigin, OperationOutcome
+from perdura.abi.execution.syscall import (
+    MessageOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+)
 from perdura.abi.plugin.gateway import GatewayProfileId, IMAccountPermissionIdentity
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.kernel.communication.messages import (
@@ -84,6 +88,33 @@ def delivered_message(
             f"endpoint_id={endpoint_id!r} receipt_id={receipt_id!r}"
         )
     return _message_of(found[0]) if found else None
+
+
+def sent_as(
+    rows: RowReader, message_id: MessageId, endpoint_id: EndpointId, receipt_id: str
+) -> bool:
+    """Whether a Message went to this chat as the provider message of this id.
+
+    A send without a receipt may be the one: it is under way, or its end was
+    never learned.
+    """
+
+    return any(
+        _send(row).receipt_id in {"", receipt_id}
+        for row in rows.where(OPERATION, "sends_message", row_key(message_id))
+        if row.delivery is not None and row.delivery.endpoint_id == endpoint_id
+    )
+
+
+def send_under_way(rows: RowReader, endpoint_id: EndpointId) -> bool:
+    """Whether a provider is being asked to deliver a Message to this chat."""
+
+    return any(
+        row.delivery is not None
+        and row.delivery.endpoint_id == endpoint_id
+        and row.phase is OperationPhase.EXECUTING
+        for row in rows.where(OPERATION, "open", "1")
+    )
 
 
 def latest_activation(
@@ -199,5 +230,7 @@ __all__ = [
     "activation_awaiting_person",
     "delivered_message",
     "latest_activation",
+    "send_under_way",
     "sends_of_messages",
+    "sent_as",
 ]

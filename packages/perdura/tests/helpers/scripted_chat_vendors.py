@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from itertools import count
 
 from pydantic import TypeAdapter
@@ -79,6 +80,8 @@ class TelegramPhone(Phone):
         self._files: dict[str, bytes] = {}
         self.pressed: list[str] = []
         self._refuse_send = False
+        self._withholds = False
+        self._read_up_to = 0
 
     def answer(self, request: VendorRequest) -> VendorReply:
         if request.path.startswith(f"/file/bot{self.token}/"):
@@ -101,7 +104,34 @@ class TelegramPhone(Phone):
                     },
                     429,
                 )
-        return json_reply({"ok": True, "result": self._result(method, request)})
+        result = self._result(method, request)
+        if method == "sendMessage":
+            with self.changed:
+                self.changed.wait_for(lambda: not self._withholds)
+        return json_reply({"ok": True, "result": result})
+
+    @contextmanager
+    def withholding_receipts(self) -> Iterator[None]:
+        """Show each message, and tell the Host only afterwards that it is there."""
+
+        with self.changed:
+            self._withholds = True
+        try:
+            yield
+        finally:
+            with self.changed:
+                self._withholds = False
+                self.changed.notify_all()
+
+    async def handed_over(self) -> None:
+        """Wait until the Host has done with everything the person did so far."""
+
+        last = int(str(self._updates[-1]["update_id"]))
+
+        async def read() -> bool | None:
+            return self._read_up_to > last or None
+
+        await self.person.until(read, "the Host to take the updates")
 
     def refuse_next_send(self) -> None:
         """Answer the next message of the Agent with Telegram's rate limit."""
@@ -115,6 +145,7 @@ class TelegramPhone(Phone):
         if method == "getUpdates":
             offset = int(request.query["offset"])
             with self.changed:
+                self._read_up_to = max(self._read_up_to, offset)
                 self.changed.wait_for(
                     lambda: any(
                         int(str(row["update_id"])) >= offset for row in self._updates
@@ -149,7 +180,13 @@ class TelegramPhone(Phone):
     def _sender(self) -> Json:
         return {"id": int(self.chat_id), "is_bot": False, "first_name": "Lin"}
 
-    def writes(self, text: str, *, file: tuple[str, bytes] | None = None) -> None:
+    def writes(
+        self,
+        text: str,
+        *,
+        file: tuple[str, bytes] | None = None,
+        answers: Json | None = None,
+    ) -> None:
         message: Json = {
             "message_id": next(self._message_ids),
             "from": self._sender(),
@@ -168,6 +205,8 @@ class TelegramPhone(Phone):
                     "mime_type": "text/plain",
                 },
             }
+        if answers is not None:
+            message["reply_to_message"] = {"message_id": answers["message_id"]}
         self._update({"message": message})
 
     def presses(self, card: Json, button: str) -> str:

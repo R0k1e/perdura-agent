@@ -102,19 +102,30 @@ _MAX_CALLBACK_DATA_BYTES = 64
 
 
 _CHOICE_CALLBACK = "choice"
+# A choice by the number of its option in the request the button names.
+_OPTION_CALLBACK = "option"
 
 
-def _telegram_interaction_callback(action: str, *, value: str) -> str:
-    """Build one button's callback data: the action and the value it answers.
+def _telegram_interaction_callback(
+    action: str, *, value: str, number: int, request_message_id: str
+) -> str:
+    """Build one button's callback data: what it answers, and which request.
 
-    The request is not named here. A press arrives with the message it was
-    pressed on, and the request's delivery record resolves that message to the
-    request, so the 64 bytes are spent on the answer alone.
+    A press can arrive before the send that delivered its card is recorded, so
+    the button names the request itself. A choice then names its option by its
+    number, which always fits. A request with an id of an earlier release, a
+    whole digest, leaves no room: its press names the request only by the
+    message it was pressed on, as the cards of those releases do.
     """
 
+    choice = action == _CHOICE_CALLBACK
+    answer = f"{_OPTION_CALLBACK}|{number}" if choice else f"{action}|{value}"
+    callback_data = f"{answer}|{request_message_id}"
+    if len(callback_data.encode("utf-8")) <= _MAX_CALLBACK_DATA_BYTES:
+        return callback_data
     encoded_value = (
         base64.urlsafe_b64encode(value.encode("utf-8")).decode("ascii").rstrip("=")
-        if action == _CHOICE_CALLBACK
+        if choice
         else value
     )
     callback_data = f"{action}|{encoded_value}"
@@ -370,13 +381,11 @@ class TelegramAdapter:
         request and the decisions it admits. Any other form is refused, because
         quoted text has no canonical request Message identity.
 
-        callback_data carries the action and the value a button answers with.
-        The request is named by the sent message itself: its id is the
-        delivery's provider receipt, and a press states the message it was
-        pressed on. A value that cannot fit Telegram's 64-byte callback limit
-        fails closed; nothing is truncated and no process-local map is kept.
+        callback_data carries what a button answers and the request's id. A
+        press also states the message it was pressed on, which the Host compares
+        with the recorded send. What cannot fit Telegram's 64-byte callback
+        limit fails closed; nothing is truncated and no process-local map is kept.
         """
-        del request_message_id
         self.require_interaction_supported(interaction)
         if isinstance(interaction, FormInteraction):
             text = f"[Form] {interaction.question}"
@@ -393,9 +402,14 @@ class TelegramAdapter:
         buttons = [
             {
                 "text": label,
-                "callback_data": _telegram_interaction_callback(action, value=value),
+                "callback_data": _telegram_interaction_callback(
+                    action,
+                    value=value,
+                    number=number,
+                    request_message_id=request_message_id,
+                ),
             }
-            for value, label in choices
+            for number, (value, label) in enumerate(choices)
         ]
         message_id = await self._send_message(
             {
@@ -716,18 +730,25 @@ def parse_telegram_callback_query(
     pressed_message = _str_dict(callback_query.get("message"))
     chat = _str_dict(pressed_message.get("chat"))
     chat_id = str(chat.get("id", ""))
-    action, separator, value = str(callback_query.get("data") or "").partition("|")
+    action, separator, answered = str(callback_query.get("data") or "").partition("|")
+    # The cards of earlier releases name no request.
+    value, _, request_message_id = answered.partition("|")
     # Telegram gives each button press its own callback query id and repeats
     # it when it redelivers the update; the pressed message's id is shared by
-    # every press of that card and is not the press's identity. It is the
-    # press's reference to its request: the card was delivered as that message.
+    # every press of that card and is not the press's identity.
     callback_id = str(callback_query.get("id") or "")
     card_message_id = str(pressed_message.get("message_id") or "")
     if not chat_id or not callback_id or not card_message_id or not separator:
         return None
     sender_id, sender_name = _extract_callback_query_sender(callback_query)
     response: JsonObject
-    if action == _CHOICE_CALLBACK:
+    option: JsonObject = {}
+    if action == _OPTION_CALLBACK:
+        if not value.isdecimal() or not request_message_id:
+            return None
+        option = {"selected_option": int(value)}
+        response = {"intent": "choose_one", "selected_value": value}
+    elif action == _CHOICE_CALLBACK:
         try:
             selected_value = _decode_callback_value(value)
         except ValueError:
@@ -748,6 +769,10 @@ def parse_telegram_callback_query(
         raw={
             "interaction_kind": "interaction_response",
             "response": response,
+            **(
+                {"request_message_id": request_message_id} if request_message_id else {}
+            ),
+            **option,
             **(
                 {"review_shown_rules": True}
                 if action == RULE_REVIEW and value == "change"

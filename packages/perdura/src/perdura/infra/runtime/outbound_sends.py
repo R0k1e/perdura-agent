@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -129,7 +130,12 @@ class OutboundSends:
         self._breakers: dict[tuple[ContextId, str], _Breaker] = {}
         self._bulkheads: dict[str, anyio.Semaphore] = {}
 
-    async def reconcile(self, context_id: ContextId) -> OccurredAt | None:
+    async def reconcile(
+        self,
+        context_id: ContextId,
+        *,
+        after_send: Callable[[ContextId], Awaitable[object]] | None = None,
+    ) -> OccurredAt | None:
         """Make every send that is due, and say when the next one will be."""
 
         async with self._locks.setdefault(context_id, anyio.Lock()):
@@ -142,6 +148,8 @@ class OutboundSends:
                 for send in waiting:
                     due = await self._attempt_when_due(current, send)
                     if due is None:
+                        if after_send is not None:
+                            await after_send(context_id)
                         break
                     waits.append(due)
                 else:

@@ -13,12 +13,14 @@ from perdura.abi.plugin.module_reference import (
     PluginCallableReference,
     PluginModulePackage,
 )
+from perdura.app.always_allow_settings import AlwaysAllowSettings
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.refused_inputs import RefusedInputs
 from perdura.app.webhook_ingress_saga import (
     CommittedIMIngressEnricher,
     CommittedWebhookIngressPlanner,
     CommittedWebhookIngressSaga,
+    UntakenAnswers,
 )
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -85,6 +87,7 @@ class WebhookDeliverySupervisor:
         enrich: CommittedIMIngressEnricher,
         workspaces: InboundWorkspaces,
         refused_inputs: RefusedInputs,
+        tell_untaken: UntakenAnswers,
         subscribe: Callable[[], LogAdvanceSubscription],
     ) -> None:
         self._instance = instance
@@ -95,6 +98,8 @@ class WebhookDeliverySupervisor:
             enrich=enrich,
             workspaces=workspaces,
             refused_inputs=refused_inputs,
+            always_allow=AlwaysAllowSettings(instance),
+            tell_untaken=tell_untaken,
         )
         self._subscribe = subscribe
 
@@ -131,6 +136,14 @@ class WebhookDeliverySupervisor:
         if committed.meta.name != WEBHOOK_DELIVERY_RECEIVED:
             raise ValueError("Webhook delivery projection has an unexpected Message")
         result = await self._saga.execute(self._runtime, committed)
+        for failure in result.failures:
+            logger.warning(
+                "Committed webhook delivery had no effect; "
+                "received_message_id={!r} kind={!r} reason={!r}",
+                delivery.received_message_id,
+                failure.kind.value,
+                failure.error_type,
+            )
         current = next(
             (
                 item

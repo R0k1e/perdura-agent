@@ -138,6 +138,8 @@ class IMDiscoverySource:
         profile: GatewayProfile,
         event: IMEvent,
         envelope: NormalizedIngressEnvelope,
+        *,
+        behind_a_send: bool = False,
     ) -> IMDiscoveryRecord | None:
         """Refuse with IMDiscoveryRefused; None means this source already ended."""
         identity = event.source_account_identity
@@ -194,6 +196,7 @@ class IMDiscoverySource:
             existing.header.occurred_at
             if existing is not None
             else envelope.occurred_at,
+            behind_a_send if existing is None else existing.header.behind_a_send,
         )
         if existing is not None and existing.header != header:
             raise IMDiscoveryRefused(IMDiscoveryRefusalKind.SOURCE_CHANGED)
@@ -272,6 +275,7 @@ class IMDiscoverySource:
                     source_key,
                     provider_key,
                     winner.header.occurred_at,
+                    winner.header.behind_a_send,
                 )
                 if recovered != winner.header:
                     raise IMDiscoveryRefused(
@@ -550,6 +554,7 @@ class IMDiscoverySource:
         source_key: IdempotencyKey,
         provider_key: str,
         occurred_at: OccurredAt,
+        behind_a_send: bool,
     ) -> tuple[IMDiscoveryHeader, bytes]:
         frozen = envelope.model_copy(
             update={
@@ -587,4 +592,5 @@ class IMDiscoverySource:
             attachment_digests=tuple(
                 _digest(attachment.content) for attachment in envelope.attachments
             ),
+            behind_a_send=behind_a_send,
         ), packet_bytes

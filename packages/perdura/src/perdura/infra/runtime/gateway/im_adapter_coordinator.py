@@ -76,6 +76,7 @@ from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.abi.plugin.security import SecretResolverPort
 from perdura.app.gateway_session_use_cases import GatewayProfileActivationCancelled
 from perdura.app.im_delivery_use_cases import IMDeliveryAuthorizer
+from perdura.app.im_ingress_envelope import AnswerNotTaken
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.prepared_communication_targets import (
     approval_location,
@@ -1013,6 +1014,10 @@ class IMAdapterRuntime(IMTransportControlPort):
                     # failing: drop it, record why, keep the connection.
                     _record_refused_event(live, event, refusal)
                     live.activity.dropped(refusal.kind.value)
+                    if isinstance(refusal, AnswerNotTaken):
+                        self.tell_untaken_answer(
+                            live.profile, event.chat_id, refusal.told
+                        )
                     if isinstance(live.adapter, AcknowledgingIMAdapter):
                         await live.adapter.acknowledge(event)
                     continue
@@ -1050,6 +1055,39 @@ class IMAdapterRuntime(IMTransportControlPort):
                 live,
                 stage=GatewayProfileFailureStage.CONSUME,
                 error=error,
+            )
+
+    def tell_untaken_answer(
+        self, profile: GatewayProfile, chat_id: str, told: str
+    ) -> None:
+        """Answer in the chat a press that had no effect; nobody waits for it."""
+
+        live = self._live.get(profile.profile_id)
+        if live is None or self._task_group is None:
+            logger.warning(
+                "[gateway-runtime] a refused answer was not told; no live "
+                "connection platform={!r} profile={!r}",
+                profile.platform,
+                profile.connection_name,
+            )
+            return
+        self._task_group.start_soon(self._tell, live, chat_id, told)
+
+    async def _tell(self, live: _LiveAdapter, chat_id: str, told: str) -> None:
+        if self._dashboard_base_url:
+            told += (
+                " Open requests are on your Dashboard: "
+                f"{self._dashboard_base_url}/dashboard/ui"
+            )
+        try:
+            await live.adapter.send(IMSendRequest(chat_id=chat_id, text=told))
+        except Exception as error:
+            logger.warning(
+                "[gateway-runtime] a refused answer was not told platform={!r} "
+                "profile={!r} exception_type={!r}",
+                live.profile.platform,
+                live.profile.connection_name,
+                type(error).__qualname__,
             )
 
     async def _fail_live(
@@ -2031,6 +2069,18 @@ class ScopedIMRuntimeSupervisor:
             native_delivery=native_delivery,
             authorize=self._delivery_authorizer,
         )
+
+    def tell_untaken_answer(
+        self, profile: GatewayProfile, chat_id: str, told: str
+    ) -> None:
+        """Answer in the chat a press that had no effect, by its own connection."""
+
+        if profile.owner.scope is OwnerScopeKind.INSTANCE:
+            self._instance_transport.tell_untaken_answer(profile, chat_id, told)
+            return
+        holder = self._holders.get(_runtime_owner_key(profile.owner))
+        if holder is not None:
+            holder.transport.tell_untaken_answer(profile, chat_id, told)
 
     def _effective(
         self,

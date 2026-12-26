@@ -238,6 +238,7 @@ def compose_context_lifecycle_services(
         enrich=enrich_committed_im_event,
         workspaces=context.inbound_workspaces,
         refused_inputs=context.refused_inputs,
+        tell_untaken=scoped_im_runtime.tell_untaken_answer,
         subscribe=host.activity.subscribe,
     )
     return (run_closing, residencies, context_deletion, webhook_deliveries)
