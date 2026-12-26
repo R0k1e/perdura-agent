@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -293,10 +294,14 @@ class StandardEmailOperationPort(EmailOperationPort):
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    logger.opt(exception=error).critical(
-                        "[email-runtime] inbound stream ended name={!r} exception_type={!r}",
+                    # The stream signs in again by itself, and a server may
+                    # repeat the password it refused.
+                    logger.critical(
+                        "[email-runtime] inbound stream ended name={!r} "
+                        "exception_type={!r}\n{}",
                         name,
                         type(error).__qualname__,
+                        live.mask.text("".join(traceback.format_exception(error))),
                     )
                     reason = upstream_error_text(
                         body=None,

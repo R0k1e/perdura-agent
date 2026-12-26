@@ -29,6 +29,7 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_replaced_plugin_python_root,
 )
 from perdura.infra.runtime.instance_cache import hold_staging_directory
+from perdura.primitive.text_redaction import sanitize_diagnostic_text
 
 #: The command that provisions what a package needs beyond its Python files,
 #: keyed by distribution name. Playwright downloads its Chromium separately.
@@ -265,9 +266,14 @@ def _run_checked(
             "and was stopped. Check the network connection, then install again."
         ) from error
     except (OSError, subprocess.SubprocessError) as error:
-        raise PluginDependencyInstallError(f"{what} failed: {error}") from error
+        raise PluginDependencyInstallError(
+            sanitize_diagnostic_text(f"{what} failed: {error}")
+        ) from error
     if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()
+        # An installer names its package index, which may carry a password.
+        detail = sanitize_diagnostic_text(
+            completed.stderr or completed.stdout or ""
+        ).strip()
         raise PluginDependencyInstallError(
             f"{what} failed with exit code {completed.returncode}: "
             f"{detail[-_STDERR_TAIL_CHARS:]}"

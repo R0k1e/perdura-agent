@@ -39,15 +39,16 @@ def _manifest(name: str) -> PluginManifest:
 
 
 class _Runner:
-    def __init__(self, *, exit_code: int = 0) -> None:
+    def __init__(self, *, exit_code: int = 0, said: str = "boom") -> None:
         self.argv: list[list[str]] = []
         self.exit_code = exit_code
+        self.said = said
 
     def __call__(
         self, argv: list[str], **_: object
     ) -> subprocess.CompletedProcess[str]:
         self.argv.append(argv)
-        return subprocess.CompletedProcess(argv, self.exit_code, "", "boom")
+        return subprocess.CompletedProcess(argv, self.exit_code, "", self.said)
 
 
 @pytest.mark.parametrize(
@@ -105,6 +106,21 @@ def test_a_failed_installation_is_reported_with_its_output(
             plugin=_manifest("feishu"),
             run=_Runner(exit_code=2),
         )
+
+
+def test_a_failed_installation_states_no_password_of_the_package_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shutil.which", lambda _: "/fake/uv")
+    said = "no answer from https://ops:dummy-pass@index.test/simple"  # pragma: allowlist secret
+    with pytest.raises(PluginDependencyInstallError) as failed:
+        install_plugin_python_dependencies(
+            instance_dir=tmp_path,
+            plugin=_manifest("feishu"),
+            run=_Runner(exit_code=2, said=said),
+        )
+    assert "dummy-pass" not in str(failed.value)
+    assert "@index.test/simple" in str(failed.value)
 
 
 def test_a_plugin_without_dependencies_has_nothing_to_install(tmp_path: Path) -> None:

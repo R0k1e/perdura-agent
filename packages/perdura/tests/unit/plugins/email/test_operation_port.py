@@ -14,6 +14,7 @@ from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
+from loguru import logger
 from perdura.abi.context import ContextRevision
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.email import (
@@ -961,3 +962,56 @@ async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
     finally:
         await port.aclose()
     assert heard == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+@pytest.mark.anyio
+async def test_the_log_of_a_failed_stream_masks_the_password_the_server_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _RepeatingAdapter(_FailingStreamAdapter):
+        async def events(self):
+            raise RuntimeError("LOGIN refused for ops with secret")
+            yield  # pragma: no cover - makes this an async generator
+
+    record_source_delays(monkeypatch)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    told = AsyncMock()
+
+    async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
+        del connection
+        return _transport(context)
+
+    port = StandardEmailOperationPort(
+        _SequenceFactory([_RepeatingAdapter(), _QuietStreamAdapter()]),
+        inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+        retained_transport=retained,
+        source_failures=SimpleNamespace(
+            submit=told,
+            command_time=lambda: OccurredAt(1.0),
+            new_deadline=lambda: create_local_deadline(5.0),
+        ),
+    )
+    logged: list[str] = []
+    sink = logger.add(logged.append, level="CRITICAL", format="{message}")
+    try:
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while told.await_count < 2:
+                await anyio.sleep(0.01)
+    finally:
+        logger.remove(sink)
+        await port.aclose()
+
+    (entry,) = logged
+    assert "LOGIN refused for" in entry
+    assert "in events" in entry
+    assert "with secret" not in entry
