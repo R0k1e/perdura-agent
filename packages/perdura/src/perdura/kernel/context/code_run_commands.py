@@ -264,10 +264,11 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     fact = _settlement(tx, data, submission, operations)
     _record_files(tx, fact, data)
     fact = _apply_context_edit(tx, data, fact, submission)
+    settled = CodeRunSettled(code_run_id=claim.code_run_id)
     tx.fact(
         data.message_id,
         CODE_RUN_SETTLED,
-        CodeRunSettled(code_run_id=claim.code_run_id),
+        settled,
         at=data.occurred_at,
         source=data.source,
     )
@@ -313,7 +314,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         ),
     )
     if fact.wakes:
-        receive_own_fact(tx)
+        receive_own_fact(tx, settled)
     release_inputs(tx, fact.unread_answers)
     shown = tx.get(SECTION_ENTRY, fact_entry_id(CODE_KIND, str(submission.code_run_id)))
     if fact.wakes or (shown is not None and shown.segment is ContextSegment.TAIL):

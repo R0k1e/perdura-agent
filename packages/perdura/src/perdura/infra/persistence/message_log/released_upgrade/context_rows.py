@@ -44,6 +44,7 @@ from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from .context_entries import write_context_entries
 from .message_replies import with_unreached_author
+from .request_sources import with_request_source
 from .stored_records import (
     RELEASED_TABLES,
     ReleasedOwner,
@@ -367,7 +368,7 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     if revision:
         rows.put_row(CodeGoalRevision(value=revision))
     for body in _inputs(connection):
-        rows.put(kinds.INPUT, body)
+        rows.put(kinds.INPUT, with_request_source(body))
     for record in tuple(
         released_records(connection, "context.communication_read_cursor")
     ):

@@ -8,7 +8,7 @@ names each kind of input once and says where it takes them from.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from functools import partial
 from typing import get_args
 
@@ -16,8 +16,6 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
-from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
@@ -35,46 +33,24 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
-    CODE_RUN_STILL_RUNNING,
-    INFERENCE_CONTEXT_FULL,
     CodeRunId,
     CodeRunLimit,
     CodeRunRecord,
-    CodeRunSettled,
-    CodeRunStillRunning,
     InferenceAdmission,
-    InferenceContextFull,
 )
-from perdura.kernel.context.creation import AGENT_NOT_CREATED
 from perdura.kernel.context.delegation import (
-    DELEGATION_OWNER_LOST,
-    DELEGATION_OWNER_STOPPED,
-    DELEGATION_SETTLED,
-    WORK_CANCEL_REQUESTED,
-    WORK_IDLE_REMINDED,
-    DelegationOwnerLost,
-    DelegationOwnerStopped,
-    DelegationSettled,
     ReceiveDelegation,
-    WorkCancelRequested,
-    WorkIdleReminded,
 )
 from perdura.kernel.context.events.commands import RecordMissedEventTimer
-from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
-from perdura.kernel.context.events.models import EventFired, EventTimerMissed
-from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.events.subscription_reads import (
     sound_subscription,
     sound_subscriptions,
 )
 from perdura.kernel.context.lost_inferences import has_begun, newest_inference
-from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.received_message import (
     ReceiveContextMessage,
 )
-from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_RECORD,
@@ -92,14 +68,12 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
-from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE, InputUnreadable
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
-from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.runtime_projection import narrower_sandbox, narrowest_flags
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import (
     MessageId,
     OperationId,
@@ -107,7 +81,6 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
-from pydantic import JsonValue
 
 # An input that starts a request of its own.
 _OWN = RequestFlags()
@@ -469,8 +442,34 @@ def _input_sources(rows: RowReader, input_id: MessageId) -> _Sources:
     entry = find_input(rows, input_id)
     if entry is None:
         return ()
-    named = {**_RELEASED_INPUT_FLAGS, **INPUT_FLAGS}.get(entry.name, _call_named_by)
-    return () if named is None else named(rows, entry)
+    return _from(rows, entry.goes_on_from)
+
+
+def _from(rows: RowReader, source: RequestSource) -> _Sources:
+    match source.kind:
+        case RequestSourceKind.OWN:
+            return (_OWN,)
+        case RequestSourceKind.SHARED:
+            return ()
+        case RequestSourceKind.MESSAGE:
+            posted = rows.get(MESSAGE, source.key)
+            return () if posted is None else _message(rows, posted)
+        case RequestSourceKind.CODE_RUN:
+            return _code(rows, CodeRunId(source.key))
+        case RequestSourceKind.CALL:
+            return _ended_call(rows, source.key)
+        case RequestSourceKind.INFERENCE:
+            return _inference(rows, OperationId(source.key))
+        case RequestSourceKind.RUN:
+            return _of_run(rows, source.key)
+        case RequestSourceKind.SUBSCRIPTION:
+            return _subscription(rows, SubscriptionId(source.key))
+        case RequestSourceKind.WORK_ITEM:
+            return _work(rows, WorkItemId(source.key))
+        case RequestSourceKind.DELEGATION:
+            return _delegated(rows, MessageId(source.key))
+        case RequestSourceKind.LOST_INPUT:
+            return _unreadable(rows, source.key)
 
 
 def _message(rows: RowReader, posted: PostedCommunicationMessage) -> _Sources:
@@ -639,49 +638,17 @@ def _posted_here(rows: RowReader, message_id: MessageId) -> _Sources:
     return sources
 
 
-def _handle(rows: RowReader, entry: InboxEntry) -> _Sources:
-    ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
-    return _call(rows, rows.get(OPERATION, str(ready.operation_id)))
-
-
-def _named(body: JsonValue, field: str) -> str | None:
-    value = body.get(field) if isinstance(body, dict) else None
-    return None if value is None else str(value)
-
-
-def _call_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
-    """A call's end, or a Plugin's Message: the call it names, if it names one."""
-
-    named = _named(entry.body, "operation_id")
-    operation = None if named is None else rows.get(OPERATION, named)
+def _ended_call(rows: RowReader, operation_id: str) -> _Sources:
+    operation = rows.get(OPERATION, operation_id)
     send = send_of(operation)
     if send is not None:
         return _posted_here(rows, send.message_id)
     return _call(rows, operation)
 
 
-def _run_named_by(rows: RowReader, entry: InboxEntry) -> _Sources:
-    return _of_run(rows, _named(entry.body, "run_id"))
-
-
-def _context_full(rows: RowReader, entry: InboxEntry) -> _Sources:
-    full = InferenceContextFull.model_validate(entry.body)
-    return _inference(rows, full.inference_origin.operation_id)
-
-
-def _idle(rows: RowReader, entry: InboxEntry) -> _Sources:
-    reminder = WorkIdleReminded.model_validate(entry.body)
-    return (
-        _of_run(rows, reminder.after_run_id)
-        if reminder.after_inference_id is None
-        else _inference(rows, reminder.after_inference_id)
-    )
-
-
-def _unreadable(rows: RowReader, entry: InboxEntry) -> _Sources:
+def _unreadable(rows: RowReader, lost: str) -> _Sources:
     """What the lost input was allowed, by its Message; the least without one."""
 
-    lost = str(InputUnreadable.model_validate(entry.body).input_id)
     number = rows.number(INPUT, lost)
     sent = None if number is None else rows.found_by(INPUT, number, "source")
     try:
@@ -697,22 +664,11 @@ def _delegated(rows: RowReader, delegation_id: MessageId) -> _Sources:
     return () if delegation is None else _code(rows, delegation.code_run_id)
 
 
-# What tells an Agent of work it delegated, by the delegation it names.
-_DELEGATION_FACTS: Mapping[
-    MessageName,
-    type[DelegationSettled | DelegationOwnerLost | DelegationOwnerStopped],
-] = {
-    DELEGATION_SETTLED: DelegationSettled,
-    DELEGATION_OWNER_LOST: DelegationOwnerLost,
-    DELEGATION_OWNER_STOPPED: DelegationOwnerStopped,
-}
-
-
 def _delegation_of(rows: RowReader, entry: InboxEntry) -> MessageId | None:
     """The delegation an input takes its flags from, if it is of one."""
 
-    if (fact := _DELEGATION_FACTS.get(entry.name)) is not None:
-        return fact.model_validate(entry.body).delegation_id
+    if entry.goes_on_from.kind is RequestSourceKind.DELEGATION:
+        return MessageId(entry.goes_on_from.key)
     if entry.channel_id is None:
         return None
     posted = rows.get(MESSAGE, str(entry.source_message_id))
@@ -782,57 +738,7 @@ def refused_inputs(
     )
 
 
-# Where each input that is no message takes its flags. None states that the
-# fact belongs to no work: it is read like an input that names no source.
-INPUT_FLAGS: Mapping[MessageName, Callable[[RowReader, InboxEntry], _Sources] | None]
-INPUT_FLAGS = {
-    CONTEXT_METADATA_CHANGED: lambda _rows, _entry: (_OWN,),
-    CODE_RUN_SETTLED: lambda rows, entry: _code(
-        rows, CodeRunSettled.model_validate(entry.body).code_run_id
-    ),
-    CODE_RUN_STILL_RUNNING: lambda rows, entry: _code(
-        rows, CodeRunStillRunning.model_validate(entry.body).code_run_id
-    ),
-    INFERENCE_CONTEXT_FULL: _context_full,
-    WORK_IDLE_REMINDED: _idle,
-    INPUT_UNREADABLE: _unreadable,
-    WORK_CANCEL_REQUESTED: lambda rows, entry: _work(
-        rows, WorkCancelRequested.model_validate(entry.body).work_item_id
-    ),
-    **dict.fromkeys(
-        _DELEGATION_FACTS,
-        lambda rows, entry: _delegated(
-            rows,
-            _DELEGATION_FACTS[entry.name].model_validate(entry.body).delegation_id,
-        ),
-    ),
-    EVENT_FIRED: lambda rows, entry: _subscription(
-        rows, EventFired.model_validate(entry.body).subscription_id
-    ),
-    EVENT_TIMER_MISSED: lambda rows, entry: _subscription(
-        rows, EventTimerMissed.model_validate(entry.body).subscription_id
-    ),
-    **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_named_by),
-    CONTEXT_RESULT_DELIVERED: _call_named_by,
-    AGENT_NOT_CREATED: _call_named_by,
-    # The health of a connection or of the file watch, which many requests use.
-    **dict.fromkeys(SOURCE_FAILURE_MESSAGE_NAMES),
-}
-
-# Inputs of releases that ran the model in Runs and Steps. No Agent is given one.
-_RELEASED_INPUT_FLAGS = {
-    HANDLE_READY: _handle,
-    parse_message_name("run.skill_activated"): _run_named_by,
-    parse_message_name("run.skill_deactivated"): _run_named_by,
-    parse_message_name("step.report"): _run_named_by,
-}
-
-# Every Message an Agent can be given. A received one reads as a posted one.
-AGENT_INPUT_NAMES = frozenset({MESSAGE_POSTED, *INPUT_FLAGS})
-
-
 __all__ = [
-    "AGENT_INPUT_NAMES",
     "ARRIVING",
     "Arriving",
     "arriving_flags",

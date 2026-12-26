@@ -94,7 +94,6 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationCommit,
     NamespaceLineageEntry,
 )
-from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.command import Command, default_fingerprint_projector
 from perdura.kernel.messaging.command_registry import hash_command_fingerprint
 from perdura.kernel.messaging.idempotency import (
@@ -128,6 +127,7 @@ from ..codec import encode_message_payload
 from ..payload_bytes import decode_payload_bytes, encode_payload_bytes
 from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
+from .inbox import ReleasedInput
 from .namespace_owner import give_generation_to_code_run, store_directory
 from .retired import captured_payload, decode_retired, drop_retired, write_retired
 
@@ -492,7 +492,7 @@ def _claimed_command_ends(
 
     ends: dict[str, tuple[MessageId, ...]] = {}
     for _key, payload in _payloads(connection, RetiredPartition.INBOX_ENTRY):
-        entry = InboxEntry.model_validate(payload)
+        entry = ReleasedInput.model_validate(payload)
         if (
             entry.name in CALL_END_MESSAGE_NAMES
             and entry.claimed_by is not None

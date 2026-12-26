@@ -237,6 +237,7 @@ from perdura.kernel.execution.step_write_receipt import (
     StepWriteReceipt,
 )
 from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE, InputUnreadable
+from perdura.kernel.inbox.request_source import InputFact
 from perdura.kernel.messaging.definition_publication_names import (
     CONTEXT_PLUGIN_BOUND,
     INFERENCE_ADMITTED,
@@ -412,6 +413,15 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
 }
 
 
+# Every Message an Agent can be given. A received one reads as a posted one.
+AGENT_INPUT_NAMES = frozenset(
+    {
+        MESSAGE_POSTED,
+        *(name for name, fact in CONTEXT_FACTS.items() if issubclass(fact, InputFact)),
+    }
+)
+
+
 def context_message_definitions() -> tuple[MessageDefinition, ...]:
     return tuple(
         MessageDefinition(
@@ -426,4 +436,4 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
     )
 
 
-__all__ = ["CONTEXT_FACTS", "context_message_definitions"]
+__all__ = ["AGENT_INPUT_NAMES", "CONTEXT_FACTS", "context_message_definitions"]

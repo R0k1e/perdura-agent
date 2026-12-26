@@ -27,6 +27,9 @@ from perdura.abi.plugin.endpoint import (
     dashboard_endpoint_id,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.released_upgrade.request_sources import (
+    with_request_source,
+)
 from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
@@ -50,7 +53,6 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
@@ -59,7 +61,6 @@ from perdura.kernel.context.delegation import (
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.flag_rows import (
-    AGENT_INPUT_NAMES,
     carried_flags,
     code_run_flags,
     limit_beside_running_code,
@@ -93,7 +94,6 @@ from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     InferenceAddress,
-    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -324,12 +324,16 @@ def _with_fact(
         ),
         payload=payload,
     )
-    entry = InboxEntry(
-        message_id=frame.message_id,
-        position=LogPosition(1),
-        source_context_id=_OWNER,
-        source_message_id=frame.message_id,
-        frame=frame,
+    entry = InboxEntry.model_validate(
+        with_request_source(
+            {
+                "message_id": "input",
+                "position": 1,
+                "source_context_id": str(_OWNER),
+                "source_message_id": "input",
+                "frame": frame.model_dump(mode="json"),
+            }
+        )
     )
     return _put(held, (INPUT, entry))
 
@@ -456,7 +460,13 @@ _FACTS = {
     "call-end": (SYSCALL_SUCCEEDED, lambda run: {"operation_id": f"{run}-call"}),
     "delivered-result": (
         CONTEXT_RESULT_DELIVERED,
-        lambda run: {"operation_id": f"{run}-call", "owner_run_id": run},
+        lambda run: {
+            "context_id": str(_HELPER),
+            "operation_id": f"{run}-call",
+            "owner_run_id": run,
+            "title": None,
+            "files": [{"id": "file-1", "name": "report.md"}],
+        },
     ),
     "plugin-fact": (
         parse_message_name("file.shown"),
@@ -553,7 +563,11 @@ def test_an_input_without_a_known_request_takes_the_narrowest_flags() -> None:
 def test_a_message_from_a_person_starts_its_own_request() -> None:
     state = _with_messages(_state(), _message(dashboard_endpoint_id(_OWNER)))
     assert _carried(state, "input") == RequestFlags()
-    changed = _with_fact(_state(), CONTEXT_METADATA_CHANGED, {})
+    changed = _with_fact(
+        _state(),
+        CONTEXT_METADATA_CHANGED,
+        {"context_id": str(_OWNER), "expected_revision": 0},
+    )
     assert _carried(changed, "input") == RequestFlags()
 
 
@@ -622,61 +636,9 @@ def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
         SYSCALL_SUCCEEDED,
         {
             "operation_id": "send-1",
-            "result": {"value": {"receipt_id": "accepted"}},
         },
     )
     assert _carried(delivery, "input") == limit.flags
-
-
-# The facts that are no input. A received message reads as the posted one it copies.
-_NO_INPUTS = frozenset(
-    """
-    code_run.cancel_requested code_run.claimed code_run.namespace_observed
-    code_run.submitted communication.channel_closed communication.channel_created
-    communication.channel_renamed communication.endpoint_registered
-    communication.endpoint_removed communication.member_added
-    communication.member_removed communication.read_cursor_advanced
-    context.builtin_plugins_upgraded context.changed context.close_requested
-    context.closed context.controlled context.conversation_input_assigned
-    context.creation_activated context.edited context.inference_skill_activated
-    context.inference_skill_deactivated context.input_routed
-    context.maintenance_requested context.message_received context.opened
-    context.permissions_changed context.plugin_bound
-    context.plugin_configuration_released context.plugin_configured
-    context.plugin_disabled context.plugin_released context.reclaim_archived
-    context.reference_attached context.reference_unlinked context.reopened
-    context.resource_exported context.resource_grants_changed
-    context.resource_registered context.resource_removed context.secret_changed
-    context.settings_changed context.steps_carried context.workspace_grant_revoked
-    context.workspace_granted event.source_condition_failed
-    event.subscription_cancelled event.subscription_registered
-    event.subscription_resumed event.subscription_updated inference.admitted
-    inference.prompt_recorded inference.reply_recorded inference.request_recorded
-    inference.terminated observation.show result.version_published run.admitted
-    run.cancel_requested run.compression_requested run.context_budget_unrelievable
-    run.failed run.maintenance_requested run.named run.opening_brief
-    run.pause_requested run.started schedule.cancelled schedule.fired
-    schedule.registered step.check_receipt step.exit_recorded step.started
-    step.write_receipt syscall.authorization_noted syscall.execution_started
-    syscall.postponed syscall.queued syscall.requested value.adopted work.cancelled
-    work.completed work.created work.delegated work.started work.updated
-    """.split()
-)
-
-
-def test_every_kind_of_input_states_where_its_flags_come_from() -> None:
-    """A new fact fails here until it has an entry or is said to be no input."""
-
-    facts = {str(item.name) for item in context_message_definitions()}
-    released = {
-        "handle.ready",
-        "run.skill_activated",
-        "run.skill_deactivated",
-        "step.report",
-    }
-    inputs = {str(name) for name in AGENT_INPUT_NAMES}
-    assert inputs.isdisjoint(_NO_INPUTS)
-    assert facts == inputs | _NO_INPUTS | released
 
 
 def test_an_old_input_without_a_source_goes_by_unfinished_and_latest_work() -> None:

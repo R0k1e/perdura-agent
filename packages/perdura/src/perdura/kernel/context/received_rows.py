@@ -31,6 +31,7 @@ from perdura.kernel.context.rows import (
     ContextTransaction,
 )
 from perdura.kernel.inbox.claims import receive_input
+from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import CommandName
 
@@ -78,6 +79,9 @@ def receive_message(tx: ContextTransaction, data: ReceiveContextMessage) -> None
         tx.facts[-1],
         position=position,
         schema_version=context_message_version(CONTEXT_MESSAGE_RECEIVED),
+        goes_on_from=RequestSource(
+            kind=RequestSourceKind.MESSAGE, key=str(message.message_id)
+        ),
         channel_id=message.channel_id,
         sent_from=(data.source_context_id, message.message_id),
     )

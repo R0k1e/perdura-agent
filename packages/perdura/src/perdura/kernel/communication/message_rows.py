@@ -78,6 +78,7 @@ from perdura.kernel.context.work.records import WorkWaitKind
 from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.delivery.requests import send_request
 from perdura.kernel.inbox.claims import receive_input
+from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
 from perdura.kernel.messaging.row_commands import (
     RowCommand,
     command_content,
@@ -167,6 +168,9 @@ def _write_message(
             tx.facts[-1],
             position=position,
             schema_version=context_message_version(MESSAGE_POSTED),
+            goes_on_from=RequestSource(
+                kind=RequestSourceKind.MESSAGE, key=str(message.message_id)
+            ),
             channel_id=message.channel_id,
         )
     record_arrival(tx, message)

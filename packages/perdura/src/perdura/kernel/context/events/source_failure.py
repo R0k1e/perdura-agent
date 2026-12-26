@@ -20,14 +20,12 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import assert_never
 
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
 from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     CommandId,
@@ -35,7 +33,6 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
-    RuntimeComponentId,
 )
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -131,7 +128,7 @@ class UnavailableSource(BaseModel):
     kind: SourceKind
 
 
-class SourceItemRefused(BaseModel):
+class SourceItemRefused(InputFact):
     """Fact: one item of a source was refused alone and skipped."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -141,8 +138,12 @@ class SourceItemRefused(BaseModel):
     item: str = Field(min_length=1, max_length=MAX_SOURCE_ITEM_CHARS)
     reason: str = Field(min_length=1, max_length=MAX_SOURCE_REASON_CHARS)
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
-class SourceUnavailable(BaseModel):
+
+class SourceUnavailable(InputFact):
     """Fact: a source is unavailable as a whole and is retried in the background."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -151,14 +152,22 @@ class SourceUnavailable(BaseModel):
     source: SourceIdentity
     reason: str = Field(min_length=1, max_length=MAX_SOURCE_REASON_CHARS)
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
-class SourceRestored(BaseModel):
+
+class SourceRestored(InputFact):
     """Fact: a source stated unavailable is available again."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     owner_context_id: ContextId
     source: SourceIdentity
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.SHARED)
 
 
 SOURCE_FAILURE_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
@@ -177,9 +186,9 @@ def derive_source_failure_command_id(*parts: str) -> CommandId:
     return CommandId(derive_intent_digest("event-source-failure", *parts))
 
 
-def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message, ...]:
+def source_failure_fact(command: RecordSourceFailure) -> tuple[MessageName, InputFact]:
     name: MessageName
-    data: BaseModel
+    data: InputFact
     match command.handling:
         case SourceHandling.ITEM_REFUSED:
             name = EVENT_SOURCE_ITEM_REFUSED
@@ -204,21 +213,7 @@ def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message,
             )
         case _:  # pragma: no cover - the enum is closed
             assert_never(command.handling)
-    return (
-        Message(
-            meta=MessageMeta(
-                id=command.message_id,
-                name=name,
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    component_id=RuntimeComponentId("actor:job:event-source"),
-                    content_authority=MessageAuthority.RUNTIME,
-                ),
-                at=command.occurred_at,
-            ),
-            data=data,
-        ),
-    )
+    return name, data
 
 
 __all__ = [
@@ -239,6 +234,6 @@ __all__ = [
     "SourceUnavailable",
     "UnavailableSource",
     "bounded_source_text",
-    "decide_record_source_failure",
     "derive_source_failure_command_id",
+    "source_failure_fact",
 ]

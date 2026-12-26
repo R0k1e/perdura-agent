@@ -263,7 +263,7 @@ def end_full_inference(tx: ContextTransaction, data: EndFullInference) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, full)
     request_maintenance(
         tx,
         MaintenanceRequest(
@@ -550,7 +550,7 @@ def remind_code_run(tx: ContextTransaction, data: RemindCodeRun) -> None:
         source=data.source,
     )
     if claim.goal_revision == goal_revision(tx):
-        receive_own_fact(tx)
+        receive_own_fact(tx, reminder)
 
 
 def put_turn(

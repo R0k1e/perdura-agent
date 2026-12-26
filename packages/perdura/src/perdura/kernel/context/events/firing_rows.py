@@ -206,22 +206,23 @@ def _fire(
     )
     waits = occurrence.runs_for(counted, owner=owner)
     tx.put(occurrence.model_copy(update={"waits": waits}))
+    fired = EventFired(
+        subscription_id=subscription_id,
+        runs_code=occurrence.action is not None,
+        timer_due_at=timer_due_at,
+        last_firing=last_firing,
+        claimed_input=claimed_input,
+    )
     tx.fact(
         message_id,
         EVENT_FIRED,
-        EventFired(
-            subscription_id=subscription_id,
-            runs_code=occurrence.action is not None,
-            timer_due_at=timer_due_at,
-            last_firing=last_firing,
-            claimed_input=claimed_input,
-        ),
+        fired,
         at=at,
         source=source,
         caused_by=caused_by,
     )
     if occurrence.action is None and record.subscription.owner_context_id == owner:
-        receive_own_fact(tx)
+        receive_own_fact(tx, fired)
 
 
 def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:

@@ -65,6 +65,7 @@ from perdura.kernel.syscall.commands import (
     RecordOperation,
     RecordSyscallRequest,
 )
+from perdura.kernel.syscall.messages import SyscallEnded
 from perdura.kernel.syscall.stages import operation_stages
 from perdura.primitive.identities import CommandName, MessageId
 
@@ -135,7 +136,7 @@ def _write_end(tx: ContextTransaction, operation: NativeOperationRecord) -> None
         and outlived_its_code(tx, operation)
         and not stopped_since_request(tx, operation)
     ):
-        receive_own_fact(tx)
+        receive_own_fact(tx, SyscallEnded(operation_id=operation.operation_id))
     if (send := send_of(operation)) is not None:
         tell_sender(tx, send)
     # A wait lost with its process keeps its answer until its code settles.

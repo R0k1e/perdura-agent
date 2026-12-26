@@ -199,7 +199,7 @@ def settle_delegation(tx: ContextTransaction, data: SettleDelegation) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, settled)
     end_waits(tx, WorkWaitKind.WORK_ITEM, str(settled.work_item_id))
 
 
@@ -224,7 +224,7 @@ def report_owner_lost(tx: ContextTransaction, data: ReportOwnerLost) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, lost)
 
 
 def report_owner_stopped(tx: ContextTransaction, data: ReportOwnerStopped) -> None:
@@ -248,7 +248,7 @@ def report_owner_stopped(tx: ContextTransaction, data: ReportOwnerStopped) -> No
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, stopped)
 
 
 def request_cancel(tx: ContextTransaction, data: RequestWorkCancel) -> None:
@@ -269,7 +269,7 @@ def request_cancel(tx: ContextTransaction, data: RequestWorkCancel) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, request)
 
 
 def remind_idle(tx: ContextTransaction, data: RemindIdleWork) -> None:
@@ -296,7 +296,7 @@ def remind_idle(tx: ContextTransaction, data: RemindIdleWork) -> None:
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, reminder)
 
 
 DELEGATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

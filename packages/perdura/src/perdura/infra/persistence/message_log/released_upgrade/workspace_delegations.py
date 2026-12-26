@@ -69,7 +69,6 @@ from perdura.kernel.context.message_migrations import context_message_version
 from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.context.work.delegation_rows import received_work
 from perdura.kernel.inbox.frame import inbox_frame
-from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -87,6 +86,7 @@ from ...instance.store_layout import instance_private_root, store_message_log_pa
 from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from ..retired_partitions import RetiredPartition
+from .inbox import ReleasedInput
 from .namespace_owner import store_directory
 from .other_store import read_other_store
 from .retired import append_retired, write_retired
@@ -315,7 +315,7 @@ def _receive(
         connection,
         RetiredPartition.INBOX_ENTRY,
         hand_off.key.request_message_id,
-        InboxEntry(
+        ReleasedInput(
             message_id=hand_off.key.request_message_id,
             position=LogPosition(end),
             source_context_id=hand_off.receiver,

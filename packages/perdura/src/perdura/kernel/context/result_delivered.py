@@ -8,6 +8,11 @@ in the execution that did so.
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -31,7 +36,7 @@ class DeliveredResultFile(BaseModel):
     name: str = Field(min_length=1)
 
 
-class ContextResultDelivered(BaseModel):
+class ContextResultDelivered(InputFact):
     """A result the Agent `context_id` delivered, told to its creator."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -41,6 +46,10 @@ class ContextResultDelivered(BaseModel):
     owner_run_id: RunId
     title: str | None
     files: tuple[DeliveredResultFile, ...] = Field(min_length=1)
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.CALL, key=str(self.operation_id))
 
 
 # The creator's own input: a released child tells it once its store opens.

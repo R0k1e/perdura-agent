@@ -11,6 +11,11 @@ from __future__ import annotations
 from hashlib import sha256
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
@@ -65,7 +70,7 @@ from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceKind,
     UnavailableSource,
-    decide_record_source_failure,
+    source_failure_fact,
 )
 from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.rows import (
@@ -80,6 +85,7 @@ from perdura.primitive.identities import (
     CommandName,
     MessageId,
     OccurredAt,
+    RuntimeComponentId,
 )
 from pydantic import BaseModel
 
@@ -278,30 +284,41 @@ def record_missed_timer(tx: ContextTransaction, data: RecordMissedEventTimer) ->
             update={"missed_count": record.missed_count + count, "due_at": next_due}
         )
     )
+    missed = EventTimerMissed(
+        subscription_id=record.subscription.subscription_id,
+        owner_context_id=owner,
+        schedule_id=data.schedule_id,
+        missed_count=count,
+        first_missed_at=due,
+        last_missed_at=last,
+        next_due_at=next_due,
+    )
     _state(
         tx,
         data.missed_message_id,
         EVENT_TIMER_MISSED,
-        EventTimerMissed(
-            subscription_id=record.subscription.subscription_id,
-            owner_context_id=owner,
-            schedule_id=data.schedule_id,
-            missed_count=count,
-            first_missed_at=due,
-            last_missed_at=last,
-            next_due_at=next_due,
-        ),
+        missed,
         data.observed_at,
     )
     if owner == tx.context.context_id:
-        receive_own_fact(tx)
+        receive_own_fact(tx, missed)
 
 
 def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> None:
     """Tell the Context that a source refused an item, failed, or works again."""
 
-    (message,) = decide_record_source_failure(data)
-    tx.append(message)
+    name, fact = source_failure_fact(data)
+    tx.fact(
+        data.message_id,
+        name,
+        fact,
+        at=data.occurred_at,
+        source=RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            component_id=RuntimeComponentId("actor:job:event-source"),
+            content_authority=MessageAuthority.RUNTIME,
+        ),
+    )
     kind = data.source.kind
     if kind is SourceKind.FILE_EVENTS:
         if data.handling is SourceHandling.UNAVAILABLE:
@@ -309,7 +326,7 @@ def record_source_failure(tx: ContextTransaction, data: RecordSourceFailure) -> 
         elif data.handling is SourceHandling.RESTORED:
             tx.delete(tx.get(UNAVAILABLE_SOURCE, kind.value))
     if data.owner_context_id == tx.context.context_id:
-        receive_own_fact(tx)
+        receive_own_fact(tx, fact)
 
 
 SUBSCRIPTION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

@@ -139,9 +139,9 @@ keeps the flags of the request that started that work, until the goal changes:
 Each Inference records its flags in its admission, and each message between
 Agents records those of the work that sent it. Retained history may name a Run
 instead; an ended Run's configuration is read only when its record is older
-than Runs recording their flags. `INPUT_FLAGS` in
-`kernel/context/flag_rows.py` names every kind of input, and a test refuses
-a fact that has no entry there and is not known to be no input.
+than Runs recording their flags. The payload of an input states which request
+its work goes on from (`InputFact` in `kernel/inbox/request_source.py`), and
+the input's row keeps it: a fact that states none cannot be recorded as one.
 
 A child Agent that narrowed work creates, writes to or delegates to works under
 the narrowed flags for that work. A delegation to another Workspace uses that

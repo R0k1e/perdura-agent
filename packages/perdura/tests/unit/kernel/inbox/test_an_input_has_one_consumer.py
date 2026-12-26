@@ -58,6 +58,7 @@ from perdura.kernel.inbox.claims import (
     take_awaited_input,
 )
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.request_source import RequestSource, RequestSourceKind
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
@@ -135,6 +136,7 @@ def _receive(
         ),
         position=LogPosition(9),
         schema_version=SchemaVersion(1),
+        goes_on_from=RequestSource(kind=RequestSourceKind.MESSAGE, key=name),
         channel_id=_CHANNEL,
     )
 

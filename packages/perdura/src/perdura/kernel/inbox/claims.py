@@ -73,6 +73,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.request_source import InputFact, RequestSource
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
@@ -147,6 +148,7 @@ def receive_input(
     *,
     position: LogPosition,
     schema_version: SchemaVersion,
+    goes_on_from: RequestSource,
     channel_id: ChannelId | None = None,
     sent_from: tuple[ContextId, MessageId] | None = None,
 ) -> None:
@@ -169,20 +171,24 @@ def receive_input(
         channel_id=channel_id,
         position=position,
         frame=inbox_frame(message, schema_version),
+        goes_on_from=goes_on_from,
     )
     tx.put(entry)
     _offer_to_code(tx, entry)
 
 
-def receive_own_fact(tx: ContextTransaction) -> None:
+def receive_own_fact(tx: ContextTransaction, fact: InputFact) -> None:
     """Record the fact the Command appended last as an input of this Context."""
 
     message = tx.facts[-1]
+    if message.data != fact:
+        raise ValueError(f"The last fact is another one; name={message.meta.name}")
     receive_input(
         tx,
         message,
         position=tx.position,
         schema_version=context_message_version(message.meta.name),
+        goes_on_from=fact.goes_on_from,
     )
 
 

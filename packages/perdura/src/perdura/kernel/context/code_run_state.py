@@ -42,6 +42,11 @@ from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCo
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.execution.workspace_changes import WorkspaceChanges
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.name_record import RunNameRecord
@@ -257,7 +262,7 @@ class InferenceExecution:
     configuration: BuiltContext
 
 
-class InferenceContextFull(BaseModel):
+class InferenceContextFull(InputFact):
     """An inference that ended because its context was full, its work unfinished.
 
     It asks for Maintenance, and is the input of the inference that goes on
@@ -279,6 +284,13 @@ class InferenceContextFull(BaseModel):
     # this message is the input of the work, and Maintenance does not take it.
     maintenance_request_id: MessageId
     reason: str = Field(min_length=1)
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.INFERENCE,
+            key=str(self.inference_origin.operation_id),
+        )
 
 
 class CodeRunOrigin(StrEnum):
@@ -484,7 +496,7 @@ class CodeRunStopPoint(BaseModel):
     waiting_for: str | None = None
 
 
-class CodeRunStillRunning(BaseModel):
+class CodeRunStillRunning(InputFact):
     """A reminder that one CodeRun is still running, an Inbox input.
 
     The first comes after the CodeRun's reminder interval; each next one
@@ -506,18 +518,26 @@ class CodeRunStillRunning(BaseModel):
         default=None, ge=0, exclude_if=lambda value: value is None
     )
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.CODE_RUN, key=str(self.code_run_id))
+
 
 # After what interrupted a firing's code, its detail states the event and the code.
 FIRING_EVENT_FOLLOWS = ". Its event was: "
 FIRING_CODE_FOLLOWS = ". Its code was:\n"
 
 
-class CodeRunSettled(BaseModel):
+class CodeRunSettled(InputFact):
     """A CodeRun ended. Its settlement row says how and holds the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     code_run_id: CodeRunId
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.CODE_RUN, key=str(self.code_run_id))
 
 
 class CodeRunSettlement(BaseModel):

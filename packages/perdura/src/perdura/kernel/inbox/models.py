@@ -13,6 +13,7 @@ from perdura.abi.execution.run_inbox_delivery import InputClaim, RunInboxDeliver
 from perdura.abi.notice.message import MessageMeta
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.inbox.frame import RunInboxFrame
+from perdura.kernel.inbox.request_source import RequestSource
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -58,6 +59,8 @@ class InboxEntry(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     frame: RunInboxFrame
+    # The request whose work it goes on with; its answer has those permissions.
+    goes_on_from: RequestSource
     # The Runs it was given to before native execution, in the order they
     # were; an input that arrived since has none.
     run_deliveries: tuple[RunDelivery, ...] = Field(

@@ -14,6 +14,11 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.kernel.delivery.models import DeliveryError
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
 from pydantic import BaseModel, ConfigDict, Field
@@ -62,7 +67,7 @@ class SettledHandleReadiness(BaseModel):
     )
 
 
-class SyscallEnded(BaseModel):
+class SyscallEnded(InputFact):
     """A call ended. The Message name says how, and its row holds the rest."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -72,6 +77,10 @@ class SyscallEnded(BaseModel):
     handle_ready: SettledHandleReadiness | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.CALL, key=str(self.operation_id))
 
 
 class SyscallExecutionStarted(BaseModel):

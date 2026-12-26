@@ -31,10 +31,11 @@ from perdura.abi.execution.run_inbox_delivery import (
     RunInboxDeliveryPhase,
 )
 from perdura.abi.notice.message import EndpointMessageSource
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.inbox.frame import RunInboxFrame
-from perdura.kernel.inbox.models import InboxEntry, RunDelivery
+from perdura.kernel.inbox.models import RunDelivery
 from perdura.kernel.legacy.stored_execution import STORED_SETTLED_RUN_PHASES
 from perdura.primitive.identities import (
     ChannelId,
@@ -55,6 +56,34 @@ _UNRECORDED_CODE_CONSUMER = "unrecorded"
 
 _DELIVERIES = "context.delivery"
 _DELIVERY_ABANDONED = "communication.delivery_abandoned"
+
+
+class ReleasedInput(BaseModel):
+    """An input on its way to its row, which also says whose work it goes on with.
+
+    That is stated last: a notice of a send names its call only once the
+    deliveries have become Operations.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    message_id: MessageId
+    position: LogPosition
+    source_context_id: ContextId
+    source_message_id: MessageId
+    channel_id: ChannelId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    claimed_by: InputClaim | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    frame: RunInboxFrame
+    run_deliveries: tuple[RunDelivery, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    @property
+    def name(self) -> MessageName:
+        return self.frame.meta.name
 
 
 class ContextConversationInput(BaseModel):
@@ -138,11 +167,11 @@ def build_inbox(connection: sqlite3.Connection) -> None:
             connection, RetiredPartition.CONVERSATION_INPUT
         )
     ]
-    entries: list[tuple[InboxEntry, int]] = []
+    entries: list[tuple[ReleasedInput, int]] = []
     # A fact given only to Runs stays an input only while a Run that has not
     # ended still waits to read a Message of a Channel; every other one ended
     # with the Runs it was given to.
-    ended: list[tuple[InboxEntry, int]] = []
+    ended: list[tuple[ReleasedInput, int]] = []
     named: set[MessageId] = set()
     for item, changed in inputs:
         named.add(item.message_id)
@@ -155,7 +184,7 @@ def build_inbox(connection: sqlite3.Connection) -> None:
         given = tuple(delivery for delivery, _ in deliveries.get(item.message_id, ()))
         entries.append(
             (
-                InboxEntry(
+                ReleasedInput(
                     message_id=item.message_id,
                     position=item.position,
                     source_context_id=item.source_context_id,
@@ -183,7 +212,7 @@ def build_inbox(connection: sqlite3.Connection) -> None:
         )
         (entries if waiting else ended).append(
             (
-                InboxEntry(
+                ReleasedInput(
                     message_id=message_id,
                     position=min(position for _, position in given_at),
                     source_context_id=own,
@@ -300,7 +329,7 @@ def _channel(frame: RunInboxFrame) -> ChannelId | None:
     return ChannelId(channel) if isinstance(channel, str) else None
 
 
-def _failure_read(entry: InboxEntry, settled_runs: frozenset[RunId]) -> bool:
+def _failure_read(entry: ReleasedInput, settled_runs: frozenset[RunId]) -> bool:
     """Whether an execution read, or holds to read, a failed send's notice.
 
     A Run read it once its delivery was consumed, and holds it while it has
@@ -349,4 +378,4 @@ def _mark_failed_sends(
     )
 
 
-__all__ = ["build_inbox"]
+__all__ = ["ReleasedInput", "build_inbox"]

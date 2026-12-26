@@ -49,7 +49,7 @@ def record_result_delivered(
             content_authority=MessageAuthority.RUNTIME,
         ),
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, delivered)
 
 
 RESULT_DELIVERED_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

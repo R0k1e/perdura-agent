@@ -84,17 +84,18 @@ def change_metadata(tx: ContextTransaction, data: ChangeContextMetadata) -> None
         context.model_copy(update=updates).model_dump()
     )
     tx.put(changed)
+    fact = ContextMetadataChanged(
+        context_id=data.context_id,
+        expected_revision=data.expected_revision,
+        title=changed.title,
+        title_source=changed.title_source,
+        instructions=changed.instructions,
+        previous_instructions=context.instructions if revised else None,
+    )
     tx.fact(
         data.message_id,
         CONTEXT_METADATA_CHANGED,
-        ContextMetadataChanged(
-            context_id=data.context_id,
-            expected_revision=data.expected_revision,
-            title=changed.title,
-            title_source=changed.title_source,
-            instructions=changed.instructions,
-            previous_instructions=context.instructions if revised else None,
-        ),
+        fact,
         at=data.occurred_at,
         source=data.source,
     )
@@ -103,7 +104,7 @@ def change_metadata(tx: ContextTransaction, data: ChangeContextMetadata) -> None
         end_old_news(
             tx, lambda entry: entry.name in {CODE_RUN_SETTLED, CODE_RUN_STILL_RUNNING}
         )
-        receive_own_fact(tx)
+        receive_own_fact(tx, fact)
         _stop_active(
             tx,
             active_inference(tx),

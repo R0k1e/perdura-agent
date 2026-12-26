@@ -9,8 +9,14 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.definitions import CONTEXT_FACTS
 from perdura.kernel.inbox.frame import RunInboxFrame
 from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -20,6 +26,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     SchemaVersion,
 )
+from pydantic import JsonValue
 
 _FIRST = LogPosition(1)
 _SOURCE = RuntimeMessageSource(
@@ -27,6 +34,17 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test:inbox"),
 )
+
+
+def _stated_source(
+    name: str, payload: JsonValue, *, sent_as: MessageId
+) -> RequestSource:
+    """What the payload of a fact states; any other name reads as a message."""
+
+    fact = CONTEXT_FACTS.get(parse_message_name(name))
+    if fact is None or not issubclass(fact, InputFact):
+        return RequestSource(kind=RequestSourceKind.MESSAGE, key=str(sent_as))
+    return fact.model_validate(payload).goes_on_from
 
 
 def inbox_entry(
@@ -49,6 +67,9 @@ def inbox_entry(
         source_message_id=source_message_id or message_id,
         channel_id=channel_id,
         claimed_by=claimed_by,
+        goes_on_from=_stated_source(
+            name, payload, sent_as=source_message_id or message_id
+        ),
         frame=RunInboxFrame(
             message_id=message_id,
             schema_version=SchemaVersion(1),
@@ -78,7 +99,11 @@ def instructions_input(
         position=position,
         claimed_by=claimed_by,
         name="context.metadata_changed",
-        payload={"context_id": str(context_id), "previous_instructions": "Before."},
+        payload={
+            "context_id": str(context_id),
+            "expected_revision": 0,
+            "previous_instructions": "Before.",
+        },
     )
 
 

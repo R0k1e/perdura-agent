@@ -14,6 +14,11 @@ from perdura.abi.notice.message import (
     MessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -27,7 +32,7 @@ CONTEXT_METADATA_CHANGED = parse_message_name("context.metadata_changed")
 _RETIRED_KEYS = {"goal": "instructions", "previous_goal": "previous_instructions"}
 
 
-class ContextMetadataChanged(BaseModel):
+class ContextMetadataChanged(InputFact):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
     expected_revision: int = Field(ge=0)
@@ -47,6 +52,10 @@ class ContextMetadataChanged(BaseModel):
             return data
         recorded = dict(data)
         return {_RETIRED_KEYS.get(key, key): value for key, value in recorded.items()}
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.OWN)
 
 
 class ChangeContextMetadata(BaseModel):

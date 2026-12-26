@@ -214,7 +214,13 @@ async def test_an_input_of_unknown_work_waits_only_for_the_next_message() -> Non
         MessageId("told"),
         source_context_id=ContextId("one"),
         name=str(CONTEXT_RESULT_DELIVERED),
-        payload={},
+        payload={
+            "context_id": "below",
+            "operation_id": "not-recorded",
+            "owner_run_id": "released-run",
+            "title": None,
+            "files": [{"id": "file-1", "name": "report.md"}],
+        },
     )
     held.write(lambda tx: tx.put(queued_inference("lost", lifecycle=ended), told))
     assert await said() == []

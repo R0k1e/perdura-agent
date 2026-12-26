@@ -5,6 +5,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.initial_skill import InitialRunSkill
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -37,7 +42,7 @@ class ContextCreationActivated(BaseModel):
     initial_skills: tuple[InitialRunSkill, ...] = ()
 
 
-class AgentNotCreated(BaseModel):
+class AgentNotCreated(InputFact):
     """An Agent asked for below this Context could not be created.
 
     It is an input to this Context, which can ask for another. `operation_id` names the call that asked.
@@ -48,6 +53,10 @@ class AgentNotCreated(BaseModel):
     operation_id: OperationId
     instructions: str
     reason: str = Field(min_length=1)
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.CALL, key=str(self.operation_id))
 
 
 class ReportAgentNotCreated(BaseModel):

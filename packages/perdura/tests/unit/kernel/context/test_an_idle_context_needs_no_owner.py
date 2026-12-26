@@ -451,15 +451,11 @@ async def test_maintenance_waits_for_code_unless_work_waits_for_it(
         maintenance_request_id=asked,
         reason="Full",
     )
-    entry = inbox_entry(
-        MessageId("full"), source_context_id=CONTEXT, name=INFERENCE_CONTEXT_FULL
-    )
-    waits = entry.model_copy(
-        update={
-            "frame": entry.frame.model_copy(
-                update={"payload": full.model_dump(mode="json")}
-            )
-        }
+    waits = inbox_entry(
+        MessageId("full"),
+        source_context_id=CONTEXT,
+        name=INFERENCE_CONTEXT_FULL,
+        payload=full.model_dump(mode="json"),
     )
     await store.step(lambda tx: tx.put(waits))
     assert await due() == (asked, OccurredAt(6.0))

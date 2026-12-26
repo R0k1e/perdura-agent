@@ -116,7 +116,7 @@ def report_agent_not_created(
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, data.agent)
 
 
 CREATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

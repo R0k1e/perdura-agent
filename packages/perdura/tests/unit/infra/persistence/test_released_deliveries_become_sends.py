@@ -30,6 +30,9 @@ from perdura.infra.persistence.message_log.released_upgrade.deliveries import (
 from perdura.infra.persistence.message_log.released_upgrade.object_tables import (
     create_object_tables,
 )
+from perdura.infra.persistence.message_log.released_upgrade.request_sources import (
+    with_request_source,
+)
 from perdura.infra.persistence.message_log.released_upgrade.settled_inbox import (
     settle_inbox,
 )
@@ -308,7 +311,10 @@ def _rows(connection: sqlite3.Connection) -> RowReader:
         ("context.inbox_entry", INPUT),
     ):
         for record in tuple(released_records(connection, partition)):
-            tx.put(kind.adapter.validate_json(record.body))
+            stated = record.fields
+            if kind is INPUT:
+                stated = with_request_source(stated)
+            tx.put(kind.adapter.validate_python(stated))
     return RowReader(store)
 
 

@@ -26,6 +26,11 @@ from perdura.abi.plugin.events import (
     WebhookEventValue,
     WorkItemEventSource,
 )
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -162,7 +167,7 @@ class EventSubscriptionResumed(BaseModel):
     )
 
 
-class EventFired(BaseModel):
+class EventFired(InputFact):
     """A subscription fired. What occurred is in the row of the occurrence."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -179,8 +184,14 @@ class EventFired(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.SUBSCRIPTION, key=str(self.subscription_id)
+        )
 
-class EventTimerMissed(BaseModel):
+
+class EventTimerMissed(InputFact):
     """Fact: timer occurrences whose time passed while the Host was stopped or
     the machine slept, recorded instead of being run late.
 
@@ -207,6 +218,12 @@ class EventTimerMissed(BaseModel):
         if self.next_due_at is not None and self.next_due_at <= self.last_missed_at:
             raise ValueError("A timer resumes after the firings it missed")
         return self
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.SUBSCRIPTION, key=str(self.subscription_id)
+        )
 
 
 class EventSourceConditionFailed(BaseModel):

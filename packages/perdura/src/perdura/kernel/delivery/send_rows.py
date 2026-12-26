@@ -35,7 +35,7 @@ from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.rows import RowReader, row_key
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallEnded
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import JsonValue
 
@@ -186,7 +186,7 @@ def tell_sender(tx: ContextTransaction, send: Send) -> None:
 
     if context_of(tx).lifecycle is not ContextLifecycle.OPEN or not _is_told(tx, send):
         return
-    receive_own_fact(tx)
+    receive_own_fact(tx, SyscallEnded(operation_id=send.operation.operation_id))
     kind, body = send_notice(tx, send)
     append_to_tail(
         tx,

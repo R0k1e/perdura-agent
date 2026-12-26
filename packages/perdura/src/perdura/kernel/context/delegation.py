@@ -32,6 +32,11 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
 )
 from perdura.kernel.context.work.returns import require_return_schema
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import (
@@ -125,7 +130,7 @@ class WorkDelegated(BaseModel):
     work_item_id: WorkItemId
 
 
-class DelegationSettled(BaseModel):
+class DelegationSettled(InputFact):
     """The delegator received the end of one delegated WorkItem."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -135,8 +140,14 @@ class DelegationSettled(BaseModel):
     work_item_id: WorkItemId
     outcome: DelegationOutcome
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.DELEGATION, key=str(self.delegation_id)
+        )
 
-class DelegationOwnerLost(BaseModel):
+
+class DelegationOwnerLost(InputFact):
     """The owner of one open delegated WorkItem was closed, deleted or cannot serve.
 
     It is an input to the delegator. The WorkItem keeps its phase: only its
@@ -152,8 +163,14 @@ class DelegationOwnerLost(BaseModel):
     # Absent when the owner's state cannot be read.
     last_progress: str | None = None
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.DELEGATION, key=str(self.delegation_id)
+        )
 
-class DelegationOwnerStopped(BaseModel):
+
+class DelegationOwnerStopped(InputFact):
     """The owner of one open delegated WorkItem stopped working without ending it.
 
     It is an input to the delegator, which decides what follows. The owner was
@@ -172,8 +189,14 @@ class DelegationOwnerStopped(BaseModel):
     # What the owner said last since it got the work; absent when it said nothing.
     last_reply: str | None = None
 
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.DELEGATION, key=str(self.delegation_id)
+        )
 
-class WorkCancelRequested(BaseModel):
+
+class WorkCancelRequested(InputFact):
     """A delegator asked the owner to stop one delegated WorkItem.
 
     It is an input to the owner, whose model decides what to stop and settles
@@ -185,6 +208,12 @@ class WorkCancelRequested(BaseModel):
     work_item_id: WorkItemId
     requested_by_context_id: ContextId | None = None
     reason: str | None = None
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(
+            kind=RequestSourceKind.WORK_ITEM, key=str(self.work_item_id)
+        )
 
 
 class RecordDelegation(BaseModel):
@@ -277,7 +306,7 @@ def delegation_channel(
     )
 
 
-class WorkIdleReminded(BaseModel):
+class WorkIdleReminded(InputFact):
     """This Agent went idle while it still owns open WorkItems.
 
     Recorded once per idle period: ``after_run_id`` is the execution that
@@ -301,6 +330,14 @@ class WorkIdleReminded(BaseModel):
         if (self.after_run_id is None) == (self.after_inference_id is None):
             raise ValueError("Idle reminder requires one execution identity")
         return self
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        if self.after_inference_id is None:
+            return RequestSource(kind=RequestSourceKind.RUN, key=str(self.after_run_id))
+        return RequestSource(
+            kind=RequestSourceKind.INFERENCE, key=str(self.after_inference_id)
+        )
 
 
 class RemindIdleWork(BaseModel):

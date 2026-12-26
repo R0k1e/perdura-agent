@@ -18,6 +18,11 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.rows import INPUT, ContextTransaction, context_of
 from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.inbox.damaged_inputs import channel_of_lost_input, lost_inputs
+from perdura.kernel.inbox.request_source import (
+    InputFact,
+    RequestSource,
+    RequestSourceKind,
+)
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
@@ -36,7 +41,7 @@ NOTICE_LOST_INPUT: Final[CommandName] = CommandName("inbox.notice_unreadable")
 INPUT_UNREADABLE: Final[MessageName] = parse_message_name("inbox.input_unreadable")
 
 
-class InputUnreadable(BaseModel):
+class InputUnreadable(InputFact):
     """The stored row of one input does not read, and nothing had answered it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -44,6 +49,10 @@ class InputUnreadable(BaseModel):
     context_id: ContextId
     input_id: MessageId
     channel_id: ChannelId | None
+
+    @property
+    def goes_on_from(self) -> RequestSource:
+        return RequestSource(kind=RequestSourceKind.LOST_INPUT, key=str(self.input_id))
 
 
 class NoticeLostInput(BaseModel):
@@ -93,18 +102,19 @@ def notice_lost_input(tx: ContextTransaction, data: NoticeLostInput) -> None:
         or damage is None
     ):
         raise ContextCommandRefused("The notice names no lost input that is untold")
+    lost = InputUnreadable(
+        context_id=context.context_id,
+        input_id=data.input_id,
+        channel_id=channel_of_lost_input(tx, damage),
+    )
     tx.fact(
         derive_message_id(notice_command_id(context.context_id, damage.key), 0),
         INPUT_UNREADABLE,
-        InputUnreadable(
-            context_id=context.context_id,
-            input_id=data.input_id,
-            channel_id=channel_of_lost_input(tx, damage),
-        ),
+        lost,
         at=data.occurred_at,
         source=data.source,
     )
-    receive_own_fact(tx)
+    receive_own_fact(tx, lost)
 
 
 LOST_INPUT_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

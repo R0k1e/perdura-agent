@@ -292,9 +292,7 @@ async def test_open_work_is_named_once_when_an_agent_goes_idle(tmp_path: Path) -
 
 
 async def test_a_reminder_is_never_followed_by_another(tmp_path: Path) -> None:
-    reminded = inbox_entry(
-        MessageId("reminded"), source_context_id=CONTEXT, name=WORK_IDLE_REMINDED
-    ).model_copy(update={"ended": True})
+    reminded = _reminded()
     store = await _agent(
         tmp_path,
         _ended("first", request_message_id=reminded.message_id),
@@ -307,7 +305,14 @@ async def test_a_reminder_is_never_followed_by_another(tmp_path: Path) -> None:
 
 def _reminded() -> InboxEntry:
     return inbox_entry(
-        MessageId("reminded"), source_context_id=CONTEXT, name=WORK_IDLE_REMINDED
+        MessageId("reminded"),
+        source_context_id=CONTEXT,
+        name=WORK_IDLE_REMINDED,
+        payload={
+            "context_id": str(CONTEXT),
+            "after_inference_id": "before",
+            "open_work_item_ids": ["task"],
+        },
     ).model_copy(update={"ended": True})
 
 
