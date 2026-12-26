@@ -6,15 +6,20 @@ Each test runs real code on a real Host and asks a person for a command.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
+from perdura.abi.plugin.events import EventSubscriptionStatus
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -157,7 +162,12 @@ async def test_the_call_waits_on_across_a_restart_of_the_host(
             await person.approve(agent, card, decision)
             outcome = await _command_ended(person, agent)
             assert outcome == ("succeeded" if decision == "approve" else "failed")
+            # A refusal is an end like any other: the Agent is told, once.
+            await person.until(
+                lambda: _shown(script, "call_settled"), "the Agent to hear of the end"
+            )
             await person.rests(agent)
+            assert _tellings(script) == 1
             assert len(list(folder.iterdir())) == (decision == "approve")
 
 
@@ -191,6 +201,10 @@ async def test_a_setting_allowed_after_a_restart_of_the_host_is_written(
                 host_server_state(host.app).services.runtime.state.settings.temperature
                 == 0.5
             )
+
+
+def _tellings(script: AgentScript) -> int:
+    return sum("call_settled" in str(item) for item in script.received_payloads)
 
 
 async def _told_more(script: AgentScript, before: int) -> bool | None:
@@ -242,6 +256,88 @@ async def test_a_call_that_needs_its_code_ends_with_it(
                 assert (await _ended(person, agent))["status"] == "interrupted"
                 await _withdrawn(person, script, agent)
         assert list(folder.iterdir()) == []
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="A command waits for a file in the Agent's own folder; mktemp creates one empty file in the test's own folder.",
+)
+def _runs_one_and_asks_for_one(folder: Path, asks: str) -> str:
+    """A firing that leaves a command running and then waits for a person."""
+
+    waits = "while [ ! -e gate ]; do sleep 0.1; done"
+    asked = (
+        f'await shell.external(["/usr/bin/mktemp", "ran.XXXXXX"],'
+        f' justification="Leave a mark.", cwd={str(folder)!r})'
+        if asks == "outlives its code"
+        else f"Path({str(folder / 'note.txt')!r}).write_text('x')"
+    )
+    return (
+        "import os\nfrom pathlib import Path\n"
+        "async def fired(event):\n"
+        "    session = await shell.new_session()\n"
+        f"    await session.spawn(['sh', '-c', {waits!r}]).handle()\n"
+        "    (me.workspace / 'pid').write_text(str(os.getpid()))\n"
+        f"    {asked}\n"
+        "await events.subscribe(events.source.timer.after(1), fired)\n"
+        "await me.dashboard.send(f'Folder {me.workspace}')"
+    )
+
+
+@pytest.mark.parametrize("asks", ["outlives its code", "needs its code"])
+async def test_a_crash_of_the_code_leaves_no_card_that_nobody_can_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: Path, asks: str
+) -> None:
+    """The process dies: a command runs on, and a second call waits for a person."""
+
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(_ASK, _runs_one_and_asks_for_one(folder, asks))
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, _ASK)
+            own = Path((await person.told(agent, "Folder ")).removeprefix("Folder "))
+            [card] = await person.asked(agent)
+            await person.rests(agent)
+            requests = len(script.received_payloads)
+
+            os.kill(int((own / "pid").read_text()), signal.SIGKILL)
+            crashed = await _ended(person, agent, 2)
+            assert crashed["status"] == "interrupted"
+            # The crash is the failure of this firing, and is told once.
+            await person.until(
+                lambda: _more_requests(script, requests), "the Agent to be told"
+            )
+            await person.rests(agent)
+            assert len(script.received_payloads) == requests + 1
+            outcomes = {name: outcome for name, outcome, _ in crashed["calls"]}
+            assert outcomes["shell.session.spawn"] is None
+            view = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(agent)
+            )
+            [subscription] = view.subscriptions
+            assert subscription.status is not EventSubscriptionStatus.PAUSED
+
+            if asks == "outlives its code":
+                [still] = await person.cards(agent)
+                assert _asker(still) == "code_ended"
+                await person.approve(agent, card)
+                assert await _command_ended(person, agent) == "succeeded"
+                assert len(list(folder.iterdir())) == 1
+            else:
+                await _refuses_an_approval(person, agent, "code_ended")
+                assert list(folder.iterdir()) == []
+            (own / "gate").touch()
+            ended = await _command_ended(person, agent, "shell.session.spawn")
+            assert ended == "succeeded"
+            # Both ended well, which a subscription does not tell by default.
+            await person.rests(agent)
+            assert len(script.received_payloads) == requests + 1
+
+
+async def _more_requests(script: AgentScript, before: int) -> bool | None:
+    return len(script.received_payloads) > before or None
 
 
 async def test_a_call_ended_by_a_persons_cancel_is_not_asked_for_again(

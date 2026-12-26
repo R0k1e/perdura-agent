@@ -7,6 +7,7 @@ from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     MessageOperationOrigin,
+    OperationAuthorizationState,
     OperationOrigin,
     OperationOutcome,
     OperationOutcomeCertainty,
@@ -91,11 +92,7 @@ class NativeOperationRecord(OperationRecord):
 
     @property
     def works_on(self) -> bool:
-        """Whether this work is still to end and records its end without its code.
-
-        A call has its Handle only once it is admitted. Work a Handle started is
-        its own call, which may still ask before it begins.
-        """
+        """Whether this work is still to end and records its end without its code."""
 
         return self.outcome is None and (
             self.returned_handle
@@ -106,10 +103,24 @@ class NativeOperationRecord(OperationRecord):
         )
 
     @property
+    def waits_for_approval(self) -> bool:
+        """Whether a person has still to decide before this call may begin.
+
+        Work in a queue is admitted again when it leaves, so it can wait here
+        after its Handle was given.
+        """
+
+        return (
+            self.phase is OperationPhase.REQUEST_COMMITTED
+            and self.authorization is not None
+            and self.authorization.state is OperationAuthorizationState.AWAITING
+        )
+
+    @property
     def certainty(self) -> OperationOutcomeCertainty:
         return (
             OperationOutcomeCertainty.RUNNING
-            if self.works_on
+            if self.works_on and not self.waits_for_approval
             else operation_outcome_certainty(self.phase, self.outcome)
         )
 

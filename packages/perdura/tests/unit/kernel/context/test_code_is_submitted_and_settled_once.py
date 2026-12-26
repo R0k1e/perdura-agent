@@ -16,6 +16,8 @@ from perdura.abi.execution.source_version import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationAuthorization,
+    OperationAuthorizationState,
     OperationOutcome,
     OperationOutcomeCertainty,
     OperationPhase,
@@ -521,6 +523,7 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
     waiting = code_call("waiting", "web.fetch", {})
     running = code_call("running", "shell.spawn", {})
     queued = code_call("queued", "shell.spawn", {})
+    leaving = code_call("leaving", "shell.spawn", {})
     origin = {"origin": CodeRunOperationOrigin(claim_message_id=MessageId("one-claim"))}
     store = await _running(
         tmp_path,
@@ -545,6 +548,20 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
                 **origin,
                 "phase": OperationPhase.REQUEST_COMMITTED,
                 "returned_handle": True,
+            }
+        ),
+        # It asked when it was to leave its queue, after its Handle was given.
+        NativeOperationRecord.model_validate(
+            {
+                **dict(leaving),
+                **origin,
+                "phase": OperationPhase.REQUEST_COMMITTED,
+                "returned_handle": True,
+                "authorization": OperationAuthorization(
+                    state=OperationAuthorizationState.AWAITING,
+                    request_message_ids=(MessageId("card"),),
+                    goal_epoch=0,
+                ),
             }
         ),
     )
@@ -573,10 +590,11 @@ async def test_code_that_did_not_finish_tells_what_it_had_done(
         "call-waiting": (None, OperationOutcomeCertainty.NOT_STARTED),
         "call-running": (None, OperationOutcomeCertainty.RUNNING),
         "call-queued": (None, OperationOutcomeCertainty.RUNNING),
+        "call-leaving": (None, OperationOutcomeCertainty.NOT_STARTED),
     }
     assert [
         str(call.operation_id) for call in settled.operations if call.waits_for_approval
-    ] == ["call-waiting"]
+    ] == ["call-waiting", "call-leaving"]
     # The Inference goes on, and its model reads what the code printed and why
     # it stopped.
     assert settled.claimed_inline
