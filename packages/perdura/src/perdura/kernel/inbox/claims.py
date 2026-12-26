@@ -24,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.execution.syscall import (
@@ -42,6 +43,8 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunOperationSummary,
+    CodeRunOrigin,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -74,7 +77,6 @@ from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.request_source import InputFact, RequestSource
-from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -382,14 +384,55 @@ def settlement_wakes(
     Code of an earlier goal reports nothing: its instructions were replaced.
     """
 
-    return settled.claim.goal_revision == goal_revision(
-        tx
-    ) and code_run_settlement_wakes(
+    return settled.claim.goal_revision == goal_revision(tx) and _is_reported(
         submission,
         claimed_inline=claimed_inline,
         outcome=settled.outcome,
         operations=settled.operations,
         progress_limited=progress_limited,
+    )
+
+
+_FAILED_OUTCOMES = frozenset({CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED})
+
+
+def _is_reported(
+    submission: CodeRunSubmission | None,
+    *,
+    claimed_inline: bool,
+    outcome: CodeRunOutcome,
+    operations: tuple[CodeRunOperationSummary, ...],
+    progress_limited: bool,
+) -> bool:
+    """Whether one CodeRun settlement is an Inbox input for the model.
+
+    A settlement the submitting inference received inline was consumed
+    there, a judgment included. Otherwise a judgment wakes once. Maintenance
+    code reports only to its own inference. Otherwise
+    the submitter's `notify` decides, with its default chosen by origin: a
+    model-submitted CodeRun reports every result, a subscription's reports
+    only failures and unknown outcomes. A model chain that stopped making
+    progress is not woken by its own settlements again.
+    """
+
+    if claimed_inline:
+        return False
+    if outcome is CodeRunOutcome.NEEDS_DECISION:
+        return True
+    if submission is None:
+        return outcome in _FAILED_OUTCOMES
+    if submission.origin is CodeRunOrigin.MAINTENANCE:
+        return False
+    if progress_limited:
+        return submission.origin is CodeRunOrigin.SUBSCRIPTION
+    notify = submission.effective_notify
+    if notify is CodeRunNotify.ALWAYS:
+        return True
+    if notify is CodeRunNotify.NEVER:
+        return False
+    return outcome in _FAILED_OUTCOMES or any(
+        operation.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
+        for operation in operations
     )
 
 
@@ -590,7 +633,7 @@ def _inference_ended(tx: ContextTransaction, inference_id: str) -> bool:
     phase = inference_phase(tx, inference_id)
     if phase is None or phase is InferencePhase.QUEUED:
         return False
-    if phase in {InferencePhase.FAILED, InferencePhase.PAUSED}:
+    if phase.unanswered:
         later = tx.keys(INFERENCE, "continues", inference_id)
         if not later or not all(_inference_ended(tx, key) for _number, (key,) in later):
             return False

@@ -42,6 +42,7 @@ def _copy(
     name: str,
     *,
     source: ContextId = _CHILD,
+    sender: ContextId = _CHILD,
     members: tuple[EndpointId, ...] = (AGENT, context_endpoint_id(_CHILD)),
     reply_to: str | None = None,
 ) -> ReceiveContextMessage:
@@ -51,7 +52,7 @@ def _copy(
         message=new_post(
             MessageId(name),
             channel_id=_SHARED,
-            sender=context_endpoint_id(_CHILD),
+            sender=context_endpoint_id(sender),
             says=TextMessageContent(kind=MessageContentKind.TEXT, text=name),
             at=OccurredAt(2.0),
             reply_to=None if reply_to is None else MessageId(reply_to),
@@ -110,4 +111,19 @@ async def test_a_copy_arrives_once_and_answers_the_code_that_waits(tmp_path) -> 
             error=ContextCommandRefused,
             match=match,
         )
+    await store.log.close()
+
+
+async def test_what_the_agent_wrote_itself_comes_back_as_no_input(tmp_path) -> None:
+    store = await open_context_store(tmp_path / "domain.db", *CONVERSATION_ROWS)
+    await commit(
+        store,
+        RECEIVED_COMMANDS,
+        RECEIVE_CONTEXT_MESSAGE,
+        _copy("mine", sender=CONTEXT),
+        command_id="mine",
+    )
+
+    assert await store.read(lambda rows: rows.get(MESSAGE, "mine")) is not None
+    assert await store.read(lambda rows: rows.all(INPUT)) == ()
     await store.log.close()

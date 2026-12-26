@@ -45,7 +45,7 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.gateway import IMChatType, IMDirectConversation, IMEvent
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.operation.handle_ready import HANDLE_READY, decode_handle_ready
+from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
@@ -270,12 +270,7 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                 assert activation.outcome is None
                 if isinstance(inference, NativeCommunicationInference):
                     assert not any(
-                        frame.meta.name == HANDLE_READY
-                        and decode_handle_ready(
-                            frame.body, schema_version=frame.schema_version
-                        ).operation_id
-                        == activation.operation_id
-                        for frame in pending.inputs
+                        frame.meta.name == HANDLE_READY for frame in pending.inputs
                     )
                 work = next(
                     double for double in doubles if double.app_id == "cli_scanned"

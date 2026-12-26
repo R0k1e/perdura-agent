@@ -11,21 +11,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
-    InteractionRequestContent,
-    InteractionResponseContent,
-    PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     InferenceAdmission,
     InferenceNote,
-    InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
@@ -40,7 +34,6 @@ from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     INFERENCE,
     INPUT,
-    MESSAGE,
     NOTE,
     WORK_ITEM,
     active_inference,
@@ -90,8 +83,6 @@ class _Waiting:
     events: tuple[InboxEntry, ...]
     # The first event that wakes the Agent. Any Inference reads all of them.
     waking: InboxEntry | None
-    # A message of someone else waits, also one that wakes nobody.
-    said: bool
 
 
 def responsible_endpoint(rows: RowReader) -> ContextEndpointDescriptor:
@@ -132,23 +123,21 @@ def next_inference(
     if not may_start_inference(rows):
         return None
     waiting = _waiting(rows, definitions)
-    if not waiting.said and (control := _control(rows)) is not None:
+    if not waiting.messages and (control := _control(rows)) is not None:
         return control
-    if waiting.waking is not None and not (
-        # A pending message leads the events beside it. Work that goes on after
-        # an Inference ran full keeps an Inference of its own, and goes first.
-        waiting.said and not any(map(_goes_on, waiting.events))
+    if waiting.waking is not None and (
+        # A message leads the events beside it. Work that goes on after an
+        # Inference ran full keeps an Inference of its own, and goes first.
+        not waiting.messages or any(map(_goes_on, waiting.events))
     ):
         return _events(waiting, waiting.waking)
     if (
         waiting.waking is None
         and has_not_begun(rows)
-        and not (waiting.said and context_of(rows).layer is AgentRole.WORKSPACE)
+        and not (waiting.messages and context_of(rows).layer is AgentRole.WORKSPACE)
     ):
         return _opening(rows)
-    if waiting.messages:
-        return _message(rows, waiting)
-    return None if waiting.waking is None else _events(waiting, waiting.waking)
+    return _message(rows, waiting) if waiting.messages else None
 
 
 def forgotten_work(
@@ -171,7 +160,7 @@ def forgotten_work(
         or not may_start_inference(rows)
         or has_open_code(rows)
         or work_waits(rows)
-        or _waiting(rows, definitions).said
+        or _waiting(rows, definitions).messages
     ):
         return None
     if _was_reminded(rows, last):
@@ -259,29 +248,19 @@ def _last_reply(rows: RowReader) -> InferenceNote | None:
 def _waiting(
     rows: RowReader, definitions: EffectiveMessageDefinitionRegistry
 ) -> _Waiting:
-    own = context_endpoint_id(context_of(rows).context_id)
     messages: list[InboxEntry] = []
     events: list[InboxEntry] = []
     waking: InboxEntry | None = None
-    said = False
     for entry in sound_inputs(rows, "unclaimed"):
-        if entry.channel_id is None:
-            if refusing_damage(rows, entry) is None and not work_waits_for(rows, entry):
-                events.append(entry)
-                if waking is None and entry_wakes(rows, entry, definitions):
-                    waking = entry
+        if refusing_damage(rows, entry) is not None:
             continue
-        posted = message_row(rows, entry.source_message_id)
-        if posted.sender_endpoint_id == own or refusing_damage(rows, entry) is not None:
-            continue
-        said = True
-        if not _answers_a_finished_call(rows, posted) and entry_wakes(
-            rows, entry, definitions
-        ):
+        if entry.channel_id is not None:
             messages.append(entry)
-    return _Waiting(
-        messages=tuple(messages), events=tuple(events), waking=waking, said=said
-    )
+        elif not work_waits_for(rows, entry):
+            events.append(entry)
+            if waking is None and entry_wakes(rows, entry, definitions):
+                waking = entry
+    return _Waiting(messages=tuple(messages), events=tuple(events), waking=waking)
 
 
 def input_wakes_agent(
@@ -366,33 +345,6 @@ def _message(rows: RowReader, waiting: _Waiting) -> NextInference:
         wake=context.control_message_id if resumes else None,
         occurred_at=message_row(rows, lead.source_message_id).occurred_at,
         claimed=tuple(entry.message_id for entry in beside),
-    )
-
-
-def _answers_a_finished_call(
-    rows: RowReader, posted: PostedCommunicationMessage
-) -> bool:
-    """Whether a reply decides only an approval that a released Run waited for."""
-
-    if (
-        not isinstance(posted.content, InteractionResponseContent)
-        or posted.reply_to is None
-    ):
-        return False
-    card = rows.get(MESSAGE, str(posted.reply_to))
-    return (
-        card is not None
-        and isinstance(card.content, InteractionRequestContent)
-        and isinstance(card.content.request, ApprovalRequest)
-        and card.content.request.waits_for_decision
-        and card.content.run_id is not None
-        and any(
-            ran.lifecycle is not None
-            and ran.lifecycle.phase is InferencePhase.SUCCEEDED
-            for ran in rows.sound_where(
-                INFERENCE, "legacy_run", str(card.content.run_id)
-            )
-        )
     )
 
 

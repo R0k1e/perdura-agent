@@ -14,9 +14,8 @@ stands for, keyed by that fact's Message, and the lookup `live` finds the
 pending ones. There are no per-execution frames, no audiences, no lanes and no
 second wake predicate beside the wake table; the Inbox is the one wake entry.
 
-Readers outside the Inbox read an input's row and ask
-`kernel/inbox/wake_rows.py` whether it wakes the model. The table itself is
-`kernel/inbox/wake_table.py`; only the Inbox imports it.
+One function decides whether an input wakes the model: `entry_wakes` in
+`kernel/inbox/wake_rows.py`. Every reader asks it.
 
 ### Claim order
 
@@ -37,6 +36,19 @@ also wake the model.
 
 ### Wake table
 
+An input that nothing took wakes the model, whatever its kind. A fact that is
+to wake nobody is therefore no input: the Command that commits it decides so,
+once. Three inputs wait instead:
+
+- one whose delegation or Inference does not read waits until that row does,
+  because nothing else says what the work was allowed;
+- what a source says about its own health waits for the next input of a
+  Workspace or child Agent whose work is done and which does not watch that
+  source, so a connection that keeps failing costs no model request each time;
+- the work of an inference that ran full waits for the Maintenance it asked for.
+
+What follows from the rule for each fact:
+
 | Input | Wakes the model |
 | --- | --- |
 | A message from the person or another Agent | Yes; a follow-up anchored to a delegation or card is first routed between Agents ([Messaging and delivery](messaging-and-delivery.md)) |
@@ -47,6 +59,8 @@ also wake the model.
 | Long-running reminder | Yes; not fatal to the CodeRun |
 | A result a live `await` consumed | No |
 | A delegated WorkItem's terminal no coroutine awaits | Yes, the delegator; Personal for a delegation it made for the person |
+| The end of an external send its sender is told of | Yes, once, with what was accepted, refused or left unknown |
+| The end of a call that waited for an approval after its code ended | Yes, unless a person stopped the work |
 | Instructions revised by the creator | Yes |
 | Maintenance due | Starts a Maintenance inference ([Context lifecycle](context-lifecycle-and-data-plane.md)) |
 | Idle with an open WorkItem it owns | One reminder listing those items |

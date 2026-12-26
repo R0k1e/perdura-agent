@@ -46,7 +46,6 @@ from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    CODE_RUN_SETTLEMENT,
     INFERENCE,
     INPUT,
     MESSAGE,
@@ -56,7 +55,6 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.execution.usage import RecordedRequest, UsageTally
 from perdura.kernel.inbox.claims import find_input, is_opening_input
-from perdura.kernel.inbox.input_kinds import logged_input_kind
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_pages import each
 from perdura.kernel.messaging.rows import RowReader
@@ -125,7 +123,6 @@ class ClaimedInput(BaseModel):
 
     message_id: MessageId
     name: str | None
-    kind: str | None
     event: EventCategory | None = None
 
 
@@ -263,17 +260,6 @@ def _classify(
     rows: RowReader, message_id: MessageId, logged: LoggedMessage | None
 ) -> ClaimedInput:
     name = None if logged is None else parse_message_name(logged.name)
-    body = logged.body if logged is not None and isinstance(logged.body, dict) else {}
-    settled = (
-        rows.get(CODE_RUN_SETTLEMENT, str(body.get("code_run_id")))
-        if name == CODE_RUN_SETTLED
-        else None
-    )
-    kind = (
-        None
-        if name is None
-        else logged_input_kind(name, None if settled is None else settled.outcome)
-    )
     event: EventCategory | None = None
     requester = (
         EventCategory.USER_MESSAGE
@@ -281,7 +267,7 @@ def _classify(
         else EventCategory.DELEGATED_REQUEST
     )
     if is_opening_input(rows, message_id):
-        kind, event = "message", requester
+        event = requester
     elif name == CONTEXT_METADATA_CHANGED:
         event = requester
     elif name in {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}:
@@ -302,7 +288,7 @@ def _classify(
         )
     elif name in SOURCE_FAILURE_MESSAGE_NAMES:
         event = EventCategory.SUBSCRIPTION
-    return ClaimedInput(message_id=message_id, name=name, kind=kind, event=event)
+    return ClaimedInput(message_id=message_id, name=name, event=event)
 
 
 def _predecessors(
@@ -381,10 +367,7 @@ def wake_ledger(
         )
         if admission.maintenance:
             # Its wake names what made it due; it answers no event.
-            inputs = tuple(
-                item.model_copy(update={"kind": _MAINTENANCE_DUE, "event": None})
-                for item in inputs
-            )
+            inputs = tuple(item.model_copy(update={"event": None}) for item in inputs)
         direct = tuple(item.message_id for item in inputs if item.event is not None)
         for item in inputs:
             if item.event is not None:
@@ -444,7 +427,9 @@ def wake_ledger(
                 admitted_at=admission.admitted_at,
                 settled_at=None if lifecycle is None else lifecycle.settled_at,
                 phase="unknown" if lifecycle is None else lifecycle.phase.value,
-                reasons=tuple(sorted({item.kind for item in inputs if item.kind})),
+                reasons=(_MAINTENANCE_DUE,)
+                if admission.maintenance
+                else tuple(sorted({item.name for item in inputs if item.name})),
                 inputs=inputs,
                 code_runs=len(records),
                 messages_sent=sent,

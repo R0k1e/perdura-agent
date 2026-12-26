@@ -334,8 +334,7 @@ def _continued_chain(
         if (
             prior is None
             or prior.lifecycle is None
-            or prior.lifecycle.phase
-            not in {InferencePhase.PAUSED, InferencePhase.FAILED}
+            or not prior.lifecycle.phase.unanswered
             or prior.origin.input_message_id != admission.origin.input_message_id
             or str(prior_id) in seen
         ):

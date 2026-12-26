@@ -778,18 +778,6 @@ forbidden_modules = [
     "perdura.app.inference_prompt_views",
 ]
 
-# Whether an input wakes the model has one table. The Inbox applies it to
-# current state, and a CodeRun's settlement records its row when it settles;
-# every other reader asks `perdura.kernel.inbox.wakes`.
-[[tool.importlinter.contracts]]
-name = "Only the Inbox reads the wake table"
-type = "protected"
-protected_modules = ["perdura.kernel.inbox.wake_table"]
-allowed_importers = [
-    "perdura.kernel.inbox",
-    "perdura.kernel.context.code_run_definitions",
-]
-
 # Scheduling, the code host and Operation dispatch run CodeRuns and
 # Inferences; a retired Run is closed once at Context open by
 # `perdura.kernel.legacy`, never read by them.

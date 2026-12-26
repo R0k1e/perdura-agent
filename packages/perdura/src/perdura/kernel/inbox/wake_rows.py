@@ -1,17 +1,15 @@
 """Whether an input nobody claimed wakes the Agent, asked of the rows.
 
-The wake table says which inputs wake; this applies it to one input of a
-Context. The Host asks it to decide what runs next and whether a Context needs
-an owner at all, so both always agree. It reads rows alone and needs no owner.
+This is the one place that decides it. The Host asks it for what runs next and
+for whether a Context needs an owner at all, so both always agree. It reads rows
+alone and needs no owner.
 """
 
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     parse_endpoint_id,
 )
 from perdura.abi.plugin.events import (
@@ -21,7 +19,6 @@ from perdura.abi.plugin.events import (
     RuntimeEventSourceSpec,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
@@ -35,10 +32,8 @@ from perdura.kernel.context.events.source_failure import (
 from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.flag_rows import refusing_damage
 from perdura.kernel.context.open_code import has_open_code
-from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.rows import (
     DELEGATION,
-    INFERENCE,
     MEMBERSHIP,
     MESSAGE,
     OPERATION,
@@ -47,26 +42,11 @@ from perdura.kernel.context.rows import (
     context_of,
     last_ended_turn,
 )
-from perdura.kernel.context.skill.commands import (
-    RUN_SKILL_ACTIVATED,
-    RUN_SKILL_DEACTIVATED,
-    RunSkillActivated,
-    RunSkillDeactivated,
-)
-from perdura.kernel.inbox.claims import input_message
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.kernel.operation.handle_ready import (
-    HANDLE_READY,
-    HANDLE_READY_DECODABLE_VERSIONS,
-    decode_handle_ready,
-)
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.identities import EndpointId
 
 
 def entry_wakes(
@@ -74,36 +54,21 @@ def entry_wakes(
     entry: InboxEntry,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
-    """Whether this input wakes the model of its Context, as its rows are now."""
+    """Whether this input wakes the Agent: it does unless something took it.
 
-    if entry.claimed:
-        # A coroutine, a subscription or the router took it before the model.
-        return False
-    if refusing_damage(rows, entry) is not None:
-        return False
-    name = entry.name
-    if name in CALL_END_MESSAGE_NAMES:
-        # Only a call nobody awaited any more became an input of its own, and
-        # the end of a send its sender has to know.
-        return input_wakes(InboxInputKind.UNAWAITED_RESULT)
-    if name == CONTEXT_MESSAGE_RECEIVED:
-        return input_message(rows, entry).sender_endpoint_id != _own_endpoint(rows)
-    if name == MESSAGE_POSTED:
-        return _posted_message_wakes(rows, entry)
-    if (
-        (
-            name in SOURCE_FAILURE_MESSAGE_NAMES
+    One whose work does not read waits for that row. What a source says about
+    itself waits for the next input when the Agent is done and does not watch it.
+    """
+
+    return (
+        not entry.claimed
+        and refusing_damage(rows, entry) is None
+        and not (
+            entry.name in SOURCE_FAILURE_MESSAGE_NAMES
             and work_has_ended(rows)
             and not _watches_the_source(rows, entry, definitions)
         )
-        or (
-            name in {RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED}
-            and not _changed_a_begun_run(rows, entry, definitions)
-        )
-        or (name == HANDLE_READY and _restates_to_a_resting_agent(rows, entry))
-    ):
-        return False
-    return True
+    )
 
 
 def work_has_ended(rows: RowReader) -> bool:
@@ -187,64 +152,6 @@ def _is_reached_through(endpoint_id: str, connection: SourceIdentity) -> bool:
         and endpoint.kind is EndpointKind.IM
         and endpoint.platform == connection.platform
         and endpoint.connection == connection.name
-    )
-
-
-def _own_endpoint(rows: RowReader) -> EndpointId:
-    return context_endpoint_id(context_of(rows).context_id)
-
-
-def _posted_message_wakes(rows: RowReader, entry: InboxEntry) -> bool:
-    """Whether a Message posted in this Context's store is news to its Agent.
-
-    What this Agent posts itself is no input: the next inference reads it in
-    its tail. A post of a Run recorded before native execution still wakes.
-    """
-
-    message = input_message(rows, entry)
-    origin = message.origin
-    if origin is None:
-        return message.sender_endpoint_id != _own_endpoint(rows)
-    return (origin.context_id, origin.run_id) != (context_of(rows).context_id, None)
-
-
-def _changed_a_begun_run(
-    rows: RowReader, entry: InboxEntry, definitions: EffectiveMessageDefinitionRegistry
-) -> bool:
-    """Whether a Skill changed in a released Run that had begun.
-
-    The admission of a Run activated the Skills it carried on, and that Run
-    read them in its prompt.
-    """
-
-    _, change = entry.message(definitions)
-    return isinstance(change.data, RunSkillActivated | RunSkillDeactivated) and bool(
-        rows.keys(INFERENCE, "legacy_run", str(change.data.run_id))
-    )
-
-
-def _restates_to_a_resting_agent(rows: RowReader, entry: InboxEntry) -> bool:
-    """Whether a readiness only restates a result that settled before it.
-
-    A creator's call for a child settles at the child's first outcome; each
-    later one is such a readiness. Personal hears every outcome of a Workspace
-    it opened, and an Agent that runs reads it anyway.
-    """
-
-    if (
-        context_of(rows).layer is AgentRole.PERSONAL
-        or entry.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
-        or active_inference(rows) is not None
-    ):
-        return False
-    ready = decode_handle_ready(entry.body, schema_version=entry.schema_version)
-    if not isinstance(ready.identity, ContextGoalIdentity):
-        return False
-    call = rows.get(OPERATION, str(ready.operation_id))
-    return (
-        call is not None
-        and call.terminal_message_id is not None
-        and entry.meta.caused_by != call.terminal_message_id
     )
 
 

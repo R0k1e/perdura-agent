@@ -7,6 +7,7 @@ import pytest
 from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     RECORD_EXTERNAL_EVENT_FIRE,
@@ -26,6 +27,7 @@ from perdura.infra.diagnostics.message_log_access import (
 )
 from perdura.kernel.context.code_run_definitions import INFERENCE_ENDED, InferenceEnded
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     InferenceAdmission,
     inference_turn_public_id,
 )
@@ -164,11 +166,11 @@ async def test_the_reports_name_what_woke_and_what_it_led_to(tmp_path: Path) -> 
 
     ledger = _wakes(path)
     assert [entry.reasons for entry in ledger.rows] == [
-        ("message",),
-        ("code_run_settled",),
-        ("message",),
+        (MESSAGE_POSTED,),
+        (CODE_RUN_SETTLED,),
+        (MESSAGE_POSTED,),
         ("maintenance_due",),
-        ("message",),
+        (MESSAGE_POSTED,),
     ]
     assert [entry.empty for entry in ledger.rows] == [False, True, True, False, False]
     assert [entry.model_calls for entry in ledger.rows] == [2, 1, 1, 2, 2]

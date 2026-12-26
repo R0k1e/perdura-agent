@@ -74,17 +74,18 @@ def receive_message(tx: ContextTransaction, data: ReceiveContextMessage) -> None
         at=data.occurred_at,
         source=data.source,
     )
-    receive_input(
-        tx,
-        tx.facts[-1],
-        position=position,
-        schema_version=context_message_version(CONTEXT_MESSAGE_RECEIVED),
-        goes_on_from=RequestSource(
-            kind=RequestSourceKind.MESSAGE, key=str(message.message_id)
-        ),
-        channel_id=message.channel_id,
-        sent_from=(data.source_context_id, message.message_id),
-    )
+    if message.sender_endpoint_id != context_endpoint_id(context.context_id):
+        receive_input(
+            tx,
+            tx.facts[-1],
+            position=position,
+            schema_version=context_message_version(CONTEXT_MESSAGE_RECEIVED),
+            goes_on_from=RequestSource(
+                kind=RequestSourceKind.MESSAGE, key=str(message.message_id)
+            ),
+            channel_id=message.channel_id,
+            sent_from=(data.source_context_id, message.message_id),
+        )
     record_arrival(tx, message)
 
 

@@ -155,6 +155,12 @@ class InferencePhase(StrEnum):
     CANCELLED = "cancelled"
     PAUSED = "paused"
 
+    @property
+    def unanswered(self) -> bool:
+        """Whether it ended with its input unanswered, for another to go on with."""
+
+        return self in {InferencePhase.FAILED, InferencePhase.PAUSED}
+
 
 class InferenceLifecycle(BaseModel):
     """Current-state projection of an admission and its exact terminal fact."""
@@ -616,8 +622,8 @@ class CodeRunSettlement(BaseModel):
     # Whether the submitting inference was still waiting for this CodeRun and
     # received this settlement as its code tool result.
     claimed_inline: bool = False
-    # Whether this settlement is an Inbox input for the model, decided once by
-    # the wake table when the settlement commits.
+    # Whether this settlement is an Inbox input for the model, decided once,
+    # when the settlement commits.
     wakes: bool = False
 
     @model_validator(mode="after")

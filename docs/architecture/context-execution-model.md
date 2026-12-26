@@ -183,28 +183,18 @@ ContextActor in fixed order:
 
 1. a live coroutine awaiting it (a reply, a card, an Operation, a WorkItem);
 2. a Subscription whose source matches it;
-3. the wake table below.
+3. the model, by the wake table.
 
 The claimant is recorded. If an awaiting coroutine was lost to a restart, the
 input passes to the next consumer and is never dropped.
 Input arriving after an inference's admission waits for the next admission.
 The open Inference holds the inputs it claimed when it started.
 
-| Input | Wakes the model |
-| --- | --- |
-| A message from a person or another Agent | Yes; a follow-up anchored to a delegation or card is routed to its owner first |
-| CodeRun settlement, `origin=inference` | By default on every outcome; the submitting model answers for it |
-| CodeRun settlement, `origin=subscription` | By default only on failure, `NeedsDecision` or an unknown outcome |
-| Either default above | Overridden by `notify` (`"always"`, `"on_failure"` or `"never"`) on the `code` tool or `events.subscribe` |
-| `NeedsDecision` | Once per settlement |
-| Long-running reminder | Yes, without failing anything |
-| A result consumed by a live `await` | No |
-| A delegated result nobody awaits | Wakes the delegator once |
-| Terminal external delivery of a queued CodeRun send | Wakes the sender once; acceptance, partial recipient refusal or abandonment is visible |
-| Instructions revised by the creator | Yes |
-| A Skill activated or deactivated | The next inference reads the admitted Skill set; the activation itself is not a native wake |
-| Maintenance due | Starts a Maintenance inference |
-| An inference ended because its context was full | Goes on with the same work in a new inference after Maintenance |
+An input that nothing took wakes the model; which facts become inputs, and the
+three that wait, are in the [wake table](fact-to-mailbox-notice-pipeline.md#wake-table).
+A Skill activated or deactivated is no input: the next inference reads the
+admitted Skill set. An inference that ended because its context was full goes
+on with the same work in a new inference after Maintenance.
 
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next inference. When messages are pending,

@@ -27,7 +27,9 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura import __main__ as cli_entrypoint
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.maintenance_report import maintenance_runs
 from perdura.primitive.identities import ContextId, OccurredAt
 
@@ -132,10 +134,10 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
     # The test admits the Maintenance with a time an hour ahead, its idle
     # deadline, so it sorts after the message answered later.
     assert [row["reasons"] for row in rows] == [
-        ["message"],
-        ["code_run_settled"],
-        ["message"],
-        ["message"],
+        [MESSAGE_POSTED],
+        [CODE_RUN_SETTLED],
+        [MESSAGE_POSTED],
+        [MESSAGE_POSTED],
         ["maintenance_due"],
     ]
     assert [row["empty"] for row in rows] == [False, False, True, False, False]

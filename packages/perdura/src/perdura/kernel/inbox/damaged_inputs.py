@@ -15,9 +15,6 @@ from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import ChannelId, MessageId
 
-# An Inference that ended so did not answer what it took.
-_UNANSWERED = (InferencePhase.FAILED, InferencePhase.PAUSED)
-
 
 def sound_inputs(
     rows: RowReader, lookup: str, value: str = "1"
@@ -43,7 +40,7 @@ def lost_inputs(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
         return ()
     unanswered = _keys(rows, "unclaimed", "1")
     if any(damage.key not in unanswered for damage in damaged):
-        for phase in _UNANSWERED:
+        for phase in filter(lambda phase: phase.unanswered, InferencePhase):
             for _number, (ended,) in rows.keys(INFERENCE, "phase", phase.value):
                 unanswered |= _keys(rows, "claimed_by", ended)
     return tuple(damage for damage in damaged if damage.key in unanswered)
