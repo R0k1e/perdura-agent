@@ -40,18 +40,22 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ChannelId, IdempotencyKey, MessageRequest
 from perdura.sdk import ContextId as SdkContextId
@@ -614,3 +618,64 @@ async def test_a_revoked_counterpart_refuses_send_and_reply_with_its_reason(
                     "object_permission_denied"
                 }
                 assert len(smtp.accepted_messages) == 1
+
+
+_ATTEMPT_LATER = f"""try:
+    await account.send(subject="Later", to="{_SUPPLIER}", body="Ready")
+except (OperationFailed, PermissionError):
+    pass
+"""
+
+
+async def test_a_send_under_a_forbidden_mailbox_password_does_not_leave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with (
+        ScriptedSMTPServer() as smtp,
+        ScriptedIMAPServer(mailbox={7: _INBOUND}, idle_silent=True) as imap,
+    ):
+        script = {
+            **_revocation_script(_ATTEMPT_LATER, "send-under-the-rule"),
+            "send-after-the-rule": execute_python_turn("Send again.", _send("Last")),
+        }
+        async with _mail_script(tmp_path / "instance", monkeypatch, script):
+            async with open_lane_host(tmp_path / "instance") as host:
+                owner = await _start_host(
+                    host, imap, smtp, "Use the mailbox.", tmp_path / "materials"
+                )
+                granted, account, recipient = await _granted_mailbox(host, owner, smtp)
+                grants = [_rule(account, "read_write"), _rule(recipient, "read_write")]
+                password = next(
+                    secret_binding_object(
+                        LOCAL_INSTANCE_ID,
+                        SecretBindingMetadata(
+                            name=item.name,
+                            owner=IMProfileOwner.context(ContextId(owner)),
+                            binding_identity=item.binding_identity,
+                        ),
+                    )
+                    for item in granted.record.declarations.secret_bindings
+                    if "PASSWORD" in str(item.name).upper()
+                )
+                await _rules(
+                    host, owner, [*grants, _rule(password, "none")], "forbid-password"
+                )
+                await _continue(host, owner, "send-under-the-rule")
+                refused = await _until(
+                    host,
+                    owner,
+                    lambda state: _code_finished(state, _count_code(granted))
+                    and not state.open_sends,
+                    "the send under the rule to end",
+                )
+                assert len(smtp.accepted_messages) == 1
+
+                await _rules(host, owner, grants, "lift-password")
+                await _continue(host, owner, "send-after-the-rule")
+                await _until(
+                    host,
+                    owner,
+                    lambda state: _code_finished(state, _count_code(refused)),
+                    "the send after the rule",
+                )
+                await smtp.until(lambda: len(smtp.accepted_messages) == 2, what="last")

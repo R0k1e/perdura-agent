@@ -981,7 +981,6 @@ class BrowserDriver(ResourceDriver):
     ) -> PreparedEffectPort:
         intent = BrowserSessionCall.model_validate(arguments)
         resource = self._require_held_session(intent, ctx)
-        requirement = self._workspace_requirement(ctx)
 
         async def execute(
             value: BrowserSessionCall, current: StepKernelCtx
@@ -993,7 +992,9 @@ class BrowserDriver(ResourceDriver):
                 location="browser.close result",
             )
 
-        return PreparedEffect(intent, execute, (requirement,), ownership=(requirement,))
+        # Ending what is held needs no permission, so a rule stored later
+        # does not keep a browser open.
+        return PreparedEffect(intent, execute, ())
 
     def _plugin_requirement(
         self,

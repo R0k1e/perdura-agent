@@ -7,6 +7,12 @@ from typing import NamedTuple, Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.ownership import contribution_owner_chain
+from perdura.abi.plugin.permission import PermissionDeniedError
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.selected_model import (
+    SelectedProviderModelMetadata,
+    selected_model_service_object,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import (
     CodeSubmissionReader,
@@ -25,6 +31,7 @@ from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig
+from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     InferenceAdmission,
@@ -56,9 +63,11 @@ from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.inbox.claims import goal_revision, is_opening_input
 from perdura.kernel.inbox.said_rows import inference_reply_input
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure
 
@@ -181,6 +190,7 @@ class ContextCodeInferenceExecutor:
     configurations: ContextRuntimeQueries
     inference: Callable[[], SystemRuntimeConfig]
     secret_values: Callable[[], Mapping[str, str]]
+    model_metadata: Callable[[str], SelectedProviderModelMetadata | None]
     diagnostics: RuntimeDiagnosticSink
     capture: CompletionCaptureConfig
     writer: CodeSubmissionWriter
@@ -194,6 +204,36 @@ class ContextCodeInferenceExecutor:
     contexts: InferenceContexts
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
+
+    def _require_model(self, context_id: ContextId, model_id: str) -> None:
+        """Refuse a request to a model that a stored rule names.
+
+        A rule for all objects speaks of what the Agent's work reaches, so it
+        does not take away the model the Agent thinks with.
+        """
+
+        model = self.model_metadata(model_id)
+        if model is None:
+            return
+        key = model.api_key_binding
+        try:
+            require_not_forbidden(
+                self.configurations.resident_lineage(context_id),
+                selected_model_service_object(LOCAL_INSTANCE_ID, model),
+                *(
+                    ()
+                    if key is None
+                    else (secret_binding_object(LOCAL_INSTANCE_ID, key),)
+                ),
+                by_name=True,
+            )
+        except PermissionDeniedError as error:
+            reason = f"The model {model_id} cannot be used. {error.refusal}"
+            raise InferenceRequestFailed(
+                f"Context inference failed: {reason}",
+                agent_sentence=reason,
+                model_failure=None,
+            ) from error
 
     async def __call__(
         self, context_id: ContextId, execution: InferenceExecution
@@ -235,6 +275,7 @@ class ContextCodeInferenceExecutor:
             state_access=self.contexts,
             code_windows=self.code_windows,
             open_requests=self.open_requests,
+            require_model=partial(self._require_model, context_id),
             skill_update=partial(self.facts.skill_update, execution),
         )
         maintenance = admission.maintenance

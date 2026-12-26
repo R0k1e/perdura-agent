@@ -16,15 +16,21 @@ from perdura.abi.plugin.email_credentials import (
 )
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_secret_writes import ContextSecretWriter, ContextSnapshots
+from perdura.app.context_secret_writes import (
+    ContextConfigurations,
+    ContextSecretWriter,
+    ContextSnapshots,
+)
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
+from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.idempotency import IdempotencyKey
@@ -44,6 +50,7 @@ class EmailRefreshGrants:
     writer: ContextSecretWriter
     settings: SettingsUseCases
     backend: SecretOperationPort
+    configurations: ContextConfigurations
 
     def select(
         self,
@@ -82,7 +89,16 @@ class EmailRefreshGrants:
 
         async def load() -> str:
             async with self.coordinator.hold():
-                _, refresh = await current()
+                state, refresh = await current()
+                if state is not None:
+                    async with self.configurations.current_lineage(
+                        state.record.context_id
+                    ) as lineage:
+                        require_not_forbidden(
+                            lineage,
+                            secret_binding_object(LOCAL_INSTANCE_ID, sign_in_binding),
+                            secret_binding_object(LOCAL_INSTANCE_ID, refresh_binding),
+                        )
                 return refresh
 
         async def update(previous: str, replacement: str | None) -> None:

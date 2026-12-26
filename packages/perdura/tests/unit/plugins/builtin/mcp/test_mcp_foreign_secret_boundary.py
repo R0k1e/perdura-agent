@@ -268,6 +268,15 @@ async def _foreign_boundary(
     )
     opened = AsyncMock()
     monkeypatch.setattr(MCPSessionResource, "open", opened)
+    if deny_secret:
+        with pytest.raises(PermissionError):
+            await invoke_prepared_mcp(
+                operations["mcp.connect"], {"connect_id": "own-server"}, context
+            )
+        assert decisions[-1].denied
+        assert value_reads == []
+        opened.assert_not_awaited()
+        return
     connected = await invoke_prepared_mcp(
         operations["mcp.connect"], {"connect_id": "own-server"}, context
     )
@@ -288,7 +297,7 @@ async def _foreign_boundary(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deny_secret", [False, True])
-async def test_parent_secret_materializes_for_own_server_despite_stored_none(
+async def test_parent_secret_materializes_for_own_server_unless_a_rule_forbids_it(
     tmp_path, monkeypatch, deny_secret
 ):
     await _foreign_boundary(tmp_path, monkeypatch, deny_secret)

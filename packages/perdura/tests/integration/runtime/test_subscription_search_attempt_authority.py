@@ -87,7 +87,7 @@ _QUERY = "read the selected source"
 
 class _BetweenAttempts(StrEnum):
     ROTATE = "rotate"
-    LEGACY_RULE = "legacy-rule"
+    FORBIDDING_RULE = "forbidding-rule"
     REDEFINE = "redefine"
 
 
@@ -426,7 +426,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 assert len(credential_reads) == len(carried) == 1
                 assert carried[0] == first.fingerprint()
                 second.write(auth_file)
-                if between is _BetweenAttempts.LEGACY_RULE:
+                if between is _BetweenAttempts.FORBIDDING_RULE:
                     await patch_context_permission_rules(
                         operator,
                         str(context_id),
@@ -473,6 +473,13 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                         client, SdkContextId(started.context_id)
                     )
                 assert isinstance(completion, Success), completion
+                if between is _BetweenAttempts.FORBIDDING_RULE:
+                    # The search and the model are one service, so the work ends.
+                    assert completion.unwrap().status is RunOutcomeStatus.FAILED
+                    error = completion.unwrap().error
+                    assert error is not None and "stored permission rule" in error
+                    assert len(credential_reads) == len(carried) == 1
+                    return
                 assert completion.unwrap().status is RunOutcomeStatus.RETURNED, (
                     completion.unwrap().error
                 )
@@ -481,7 +488,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 report = await read_written_json_object(
                     root, context_id, context="subscription attempt authority"
                 )
-                if between in {_BetweenAttempts.ROTATE, _BetweenAttempts.LEGACY_RULE}:
+                if between is _BetweenAttempts.ROTATE:
                     assert record.outcome is OperationOutcome.SUCCEEDED
                     assert len(credential_reads) == len(carried) == 2
                     assert carried[1] == second.fingerprint()

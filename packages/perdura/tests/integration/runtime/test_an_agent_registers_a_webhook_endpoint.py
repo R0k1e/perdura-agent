@@ -523,9 +523,46 @@ async def _plaintext_secret(
     return value
 
 
+async def _deny_the_blocked_request(app: object, context_id: ContextId) -> None:
+    """Keep the rule on the card that names it, which ends the waiting call."""
+
+    asked = await wait_for_context_state(
+        host_server_state(app),
+        context_id=str(context_id),
+        predicate=lambda snapshot: any(
+            isinstance(item.content, InteractionRequestContent)
+            for item in snapshot.messages
+        ),
+        what="the card that names the blocking rule",
+    )
+    card = next(
+        item
+        for item in asked.messages
+        if isinstance(item.content, InteractionRequestContent)
+    )
+    assert isinstance(card.content, InteractionRequestContent)
+    assert isinstance(card.content.request, ApprovalRequest)
+    assert card.content.request.blocks
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://perdura.test",
+        headers={"Authorization": f"Bearer {http_app_token(app)}"},
+    ) as operator:
+        denied = await operator.post(
+            f"/api/v1/contexts/{context_id}/channels/messages/respond",
+            json={
+                "channel_id": str(card.channel_id),
+                "reply_to_message_id": str(card.message_id),
+                "response": {"intent": "approval", "decision": "deny"},
+            },
+            headers={"Idempotency-Key": "keep-the-webhook-rule"},
+        )
+    assert denied.status_code == 200, denied.text
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("change", ("legacy-none", "recreate"))
-async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_replacement(
+@pytest.mark.parametrize("change", ("forbidding-none", "recreate"))
+async def test_same_webhook_creation_refuses_a_forbidden_or_replaced_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     generated = []
@@ -590,7 +627,7 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
             base_url="http://perdura.test",
             headers={"Authorization": f"Bearer {http_app_token(app)}"},
         ) as operator:
-            if change == "legacy-none":
+            if change == "forbidding-none":
                 path = f"/ui-api/v1/contexts/{context_id}/permissions"
                 current = await operator.get(path)
                 assert current.status_code == 200, current.text
@@ -646,6 +683,8 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
             idempotency_key=IdempotencyKey("retry-exact-webhook-creation"),
         )
         assert isinstance(sent, Success), sent
+        if change == "forbidding-none":
+            await _deny_the_blocked_request(app, context_id)
         await wait_for_context_state(
             state,
             context_id=str(context_id),
@@ -657,8 +696,8 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
         report = await read_written_json_object(
             store_root, context_id, context="current webhook replay refusal"
         )
-        if change == "legacy-none":
-            assert report == {"replayed": True}
+        if change == "forbidding-none":
+            assert report["code"] == "object_permission_denied", report
         else:
             assert report["code"] == "kernel_operation_refused", report
             assert report["details"]["exception_type"] == "PermissionError", report
@@ -677,7 +716,7 @@ async def test_same_webhook_creation_ignores_legacy_rules_but_refuses_binding_re
             kind="interaction_request",
         )
         assert isinstance(cards, Success), cards
-        assert cards.unwrap().messages == []
+        assert len(cards.unwrap().messages) == (change == "forbidding-none")
 
 
 @pytest.mark.anyio

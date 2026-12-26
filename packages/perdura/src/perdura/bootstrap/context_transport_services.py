@@ -120,6 +120,9 @@ def compose_email_services(
             configuration=configuration,
             registry=selected,
             secret_backend=host.secret_backend,
+            lineage=partial(
+                context.configurations.resident_lineage, route.execution.context_id
+            ),
         )
         actual_owner = resolve_im_profile_owner(
             projected.read_plugin_config_value_sources(), name=route.name
@@ -177,6 +180,7 @@ def compose_email_services(
                 ),
                 settings=settings,
                 backend=host.secret_backend,
+                configurations=context.configurations,
             ).select,
         ),
         inbound=EmailInboundService(

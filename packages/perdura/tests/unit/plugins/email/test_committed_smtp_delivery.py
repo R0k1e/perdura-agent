@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+from functools import partial
 from hashlib import sha256
 from time import time
 from uuid import UUID
@@ -323,6 +324,9 @@ async def configured_email(
             configuration=current,
             registry=host.queries.runtime_for(current).registry,
             secret_backend=backend,
+            lineage=partial(
+                host.queries.resident_lineage, actual_route.execution.context_id
+            ),
         )
         return EmailOperationContext(
             config=projected, owner=actual_route.owner, execution=actual_route.execution
@@ -646,6 +650,7 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
             ),
             settings=settings,
             backend=backend,
+            configurations=host.queries,
         ).select(
             target.account,
             credentials,
@@ -1003,15 +1008,16 @@ async def test_committed_smtp_owned_credentials_still_obey_secret_none(tmp_path)
             ),
         )
         assert isinstance(result, Success), result
-        await port.send_delivery(
-            route=route,
-            account=selection.account,
-            credential_selection=selection.secret_selection,
-            message=message,
-            attachments=(),
-        )
-        assert smtp.accepted_connections == 1
-        assert len(smtp.accepted_messages) == 1
+        with pytest.raises(PermissionDeniedError):
+            await port.send_delivery(
+                route=route,
+                account=selection.account,
+                credential_selection=selection.secret_selection,
+                message=message,
+                attachments=(),
+            )
+        assert smtp.accepted_connections == 0
+        assert smtp.accepted_messages == ()
         await port.aclose()
 
 
@@ -1170,7 +1176,7 @@ async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obe
             assert delivered.message_id == queued.message_id
             assert delivered.delivery.provider_target == queued.delivery.provider_target
             assert delivered.delivery.attempts == 1
-            if blocker == "recipient":
+            if blocker is not None:
                 assert delivered.progress == "abandoned", delivered
                 assert delivered.error is not None
                 assert "PermissionDeniedError" in delivered.error.detail
@@ -1190,7 +1196,7 @@ async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obe
                 assert delivered.receipt is not None
             await outbound.reconcile(owner)
             assert sent_as(host, owner, queued) == delivered
-            assert len(smtp.accepted_messages) == (0 if blocker == "recipient" else 1)
+            assert len(smtp.accepted_messages) == (0 if blocker is not None else 1)
         finally:
             await port.aclose()
 

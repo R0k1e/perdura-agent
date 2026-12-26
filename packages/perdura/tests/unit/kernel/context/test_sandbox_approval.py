@@ -785,9 +785,9 @@ def test_an_exact_channel_revocation_refuses_that_channel() -> None:
             ),
         ),
     )
-    assert _decide(
-        channel, _lineage(blanket, sandbox=SandboxMode.FULL_ACCESS)
-    ).permits_effect
+    everything = _decide(channel, _lineage(blanket, sandbox=SandboxMode.FULL_ACCESS))
+    assert everything.denied == (channel,)
+    assert "everything-none" in everything.refusal
 
 
 def _account_requirement(

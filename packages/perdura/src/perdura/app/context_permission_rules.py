@@ -2,6 +2,7 @@
 
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
+    ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
     FilesystemPermissionObject,
     NetworkEndpointPermissionObject,
@@ -42,6 +43,15 @@ def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
             return (
                 f"A rule cannot block or allow {named}. "
                 f"Set the sandbox mode, or remove {entry} from always-allow."
+            )
+        if (
+            isinstance(item.object, ContextPermissionObject)
+            and item.level is PermissionLevel.NONE
+        ):
+            return (
+                "A rule cannot forbid a workspace: its own Agent works there. "
+                "Pause or close the workspace instead. Such a rule stored by an "
+                "earlier version has no effect; leave it out."
             )
         if (
             isinstance(item.object, AllPermissionObjects)

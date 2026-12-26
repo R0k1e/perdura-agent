@@ -628,6 +628,11 @@ async def _denied(root: Path, level: PermissionLevel | None, new: bool):
             )
             assert isinstance(result, Success), result
         before = (len(writes), len(reads), len(batches))
+        if level is PermissionLevel.NONE:
+            with pytest.raises(PermissionError):
+                await prepared.invoke(ctx)
+            assert (len(writes), len(reads), len(batches)) == before
+            return
         assert await prepared.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
             mode="json"
         )
@@ -932,18 +937,10 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
             ),
         )
         assert isinstance(result, Success), result
-        before_none = (
-            len(reads),
-            len(runtime.commands),
-            _messages(runtime, caller.context_id),
-        )
-        still = await ctx.run_owned_operations.materialize_secrets(ordinary)
-        assert still.resolve(str(metadata.name)) == "latest-materialization-value"
-        assert (
-            len(reads),
-            len(runtime.commands),
-            _messages(runtime, caller.context_id),
-        ) == (before_none[0] + 1, *before_none[1:])
+        read_before = len(reads)
+        with pytest.raises(PermissionError):
+            await ctx.run_owned_operations.materialize_secrets(ordinary)
+        assert len(reads) == read_before
 
 
 def _stated(text: str) -> SyscallError:
@@ -1253,22 +1250,10 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             allowed = await ctx.run_owned_operations.materialize_secrets(requested)
             assert allowed.resolve(str(metadata.name)) == initial_value
             await permissions(PermissionLevel.NONE)
-            before = (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            )
-            still = await ctx.run_owned_operations.materialize_secrets(requested)
-            assert still.resolve(str(metadata.name)) == initial_value
-            assert (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            ) == (before[0] + 1, *before[1:])
+            before = (len(reads), len(writes), len(batches))
+            with pytest.raises(PermissionError):
+                await ctx.run_owned_operations.materialize_secrets(requested)
+            assert (len(reads), len(writes), len(batches)) == before
         elif scenario in {"service", "profile"}:
             if scenario == "service":
                 bad_account = account.model_copy(
@@ -1524,17 +1509,18 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         )
         unaffected = await ctx.run_owned_operations.materialize_secrets(requested)
         assert unaffected.resolve(str(metadata.name)) == "isolated-parent-credential"
-        child_still = await ctx.run_owned_operations.materialize_secrets(
-            SecretMaterializationRequest(bindings=(child_metadata,))
-        )
-        assert child_still.resolve(str(child_binding.name)) == "isolated-child-shadow"
         assert (
             len(reads),
             len(writes),
             len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
-        ) == (before_child_none[0] + 2, *before_child_none[1:])
+        ) == (before_child_none[0] + 1, *before_child_none[1:])
+        with pytest.raises(PermissionError):
+            await ctx.run_owned_operations.materialize_secrets(
+                SecretMaterializationRequest(bindings=(child_metadata,))
+            )
+        assert len(reads) == before_child_none[0] + 1
         denied = await operator.patch_permissions(
             _call("child-denies-parent-secret"),
             caller.context_id,
@@ -1554,6 +1540,10 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             ),
         )
         assert isinstance(denied, Success), denied
+        read_before = len(reads)
+        with pytest.raises(PermissionError):
+            await ctx.run_owned_operations.materialize_secrets(requested)
+        assert len(reads) == read_before
         before_none = (
             len(reads),
             len(writes),
@@ -1561,15 +1551,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
-        parent_still = await ctx.run_owned_operations.materialize_secrets(requested)
-        assert parent_still.resolve(str(metadata.name)) == "isolated-parent-credential"
-        assert (
-            len(reads),
-            len(writes),
-            len(batches),
-            len(runtime.commands),
-            _messages(runtime, caller.context_id),
-        ) == (before_none[0] + 1, *before_none[1:])
 
         child_allowed = await ctx.run_owned_operations.materialize_secrets(
             SecretMaterializationRequest(bindings=(child_metadata,))
@@ -1581,7 +1562,7 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
-        ) == (before_none[0] + 2, *before_none[1:])
+        ) == (before_none[0] + 1, *before_none[1:])
 
 
 async def _configured_search_service(runtime, context_id, operations, provider):
@@ -1832,25 +1813,10 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 if scenario == "service-none"
                 else PermissionLevel.NONE,
             )
-            before_none = (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            )
-            still = await ctx.run_owned_operations.materialize_secrets(request)
-            assert (
-                still.resolve(str(actual.name))
-                == "isolated-instance-search-TAVILY_API_KEY"
-            )
-            assert (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            ) == (before_none[0] + 1, *before_none[1:])
+            before_none = (len(reads), len(writes), len(batches))
+            with pytest.raises(PermissionError):
+                await ctx.run_owned_operations.materialize_secrets(request)
+            assert (len(reads), len(writes), len(batches)) == before_none
             return
         expected_error = PermissionError
         if scenario == "recreate":
@@ -2256,22 +2222,10 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 PermissionLevel.NONE,
                 PermissionLevel.READ,
             )
-            before_none = (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            )
-            retained_none = await operations.search.running_search_secrets(admission)
-            assert retained_none.resolve(str(binding.name)) == expected
-            assert (
-                len(reads),
-                len(writes),
-                len(batches),
-                len(runtime.commands),
-                _messages(runtime, caller.context_id),
-            ) == (before_none[0] + 1, *before_none[1:])
+            before_none = (len(reads), len(writes), len(batches))
+            with pytest.raises(PermissionError):
+                await operations.search.running_search_secrets(admission)
+            assert (len(reads), len(writes), len(batches)) == before_none
             return
         if change == "rotation":
             changed = await settings.dashboard_write_instance_secret(
@@ -2319,6 +2273,11 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     else PermissionLevel.READ,
                 )
             before_open = len(reads)
+            if change in ("service-none", "secret-none"):
+                with pytest.raises(PermissionError):
+                    await operations.search.running_search_secrets(admission)
+                assert len(reads) == before_open
+                return
             opened = await operations.search.running_search_secrets(admission)
             assert opened.resolve(str(binding.name)) == expected
             assert len(reads) == before_open + 1

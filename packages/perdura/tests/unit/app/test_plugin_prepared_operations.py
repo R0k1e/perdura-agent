@@ -1,6 +1,7 @@
 """Catalog observation and mutation share the Host prepared-effect authority."""
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -202,13 +203,20 @@ async def test_catalog_read_is_required_before_target_metadata(
     tmp_path, level, operation, typed_request, method
 ):
     app, lower, context, caller, projection = fixture(tmp_path, level)
-    prepared = await app.prepare(
+    preparing = partial(
+        app.prepare,
         operation=operation,
         request=typed_request,
         caller=caller,
         ctx=context,
         filesystem_projection=projection,
     )
+    if level is PermissionLevel.NONE:
+        with pytest.raises(PermissionError):
+            await preparing()
+        getattr(lower, method).assert_not_called()
+        return
+    prepared = await preparing()
     try:
         if operation is PluginOperation.LIST:
             assert await prepared.invoke(context) == {"packages": []}
@@ -312,11 +320,9 @@ async def test_current_catalog_none_refuses_an_already_prepared_effect(
             ),
         )
     )
-    if operation is PluginOperation.LIST:
-        assert await prepared.invoke(context) == {"packages": []}
-    else:
-        assert await prepared.invoke(context) == {"status": "removed"}
-        lower.agent_remove_prepared.assert_awaited()
+    with pytest.raises(PermissionError):
+        await prepared.invoke(context)
+    lower.agent_remove_prepared.assert_not_awaited()
 
 
 @pytest.mark.asyncio

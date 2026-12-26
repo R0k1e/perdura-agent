@@ -214,6 +214,7 @@ async def code_run_kernel_context(
             configuration=configuration,
             registry=selected.registry,
             secret_backend=runtime.secret_backend,
+            lineage=partial(runtime.configurations.resident_lineage, context_id),
         )
 
     async def package_mcp_servers() -> tuple[PackageMcpServer, ...]:

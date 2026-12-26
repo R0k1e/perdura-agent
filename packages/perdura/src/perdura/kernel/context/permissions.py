@@ -29,12 +29,10 @@ from perdura.abi.execution.sandbox_policy import (
 from perdura.abi.plugin.permission import (
     AllPermissionObjects,
     AuthorizationBlock,
-    ChannelPermissionObject,
     ExecutionEnvironmentBoundary,
     ExecutionEnvironmentPermissionObject,
     FilesystemObjectExtent,
     FilesystemPermissionObject,
-    McpServerPermissionObject,
     MessagingAccountPermissionObject,
     MessagingCounterpartPermissionObject,
     NetworkEndpointPermissionObject,
@@ -50,6 +48,7 @@ from perdura.abi.plugin.permission import (
 from perdura.kernel.context.authorization import (
     STALE_SETUP_REFUSAL,
     authorization_blocks,
+    prohibition_sentence,
     setup_proof_is_stale,
     setup_proof_owns,
 )
@@ -537,14 +536,6 @@ def _messaging_requirement(requirement: PermissionRequirement) -> bool:
     )
 
 
-def _channel_requirement(requirement: PermissionRequirement) -> bool:
-    return isinstance(requirement.object, ChannelPermissionObject)
-
-
-def _mcp_server_requirement(requirement: PermissionRequirement) -> bool:
-    return isinstance(requirement.object, McpServerPermissionObject)
-
-
 def _exact_messaging_object(
     rule_object: PermissionObject, target: PermissionObject
 ) -> bool:
@@ -609,15 +600,14 @@ def resolve_context_permissions(
     keep one call. Grants are the instance always-allow list, the Context's
     workspace grants, which the lineage states, and the Allow once entries
     this call took. Permission rules are not a sandbox authority.
-    An account or counterpart is a separate authorization object. A positive
-    grant of that exact object, or the requesting Context's current
-    authenticated setup of that same object, authorizes it. An explicit
-    revocation refuses it and names the blocking rule. Absence is missing,
-    so the caller can ask. An all-objects grant does not authorize it, and
-    neither does the sandbox mode, the approval policy, or an always-allow
-    entry. An exact channel revocation refuses that channel. Any other
-    channel use, and every other typed object inside the sandbox, stays
-    allowed. A stale authenticated setup is a structural refusal, not a card.
+    A stored NONE refuses every object it names that is not a sandbox leaving,
+    a Context or the Agent's own running work. It is read before anything that
+    allows, and the refusal names its rule. An account or counterpart also
+    needs a positive grant of that exact object, or the requesting Context's
+    current authenticated setup of it. Absence is missing, so the caller can
+    ask. An all-objects grant does not authorize it, and neither does the
+    sandbox mode, the approval policy, or an always-allow entry. A stale
+    authenticated setup is a structural refusal, not a card.
     """
 
     del goal_epoch
@@ -636,6 +626,22 @@ def resolve_context_permissions(
     remediations: list[AlwaysAllowEntry] = []
     refusal = ""
     for requirement in dict.fromkeys(requirements):
+        messaging = _messaging_requirement(requirement)
+        if messaging and setup_proof_is_stale(lineage, requirement):
+            denied.append(requirement)
+            structural = True
+            if not refusal:
+                refusal = STALE_SETUP_REFUSAL
+            continue
+        found = authorization_blocks(lineage, requirement)
+        if found:
+            denied.append(requirement)
+            origins.extend(_rules_named(lineage, found))
+            if not refusal:
+                refusal = prohibition_sentence(found, requirement.object)
+            if not is_person_answered_object(requirement.object):
+                blocks.extend(found)
+            continue
         if is_person_answered_object(requirement.object):
             # Only an exact grant from the person's answer authorizes it: a
             # workspace folder, a workspace deletion or an instance change.
@@ -645,24 +651,7 @@ def resolve_context_permissions(
             else:
                 missing.append(requirement)
             continue
-        if _messaging_requirement(requirement):
-            if setup_proof_is_stale(lineage, requirement):
-                denied.append(requirement)
-                structural = True
-                if not refusal:
-                    refusal = STALE_SETUP_REFUSAL
-                continue
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "An explicit revocation blocks this account or "
-                        "counterpart. Change that rule to authorize it."
-                    )
-                continue
+        if messaging:
             proved = (
                 (requirement.model_copy(update={"level": PermissionLevel.READ_WRITE}),)
                 if setup_proof_owns(lineage, requirement)
@@ -672,32 +661,6 @@ def resolve_context_permissions(
                 allowed.append(requirement)
             else:
                 missing.append(requirement)
-            continue
-        if _mcp_server_requirement(requirement):
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "This MCP server is revoked. Change that revocation to use it."
-                    )
-            else:
-                allowed.append(requirement)
-            continue
-        if _channel_requirement(requirement):
-            found = authorization_blocks(lineage, requirement)
-            if found:
-                denied.append(requirement)
-                blocks.extend(found)
-                origins.extend(_rules_named(lineage, found))
-                if not refusal:
-                    refusal = (
-                        "This channel is revoked. Change that revocation to use it."
-                    )
-            else:
-                allowed.append(requirement)
             continue
         kind = classify_escalation(
             lineage,

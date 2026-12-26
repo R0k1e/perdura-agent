@@ -160,6 +160,8 @@ class RegistryCodeInference:
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     # Read by the command that ends this inference while a request is open.
     open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
+    # Raises when a stored rule forbids the model; asked before each request.
+    require_model: Callable[[str], None] | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
     skill_update: (
         Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
@@ -236,6 +238,8 @@ class RegistryCodeInference:
                         admission_deadline(),
                         progress_limited=not tools_open,
                     )
+                if self.require_model is not None:
+                    self.require_model(model_id)
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
                 requested_at = self.clock()

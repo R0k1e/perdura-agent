@@ -154,6 +154,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         configuration=resolve_context(ContextLineage(nodes=(parent, child))),
         registry=registry,
         secret_backend=backend,
+        lineage=lambda: ContextLineage(nodes=(parent, child)),
     )
     assert service.read_plugin_config_payload()["servers"][0]["name"] == "server"
     bindings = service.read_secret_bindings()
@@ -479,6 +480,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
             configuration=resolve_context(ContextLineage(nodes=(parent, record))),
             registry=registry,
             secret_backend=backend,
+            lineage=lambda: ContextLineage(nodes=(parent, record)),
         )
 
     binding("sibling", "sibling-private", "sibling-private-binding")

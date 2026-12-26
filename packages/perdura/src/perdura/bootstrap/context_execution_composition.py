@@ -142,6 +142,7 @@ def compose_context_scheduler(
             configurations=context.configurations,
             inference=python_runtime.inference,
             secret_values=python_runtime.secret_values,
+            model_metadata=python_runtime.active_model_metadata,
             diagnostics=host.diagnostics,
             capture=python_runtime.capture,
             writer=context.execution_authorities.commands,

@@ -10,8 +10,10 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
+    McpServerPermissionObject,
     ObjectPermissionRule,
     ObjectPermissionRuleDraft,
     PermissionConfiguration,
@@ -54,8 +56,11 @@ from returns.result import Failure, Success
 pytestmark = pytest.mark.anyio
 LEAF = ContextId("leaf")
 PARENT = ContextId("parent")
-TARGET = ContextPermissionObject(
-    instance_id=InstanceId("instance"), context_id=ContextId("resource")
+TARGET = McpServerPermissionObject(
+    instance_id=InstanceId("instance"),
+    owner=IMProfileOwner.instance(),
+    name="resource",
+    endpoint_identity="endpoint",
 )
 
 
@@ -348,3 +353,27 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
         for scope in frozen.unwrap().effective_scopes
         for rule in scope.permissions.rules
     } == {own_rule.id, parent_continuing.id}
+
+
+async def test_a_rule_that_forbids_a_workspace_is_refused_with_the_reason(
+    tmp_path: Path,
+) -> None:
+    service, runtime = _service(tmp_path)
+    revision = runtime.states[LEAF].record.revision
+    refused = await service.patch_permissions(
+        _call("forbid-workspace"),
+        LEAF,
+        _request(
+            revision,
+            ObjectPermissionRuleDraft(
+                object=ContextPermissionObject(
+                    instance_id=InstanceId("instance"), context_id=LEAF
+                ),
+                level=PermissionLevel.NONE,
+                lifetime=PermissionRuleLifetime.CONTINUING,
+            ),
+        ),
+    )
+    assert isinstance(refused, Failure)
+    assert "cannot forbid a workspace" in refused.failure().problem.message
+    assert runtime.states[LEAF].record.revision == revision

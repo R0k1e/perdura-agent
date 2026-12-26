@@ -30,6 +30,7 @@ from perdura.abi.plugin.runtime_settings import (
     RuntimeConfigSecretBindingMetadataPort,
     ToolRuntimeConfigServicePort,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import (
     ConfigValueKind,
     SecretBindingMetadata,
@@ -40,9 +41,10 @@ from perdura.app.secret_operations import (
     effective_secret_bindings,
     resolve_context_secrets,
 )
+from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.models import ContextPluginConfiguration
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.instance.rows import InstanceRows
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
 from perdura.kernel.plugin_configuration import (
     PluginConfigurationLayer,
     PluginConfigurationValueSource,
@@ -526,8 +528,13 @@ def project_context_runtime_config(
     configuration: ResolvedContext,
     registry: PluginRegistry,
     secret_backend: SecretOperationPort,
+    lineage: Callable[[], ContextLineage] | None = None,
 ) -> ProjectedRuntimeConfigService:
-    """Project the selected declarations and secret revisions with their exact Plugin."""
+    """Project the selected declarations and secret revisions with their exact Plugin.
+
+    ``lineage`` reads the Context as it is when a value is asked for: a stored
+    rule may forbid the value by then. Without it no value is given.
+    """
     effective = effective_context_plugin_configuration(
         configuration,
         name,
@@ -554,28 +561,43 @@ def project_context_runtime_config(
         )
     )
     required_names = opaque_secret_names(payload) | declared_names
+    # Argument-level SecretRefs can name any visible Context binding, not
+    # only dependencies declared in this Plugin's configuration. This is
+    # lineage metadata; the value reader keeps its narrower selection.
+    secret_bindings = {
+        str(item.name): SecretBindingMetadata(
+            name=item.name,
+            owner=IMProfileOwner.context(item.origin.context_id),
+            binding_identity=item.binding.binding_identity,
+        )
+        for item in configuration.secrets
+        if item.binding is not None
+    }
+
+    def secret_values() -> dict[str, str]:
+        names = required_names & secret_bindings.keys()
+        if not names:
+            return {}
+        if lineage is None:
+            raise PermissionError("This configuration was read without its secrets")
+        require_not_forbidden(
+            lineage(),
+            *(
+                secret_binding_object(LOCAL_INSTANCE_ID, secret_bindings[name])
+                for name in sorted(names)
+            ),
+        )
+        return resolve_context_secrets(
+            backend=secret_backend, configuration=configuration, names=names
+        )
+
     return ProjectedRuntimeConfigService(
         payload=payload,
-        secret_value_reader=lambda: resolve_context_secrets(
-            backend=secret_backend,
-            configuration=configuration,
-            names=required_names,
-        ),
+        secret_value_reader=secret_values,
         value_sources=tuple(
             plugin_config_value_source(item) for item in effective.value_sources
         ),
-        # Argument-level SecretRefs can name any visible Context binding, not
-        # only dependencies declared in this Plugin's configuration. This is
-        # lineage metadata; the value reader above keeps its narrower selection.
-        secret_bindings={
-            str(item.name): SecretBindingMetadata(
-                name=item.name,
-                owner=IMProfileOwner.context(item.origin.context_id),
-                binding_identity=item.binding.binding_identity,
-            )
-            for item in configuration.secrets
-            if item.binding is not None
-        },
+        secret_bindings=secret_bindings,
         credential_admissions=_current_authenticated_setup_admissions(
             name, configuration
         ),

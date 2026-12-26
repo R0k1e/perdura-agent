@@ -39,6 +39,8 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
     WebhookEndpointPermissionObject,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -340,3 +342,111 @@ async def test_ingress_limits_failed_auth_and_preserves_delivery_receipt_idempot
             headers["x-webhook-signature"] = _hmac_header(body, secret)
             replay = await http.post(url, content=body, headers=headers)
             assert replay.status_code == 200, replay.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("forbidden", ["secret", "endpoint"])
+async def test_a_webhook_accepts_no_delivery_while_a_rule_forbids_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forbidden: str
+) -> None:
+    store_root = tmp_path / "instance"
+    program = execute_python_turn(
+        "Register a webhook endpoint.",
+        'endpoint = await events.webhook.register("ruled", endpoint_id="ruled")\nreport = {"endpoint": endpoint}\n'
+        + written_report_return(),
+    )
+    async with _open_host(store_root, monkeypatch, (program,)) as (
+        app,
+        client,
+        inference,
+    ):
+        run = await execute_agent_program(
+            client,
+            "register an endpoint under a rule",
+            inference=inference,
+            configure_created=_configure_webhook_endpoint(app, "ruled"),
+        )
+        context_id = ContextId(run.context_id)
+        report = await read_written_json_object(
+            store_root, context_id, context="endpoint under a rule"
+        )
+        endpoint = report["endpoint"]
+        runtime = host_server_state(app).services.runtime
+        state = await view_context(runtime, context_id)
+        binding = next(
+            item
+            for item in state.record.declarations.secret_bindings
+            if item.name == endpoint["secret"]["name"]
+        )
+        secret = build_test_secret_backend(store_root).resolve(
+            SecretBindingKey(
+                owner_kind=SecretBindingOwnerKind.CONTEXT,
+                owner_id=str(context_id),
+                name=binding.name,
+            ),
+            binding.revision,
+        )
+        assert secret is not None
+        owner = IMProfileOwner.context(context_id)
+        rule = ObjectPermissionRuleDraft(
+            object=secret_binding_object(
+                LOCAL_INSTANCE_ID,
+                SecretBindingMetadata(
+                    name=binding.name,
+                    owner=owner,
+                    binding_identity=binding.binding_identity,
+                ),
+            )
+            if forbidden == "secret"
+            else WebhookEndpointPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                owner=owner,
+                endpoint_identity=endpoint["endpoint_id"],
+            ),
+            level="none",
+            lifetime=PermissionRuleLifetime.CONTINUING,
+        )
+
+        async def deliver(delivery: str) -> int:
+            body = json.dumps({"delivery": delivery}).encode()
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://perdura.test"
+            ) as http:
+                answered = await http.post(
+                    f"/ingress/v1/webhooks/{endpoint['endpoint_id']}",
+                    content=body,
+                    headers={
+                        "content-type": "application/json",
+                        "x-webhook-signature": _hmac_header(body, secret),
+                    },
+                )
+            return answered.status_code
+
+        def received() -> int:
+            return sum(
+                str(record.delivery.endpoint_id) == endpoint["endpoint_id"]
+                for record in runtime.state.webhooks.deliveries
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://perdura.test",
+            headers={"Authorization": f"Bearer {http_app_token(app)}"},
+        ) as operator:
+            assert await deliver("allowed") == 200
+            await patch_context_permission_rules(
+                operator,
+                str(context_id),
+                PermissionRulesDraft(rules=(rule,)),
+                idempotency_key="forbid",
+            )
+            assert await deliver("forbidden") == 403
+            assert received() == 1
+            await patch_context_permission_rules(
+                operator,
+                str(context_id),
+                PermissionRulesDraft(),
+                idempotency_key="lift",
+            )
+            assert await deliver("allowed-again") == 200
+            assert received() == 2

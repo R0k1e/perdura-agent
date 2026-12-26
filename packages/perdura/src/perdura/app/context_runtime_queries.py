@@ -257,6 +257,10 @@ class ContextRuntimeQueries:
 
     def resident_configuration(self, context_id: ContextId) -> ResolvedContext:
         """Resolve the committed declarations during a synchronous decision."""
+        return self.resolve_lineage(self.resident_lineage(context_id))
+
+    def resident_lineage(self, context_id: ContextId) -> ContextLineage:
+        """The committed ancestry, for a decision nothing may come between."""
         nodes: list[ContextRecord] = []
         leaf_grants: tuple[AlwaysAllowEntry, ...] = ()
         current: ContextId | None = context_id
@@ -269,9 +273,7 @@ class ContextRuntimeQueries:
             record = now.record
             nodes.append(record)
             current = record.parent_context_id
-        return self.resolve_lineage(
-            self._lineage_from(tuple(reversed(nodes)), leaf_grants)
-        )
+        return self._lineage_from(tuple(reversed(nodes)), leaf_grants)
 
     async def prepared_resident(self, context_id: ContextId) -> BuiltContext:
         """The newest configuration of an open Context, with its view built.

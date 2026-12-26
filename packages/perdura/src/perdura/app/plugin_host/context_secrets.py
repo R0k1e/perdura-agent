@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import (
@@ -12,8 +13,10 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, RunId, SecretRevision
 
 
@@ -21,6 +24,20 @@ from perdura.primitive.identities import ContextId, RunId, SecretRevision
 class SameRunSecretWrites:
     now_at_once: Callable[[ContextId], ContextNow]
     backend: SecretOperationPort
+
+    def require_allowed(
+        self, configuration: ResolvedContext, binding: SecretBindingMetadata
+    ) -> None:
+        """Refuse a value that a rule stored by now forbids this Context."""
+        require_not_forbidden(
+            ContextLineage(
+                nodes=tuple(
+                    self.now_at_once(origin.context_id).record
+                    for origin in configuration.lineage
+                )
+            ),
+            secret_binding_object(LOCAL_INSTANCE_ID, binding),
+        )
 
     def configured_binding(
         self, *, configuration: ResolvedContext, name: str
@@ -93,9 +110,10 @@ class ConfiguredContextSecretResolvers:
 
         def resolve(name: str) -> str | None:
             selected = selected_binding(name)
-            if selected is None:
+            if selected is None or self.same_run_writes is None:
                 return None
-            address, revision, _metadata = selected
+            address, revision, metadata = selected
+            self.same_run_writes.require_allowed(self.configuration, metadata)
             return self.backend.resolve(address, revision)
 
         def binding_metadata(name: str) -> SecretBindingMetadata | None:

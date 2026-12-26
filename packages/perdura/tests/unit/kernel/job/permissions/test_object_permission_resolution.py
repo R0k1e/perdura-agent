@@ -128,7 +128,9 @@ def _decide(lineage: ContextLineage, requirements: tuple[PermissionRequirement, 
 
 
 @pytest.mark.parametrize("level", (PermissionLevel.READ, PermissionLevel.NONE))
-def test_webhook_rules_do_not_decide_for_any_owner(level: PermissionLevel) -> None:
+def test_only_a_none_rule_decides_for_the_webhook_it_names(
+    level: PermissionLevel,
+) -> None:
     instance = WebhookEndpointPermissionObject(
         instance_id=_INSTANCE,
         owner=IMProfileOwner.instance(),
@@ -153,8 +155,12 @@ def test_webhook_rules_do_not_decide_for_any_owner(level: PermissionLevel) -> No
         provenance=PermissionRuleProvenance.OPERATOR_EDIT,
     )
     decision = _decide(_lineage(rule), requirements)
-    assert decision.allowed == requirements
-    assert decision.missing == decision.denied == decision.asks == ()
+    refused = (requirements[1],) if level is PermissionLevel.NONE else ()
+    assert decision.denied == refused
+    assert decision.allowed == tuple(
+        item for item in requirements if item not in refused
+    )
+    assert decision.missing == decision.asks == ()
 
 
 @pytest.mark.parametrize("prohibition_owner", ("root", "child"))

@@ -14,6 +14,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
+from perdura.abi.plugin.permission import PermissionDeniedError
 from perdura.app.im_activation_completion import im_activation_completion
 from perdura.app.provider_request import (
     DeliveryResourceReader,
@@ -199,6 +200,16 @@ class OutboundSends:
                 resources=self._resources,
                 secret_resolvers=self._secret_resolvers,
             )
+        except PermissionDeniedError as error:
+            await row.end(
+                _failed(
+                    DeliveryError(
+                        category=DeliveryErrorCategory.POLICY,
+                        detail=error.refusal,
+                    )
+                )
+            )
+            return None
         except (LookupError, OSError, ResourceNotRegistered) as error:
             await row.end(
                 _failed(

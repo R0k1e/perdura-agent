@@ -20,6 +20,7 @@ import httpx
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
 from helpers.context_completion import RunOutcomeStatus, wait_for_store_outcome
+from helpers.context_view import view_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -59,6 +60,8 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
+from perdura.abi.plugin.secret_binding_permission import secret_binding_object
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.api.http.deps import HostServerState
 from perdura.bootstrap import application_host
 from perdura.contracts.dashboard.context_plugins import DashboardContextPluginListView
@@ -1134,3 +1137,113 @@ async def test_graph_acceptance_before_host_kill_is_never_resent(
                 assert record.error.possibly_delivered
                 assert record.operation.outcome is OperationOutcome.OUTCOME_UNKNOWN
                 assert len(seen) == record.delivery.attempts == 1
+
+
+_TRY_MAILBOX = execute_python_turn(
+    "Try to read the mailbox.",
+    """try:
+    account = await comms.email.connect(name="outlook")
+    await account.list()
+    report = {"ended": "read"}
+except (OperationFailed, PermissionError):
+    report = {"ended": "refused"}
+"""
+    + written_report_return(),
+)
+
+
+@pytest.mark.anyio
+async def test_a_forbidden_sign_in_gets_no_new_mail_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Host does not renew a token from a grant that a stored rule forbids."""
+
+    root = tmp_path / "instance"
+    tls = issue_loopback_mail_tls(tmp_path, dns_names=(_IMAP_HOST,))
+    monkeypatch.setenv("SSL_CERT_FILE", str(tls.ca_cert_path))
+    login = _MicrosoftLogin(_MAILBOX)
+    renewals: list[str] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if b"grant_type=refresh_token" in request.content:
+            renewals.append(request.url.path)
+        return await login.respond(request)
+
+    with (
+        ScriptedIMAPServer(
+            implicit_tls=tls.server_context(),
+            xoauth2=lambda response: _accepts_oauth(_MAILBOX, response),
+            idle_silent=True,
+            mailbox={},
+        ) as imap,
+        _SetupInference(_END_SETUP_RUN) as inference,
+    ):
+        _route_microsoft_egress(
+            monkeypatch,
+            sign_in_name=_MAILBOX,
+            imap_port=imap.port,
+            graph_response=lambda request: httpx.Response(202),
+            login_response=respond,
+        )
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with _open_host(root) as (client, operator, _state):
+            started = await create_agent_context(client, "Set up an Outlook mailbox.")
+            await inference.grant_recipient(operator, started)
+            await _complete(root, started)
+            await _grant_recipient(operator, started, include_account=True)
+        # A new Host holds no token, so each use of the mailbox needs a renewal.
+        async with _open_host(root) as (client, operator, state):
+            context_id = RuntimeContextId(started.context_id)
+            view = await view_context(state.services.runtime, context_id)
+            path = f"/ui-api/v1/contexts/{context_id}/permissions"
+            granted = (await operator.get(path)).json()["local_permissions"]["rules"]
+            forbidden = tuple(
+                ObjectPermissionRuleDraft(
+                    object=secret_binding_object(
+                        LOCAL_INSTANCE_ID,
+                        SecretBindingMetadata(
+                            name=item.name,
+                            owner=IMProfileOwner.context(context_id),
+                            binding_identity=item.binding_identity,
+                        ),
+                    ),
+                    level=PermissionLevel.NONE,
+                    lifetime=PermissionRuleLifetime.CONTINUING,
+                )
+                for item in view.record.declarations.secret_bindings
+            )
+            assert forbidden
+            kept = tuple(
+                ObjectPermissionRuleDraft(
+                    object=rule["object"],
+                    level=rule["level"],
+                    lifetime=rule["lifetime"],
+                )
+                for rule in granted
+            )
+            renewals.clear()
+            for rules, key, ended in (
+                (kept + forbidden, "forbid-sign-in", "refused"),
+                (kept, "lift-sign-in", "read"),
+            ):
+                await patch_context_permission_rules(
+                    operator,
+                    str(context_id),
+                    PermissionRulesDraft(rules=rules),
+                    idempotency_key=key,
+                )
+                inference.load((_TRY_MAILBOX,))
+                sent = await client.channels.send_message(
+                    ContextId(started.context_id),
+                    ChannelId(started.channel_id),
+                    MessageRequest(message=f"Read the mailbox: {key}"),
+                    idempotency_key=IdempotencyKey(key),
+                )
+                assert isinstance(sent, Success), sent
+                await inference.await_script_consumed()
+                await _complete(root, started)
+                report = await read_written_json_object(
+                    root, context_id, context="mailbox under a rule"
+                )
+                assert report == {"ended": ended}
+                assert bool(renewals) is (ended == "read")
