@@ -159,11 +159,12 @@ class _MailboxSandboxCtx:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
+        self.rows = [_summary()]
 
     async def sys_call(self, name: str, arguments: dict[str, object]) -> object:
         self.calls.append((name, dict(arguments)))
         if name == "email.list_messages":
-            return {"messages": [_summary().model_dump(mode="json")]}
+            return {"messages": [row.model_dump(mode="json") for row in self.rows]}
         if name == "email.get_message":
             return _detail().model_dump(mode="json")
         if name == "email.mark_read":
@@ -225,6 +226,25 @@ async def test_message_list_exposes_summaries_without_message_bodies() -> None:
     assert not hasattr(messages[0], "text")
     assert not hasattr(messages[0], "html")
     assert not hasattr(messages[0], "attachments")
+
+
+async def test_a_listed_message_says_who_sent_it_and_what_cannot_be_read() -> None:
+    ctx = _MailboxSandboxCtx()
+    unread = ("its From header names what is no address: MAILER-DAEMON",)
+    ctx.rows.append(
+        _summary().model_copy(
+            update={"imap_uid": "102", "sender": None, "unreadable": unread}
+        )
+    )
+
+    good, bad = await _in_sandbox(ctx, _mailbox_handle().list)
+
+    assert (good.sender, good.unreadable) == (
+        {"address": "ops@example.com", "name": "Ops"},
+        (),
+    )
+    assert (bad.imap_uid, bad.subject) == ("102", "Nightly build")
+    assert (bad.sender, bad.unreadable) == (None, unread)
 
 
 async def test_opening_a_message_returns_its_detail() -> None:

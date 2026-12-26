@@ -10,6 +10,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.email import (
     EmailAttachmentFile,
     EmailMessageDetail,
+    EmailMessageSummary,
     EmailOutboundQueuedReceipt,
 )
 from perdura.abi.plugin.gateway_setup_calls import gateway_module
@@ -117,8 +118,9 @@ class EmailMessageHandle(BaseHandle):
     subject: str = ""
     sender: object = None
     received_at: str = ""
-    unread: bool = False
-    has_attachments: bool = False
+    unread: bool | None = False
+    has_attachments: bool | None = False
+    unreadable: tuple[str, ...] = ()
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="EmailMessageHandle",
         released_as={"read": (ReleasedCall(name="comms.email.message.get"),)},
@@ -482,7 +484,7 @@ class EmailHandle(BaseHandle):
             ),
             handle_method_contract(
                 "list",
-                description="List recent EmailMessageHandles with folder, imap_uid, subject and unread state. Read each message with get() for its headers, bodies and attachment metadata; listing does not mark it read. The digest's messages_not_listed counts matches that limit left out.",
+                description="List recent EmailMessageHandles with folder, imap_uid, subject and unread state. A message that cannot be read in full is listed too, and its unreadable says what is unknown. Read each message with get() for its headers, bodies and attachment metadata; listing does not mark it read. The digest's messages_not_listed counts matches that limit left out.",
                 signature=(
                     "async def list(folder: str = 'INBOX', limit: int = 20, "
                     "unread_only: bool = False) -> list[EmailMessageHandle]"
@@ -675,27 +677,26 @@ class EmailHandle(BaseHandle):
             )
             messages: list[EmailMessageHandle] = []
             for item in rows:
-                item_map = _json_object(
-                    item,
-                    context="EmailHandle.list.finalize_handle_method_result",
-                )
-                imap_uid = str(item_map.get("imap_uid") or "")
-                if not imap_uid:
-                    continue
+                message = EmailMessageSummary.model_validate(item)
                 messages.append(
                     EmailMessageHandle(
                         account_name=email_handle.name,
                         email_address=email_handle.email_address,
                         owner_context_id=email_handle.owner_context_id,
                         connection_id=email_handle.connection_id,
-                        folder=str(item_map.get("folder") or "INBOX"),
-                        imap_uid=imap_uid,
-                        rfc_message_id=str(item_map.get("rfc_message_id") or ""),
-                        subject=str(item_map.get("subject") or ""),
-                        sender=item_map.get("from"),
-                        received_at=str(item_map.get("received_at") or ""),
-                        unread=bool(item_map.get("unread")),
-                        has_attachments=bool(item_map.get("has_attachments")),
+                        folder=message.folder,
+                        imap_uid=message.imap_uid,
+                        rfc_message_id=message.rfc_message_id,
+                        subject=message.subject,
+                        sender=(
+                            None
+                            if message.sender is None
+                            else message.sender.model_dump(mode="json")
+                        ),
+                        received_at=message.received_at,
+                        unread=message.unread,
+                        has_attachments=message.has_attachments,
+                        unreadable=message.unreadable,
                     )
                 )
             return digest_outcome(
@@ -930,6 +931,7 @@ def _listed_messages_digest(
                 "subject": message.subject,
                 "received_at": message.received_at,
                 "unread": message.unread,
+                **({"unreadable": message.unreadable} if message.unreadable else {}),
             }
             for message in first_items(messages)
         ],

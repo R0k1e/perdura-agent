@@ -144,14 +144,24 @@ async def test_a_watched_mail_message_states_what_deciding_to_read_needs(
 
     runtime = await _runtime(tmp_path)
 
-    await _deliver(runtime, _event(uid="42"))
+    unread = "its To header names what is no address: nobody"
+    event = _event(uid="42").model_copy(update={"unreadable": (unread,)})
+    await _deliver(runtime, event)
 
     posted = PostCommunicationMessage.model_validate(
         _named(runtime, POST_MESSAGE)[0].data
     ).message
     assert isinstance(posted.content, TextMessageContent)
     text = posted.content.text
-    for fact in ("INBOX", "42", "deploy window", "1204000", "window.pdf", "1200000"):
+    for fact in (
+        "INBOX",
+        "42",
+        "deploy window",
+        "1204000",
+        "window.pdf",
+        "1200000",
+        unread,
+    ):
         assert fact in text
     await runtime.aclose()
 

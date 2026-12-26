@@ -461,6 +461,7 @@ def _watched_mail_text(event: EmailEvent, sender: EmailAddress) -> str:
         f"{item.encoded_size_bytes} bytes encoded)"
         for item in event.attachments
     )
+    lines.extend(f"Not readable: {what}" for what in event.unreadable)
     lines.append(
         f"Read: {_opening(event)}, then message.read() or message.download_attachment(index). "
         "Answer: message.reply(body=...) on the opened mail."

@@ -31,8 +31,7 @@ import smtplib
 import socket
 import ssl
 import threading
-from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
 from email.message import EmailMessage
 from email.policy import default
 from email.utils import parsedate_to_datetime
@@ -51,7 +50,6 @@ from helpers.scripted_mail_servers import (
     ScriptedIMAPServer,
     ScriptedSMTPServer,
 )
-from loguru import logger
 from perdura.abi.execution.network import (
     NetworkStreamPolicy,
 )
@@ -598,7 +596,7 @@ _EMAIL_EXECUTION_OWNER_FOR_WATCH = EmailExecutionOwner(
 async def test_a_watched_literal_over_the_ingress_budget_is_an_explicit_failure() -> (
     None
 ):
-    # The watch reads only the header, so the bound is met by a header this large.
+    # The watch asks for a bounded header; this server sends all of it.
     oversized = (
         b"From: sender@example.test\r\nSubject: oversized\r\nX-Padding: "
         + b"x" * (MAX_INGRESS_BYTES + 1)
@@ -606,7 +604,7 @@ async def test_a_watched_literal_over_the_ingress_budget_is_an_explicit_failure(
     )
     with (
         ScriptedSMTPServer() as smtp,
-        ScriptedIMAPServer(message_for={UID: oversized}) as server,
+        ScriptedIMAPServer(message_for={UID: oversized}, ignore_partial=True) as server,
     ):
         adapter = loopback_adapter_for(
             server.port, smtp_port=smtp.port, watch_folders=("INBOX",)
@@ -1118,21 +1116,11 @@ def _fetch_items(command: ImapCommand) -> list[str]:
 
     listed = re.fullmatch(r"\S+ UID FETCH \S+ \((.*)\)", command.line)
     assert listed is not None, command.line
-    return re.findall(r"[A-Za-z0-9.]+(?:\[[^\]]*\])?", listed.group(1))
+    return re.findall(r"[A-Za-z0-9.]+(?:\[[^\]]*\](?:<[\d.]+>)?)?", listed.group(1))
 
 
 def _fetched_uid_set(command: ImapCommand) -> str:
     return command.line.split()[3]
-
-
-@contextmanager
-def _warnings() -> Iterator[list[str]]:
-    written: list[str] = []
-    sink = logger.add(written.append, format="{message}", level="WARNING")
-    try:
-        yield written
-    finally:
-        logger.remove(sink)
 
 
 # -- COST-001, BYTES-001 -----------------------------------------------------
@@ -1165,7 +1153,7 @@ async def test_the_round_trips_of_a_listing_do_not_grow_with_the_page() -> None:
         "UID",
         "FLAGS",
         "BODYSTRUCTURE",
-        "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)]",
+        "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)]<0.1048576>",
     }
 
 
@@ -1193,6 +1181,7 @@ _ROW_FIELDS = {
     "received_at",
     "unread",
     "has_attachments",
+    "unreadable",
 }
 _ANN = {"address": "ann@example.test", "name": "Ann Author"}
 _BOB = {"address": "bob@example.test", "name": "Bob Reader"}
@@ -1281,7 +1270,17 @@ async def test_a_listing_row_is_todays_row_without_the_excerpt() -> None:
         rows = await _list(server, limit=50)
 
     dumped = [row.model_dump(mode="json") for row in rows]
-    assert dumped == _EXPECTED_ROWS
+    assert dumped == [
+        {
+            **row,
+            "unreadable": (
+                []
+                if row["received_at"]
+                else ["its Date header names what is no date: not a date"]
+            ),
+        }
+        for row in _EXPECTED_ROWS
+    ]
     assert all(set(item) == _ROW_FIELDS for item in dumped)
 
 
@@ -1356,15 +1355,15 @@ async def test_an_answer_carrying_no_message_raises() -> None:
             await _list(server, limit=20)
 
 
-async def test_a_message_with_no_sender_is_omitted_with_one_warning() -> None:
+async def test_a_message_with_no_sender_is_listed_as_one() -> None:
     mailbox = {1: MESSAGE, 2: MESSAGE, 3: _NO_FROM, 4: MESSAGE}
-    with _warnings() as warnings, ScriptedIMAPServer(mailbox=mailbox) as server:
+    with ScriptedIMAPServer(mailbox=mailbox) as server:
         rows = await _list(server, limit=10)
 
-    assert [row.imap_uid for row in rows] == ["4", "2", "1"]
-    (warning,) = [text for text in warnings if "no parsable From" in text]
-    assert "folder='INBOX'" in warning
-    assert "imap_uid='3'" in warning
+    assert [row.imap_uid for row in rows] == ["4", "3", "2", "1"]
+    assert [row.unreadable for row in rows if row.sender is None] == [
+        ("its From header names no sender",)
+    ]
 
 
 async def test_limit_and_unread_only_keep_their_meaning() -> None:
@@ -1409,12 +1408,126 @@ async def test_a_refused_batched_fetch_raises_and_there_is_no_second_path() -> N
     assert single_uid_fetches == []
 
 
-async def test_a_body_structure_that_cannot_be_read_raises_naming_the_uid() -> None:
+async def test_a_structure_that_cannot_be_read_is_stated_on_its_mail_alone() -> None:
     with ScriptedIMAPServer(
         mailbox=_numbered(3), unreadable_structure_uids=frozenset({2})
     ) as server:
-        with pytest.raises(RuntimeError, match=r"uid=2"):
-            await _list(server, limit=3)
+        rows = await _list(server, limit=3)
+        adapter = loopback_adapter_for(server.port, watch_folders=())
+        try:
+            detail = await adapter.get_message(folder="INBOX", imap_uid="2")
+            with pytest.raises(ValueError, match="cannot be read"):
+                await adapter.fetch_attachment(
+                    folder="INBOX", imap_uid="2", index=0, max_bytes=None
+                )
+        finally:
+            await adapter.disconnect()
+
+    assert [(row.imap_uid, row.has_attachments) for row in rows] == [
+        ("3", False),
+        ("2", None),
+        ("1", False),
+    ]
+    assert rows[1].model_dump(include={"subject", "sender"}) == rows[0].model_dump(
+        include={"subject", "sender"}
+    )
+    for stated in (rows[1].unreadable, detail.unreadable):
+        assert "text and attachments are unknown" in " ".join(stated)
+
+
+# -- HOSTILE-001 -------------------------------------------------------------
+
+_FROM = b"From: person@example.test\r\n"
+# Each a mail that anyone can send, and that no reader of a header may fail on.
+_HOSTILE = {
+    1: b"From: MAILER-DAEMON\r\nSubject: Bounce\r\n",
+    2: _FROM + b"To: nobody\r\nCc: good@example.test\r\nSubject: Bad To\r\n",
+    3: _FROM + b"Subject: =?utf-8?q?=3D=3Fbogus=3Fq=3Fx=3F=3D?=\r\n",
+    4: _FROM + b"Subject: =?utf-8?q?=3D=3Futf-8=3Fb=3Fa=3F=3D?=\r\n",
+    5: _FROM + b"Subject: Far\r\nDate: Fri, 31 Dec 9999 23:59:59 -2300\r\n",
+    6: _FROM
+    + b"Subject: Big\r\nDate: Mon, 01 Jan 99999999999999999999 00:00:00 +0\r\n",
+    7: b"From: " + b"(" * 3000 + b"person@example.test\r\nSubject: Deep\r\n",
+    8: b"From: =?utf-7?q?+2AA-?= <person@example.test>\r\nSubject: =?utf-7?q?+2AA-?=\r\n",
+    9: _FROM + b"Subject: Charset\r\nContent-Type: text/plain; charset=x-bogus\r\n",
+    10: _FROM + b"Subject: Long\r\nX-Padding: " + b"x" * 21 * 1024 * 1024 + b"\r\n",
+}
+_GOOD_UID = 11
+_HOSTILE_MAILBOX = {uid: head + b"\r\nbody\r\n" for uid, head in _HOSTILE.items()} | {
+    _GOOD_UID: MESSAGE
+}
+
+
+async def test_a_mail_that_cannot_be_read_in_full_stops_only_itself() -> None:
+    with ScriptedIMAPServer(mailbox=_HOSTILE_MAILBOX) as server:
+        rows = await _list(server, limit=20)
+        adapter = loopback_adapter_for(server.port, watch_folders=())
+        try:
+            details = {
+                uid: await adapter.get_message(folder="INBOX", imap_uid=str(uid))
+                for uid in _HOSTILE_MAILBOX
+            }
+        finally:
+            await adapter.disconnect()
+
+    listed = {int(row.imap_uid): row for row in rows}
+    assert list(listed) == sorted(_HOSTILE_MAILBOX, reverse=True)
+    for row in rows:
+        # What an Agent is handed is stored and sent as JSON.
+        assert row.model_dump_json()
+    for uid, detail in details.items():
+        assert detail.model_dump_json()
+        assert detail.text.strip() == "body"
+        assert (detail.subject, detail.sender) == (
+            listed[uid].subject,
+            listed[uid].sender,
+        )
+    assert listed[_GOOD_UID].unreadable == details[_GOOD_UID].unreadable == ()
+    assert (listed[1].subject, listed[1].sender) == ("Bounce", None)
+    assert "MAILER-DAEMON" in listed[1].unreadable[0]
+    assert "nobody" in listed[2].unreadable[0]
+    assert [to.address for to in listed[2].cc] == ["good@example.test"]
+    assert "bogus" in listed[3].subject
+    assert "9999" in listed[5].unreadable[0]
+    assert (listed[7].subject, listed[7].sender) == ("Deep", None)
+    assert listed[7].unreadable
+    assert "x-bogus" in details[9].unreadable[0]
+    assert "too long" in details[10].unreadable[0]
+
+
+async def test_a_watched_folder_goes_on_after_every_mail_it_cannot_read_in_full() -> (
+    None
+):
+    with (
+        ScriptedSMTPServer() as smtp,
+        ScriptedIMAPServer(
+            unseen_uids=tuple(str(uid) for uid in _HOSTILE_MAILBOX),
+            message_for={str(uid): mail for uid, mail in _HOSTILE_MAILBOX.items()},
+        ) as server,
+    ):
+        adapter = loopback_adapter_for(
+            server.port, smtp_port=smtp.port, watch_folders=("INBOX",)
+        )
+        await adapter.connect()
+        connections = server.accepted_connections
+        stream = adapter.events()
+        read: dict[int, EmailEvent] = {}
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                for _mail in _HOSTILE_MAILBOX:
+                    event = await anext(stream)
+                    read[int(event.imap_uid)] = event
+                    await adapter.acknowledge(event)
+            assert server.accepted_connections == connections
+        finally:
+            await stream.aclose()
+            await adapter.disconnect()
+
+    assert list(read) == sorted(_HOSTILE_MAILBOX)
+    assert {uid for uid, event in read.items() if event.refusal} == {1, 7}
+    assert "MAILER-DAEMON" in read[1].refusal
+    assert "nobody" in read[2].unreadable[0]
+    assert all(event.model_dump_json() for event in read.values())
 
 
 # -- CHUNK-001 ---------------------------------------------------------------
@@ -1699,7 +1812,7 @@ async def test_a_watched_arrival_names_its_attachment_and_fetches_none_of_it() -
         item
         for item in watch_items
         if item.upper().startswith(("BODY[", "BODY.PEEK[", "RFC822"))
-    ] == ["RFC822.SIZE", "BODY.PEEK[HEADER]"] * len(watch_fetches)
+    ] == ["RFC822.SIZE", "BODY.PEEK[HEADER]<0.1048576>"] * len(watch_fetches)
     assert seen_after_watch == frozenset()
     assert (event.sender.address, event.subject) == (
         "reports@example.test",
@@ -1801,7 +1914,7 @@ async def test_a_download_transfers_only_the_selected_part() -> None:
         b"%PDF-1.4 second quotation",
     )
     assert (unnamed.name, unnamed.content) == ("", b"raw notes")
-    sections = [item for item in items if item != "BODY.PEEK[HEADER]"]
+    sections = [item for item in items if item != "BODY.PEEK[HEADER]<0.1048576>"]
     assert sections == ["BODY.PEEK[3]", "BODY.PEEK[4]"]
     assert seen == frozenset()
 
@@ -1844,7 +1957,11 @@ async def test_a_download_refuses_a_bad_index_a_missing_uid_and_an_oversize_part
             )
         finally:
             await adapter.disconnect()
-        sections = [item for item in _body_items(server) if item != "BODY.PEEK[HEADER]"]
+        sections = [
+            item
+            for item in _body_items(server)
+            if item != "BODY.PEEK[HEADER]<0.1048576>"
+        ]
 
     assert whole.content == attachment_bytes(_READ_ATTACHMENT_BYTES)
     assert sections == ["BODY.PEEK[2]"]

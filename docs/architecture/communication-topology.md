@@ -415,8 +415,11 @@ the same backoff until it is restored, released, or the Host stops. Restored Han
 Detail and watch FETCH use BODY.PEEK and leave server flags unchanged. Details
 and Handles report returned FLAGS; explicit mark_read alone sets Seen. Listing
 retains header-only UID batching in `plugins/builtin/email/adapter.py` and the
-summary fields declared by `perdura.abi.plugin.email.EmailMessageSummary`. SEARCH response size
-still depends on the mailbox. Watch retry/high-water and canonical provider-key
+summary fields declared by `perdura.abi.plugin.email.EmailMessageSummary`. A mail
+that cannot be read in full is a row like any other: each header field is read by
+itself, `unreadable` says what cannot be, and a value that is unknown is null. One
+whose whole description cannot be read is asked for its header alone. A header is
+fetched up to 1 MiB. SEARCH response size still depends on the mailbox. Watch retry/high-water and canonical provider-key
 deduplication operate independently of Seen.
 
 `plugins/builtin/email/imap_fetch.py` is the one BODYSTRUCTURE reader: it lists
@@ -441,11 +444,11 @@ RFC822.SIZE, BODYSTRUCTURE and the header as PEEK, through the same reader, so
 `EmailEvent` carries the header facts, the message size and the attachment
 metadata a read would list, and no body. A message with no text or HTML part,
 attachment-only or empty, is an event like any other and reads as empty bodies
-with its attachments. A message whose From names no sender, whose
-header names an address that is no mailbox, or whose BODYSTRUCTURE cannot be
-read is handed on with its `refusal`, and `EmailInboundService` states it to
-the Context that watches the folder as `event.source_item_refused`; so does it
-with a mail the Context itself refuses.
+with its attachments. A message whose From names no sender that can be read, or
+whose BODYSTRUCTURE cannot be read, is handed on with its `refusal`, and
+`EmailInboundService` states it to the Context that watches the folder as
+`event.source_item_refused`; so does it with a mail the Context itself refuses.
+Any other mail is taken in, and its Message says what of it cannot be read.
 `normalize_email_event` renders that event as the
 Message text: the folder and UID `EmailHandle.open` takes, subject, sender,
 recipients, date, size and each attachment's index, name, type and encoded size,

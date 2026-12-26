@@ -565,9 +565,9 @@ async def test_standard_email_adapter_reuses_serialized_imap_client(
     assert [item.imap_uid for item in messages] == ["101", "102"]
     assert imap_client.selected_folders == ["INBOX", "INBOX"]
     assert imap_client.uid_calls == [
-        ("FETCH", ("101", "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER])")),
+        ("FETCH", ("101", "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER]<0.1048576>)")),
         ("FETCH", ("101", "(BODY.PEEK[1])")),
-        ("FETCH", ("102", "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER])")),
+        ("FETCH", ("102", "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER]<0.1048576>)")),
         ("FETCH", ("102", "(BODY.PEEK[1])")),
     ]
 

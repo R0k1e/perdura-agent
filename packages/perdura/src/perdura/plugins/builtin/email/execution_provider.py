@@ -254,6 +254,11 @@ class EmailExecutionProvider:
                 raise ValueError(
                     "email.reply requires the canonical RFC parent Message-ID"
                 )
+            if original.sender is None:
+                raise ValueError(
+                    "email.reply: the sender of this message cannot be read: "
+                    + "; ".join(original.unreadable)
+                )
             draft = EmailSendDraft(
                 subject=original.subject
                 if original.subject.lower().startswith("re:")

@@ -11,8 +11,9 @@ from base64 import b64decode, b64encode
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.errors import HeaderParseError
 from email.header import decode_header, make_header
-from email.message import EmailMessage, Message
+from email.message import EmailMessage
 from email.policy import SMTP, default
 from email.utils import (
     format_datetime,
@@ -52,12 +53,12 @@ from perdura.abi.plugin.gateway import (
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.plugins.builtin.email.imap_fetch import (
     FetchRecord,
-    FetchReplyError,
     MessagePart,
     decoded_part_bytes,
     decoded_part_text,
     fetch_records,
     fetched_sections,
+    readable_text,
     uid_sets,
 )
 from perdura.plugins.builtin.email.mail_worker import (
@@ -85,24 +86,38 @@ from perdura.plugins.builtin.email.transport import (
 )
 from perdura.plugins.gateway.common.ingress_acceptance import IngressAcceptance
 from perdura.plugins.gateway.common.poll_failures import PollFailureStreak
+from perdura.primitive.text import clip_cell
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
+# A sender chooses how long a header is; a mail with a longer one is read this far.
+_HEADER_LIMIT = 1024 * 1024
+# How much of what cannot be read is quoted.
+_UNREADABLE_CHARS = 200
+_UNREAD_STRUCTURE = (
+    "the mail server described its parts in a way that cannot be read, so its "
+    "text and attachments are unknown"
+)
 # What a listing asks the server for, and all it asks: the flags, the shape of the
 # message and the header fields a row is made of. Every body section is a PEEK, so
 # reading a row never sets ``\Seen``, and no section names message text.
 _LIST_FETCH_ITEMS = (
     "(UID FLAGS BODYSTRUCTURE "
-    "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)])"
+    "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID)]"
+    f"<0.{_HEADER_LIMIT}>)"
 )
 # What a read or a download asks before any content: the flags, the parts and the
 # whole header. The content that follows is fetched by section, one PEEK naming
 # only the selected text and HTML parts or the one attachment part.
-_DETAIL_FETCH_ITEMS = "(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER])"
+_DETAIL_FETCH_ITEMS = f"(UID FLAGS BODYSTRUCTURE BODY.PEEK[HEADER]<0.{_HEADER_LIMIT}>)"
 # What the watch asks about a new message: the read's structure and header and the
 # message's size, so the event can say what is there without fetching any of it.
-_WATCH_FETCH_ITEMS = "(UID FLAGS RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER])"
+_WATCH_FETCH_ITEMS = (
+    f"(UID FLAGS RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER]<0.{_HEADER_LIMIT}>)"
+)
+# What is asked again of a message whose whole description cannot be read.
+_HEADER_FETCH_ITEMS = f"(UID FLAGS BODY.PEEK[HEADER]<0.{_HEADER_LIMIT}>)"
 # RFC 2683 asks clients to keep a command line short. The set a FETCH names may
 # take what is left of this after the tag imaplib writes (four letters and a
 # counter, budgeted at sixteen characters), the command, the items and the CRLF.
@@ -113,17 +128,46 @@ _UID_SET_LIMIT = _MAX_COMMAND_LINE - len(
 
 
 def _decode_header_value(raw_value: str) -> str:
-    if not raw_value:
-        return ""
-    decoded_parts = decode_header(raw_value)
-    return str(make_header(decoded_parts))
+    """The text of a header field, as written where its encoding cannot be undone."""
+
+    try:
+        raw_value = str(make_header(decode_header(raw_value)))
+    except (LookupError, ValueError, HeaderParseError):
+        pass
+    return readable_text(raw_value)
 
 
-def _parse_addresses(raw_value: str) -> tuple[EmailAddress, ...]:
-    pairs = getaddresses([raw_value])
-    return tuple(
-        EmailAddress(address=address, name=name) for name, address in pairs if address
-    )
+def _parsed_field(name: str, source: str) -> str:
+    try:
+        return str(default.header_fetch_parse(name, source))
+    except Exception:
+        # The standard library raises errors of many kinds, OverflowError and
+        # RecursionError among them, on a field that anyone can write.
+        return "".join(source.splitlines())
+
+
+def _parse_addresses(
+    field: str, raw_value: str
+) -> tuple[tuple[EmailAddress, ...], tuple[str, ...]]:
+    """The addresses of one field, and what it says that is no address."""
+
+    try:
+        pairs = getaddresses([raw_value])
+    except RecursionError:
+        return (), (f"its {field} header cannot be read",)
+    addresses: list[EmailAddress] = []
+    unreadable: list[str] = []
+    for name, address in pairs:
+        if not address:
+            continue
+        try:
+            addresses.append(EmailAddress(address=address, name=readable_text(name)))
+        except ValueError:
+            unreadable.append(readable_text(address))
+    if not unreadable:
+        return tuple(addresses), ()
+    said = clip_cell(", ".join(unreadable), _UNREADABLE_CHARS)
+    return tuple(addresses), (f"its {field} header names what is no address: {said}",)
 
 
 def _parse_received_at(raw_value: str) -> str:
@@ -131,11 +175,11 @@ def _parse_received_at(raw_value: str) -> str:
         return ""
     try:
         parsed = parsedate_to_datetime(raw_value)
-    except (TypeError, ValueError, IndexError):
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat()
+    except (TypeError, ValueError, IndexError, OverflowError):
         return ""
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC).isoformat()
 
 
 @dataclass(frozen=True)
@@ -147,45 +191,58 @@ class _HeaderFacts:
     sender: EmailAddress | None
     to: tuple[EmailAddress, ...]
     cc: tuple[EmailAddress, ...]
+    bcc: tuple[EmailAddress, ...]
     received_at: str
+    in_reply_to: str
+    references: tuple[str, ...]
+    raw_headers: dict[str, str]
+    unreadable: tuple[str, ...]
+    """What the header says that cannot be read, a sender it does not name included."""
 
 
-def _header_facts(message: Message) -> _HeaderFacts:
-    """The one place a message's From, Subject, To, Cc, Message-Id and Date are read.
+def _header_facts(header: bytes | None) -> _HeaderFacts:
+    """The one place a message's header fields are read, each by itself.
 
-    ``sender`` is ``None`` when no From address parses; what that means is each
-    caller's own decision, because a listing, a read and a watch answer it
-    differently.
+    A field that cannot be read is named and takes no other field with it.
     """
 
-    from_addresses = _parse_addresses(str(message.get("From") or ""))
-    return _HeaderFacts(
-        rfc_message_id=str(message.get("Message-Id") or ""),
-        subject=_decode_header_value(str(message.get("Subject") or ""))
-        or "(no subject)",
-        sender=from_addresses[0] if from_addresses else None,
-        to=_parse_addresses(str(message.get("To") or "")),
-        cc=_parse_addresses(str(message.get("Cc") or "")),
-        received_at=_parse_received_at(str(message.get("Date") or "")),
+    fields = (
+        [] if header is None else list(email.message_from_bytes(header).raw_items())
     )
-
-
-def _refused_email(
-    folder: str, uid: str, uidvalidity: str, header: bytes, reason: str
-) -> EmailEvent:
-    # The legacy policy hands a header over as it is written.
-    message = email.message_from_bytes(header)
-    headers = {key: _decode_header_value(str(value)) for key, value in message.items()}
-    headers["From"] = _decode_header_value(str(message.get("From") or ""))
-    return EmailEvent(
-        folder=folder,
-        imap_uid=uid,
-        uidvalidity=uidvalidity,
-        sender=None,
-        refusal=reason,
-        subject=_decode_header_value(str(message.get("Subject") or ""))
-        or "(no subject)",
-        raw_headers=headers,
+    parsed: dict[str, str] = {}
+    for name, source in fields:
+        parsed.setdefault(name.lower(), _parsed_field(name, str(source)))
+    senders, unread_from = _parse_addresses("From", parsed.get("from", ""))
+    to, unread_to = _parse_addresses("To", parsed.get("to", ""))
+    cc, unread_cc = _parse_addresses("Cc", parsed.get("cc", ""))
+    bcc, unread_bcc = _parse_addresses("Bcc", parsed.get("bcc", ""))
+    unreadable = (*unread_from, *unread_to, *unread_cc, *unread_bcc)
+    if header is None:
+        unreadable = ("the mail server described it in a way that cannot be read",)
+    elif not senders and not unread_from:
+        unreadable = ("its From header names no sender", *unreadable)
+    if header is not None and len(header) >= _HEADER_LIMIT:
+        unreadable = (*unreadable, "its header is too long to be read to its end")
+    received_at = _parse_received_at(parsed.get("date", ""))
+    if parsed.get("date") and not received_at:
+        said = clip_cell(readable_text(parsed["date"]), _UNREADABLE_CHARS)
+        unreadable = (*unreadable, f"its Date header names what is no date: {said}")
+    return _HeaderFacts(
+        rfc_message_id=readable_text(parsed.get("message-id", "")),
+        subject=_decode_header_value(parsed.get("subject", ""))
+        or ("(unknown subject)" if header is None else "(no subject)"),
+        sender=senders[0] if senders else None,
+        to=to,
+        cc=cc,
+        bcc=bcc,
+        received_at=received_at,
+        in_reply_to=readable_text(parsed.get("in-reply-to", "")),
+        references=tuple(readable_text(parsed.get("references", "")).split()),
+        raw_headers={
+            name: _decode_header_value(_parsed_field(name, str(source)))
+            for name, source in fields
+        },
+        unreadable=unreadable,
     )
 
 
@@ -344,10 +401,22 @@ def _attachment_metadata(record: FetchRecord) -> tuple[EmailAttachmentMeta, ...]
     )
 
 
-def _body_text(part: MessagePart | None, sections: Mapping[str, bytes]) -> str:
+def _body_text(
+    part: MessagePart | None, sections: Mapping[str, bytes]
+) -> tuple[str, tuple[str, ...]]:
+    """A body, and what cannot be read of it."""
+
     if part is None:
-        return ""
-    return decoded_part_text(part, sections.get(part.section, b""))
+        return "", ()
+    payload = sections.get(part.section, b"")
+    try:
+        return readable_text(decoded_part_text(part, payload)), ()
+    except (LookupError, ValueError):
+        charset = clip_cell(readable_text(part.charset), _UNREADABLE_CHARS)
+        return decoded_part_bytes(part, payload).decode("utf-8", "replace"), (
+            f"its {part.content_type} body names the unknown character set "
+            f"{charset!r} and is shown as UTF-8",
+        )
 
 
 def _parse_detail(
@@ -357,16 +426,10 @@ def _parse_detail(
     folder: str,
     imap_uid: str,
 ) -> EmailMessageDetail:
-    message = email.message_from_bytes(record.header, policy=default)
-    facts = _header_facts(message)
-    if facts.sender is None:
-        raise ValueError(
-            "StandardEmailAdapter.get_message: message missing From header"
-        )
+    facts = _header_facts(record.header)
     text_part, html_part = record.body_parts()
-    text_body = _body_text(text_part, sections)
-    html_body = _body_text(html_part, sections)
-    unread = "\\Seen" not in record.flags
+    text_body, unread_text = _body_text(text_part, sections)
+    html_body, unread_html = _body_text(html_part, sections)
     return EmailMessageDetail(
         imap_uid=imap_uid,
         rfc_message_id=facts.rfc_message_id,
@@ -375,17 +438,21 @@ def _parse_detail(
         sender=facts.sender,
         to=facts.to,
         cc=facts.cc,
-        bcc=_parse_addresses(str(message.get("Bcc") or "")),
+        bcc=facts.bcc,
         text=text_body,
         html=html_body,
         attachments=_attachment_metadata(record),
         received_at=facts.received_at,
-        unread=unread,
-        in_reply_to=str(message.get("In-Reply-To") or ""),
-        references=tuple(str(message.get("References") or "").split()),
-        raw_headers={
-            key: _decode_header_value(value) for key, value in message.items()
-        },
+        unread=record.unread,
+        in_reply_to=facts.in_reply_to,
+        references=facts.references,
+        raw_headers=facts.raw_headers,
+        unreadable=(
+            *facts.unreadable,
+            *(() if record.parts is not None else (_UNREAD_STRUCTURE,)),
+            *unread_text,
+            *unread_html,
+        ),
     )
 
 
@@ -989,12 +1056,7 @@ class StandardEmailAdapter:
                     f"folder={folder!r} imap_uid={uid_set!r} status={status!r}"
                 )
             reply_pieces.extend(_imap_items(fetch_data))
-        try:
-            records = fetch_records(reply_pieces)
-        except FetchReplyError as error:
-            raise RuntimeError(
-                f"StandardEmailAdapter.list_messages: {error}; folder={folder!r}"
-            ) from error
+        records = fetch_records(reply_pieces)
         if not any(str(uid) in records for uid in selected):
             raise RuntimeError(
                 "StandardEmailAdapter.list_messages: FETCH carried no message; "
@@ -1007,17 +1069,9 @@ class StandardEmailAdapter:
                 # Expunged between SEARCH and FETCH: the server answers only for
                 # the UIDs that still exist.
                 continue
-            facts = _header_facts(
-                email.message_from_bytes(record.header, policy=default)
-            )
-            if facts.sender is None:
-                logger.warning(
-                    "[email] omitting listed message with no parsable From header "
-                    "folder={!r} imap_uid={!r}",
-                    folder,
-                    record.uid,
-                )
-                continue
+            if record.header is None:
+                record = self._header_record(imap_client, record)
+            facts = _header_facts(record.header)
             rows.append(
                 EmailMessageSummary(
                     imap_uid=record.uid,
@@ -1028,8 +1082,13 @@ class StandardEmailAdapter:
                     to=facts.to,
                     cc=facts.cc,
                     received_at=facts.received_at,
-                    unread="\\Seen" not in record.flags,
+                    unread=record.unread,
                     has_attachments=record.has_attachments,
+                    unreadable=(
+                        facts.unreadable
+                        if record.parts is not None
+                        else (*facts.unreadable, _UNREAD_STRUCTURE)
+                    ),
                 )
             )
         return rows, max(0, len(raw_uids) - len(selected))
@@ -1074,6 +1133,8 @@ class StandardEmailAdapter:
         caller = "StandardEmailAdapter.fetch_attachment"
         imap_client = self._ensure_imap_client()
         record = self._message_structure(imap_client, folder, imap_uid, caller=caller)
+        if record.parts is None:
+            raise ValueError(f"{caller}: imap_uid={imap_uid!r}: {_UNREAD_STRUCTURE}")
         attachments = record.attachments
         if not 0 <= index < len(attachments):
             raise ValueError(
@@ -1110,14 +1171,23 @@ class StandardEmailAdapter:
         status, fetch_data = imap_client.uid("FETCH", uid, _DETAIL_FETCH_ITEMS)
         if status != "OK":
             raise KeyError(f"{caller}: imap_uid={imap_uid!r} not found")
-        try:
-            records = fetch_records(_imap_items(fetch_data))
-        except FetchReplyError as error:
-            raise RuntimeError(f"{caller}: {error}; folder={folder!r}") from error
-        record = records.get(str(int(uid)))
+        record = fetch_records(_imap_items(fetch_data)).get(str(int(uid)))
         if record is None:
             raise KeyError(f"{caller}: imap_uid={imap_uid!r} not found")
-        return record
+        return (
+            self._header_record(imap_client, record)
+            if record.header is None
+            else record
+        )
+
+    @staticmethod
+    def _header_record(imap_client: imaplib.IMAP4, record: FetchRecord) -> FetchRecord:
+        """The flags and the header of a message whose description cannot be read."""
+
+        status, fetch_data = imap_client.uid("FETCH", record.uid, _HEADER_FETCH_ITEMS)
+        if status != "OK":
+            return record
+        return fetch_records(_imap_items(fetch_data)).get(record.uid, record)
 
     def _fetch_sections(
         self,
@@ -1406,67 +1476,30 @@ class StandardEmailAdapter:
         status, fetch_data = imap_client.uid("FETCH", uid, _WATCH_FETCH_ITEMS)
         if status != "OK":
             raise _TransientFetchFailure(f"IMAP refused FETCH; status={status!r}")
-        try:
-            records = fetch_records(_imap_items(fetch_data))
-        except FetchReplyError:
-            return _refused_email(
-                folder,
-                uid,
-                uidvalidity,
-                self._fetch_header(imap_client, uid),
-                "the mail server described its structure in a way that cannot be read",
-            )
-        record = records.get(str(int(uid)))
+        record = fetch_records(_imap_items(fetch_data)).get(str(int(uid)))
         if record is None:
             raise _TransientFetchFailure("FETCH carried no message")
-        parsed = email.message_from_bytes(record.header, policy=default)
-        try:
-            facts = _header_facts(parsed)
-        except ValueError:
-            return _refused_email(
-                folder,
-                uid,
-                uidvalidity,
-                record.header,
-                "its header names an address that is no mailbox",
-            )
-        if facts.sender is None:
-            return _refused_email(
-                folder,
-                uid,
-                uidvalidity,
-                record.header,
-                "its From header names no sender that can be read",
-            )
+        if record.header is None:
+            record = self._header_record(imap_client, record)
+        facts = _header_facts(record.header)
+        refusal = "" if facts.sender is not None else "; ".join(facts.unreadable)
+        if record.parts is None:
+            refusal = _UNREAD_STRUCTURE
         return EmailEvent(
             uidvalidity=uidvalidity,
             imap_uid=uid,
             folder=folder,
             subject=facts.subject,
-            sender=facts.sender,
+            sender=None if refusal else facts.sender,
+            refusal=refusal,
             to=facts.to,
             cc=facts.cc,
             received_at=facts.received_at,
             size_bytes=record.size,
             attachments=_attachment_metadata(record),
             rfc_message_id=facts.rfc_message_id,
-            in_reply_to=str(parsed.get("In-Reply-To") or ""),
-            references=tuple(str(parsed.get("References") or "").split()),
-            raw_headers={
-                key: _decode_header_value(value) for key, value in parsed.items()
-            },
+            in_reply_to=facts.in_reply_to,
+            references=facts.references,
+            raw_headers=facts.raw_headers,
+            unreadable=facts.unreadable,
         )
-
-    @staticmethod
-    def _fetch_header(imap_client: imaplib.IMAP4, uid: str) -> bytes:
-        """The header alone, of a mail whose whole description cannot be read."""
-
-        status, fetch_data = imap_client.uid("FETCH", uid, "(UID BODY.PEEK[HEADER])")
-        if status != "OK":
-            raise _TransientFetchFailure(f"IMAP refused FETCH; status={status!r}")
-        try:
-            return fetched_sections(_imap_items(fetch_data), str(int(uid))).get(
-                "HEADER", b""
-            )
-        except FetchReplyError:
-            return b""

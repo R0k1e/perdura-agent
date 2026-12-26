@@ -26,7 +26,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 from perdura.plugins.builtin.email.imap_fetch import (
     FetchRecord,
-    FetchReplyError,
     fetch_records,
     uid_sets,
 )
@@ -197,11 +196,41 @@ def test_a_description_that_says_attachment_is_not_a_disposition() -> None:
     assert record.has_attachments is False
 
 
-def test_a_body_structure_that_cannot_be_read_raises_naming_the_uid() -> None:
-    wire = b'4 (UID 4 FLAGS () BODYSTRUCTURE ("TEXT" "PLAIN") ' + _SECTION + b" NIL)"
+_DEEP = b"(" * 3000 + _PLAIN + b' "MIXED" NIL NIL NIL)' * 3000
 
-    with pytest.raises(FetchReplyError, match=r"uid=4"):
-        fetch_records(_as_imaplib(wire))
+
+@pytest.mark.parametrize("structure", [b'("TEXT" "PLAIN")', _DEEP], ids=["cut", "deep"])
+def test_a_body_structure_that_cannot_be_read_leaves_the_header_and_the_others(
+    structure: bytes,
+) -> None:
+    good = _Message(uid=5, flags=(), header=b"H: 1\r\n\r\n", attached=False)
+    records = fetch_records(
+        [*_as_imaplib(_wire_with_structure(structure)), *_reply(4, good.items())]
+    )
+
+    assert _seen({"5": records["5"]}) == {"5": good.record()}
+    assert (records["3"].header, records["3"].parts) == (b"Subject: x\r\n\r\n", None)
+    assert records["3"].has_attachments is None
+
+
+def test_a_reply_that_cannot_be_read_leaves_the_others() -> None:
+    good = _Message(uid=5, flags=(), header=b"H: 1\r\n\r\n", attached=False)
+    records = fetch_records([b"3 (UID 3 FLAGS (", *_reply(4, good.items())])
+
+    assert _seen({"5": records["5"]}) == {"5": good.record()}
+    assert records["3"] == FetchRecord(uid="3", flags=None, header=None, parts=None)
+
+
+@pytest.mark.parametrize("name", [b"=?utf-8?b?a?=", b"=?utf-7?q?+2AA-?="])
+def test_a_filename_no_store_would_take_is_still_text(name: bytes) -> None:
+    structure = (
+        b'("TEXT" "PLAIN" ("NAME" "' + name + b'") NIL NIL "7BIT" 1 1 NIL '
+        b'("ATTACHMENT" NIL) NIL NIL)'
+    )
+    record = fetch_records(_as_imaplib(_wire_with_structure(structure)))["3"]
+
+    (attachment,) = record.attachments
+    assert attachment.filename.encode()
 
 
 @pytest.mark.parametrize("literals", (False, True), ids=("quoted", "literal"))

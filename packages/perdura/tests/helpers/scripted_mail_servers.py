@@ -450,6 +450,7 @@ class ScriptedIMAPServer:
         interleave_flag_updates: bool = False,
         structure_literals: bool = False,
         unreadable_structure_uids: frozenset[int] = frozenset(),
+        ignore_partial: bool = False,
         capabilities: tuple[str, ...] = ("IDLE", "MOVE"),
         authenticated_capabilities: tuple[str, ...] | None = None,
         uidvalidity: int = 1,
@@ -479,6 +480,7 @@ class ScriptedIMAPServer:
         self._interleave_flag_updates = interleave_flag_updates
         self._structure = _Structure(literals=structure_literals)
         self._unreadable_structure_uids = unreadable_structure_uids
+        self._ignore_partial = ignore_partial
         self.capabilities = capabilities
         self._authenticated_capabilities = authenticated_capabilities
         self._xoauth2 = xoauth2
@@ -767,7 +769,9 @@ class ScriptedIMAPServer:
         if match is None:
             return (f"{tag} BAD unsupported FETCH\r\n".encode(),)
         requested = _uid_set(match.group(1))
-        items = re.findall(r"[A-Za-z0-9.]+(?:\[[^\]]*\])?", match.group(2))
+        items = re.findall(
+            r"[A-Za-z0-9.]+(?:\[[^\]]*\](?:<\d+\.\d+>)?)?", match.group(2)
+        )
         self.fetched_uids.extend(str(uid) for uid in requested)
         self._observations.changed()
         if self._empty_fetch:
@@ -834,10 +838,12 @@ class ScriptedIMAPServer:
             elif name == "RFC822.SIZE":
                 pieces.append(f"RFC822.SIZE {len(raw)}".encode())
             elif name.startswith(("BODY[", "BODY.PEEK[")):
-                section = item.partition("[")[2].rstrip("]")
-                pieces.append(
-                    f"BODY[{section}] ".encode() + _literal(_section(raw, section))
-                )
+                section, _, partial_range = item.partition("[")[2].partition("]")
+                octets, origin = _section(raw, section), ""
+                if partial_range and not self._ignore_partial:
+                    start, size = map(int, partial_range.strip("<>").split("."))
+                    octets, origin = octets[start : start + size], f"<{start}>"
+                pieces.append(f"BODY[{section}]{origin} ".encode() + _literal(octets))
             else:
                 raise AssertionError(f"scripted IMAP server has no item {item!r}")
         uid_piece = f"UID {uid}".encode()
