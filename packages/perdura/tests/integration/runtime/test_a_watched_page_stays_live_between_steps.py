@@ -201,11 +201,9 @@ async def test_a_paused_contexts_page_keeps_its_network(
 async def test_a_refused_background_request_is_not_the_next_actions_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The page asks a host nothing granted, after the call that opened it has
-    # returned, so the Agent is away when the request is refused.
-    with PollingOrigin(
-        polls="http://ungranted.example.test", start_after_ms=1500
-    ) as origin:
+    # The page asks a link-local address, which no permission grants, after the
+    # call that opened it has returned, so the Agent is away when it is refused.
+    with PollingOrigin(polls="http://169.254.169.254", start_after_ms=1500) as origin:
         turns = (_open_and_park(origin.port), "Watching.", _FAIL_OWN_WAY, "Read.")
         async with scripted_inference(tmp_path, monkeypatch, turns):
             async with open_lane_host(tmp_path) as host:

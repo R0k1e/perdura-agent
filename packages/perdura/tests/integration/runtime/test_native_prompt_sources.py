@@ -35,6 +35,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
+from helpers.streaming_origin import StreamingOrigin
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -329,7 +330,7 @@ def writes(folder):
 
 async def connects():
     try:
-        await web.download("https://any-host.invalid/file")
+        await web.download(__ORIGIN__)
     except PermissionError:
         return False
     except Exception:
@@ -351,12 +352,20 @@ async def connects():
 async def test_the_stated_permissions_are_the_ones_code_meets(
     outside_tmp: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, str]
 ) -> None:
+    with StreamingOrigin() as origin:
+        program = _WRITE_EVERYWHERE.replace("__ORIGIN__", repr(origin.url("/hello")))
+        await _states_what_code_meets(outside_tmp, monkeypatch, settings, program)
+
+
+async def _states_what_code_meets(
+    root: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, str], program: str
+) -> None:
     async with scripted_inference(
-        outside_tmp,
+        root,
         monkeypatch,
-        (code_tool_turn("Write in each folder.", _WRITE_EVERYWHERE), "Done."),
+        (code_tool_turn("Write in each folder.", program), "Done."),
     ) as inference:
-        async with open_lane_host(outside_tmp) as host:
+        async with open_lane_host(root) as host:
             changed = await host.http.patch(
                 "/ui-api/v1/settings/instance",
                 json={"execution": settings},

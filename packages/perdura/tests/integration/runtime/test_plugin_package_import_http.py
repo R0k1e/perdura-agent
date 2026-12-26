@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import socket
 import zipfile
 from collections.abc import Callable
 from functools import partial
@@ -48,6 +47,7 @@ _EXPORT_PATH = "/ui-api/v1/plugins/tool-web/0.1.0/package"
 async def test_a_marketplace_response_cannot_publish_after_observed_instance_loss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: bool
 ) -> None:
+    _put_fake_codex_cli_on_path(tmp_path, monkeypatch)
     manifest_requested = anyio.Event()
     release_manifest = anyio.Event()
     manifest_delivered = anyio.Event()
@@ -124,18 +124,6 @@ async def test_a_marketplace_response_cannot_publish_after_observed_instance_los
         assert (store_root / "replacement.txt").read_text() == "separate owner"
     else:
         assert not store_root.exists(), tuple(store_root.rglob("*"))
-
-
-@pytest.fixture(autouse=True)
-def _deny_outbound_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
-    original_connect = socket.socket.connect
-
-    def connect(sock: socket.socket, address: object) -> None:
-        if sock.family in {socket.AF_INET, socket.AF_INET6}:
-            raise OSError("Outbound network is denied in candidate-route tests")
-        original_connect(sock, address)
-
-    monkeypatch.setattr(socket.socket, "connect", connect)
 
 
 @pytest.fixture(autouse=True)

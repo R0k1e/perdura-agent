@@ -20,6 +20,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId
@@ -345,7 +346,10 @@ async def test_owned_parent_child_hops_preserve_external_boundaries(
     child_goal = "Check inherited boundaries and reply."
     parent_route = parent_goal
     child_route = child_goal
-    with GoalRoutedInferenceServer(("Sibling is idle.",)) as inference:
+    with (
+        GoalRoutedInferenceServer(("Sibling is idle.",)) as inference,
+        WireRecordingOrigin() as origin,
+    ):
         await configure_local_provider(root, inference.port, monkeypatch)
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
@@ -411,7 +415,7 @@ outside_report = await work.create("Outside report", refs=[request_id], done_whe
 await outside_report.complete(title="Outside report", files=[{str(outside)!r}])
 for method in ["POST", "GET"]:
     try:
-        await web.request(method, "https://api.example.com/report")
+        await web.request(method, {origin.url("/report")!r})
     except OperationFailed as error:
         assert error.error.code != "object_permission_required", error
 await me.get(request_id).reply("child-ready")""",
@@ -488,6 +492,8 @@ await me.get(request_id).reply("child-ready")""",
             (child_code,) = first_child.code_run_ends
             assert child_code.outcome is CodeRunOutcome.SUCCEEDED, child_code.traceback
             assert _approval_cards(first_child) == []
+            reached = [item.method for item in origin.requests_for("/report")]
+            assert reached == ["POST", "GET"]
             assert (
                 len(
                     [

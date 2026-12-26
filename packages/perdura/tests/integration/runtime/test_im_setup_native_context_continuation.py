@@ -134,6 +134,8 @@ _IM_SETUP_CONTINUATION_ARGUMENTS = tuple[
 ]
 
 _QR_SCAN_URL = "https://weixin.example.test/native-context-qr"
+# A committed profile connects at once. Nothing listens here, so it is refused.
+_REFUSING_BASE_URL = "https://127.0.0.1:9/api"
 _SETUP_SECRET_NAME = "plugin.weixin.context.main.token"  # pragma: allowlist secret
 
 _BEGIN_SETUP = execute_python_turn(
@@ -693,7 +695,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-42",
                     token="controlled-weixin-secret",
-                    base_url="https://weixin.example.test/api",
+                    base_url=_REFUSING_BASE_URL,
                     user_id="weixin-user-42",
                 )
                 controlled_qr_login.credentials_ready.set()
@@ -930,7 +932,7 @@ async def test_unrelated_settings_and_fresh_execution_preserve_pending_setup(
                     controlled_qr_login.credentials = WeixinQRCredentials(
                         account_id="weixin-account-residency",
                         token="residency-weixin-secret",
-                        base_url="https://weixin.example.test/api",
+                        base_url=_REFUSING_BASE_URL,
                         user_id="weixin-user-residency",
                     )
                     controlled_qr_login.credentials_ready.set()
@@ -1046,7 +1048,7 @@ async def test_native_setup_begin_uses_its_owned_setup_resource(
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-approval-free",
                     token="approval-free-weixin-secret",
-                    base_url="https://weixin.example.test/api",
+                    base_url=_REFUSING_BASE_URL,
                     user_id="weixin-user-approval-free",
                 )
                 controlled_qr_login.credentials_ready.set()
@@ -1246,7 +1248,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                                         "fields": {
                                             "account_id": "weixin-peer-account",
                                             "token": "weixin-peer-secret",
-                                            "base_url": "https://weixin.example.test/api",
+                                            "base_url": _REFUSING_BASE_URL,
                                         },
                                     }
                                 ]
@@ -1348,7 +1350,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     controlled_qr_login.credentials = WeixinQRCredentials(
                         account_id="weixin-account-refreshed",
                         token="refreshed-weixin-secret",
-                        base_url="https://weixin.example.test/api",
+                        base_url=_REFUSING_BASE_URL,
                         user_id="weixin-user-refreshed",
                     )
                     controlled_qr_login.credentials_ready.set()
@@ -1615,7 +1617,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-cancelled",
                     token="cancelled-weixin-secret",
-                    base_url="https://weixin.example.test/api",
+                    base_url=_REFUSING_BASE_URL,
                     user_id="weixin-user-cancelled",
                 )
                 controlled_qr_login.credentials_ready.set()
@@ -1719,7 +1721,7 @@ async def test_native_context_setup_close_and_commit_race_is_serialized(
                     controlled_qr_login.credentials = WeixinQRCredentials(
                         account_id="weixin-account-raced",
                         token="raced-weixin-secret",
-                        base_url="https://weixin.example.test/api",
+                        base_url=_REFUSING_BASE_URL,
                         user_id="weixin-user-raced",
                     )
                     controlled_qr_login.credentials_ready.set()
@@ -1873,7 +1875,7 @@ async def test_context_close_releases_pending_setup_before_late_credentials(
                 controlled_qr_login.credentials = WeixinQRCredentials(
                     account_id="weixin-account-closed",
                     token="closed-weixin-secret",
-                    base_url="https://weixin.example.test/api",
+                    base_url=_REFUSING_BASE_URL,
                     user_id="weixin-user-closed",
                 )
                 controlled_qr_login.credentials_ready.set()
@@ -2203,7 +2205,7 @@ async def _revocations_observation(
                     signals.credentials = WeixinQRCredentials(
                         account_id=f"weixin-account-{scenario}",
                         token=f"{scenario}-weixin-secret",
-                        base_url="https://weixin.example.test/api",
+                        base_url=_REFUSING_BASE_URL,
                         user_id=f"weixin-user-{scenario}",
                     )
                     signals.credentials_ready.set()

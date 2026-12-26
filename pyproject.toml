@@ -989,6 +989,7 @@ extra-paths = [
     "packages/perdura/tests",
     "tools/perdura_development/scripts",
     "tools/perdura_development/scripts/validation",
+    "tools/perdura_development/scripts/validation/outside_network",
 ]
 
 # Type-boundary rationale: patches.py performs intentional monkey-patching of stdlib builtins

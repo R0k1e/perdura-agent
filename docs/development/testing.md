@@ -37,6 +37,12 @@ Tests never read real credentials or the real home. A test that starts a Host
 or the CLI uses a temporary instance, a temporary `HOME` and an explicitly
 allocated port, and stubs the model provider.
 
+A test reaches only this machine. The root `conftest.py` refuses every other
+connection, datagram and name lookup of the test process and of the Python
+processes it starts, and fails the test with the address, also when the product
+handled the refusal. A test whose work is outside carries the marker `network`,
+`environment_install` or `platform_package_manager`.
+
 Gate tests assert behavior independent of execution speed. Use an event or
 committed state to prove ordering, and a held clock or a test-supplied bound
 to exercise deadline behavior. A generous backstop may diagnose a hung test.

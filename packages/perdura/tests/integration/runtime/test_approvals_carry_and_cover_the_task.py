@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import platform
-import socket
 import tempfile
 import textwrap
 import threading
@@ -27,6 +26,7 @@ from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.own_address import own_address
 from helpers.queued_inference import (
     ExecutePythonTurn,
     ProviderRequest,
@@ -786,10 +786,8 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
 ) -> None:
     root = tmp_path / "native-shell"
     # A raw Task socket must address the Host's routable origin, not its own
-    # isolated loopback. UDP connect selects the existing route without sending.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-        route.connect(("192.0.2.1", 9))
-        origin_host = str(route.getsockname()[0])
+    # isolated loopback.
+    origin_host = own_address()
     goal = "Read the native Shell approval fixture once."
     with _CountingOrigin(host=origin_host) as origin:
         command = [

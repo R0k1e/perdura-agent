@@ -38,6 +38,7 @@ from cryptography.hazmat.primitives import serialization
 from helpers.instance_cache import instance_cache_for_tests
 from helpers.native_shell_launch import native_shell_launch
 from helpers.network_object_admission import endpoint_authority
+from helpers.own_address import own_address
 from helpers.process_scratch import process_scratch_for_tests
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import create_tls_material
@@ -146,22 +147,6 @@ _OPERATION_ID = "handle:shell:job-1:invocation-1"
 _ORIGIN_GREETING = b"origin-greeting\n"
 
 
-def _host_address() -> str:
-    """The Host address a Task must leave its own namespace to reach.
-
-    Loopback would not do: the redirect deliberately excludes it, so a Task
-    reaching ``127.0.0.1`` stays inside its own namespace and never meets the
-    gateway at all — which is the property another test proves.
-    """
-
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("192.0.2.1", 9))
-        return str(probe.getsockname()[0])
-    finally:
-        probe.close()
-
-
 class _Origin:
     """A real TCP origin, and the record of who actually reached it."""
 
@@ -170,7 +155,7 @@ class _Origin:
         self.received = bytearray()
         self._http = http
         self._server: asyncio.AbstractServer | None = None
-        self.host = _host_address()
+        self.host = own_address()
         self.port = 0
 
     async def start(self, *, context: ssl.SSLContext | None = None) -> None:
@@ -225,7 +210,7 @@ class _Origin:
 
 class _UdpOrigin(asyncio.DatagramProtocol):
     def __init__(self) -> None:
-        self.host = _host_address()
+        self.host = own_address()
         self.port = 0
         self.received: list[bytes] = []
         self._transport: asyncio.DatagramTransport | None = None
@@ -597,7 +582,7 @@ class TestTransparentTaskGateway:
         workdir.mkdir(parents=True, exist_ok=True)
         # The private CA is a Task input, so it lives where the Task can read
         # it; the sandbox's own /tmp is a private tmpfs by construction.
-        material = create_tls_material(workdir / "tls", _host_address())
+        material = create_tls_material(workdir / "tls", own_address())
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(
             certfile=str(material.server_cert_path),
@@ -1543,7 +1528,7 @@ def _host_can_connect(port: int) -> tuple[bool, bool]:
 
     return (
         _connects(("127.0.0.1", port)),
-        _connects((_host_address(), port)),
+        _connects((own_address(), port)),
     )
 
 

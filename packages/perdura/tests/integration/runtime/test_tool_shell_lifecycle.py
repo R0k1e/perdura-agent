@@ -12,7 +12,6 @@ import json
 import os
 import platform
 import shutil
-import socket
 import tarfile
 import tempfile
 from collections.abc import Awaitable, Callable
@@ -41,6 +40,7 @@ from helpers.http_app import (
     http_app_token,
     read_test_context_state,
 )
+from helpers.own_address import own_address
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ExecutePythonTurn,
@@ -1847,15 +1847,6 @@ async def test_public_sudo_forwards_none_timeout_as_unbounded(
     assert output == {"exit_code": 0, "stdout": "elevated"}
 
 
-def _apt_host_address() -> str:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("192.0.2.1", 9))
-        return str(probe.getsockname()[0])
-    finally:
-        probe.close()
-
-
 class _AptRepository:
     def __init__(
         self,
@@ -1870,7 +1861,7 @@ class _AptRepository:
         self._redirect_port = redirect_port
         self._redirect_suffix = redirect_suffix
         self._server: asyncio.AbstractServer | None = None
-        self.host = bind_host or _apt_host_address()
+        self.host = bind_host or own_address()
         self._redirect_host = redirect_host or self.host
         self.port = 0
         self.requests: list[str] = []

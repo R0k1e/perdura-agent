@@ -17,6 +17,7 @@ import pytest
 from hypothesis import settings as hypothesis_settings
 from loguru import logger
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
+from perdura.infra import update_surface
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.plugin.builtin_declaration_documents import (
     write_builtin_declaration_documents,
@@ -88,6 +89,13 @@ importlib.import_module("isolated_user_home").isolate_test_process_home(os.envir
 importlib.import_module("installed_tailscale").refuse_to_start_installed_tailscale(
     os.environ
 )
+# Nor does any of them leave this machine, unless the test says so by its marker.
+sys.path.insert(0, str(_VALIDATION_SCRIPT_ROOT / "outside_network"))
+_refuse_outside = importlib.import_module("refuse_outside")
+_OUTSIDE_RECORD = Path(os.environ["HOME"]) / "outside-attempts.jsonl"
+_refuse_outside.hold_processes_to_this_machine(os.environ, _OUTSIDE_RECORD)
+_refuse_outside.refuse_to_go_outside()
+_OUTSIDE_MARKERS = ("network", "environment_install", "platform_package_manager")
 # The gate's prebuild links the same run root, so both use one authority.
 _schedule_weights = importlib.import_module("schedule_weights")
 _SCHEDULE_WEIGHTS_INI = "schedule_weights"
@@ -347,6 +355,68 @@ def dashboard_release_input() -> None:
 # yet. It is one decision, so it is stated once.
 hypothesis_settings.register_profile("perdura", deadline=None)
 hypothesis_settings.load_profile("perdura")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Let a test whose marker says that its work is outside leave this machine."""
+
+    if any(item.get_closest_marker(name) for name in _OUTSIDE_MARKERS):
+        os.environ[_refuse_outside.ALLOWED_ENV] = "1"
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown() -> Iterator[None]:
+    """Fail a test that tried to leave this machine.
+
+    Read after every fixture has ended: a fixture may attempt it as well, and
+    what a test replaced, such as a function of `os`, is itself again.
+    """
+
+    try:
+        return (yield)
+    finally:
+        os.environ.pop(_refuse_outside.ALLOWED_ENV, None)
+        attempts = _refuse_outside.take_attempts(_OUTSIDE_RECORD)
+        if attempts:
+            pytest.fail(
+                "a test may not go outside this machine:\n"
+                + "\n".join(json.dumps(attempt, indent=1) for attempt in attempts),
+                pytrace=False,
+            )
+
+
+class _NothingPublished:
+    """GitHub's answer for a product without a release, given on this machine."""
+
+    status = 404
+
+    def __init__(self, _host: str, timeout: int) -> None:
+        del timeout
+
+    def request(self, method: str, path: str, *, headers: dict[str, str]) -> None:
+        del method, path, headers
+
+    def getresponse(self) -> _NothingPublished:
+        return self
+
+    def read(self) -> bytes:
+        return b"{}"
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _release_lookup_stays_here() -> Iterator[None]:
+    """Every opened Dashboard page asks its Host for the latest release.
+
+    A test about releases replaces this answer with its own.
+    """
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(update_surface, "HTTPSConnection", _NothingPublished)
+        yield
 
 
 @pytest.fixture(autouse=True)

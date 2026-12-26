@@ -1192,40 +1192,36 @@ async def test_no_proxy_destinations_never_open_the_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     original = socket.getaddrinfo
+    origin = EchoOrigin()
 
     def resolve(host, port, *args, **kwargs):
         if host in ("direct.internal.invalid", b"direct.internal.invalid"):
-            return original("203.0.113.1", port, *args, **kwargs)
+            return original(origin.host, port, *args, **kwargs)
         return original(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", resolve)
-    async with _connect_proxy(1) as (proxy_port, requests):
-        destination = NetworkDestinationRequirement(
-            host="direct.internal.invalid", port=9
-        )
-        proxy = TaskEgressUpstreamProxy(
-            endpoint=f"http://127.0.0.1:{proxy_port}", no_proxy=(".internal.invalid",)
-        )
-        bridge = await _bridge(
-            tmp_path,
-            _authority(
-                grants=_grants(destination.host, 9),
-                upstream_proxy=proxy,
-                # Nothing answers the direct connection; how long it is tried
-                # is not what this checks.
-                policy=DEFAULT_NETWORK_STREAM_POLICY.model_copy(
-                    update={"connect_timeout_seconds": 1.0}
+    with origin:
+        async with _connect_proxy(origin.port) as (proxy_port, requests):
+            destination = NetworkDestinationRequirement(
+                host="direct.internal.invalid", port=origin.port
+            )
+            proxy = TaskEgressUpstreamProxy(
+                endpoint=f"http://127.0.0.1:{proxy_port}",
+                no_proxy=(".internal.invalid",),
+            )
+            bridge = await _bridge(
+                tmp_path,
+                _authority(
+                    grants=_grants(destination.host, origin.port),
+                    upstream_proxy=proxy,
                 ),
-            ),
-        )
-        try:
-            # The direct connection to an unrouted address fails or times out;
-            # what matters is that the proxy was never asked.
-            with pytest.raises(OSError):
-                async with bridge.client.open_tcp(destination):
-                    pass  # pragma: no cover
-        finally:
-            await bridge.server.close()
+            )
+            try:
+                async with bridge.client.open_tcp(destination) as stream:
+                    await stream.send(b"hello")
+                    assert await stream.receive() == b"hello"
+            finally:
+                await bridge.server.close()
     assert requests == []
 
 

@@ -6,7 +6,6 @@ import json
 import multiprocessing
 import re
 import shutil
-import socket
 import sys
 import tempfile
 from contextlib import AsyncExitStack
@@ -31,6 +30,7 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.inference_phases import SETTLED_PHASES
+from helpers.own_address import own_address
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
@@ -1759,9 +1759,7 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
 async def test_network_task_authority_reuses_actual_objects_and_expires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clients: str
 ) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-        route.connect(("192.0.2.1", 9))
-        address = str(route.getsockname()[0])
+    address = own_address()
     with (
         WireRecordingOrigin(host=address) as origin,
         WireRecordingOrigin(host=address) as other,
