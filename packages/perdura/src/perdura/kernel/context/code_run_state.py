@@ -687,6 +687,10 @@ class CodeRunRecord(BaseModel):
     fired_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The damaged row it only tells of: its failure is no code of the Agent's.
+    unreadable: UnreadableRow | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     claim_id: MessageId | None = None
     started_at: OccurredAt | None = None
     settled_message_id: MessageId | None = None
@@ -731,6 +735,7 @@ class CodeRunFigures(BaseModel):
     turn_message_id: MessageId | None = None
     subscription_id: SubscriptionId | None = None
     fired_message_id: MessageId | None = None
+    unreadable: UnreadableRow | None = None
     claim_id: MessageId | None = None
     submitted_at: OccurredAt
     started_at: OccurredAt | None = None

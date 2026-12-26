@@ -47,6 +47,18 @@ it.each([Locale.EN, Locale.ZH_CN])("states every recorded fact with its object i
   }
 });
 
+it.each([Locale.EN, Locale.ZH_CN])("says which stored record is damaged, not that code failed, in %s", (locale) => {
+  setLocale(locale);
+  const told = (kind: string) => activityLine({ ...base, kind: "code_run_outcome", number: 2, title: "door", terminal: { status: "failed", error: { summary: "damaged", exception_type: "RuntimeError" }, unreadable: { kind, key: "row-1" } } } as unknown as Item);
+  const lines = ["subscription", "event_action", "event_occurrence"].map(told);
+  expect(new Set(lines.map(line => line.lead)).size).toBe(3);
+  for (const line of lines) {
+    expect(line.lead).not.toBe(t("personal.activityLine.codeRunFailed", { number: 3 }));
+    expect(line.meta).toContain("door");
+    expect(line.meta).toContain("row-1");
+  }
+});
+
 it("separates what a fact is about from the reason it explains", () => {
   const allowed = activityLine(NAMED.find(([name]) => name === "interaction_response approve")![1]);
   expect(allowed.details?.map(detail => detail.value)).toContain("Check the service");

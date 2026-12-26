@@ -13,6 +13,7 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     InferenceTurnRecord,
+    UnreadableRow,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.primitive.identities import (
@@ -46,6 +47,8 @@ class CodeRunFact:
     # How long the code itself ran, where that was measured.
     execution_ms: int | None
     subscription_id: SubscriptionId | None = None
+    # The damaged row it only tells of, for a notice of the Host.
+    unreadable: UnreadableRow | None = None
     claim_id: MessageId | None = None
     settlement: CodeRunSettlement | None = None
     turn: InferenceTurnRecord | None = None

@@ -25,6 +25,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStatus,
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
+from perdura.contracts.messaging.channels import UnreadableRecord
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -178,6 +179,8 @@ class DashboardWorkActivityTerminal(_ActivityView):
     recorded_at: OccurredAt = Field(allow_inf_nan=False)
     status: DashboardCodeRunStatus
     error: DashboardCodeRunErrorView | None = None
+    # The damaged stored row this CodeRun only told of: no code of the Agent failed.
+    unreadable: UnreadableRecord | None = None
     # It ended because a call of its own was waiting for an approval that its
     # compute budget could not cover. The call did not run.
     waiting_for_approval: bool | None = None

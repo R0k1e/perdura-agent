@@ -72,6 +72,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStatus,
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
+from perdura.contracts.messaging.channels import UnreadableRecord
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -396,6 +397,9 @@ def _terminal(
         recorded_at=message.meta.at,
         status=fact.status,
         error=code_run_error(fact),
+        unreadable=None
+        if fact.unreadable is None
+        else UnreadableRecord(kind=fact.unreadable.kind, key=fact.unreadable.key),
         # A Step's exit, archived CodeRun or not, says it waited for approval.
         waiting_for_approval=True if _waited_for_approval(message) else None,
     )

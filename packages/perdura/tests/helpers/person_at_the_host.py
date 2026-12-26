@@ -170,6 +170,23 @@ class Person:
             await anyio.sleep(0.05)
         return found
 
+    async def damage_told(self, context: str) -> set[tuple[str, str]]:
+        """The damaged records, kind and key, that the activity says it told of."""
+
+        page = await self.view(
+            f"/ui-api/v1/contexts/{context}/activity", filter="code_runs", limit=1000
+        )
+        told = [
+            terminal["unreadable"]
+            for item in _ROWS.validate_python(page["items"])
+            if isinstance(terminal := item["terminal"], dict)
+        ]
+        return {
+            (str(record["kind"]), str(record["key"]))
+            for record in told
+            if isinstance(record, dict)
+        }
+
     async def personal(self) -> str:
         return str((await self.view("/ui-api/v1/personal-context"))["context_id"])
 

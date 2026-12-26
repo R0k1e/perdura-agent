@@ -974,7 +974,8 @@ def _context_work(
         _add_code_run(
             work,
             code_ms(run, archive),
-            failed=str(run.code_run_id) in failed,
+            # A notice of a damaged row is the Host's, no failed code of the Agent.
+            failed=run.unreadable is None and str(run.code_run_id) in failed,
         )
         if archive is not None:
             work.calls.extend(

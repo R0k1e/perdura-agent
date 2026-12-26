@@ -315,6 +315,18 @@ it("updates a retained CodeRun from a later terminal record without a duplicate 
   expect(container.querySelector(".records-row-end")?.firstChild?.textContent).toBe(t("workbench.codeRun.status.failed"));
 });
 
+it("shows the notice of a damaged record without calling it failed", async () => {
+  const run = codeRun("told", "survey", 3, 100, "failed", null);
+  const told = { ...run, inference_id: null, origin: "subscription", terminal: { ...run.terminal!, unreadable: { kind: "subscription", key: "event:one" } } } satisfies Item;
+  hooks.activity.mockReturnValue(query([told]));
+  hooks.inferences.mockReturnValue({ data: { items: [] } });
+  await render();
+  const row = container.querySelector('[data-kind="code_run"]');
+  expect(row?.querySelector(".records-row-text")?.textContent).toContain(t("personal.activityLine.triggerDamaged"));
+  expect(row?.querySelector(".records-row-note")?.textContent).toContain("event:one");
+  expect(row?.textContent).not.toContain(t("workbench.codeRun.status.failed"));
+});
+
 it("shows a CodeRun a Host stop interrupted as interrupted, in an Inference that did not fail", async () => {
   const interrupted = { ...codeRun("waiting", "survey", 3, 100, "failed", null), terminal: { message_id: "end-waiting", source_seq: 101, recorded_at: 101, status: "interrupted", error: { summary: "The CodeRun process stopped" } } } satisfies Item;
   const outcome = { ...interrupted, kind: "code_run_outcome", message_id: "end-waiting", source_seq: 101, recorded_at: 101 } satisfies Item;

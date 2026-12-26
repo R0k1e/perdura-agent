@@ -112,6 +112,9 @@ async def test_the_other_triggers_and_the_agent_go_on(
 
                     await _fires(host, events, "folder", context, more=1, since=before)
                     assert await _tellings(person, context, *harmed) == [1, 1]
+                    assert await _shown_as_damage(person, context) == {
+                        (SUBSCRIPTION.name, key) for key in harmed
+                    }
 
             async with open_lane_host(root) as host:
                 person = Person(host)
@@ -135,6 +138,19 @@ async def test_the_other_triggers_and_the_agent_go_on(
                 )["items"]
                 await _fires(host, events, "bell", context)
                 assert await _tellings(person, context, *harmed) == [1, 1]
+
+
+async def _shown_as_damage(person: Person, context: str) -> set[tuple[str, str]]:
+    """The records the activity calls damaged, none of them counted as failed code."""
+
+    told = await person.damage_told(context)
+    page = await person.view(f"/ui-api/v1/contexts/{context}/code-runs", limit=500)
+    runs = TypeAdapter(list[Json]).validate_python(page["items"])
+    # Code that a stop of the Host interrupted counts as failed.
+    ended = [run for run in runs if run["status"] in {"failed", "interrupted"}]
+    figures = await person.view(f"/ui-api/v1/contexts/{context}/observability")
+    assert figures["failed_code_run_count"] == len(ended) - len(told)
+    return told
 
 
 async def _row(person: Person, events: str, name: str) -> Json | None:

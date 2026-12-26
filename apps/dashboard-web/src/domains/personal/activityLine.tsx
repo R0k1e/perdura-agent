@@ -136,10 +136,20 @@ function eventSubject(source: EventFact["source"], kind: EventSourceKind | null)
     : { lead: t("personal.activityLine.eventTimer"), subject: sourceHeadline(source) };
 }
 
+type UnreadableRecord = NonNullable<NonNullable<Extract<ActivityItem, { kind: "code_run" }>["terminal"]>["unreadable"]>;
+
+/** The damaged stored record of a trigger that Perdura told the Agent of; no code of the Agent failed. */
+function damageLine(record: UnreadableRecord, trigger: string | null | undefined): ActivityLineParts {
+  const lead = record.kind === "subscription" ? "personal.activityLine.triggerDamaged"
+    : record.kind === "event_action" ? "personal.activityLine.triggerFunctionDamaged" : "personal.activityLine.triggerFiringDamaged";
+  return { lead: t(lead), meta: [...(trigger == null ? [] : [trigger]), `${record.kind} ${record.key}`].join(" · ") };
+}
+
 /** What a CodeRun that settled did: its title when it finished, its recorded cause when it failed. */
 function codeRunLine(item: Extract<ActivityItem, { kind: "code_run" | "code_run_outcome" }>): ActivityLineParts {
   const number = codeRunNumber(item.number);
   const terminal = item.terminal ?? null;
+  if (terminal?.unreadable != null) return damageLine(terminal.unreadable, item.title);
   switch (terminal?.status) {
     case "failed": return { lead: t("personal.activityLine.codeRunFailed", { number }), meta: codeRunFailureReason(terminal.error) };
     case "interrupted": return { lead: t("personal.activityLine.codeRunInterrupted", { number }), ...(terminal.error?.summary == null ? {} : { meta: terminal.error.summary }) };

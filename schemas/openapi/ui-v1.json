@@ -15891,6 +15891,16 @@
           "status": {
             "$ref": "#/components/schemas/DashboardCodeRunStatus"
           },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "waiting_for_approval": {
             "anyOf": [
               {

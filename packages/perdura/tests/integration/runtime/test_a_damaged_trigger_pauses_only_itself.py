@@ -167,4 +167,10 @@ async def test_a_damaged_function_and_a_damaged_firing_pause_their_trigger(
 
             await person.until(ran, "what waited to run", context=context)
             assert (await trigger("door"))["status"] == "active"
+            assert await person.damage_told(context) == {
+                (EVENT_ACTION.name, function),
+                (EVENT_OCCURRENCE.name, waiting[0]),
+            }
+            figures = await person.view(f"/ui-api/v1/contexts/{context}/observability")
+            assert figures["failed_code_run_count"] == 0
         assert "record" in script.asked() and function in script.asked()

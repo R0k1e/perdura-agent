@@ -210,6 +210,7 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             turn_message_id=data.message_id if wrote_it else None,
             subscription_id=submission.subscription_id,
             fired_message_id=fired_message_id,
+            unreadable=submission.unreadable,
             work_item_ids=() if origin is None else answered_work(tx, origin),
             head_call=data.head_call if code is None else code_head_call(code),
         ),

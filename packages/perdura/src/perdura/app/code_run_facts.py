@@ -156,6 +156,7 @@ def _fact(
             record, rows.get(CODE_RUN_ARCHIVE, str(record.code_run_id))
         ),
         subscription_id=record.subscription_id,
+        unreadable=record.unreadable,
         claim_id=record.claim_id,
         settlement=settlement,
         turn=None

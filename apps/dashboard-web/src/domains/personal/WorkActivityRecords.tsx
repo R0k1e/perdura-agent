@@ -165,7 +165,8 @@ function codeRunSeconds(item: CodeRunItem): number | null {
 
 /** A CodeRun's line end: its ending when it did not complete, otherwise how long it took. */
 function codeRunEnding(item: CodeRunItem | null) {
-  if (item === null) return null;
+  // The line of a damaged record already says all of it.
+  if (item === null || item.terminal?.unreadable != null) return null;
   const status = item.terminal?.status;
   if (status !== undefined && status !== "succeeded") return codeRunStatusLabel(status);
   const seconds = codeRunSeconds(item);
