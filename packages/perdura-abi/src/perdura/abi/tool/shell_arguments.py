@@ -10,12 +10,20 @@ from perdura.primitive.secret_input import SecretInput
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 DEFAULT_SHELL_TIMEOUT_SECONDS = 30
-SHELL_SPAWN_PARAMETERS = (
-    "command: list[str], "
-    f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
-    "env: dict[str, str | OpaqueSecretRef] | None = None, "
-    "input: str | OpaqueSecretRef | None = None"
-)
+
+
+def _spawn_parameters(timeout: int | None) -> str:
+    return (
+        "command: list[str], "
+        f"timeout: int | None = {timeout}, "
+        "env: dict[str, str | OpaqueSecretRef] | None = None, "
+        "input: str | OpaqueSecretRef | None = None"
+    )
+
+
+SHELL_SPAWN_PARAMETERS = _spawn_parameters(DEFAULT_SHELL_TIMEOUT_SECONDS)
+# A command in a session a caller holds has no limit unless the call states one.
+SHELL_SESSION_SPAWN_PARAMETERS = _spawn_parameters(None)
 SHELL_SPAWN_SECRET_INPUTS = (
     SecretInput(path="env", sink="shell.spawn.env"),
     SecretInput(path="input", sink="shell.spawn.input"),

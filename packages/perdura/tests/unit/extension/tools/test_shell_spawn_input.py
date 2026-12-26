@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 
 import pytest
+from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.plugins.builtin.shell.driver import (
     ShellExternalTool,
     ShellSessionHandle,
@@ -73,3 +74,20 @@ def test_session_spawn_contract_states_isolation_timeout_env_input_and_set_e_u()
     assert "set -e" in desc and "set -u" in desc
     assert "sourced script" in desc and "eval" in desc
     assert "ends the session" in desc
+
+
+def test_session_spawn_states_the_limit_of_a_call_without_timeout() -> None:
+    stated = next(
+        method.signature
+        for method in ShellSessionHandle.contract.custom_methods
+        if method.name == "spawn"
+    )
+    sent = bind_shell_spawn(
+        ShellSessionHandle.spawn.build_handle_method_data(
+            ShellSessionHandle(session_id="session-1", workdir="/work"),
+            {"command": ["sleep", "60"]},
+        )
+    )
+
+    assert f"timeout: int | None = {sent.timeout}," in stated
+    assert _spawn_call_signature().parameters["timeout"].default == sent.timeout
