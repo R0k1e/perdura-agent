@@ -23,6 +23,7 @@ from perdura.abi.plugin.provider import (
     ProviderAuthReadiness,
     ProviderAuthState,
     ProviderErrorCode,
+    ProviderLoginStatus,
     ProviderModelListResult,
     ProviderModelMetadata,
     ProviderModelOption,
@@ -133,6 +134,13 @@ def get_with_reloaded_credentials[Credentials](
     return response, credentials
 
 
+SUBSCRIPTION_LOGIN_STATUS = {
+    ProviderAuthReadiness.READY: ProviderLoginStatus.LOGGED_IN,
+    ProviderAuthReadiness.MISSING: ProviderLoginStatus.LOGGED_OUT,
+    ProviderAuthReadiness.UNKNOWN: ProviderLoginStatus.UNKNOWN,
+}
+
+
 def subscription_auth_state(
     read_token: Callable[[Path | None], str | None],
     auth_file: str | None,
@@ -147,6 +155,11 @@ def subscription_auth_state(
         # failure, not a crash. Surface the reason to the diagnostics layer.
         return ProviderAuthState(
             readiness=ProviderAuthReadiness.MISSING, message=str(exc)
+        )
+    except OSError as exc:
+        return ProviderAuthState(
+            readiness=ProviderAuthReadiness.UNKNOWN,
+            message=f"The sign-in cannot be read: {exc}",
         )
     if token:
         return ProviderAuthState(readiness=ProviderAuthReadiness.READY)

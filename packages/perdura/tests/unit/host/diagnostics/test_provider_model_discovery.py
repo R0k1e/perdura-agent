@@ -206,6 +206,23 @@ def test_claude_lister_reports_unavailable_when_token_unavailable(
     assert result.models == ()
 
 
+def test_claude_lister_does_not_call_an_unreadable_sign_in_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unreadable() -> str:
+        raise OSError("the Keychain is locked")
+
+    monkeypatch.setattr(claude_discovery, "resolve_claude_code_token", unreadable)
+
+    result = list_claude_code_models(
+        host_configured_egress, ProviderModelListRequest(provider="claude-code")
+    )
+
+    assert result.error_code is ProviderErrorCode.UNAVAILABLE
+    assert "the Keychain is locked" in str(result.error)
+    assert "claude login" not in str(result.error)
+
+
 def test_claude_lister_reports_transport_failure_when_request_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

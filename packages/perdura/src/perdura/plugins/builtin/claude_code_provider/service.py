@@ -609,7 +609,7 @@ class ClaudeCodeSubscriptionService:
                 self.model_config,
                 abandon_on_cancel=True,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             return Failure(
                 _claude_code_error(
                     self.model_config,

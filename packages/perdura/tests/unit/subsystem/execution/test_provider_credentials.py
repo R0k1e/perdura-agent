@@ -251,6 +251,20 @@ def test_codex_login_state_returns_none_pair_when_file_absent(tmp_path: Path) ->
         assert read_codex_cli_login_state() == (None, None)
 
 
+def test_an_unreadable_codex_sign_in_is_not_told_as_absent(tmp_path: Path) -> None:
+    auth_file = tmp_path / "auth.json"
+    auth_file.symlink_to(auth_file)
+    with (
+        patch(_CODEX_AUTH_TARGET, return_value=auth_file),
+        patch.dict("os.environ", {}, clear=False) as _env,
+    ):
+        _env.pop("CODEX_ACCESS_TOKEN", None)
+        probe = codex_auth_state(None)
+
+    assert probe.readiness is ProviderAuthReadiness.UNKNOWN
+    assert str(auth_file) in str(probe.message)
+
+
 def test_resolve_codex_credentials_reads_explicit_login_file(tmp_path: Path) -> None:
     auth_file = tmp_path / "auth.json"
     auth_file.write_text(

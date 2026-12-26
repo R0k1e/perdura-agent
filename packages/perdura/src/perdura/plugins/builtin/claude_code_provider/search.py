@@ -121,7 +121,7 @@ async def claude_code_search(
     )
     try:
         token = await run_sync(resolve, abandon_on_cancel=True)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         raise ProviderSearchError(str(exc), retryable=False) from exc
     if not token:
         raise ProviderSearchError(

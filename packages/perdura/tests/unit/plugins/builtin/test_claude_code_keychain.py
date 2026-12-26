@@ -7,13 +7,21 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from perdura.abi.plugin.provider import ProviderAuthSource
+from perdura.abi.plugin.provider import (
+    ProviderAuthReadiness,
+    ProviderAuthSource,
+    ProviderLoginStatus,
+)
+from perdura.plugins.builtin.claude_code_provider.auth_state import (
+    claude_code_auth_state,
+)
 from perdura.plugins.builtin.claude_code_provider.credentials import (
     LOGIN_KEYCHAIN_PATH,
     default_claude_code_login_source,
     read_claude_cli_login_state,
     read_macos_keychain_password,
 )
+from perdura.plugins.builtin.claude_code_provider.factories import build_provider
 
 _MODULE = "perdura.plugins.builtin.claude_code_provider.credentials"
 
@@ -126,24 +134,63 @@ def test_returns_none_on_nonzero_exit(
 
 
 @pytest.mark.usefixtures("login_keychain")
-def test_returns_none_on_timeout() -> None:
-    with (
-        patch(f"{_MODULE}.sys.platform", "darwin"),
-        patch(
-            f"{_MODULE}.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd="security", timeout=5.0),
+@pytest.mark.parametrize(
+    ("answer", "cause"),
+    [
+        (subprocess.TimeoutExpired(cmd="security", timeout=5.0), "timed out"),
+        (OSError("no security binary"), "no security binary"),
+        (
+            [
+                subprocess.CompletedProcess(
+                    [], 36, "", "User interaction is not allowed."
+                )
+            ]
+            * 9,
+            "User interaction is not allowed.",
         ),
-    ):
-        assert read_macos_keychain_password("Codex Auth") is None
-
-
-@pytest.mark.usefixtures("login_keychain")
-def test_returns_none_on_spawn_failure() -> None:
+    ],
+    ids=["timeout", "no_program", "locked"],
+)
+def test_a_keychain_that_cannot_be_read_is_not_told_as_no_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Exception | list[subprocess.CompletedProcess[str]],
+    cause: str,
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     with (
         patch(f"{_MODULE}.sys.platform", "darwin"),
-        patch(f"{_MODULE}.subprocess.run", side_effect=OSError("no security binary")),
+        patch(f"{_MODULE}._read_claude_credentials_file_token", return_value=None),
+        patch(f"{_MODULE}.subprocess.run", side_effect=answer),
     ):
-        assert read_macos_keychain_password("Codex Auth") is None
+        state = claude_code_auth_state(None)
+        probe = build_provider(MagicMock()).capabilities[0].auth_status_provider
+        assert probe is not None
+        status = probe().login_status
+
+    assert state.readiness is ProviderAuthReadiness.UNKNOWN
+    assert "Keychain" in str(state.message)
+    assert cause in str(state.message)
+    assert "claude login" not in str(state.message)
+    assert status is ProviderLoginStatus.UNKNOWN
+
+
+@pytest.mark.parametrize("in_keychain", [True, False])
+def test_an_unreadable_sign_in_file_leaves_the_keychain_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_keychain: bool
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    unreadable = tmp_path / ".credentials.json"
+    unreadable.symlink_to(unreadable)
+    monkeypatch.setattr(f"{_MODULE}.CLAUDE_CREDENTIALS_PATH", unreadable)
+    login = '{"claudeAiOauth": {"accessToken": "current"}}' if in_keychain else None
+    with patch(f"{_MODULE}.read_macos_keychain_password", return_value=login):
+        state = claude_code_auth_state(None)
+
+    if in_keychain:
+        assert state.readiness is ProviderAuthReadiness.READY
+    else:
+        assert state.readiness is ProviderAuthReadiness.UNKNOWN
+        assert str(unreadable) in str(state.message)
 
 
 # ── Default login source ────────────────────────────────────────────────────
@@ -163,28 +210,15 @@ def test_a_credentials_file_with_a_token_is_the_default_source(
 ) -> None:
     _credentials_file(tmp_path, monkeypatch, '{"claudeAiOauth": {"accessToken": "t"}}')
 
-    assert (
-        default_claude_code_login_source(keychain_text_reader=lambda: "{}")
-        is ProviderAuthSource.FILE
-    )
-
-
-def test_a_keychain_login_is_the_default_source_without_a_credentials_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _credentials_file(tmp_path, monkeypatch, None)
-
-    assert (
-        default_claude_code_login_source(keychain_text_reader=lambda: "{}")
-        is ProviderAuthSource.KEYCHAIN
-    )
+    with patch(f"{_MODULE}.sys.platform", "darwin"):
+        assert default_claude_code_login_source() is ProviderAuthSource.FILE
 
 
 @pytest.mark.parametrize(
     ("platform", "expected"),
     (("darwin", ProviderAuthSource.KEYCHAIN), ("linux", ProviderAuthSource.FILE)),
 )
-def test_with_no_login_anywhere_the_source_is_where_the_cli_writes_it(
+def test_without_a_token_in_the_file_the_source_is_where_the_cli_writes_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     platform: str,
@@ -193,6 +227,4 @@ def test_with_no_login_anywhere_the_source_is_where_the_cli_writes_it(
     _credentials_file(tmp_path, monkeypatch, None)
 
     with patch(f"{_MODULE}.sys.platform", platform):
-        source = default_claude_code_login_source(keychain_text_reader=lambda: None)
-
-    assert source is expected
+        assert default_claude_code_login_source() is expected

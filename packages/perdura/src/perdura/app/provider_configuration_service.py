@@ -221,7 +221,12 @@ class ProviderConfigurationService:
             if _enum_value(auth_status) != _LOGGED_IN_STATUS and not has_auth_file:
                 return Failure(
                     _validation_error(
-                        _subscription_login_error(provider_name, capability)
+                        "Whether this machine is signed in to "
+                        f"{provider_name!r} could not be read. Check the "
+                        "sign-in, then retry."
+                        if probe is not None
+                        and auth_status is ProviderLoginStatus.UNKNOWN
+                        else _subscription_login_error(provider_name, capability)
                     )
                 )
             effective_model = await self._with_estimated_price(

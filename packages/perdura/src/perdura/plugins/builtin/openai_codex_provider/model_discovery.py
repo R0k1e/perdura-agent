@@ -133,7 +133,11 @@ def list_codex_models(
         access_token = credentials.access_token
         if not access_token:
             raise RuntimeError("Codex subscription auth file has no access token")
-    except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+    except OSError as exc:
+        return models_unavailable(
+            f"The Codex sign-in cannot be read: {exc}", ProviderErrorCode.UNAVAILABLE
+        )
+    except (RuntimeError, json.JSONDecodeError) as exc:
         return models_unavailable(
             "Codex subscription credentials unavailable. Log in via "
             f"`codex login`, then refresh. ({exc})",

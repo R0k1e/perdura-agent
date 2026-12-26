@@ -130,7 +130,13 @@ def list_claude_code_models(
         if credentials is not None
         else resolve_claude_code_token
     )
-    token = resolve()
+    try:
+        token = resolve()
+    except OSError as exc:
+        return models_unavailable(
+            f"The Claude Code sign-in cannot be read: {exc}",
+            ProviderErrorCode.UNAVAILABLE,
+        )
     if token is None:
         return models_unavailable(
             "Claude Code subscription token unavailable. Log in via `claude login`, "

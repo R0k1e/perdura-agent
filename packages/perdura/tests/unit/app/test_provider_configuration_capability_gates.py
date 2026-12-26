@@ -247,6 +247,27 @@ async def test_setting_a_subscription_explicitly_probes_runtime_auth_off_loop() 
 
 
 @pytest.mark.anyio
+async def test_setting_a_subscription_does_not_call_an_unread_sign_in_missing() -> None:
+    service = _service(
+        _FakeCapability(
+            credential_mode=ProviderCredentialMode.LOCAL_SUBSCRIPTION,
+            auth_status_provider=lambda: ProviderAuthStatus(
+                login_status=ProviderLoginStatus.UNKNOWN
+            ),
+        )
+    )
+    result = await service.set_provider(
+        _mutation_context(),
+        ProviderSetRequest(
+            model_entry=ModelEntryPatch(
+                model_id="default", protocol="fake-protocol", model_name="x"
+            )
+        ),
+    )
+    assert "could not be read" in str(result.failure())
+
+
+@pytest.mark.anyio
 async def test_registering_gpt_6_2_sol_stores_its_codex_subscription_price(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
