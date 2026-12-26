@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "released-stores-lose-no-wait"
+
+[change.source]
+kind = "human_direction"
+summary = "Section 8.u of the architecture consolidation plan: the core keeps one form per fact and loses nothing a released store kept. This member finishes the change released-stores-keep-what-they-held with what its round trips through v0.1.4 found."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Covered by the authorization recorded in the change a-call-is-one-operation, as the change released-stores-keep-what-they-held is; this record adds no scope to it. The coordinating Agent, not the owner, decided on 2026-12-26 that a timed suspend whose Agent only had its history maintained since then still wakes the Agent, and that a workspace whose store left only a side file is missing and stops no other. The commits were written on an earlier base before this record."
+
+[change.contract]
+version = 1
+approved_base = "76169959cc2eed2696dc9e131359341e320bfe4a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A timed suspend a released store holds wakes its Agent once, also after v0.1.4 maintained the history."
+acceptance = ["The wake-up says when the wait was set and what the Agent said then.", "An Agent that took a turn of its own after the suspend is not woken.", "A store v0.1.4 wrote proves each case."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Context whose store is gone but for a side file stops only itself."
+acceptance = ["Every other Context opens and the log names the damaged one.", "What is left of a lost Instance store still refuses the start."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Going back names the workspaces that were missing or unreadable before the conversion, and every released rule stays or goes as before."
+acceptance = ["The upgrade reads decided_by of the stored object and keeps no list of kinds."]
+
+[change.contract.autonomy]
+allowed = ["Repair the readers and transforms of the upgrade and the check of the stores", "Add stores v0.1.4 wrote as fixtures, and the tests that upgrade them"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "New behaviour outside the upgrade", "Changing a decision constraint or the public Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Show each fault on a real Host with a store v0.1.4 wrote, repair it, and repeat a conversion and a return of the lived Instance."
