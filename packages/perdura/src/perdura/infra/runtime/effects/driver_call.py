@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.handle_work import (
@@ -43,33 +42,11 @@ from perdura.infra.runtime.effects.outcomes import (
     unknown_command_error,
     work_timed_out_error,
 )
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
 from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.identities import MessageId, OperationId
 from perdura.primitive.text_redaction import redact_exact_json
-
-
-@runtime_checkable
-class CommittedMessageReporter(Protocol):
-    """A Task-owned operation port that reports the Messages it committed.
-
-    Stated structurally rather than as one concrete executor: what this boundary
-    needs is the report, and binding it to a class would make every other
-    implementation of the operation port — including the ones tests substitute —
-    unusable here for a reason that has nothing to do with the report.
-    """
-
-    @property
-    def committed_message_ids(self) -> tuple[MessageId, ...]: ...
-
-
-@runtime_checkable
-class PostedChannelSendAcceptor(Protocol):
-    """A Task-owned port that can reconstitute a SEND already in the Job log."""
-
-    async def accepted_channel_send_result(
-        self, arguments: JsonObject
-    ) -> JsonObject | None: ...
 
 
 @dataclass(frozen=True)
@@ -81,6 +58,7 @@ class DriverCall:
 
     dispatcher: IVFSDispatcher
     context: StepKernelCtx
+    call: RecordedCall
     callable_documentation: Callable[[str], CallableDocumentation | None] = (
         no_callable_documentation
     )
@@ -93,16 +71,9 @@ class DriverCall:
         entry: EffectEntry | None = None,
     ) -> RecordedSyscallOutcome:
         replacements: tuple[tuple[str, str], ...] = ()
-        operations = require_run_owned_operations(self.context)
-        if not isinstance(operations, CommittedMessageReporter):
-            raise TypeError(
-                "A recorded call requires an operation port that reports the "
-                f"Messages it committed; operation_id={operation_id!r} "
-                f"name={request.name!r}"
-            )
         try:
             if isinstance(request.arguments, dict):
-                replacements = await operations.secret_replacements(request.arguments)
+                replacements = self.call.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, self.context, entry)
         except asyncio.CancelledError as cancelled:
             task = asyncio.current_task()
@@ -153,12 +124,12 @@ class DriverCall:
             )
             if expiry.refused:
                 return RecordedSyscallTimedOut(error=error)
-            posted_send = await _accepted_posted_send(operations, request)
+            posted_send = await self._accepted_posted_send(request)
             if posted_send is not None:
                 return RecordedSyscallSuccess(
                     result=SyscallResult(
                         value=redact_exact_json(posted_send, replacements),
-                        committed_message_ids=operations.committed_message_ids
+                        committed_message_ids=self.call.committed_message_ids
                         or _posted_ids_from_send_result(posted_send),
                     )
                 )
@@ -191,26 +162,22 @@ class DriverCall:
         return RecordedSyscallSuccess(
             result=SyscallResult(
                 value=redact_exact_json(result.value, replacements),
-                # Read from the executor rather than from `value`: the executor
-                # is the side that posted them, and one executor serves exactly
-                # this operation.
-                committed_message_ids=operations.committed_message_ids,
+                # Read from the call rather than from `value`: the call is
+                # the side that posted them.
+                committed_message_ids=self.call.committed_message_ids,
             )
         )
 
+    async def _accepted_posted_send(self, request: SyscallRequest) -> JsonObject | None:
+        """The receipt of a send this call already committed."""
 
-async def _accepted_posted_send(
-    operations: CommittedMessageReporter,
-    request: SyscallRequest,
-) -> JsonObject | None:
-    if str(request.name) != ChannelOperation.SEND.value:
-        return None
-    if not isinstance(operations, PostedChannelSendAcceptor):
-        return None
-    arguments = request.arguments
-    if not isinstance(arguments, dict):
-        return None
-    return await operations.accepted_channel_send_result(arguments)
+        arguments = request.arguments
+        if str(request.name) != ChannelOperation.SEND.value or not isinstance(
+            arguments, dict
+        ):
+            return None
+        operations = require_run_owned_operations(self.context)
+        return await operations.messaging.accepted_channel_send_result(arguments)
 
 
 def _posted_ids_from_send_result(result: JsonObject) -> tuple[MessageId, ...]:

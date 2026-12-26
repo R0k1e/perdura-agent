@@ -86,7 +86,7 @@ class _FamilyStep(NativeCallPorts):
 
     @property
     def im_operations(self):
-        return self.run_owned_operations.services.im_admission
+        return self.run_owned_operations.conversations.im_admission
 
     async def resolve_runtime_config(self, plugin_name):
         if plugin_name != "telegram":

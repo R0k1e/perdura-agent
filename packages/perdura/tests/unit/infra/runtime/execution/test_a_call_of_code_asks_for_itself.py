@@ -1,12 +1,12 @@
 """A call of code asks, waits and expires on the proof of its own CodeRun."""
 
 from collections.abc import AsyncIterator, Callable
-from dataclasses import replace
 from pathlib import Path
 
 import anyio
 import pytest
 from helpers.code_call_operations import CodeCallContext, open_code_call_context
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
@@ -33,9 +33,7 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableReason,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.communication.card_queries import (
     allowed_once_for_call,
     approval_still_applies,
@@ -106,14 +104,14 @@ async def _code_call(
     context: CodeCallContext,
     *,
     phase: OperationPhase = OperationPhase.REQUEST_COMMITTED,
-) -> tuple[OperationId, RunOwnedOperationExecutor]:
+) -> tuple[OperationId, RunOwnedOperations]:
     call = await context.records_call(_TOOL, phase=phase)
     return call.operation_id, context.executor(call)
 
 
 async def _ask(
     context: CodeCallContext,
-    executor: RunOwnedOperationExecutor,
+    executor: RunOwnedOperations,
     requirement: PermissionRequirement = _FOLDER,
 ) -> PostedCommunicationMessage:
     async with context.coordinator.hold():
@@ -389,7 +387,7 @@ async def test_code_gone_before_the_wait_leaves_the_call_that_asked_open(
                 )
             )
         )
-    executor = replace(executor, access=_AccessWithoutTheCode())
+    executor = with_call(executor, access=_AccessWithoutTheCode())
     with bind_code_end(end, call), pytest.raises(AuthorizationWaitSuspended):
         await executor.require_permissions((_FOLDER,), reason="Write there")
     authorization = (await context.held.call(call)).authorization

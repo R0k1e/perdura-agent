@@ -121,9 +121,7 @@ from perdura.app.provider_request import (
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.gateway.email_operation_port import (
     CreatedEmailAdapter,
     StandardEmailOperationPort,
@@ -1393,7 +1391,7 @@ def _qr_setup_status(*, artifact: str | None) -> IMSetupSessionStatus:
 
 
 async def _post_run_local_qr(
-    executor: RunOwnedOperationExecutor,
+    executor: RunOwnedOperations,
     qr_path: Path,
     channel_id: ChannelId,
 ) -> JsonObject:
@@ -1469,7 +1467,7 @@ async def test_run_local_qr_becomes_one_resource_while_content_only_falls_back(
         assert result["files"] == [
             str(
                 attachment_absolute_path(
-                    executor.services.filesystem_projection.shared_root,
+                    executor.conversations.filesystem.shared_root,
                     str(resource_id),
                     qr_path.name,
                 )

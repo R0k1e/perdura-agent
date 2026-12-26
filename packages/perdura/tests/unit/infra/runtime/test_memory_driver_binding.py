@@ -3,7 +3,7 @@
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -20,6 +20,7 @@ from helpers.memory_authority import (
     memory_registry,
 )
 from helpers.native_filesystem_views import HeldViewLookup
+from helpers.recorded_call_operations import with_call
 from helpers.unused_execution import reject_unused_execution_profile
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import ContextOperationPort
@@ -75,9 +76,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
     MemoryRuntimes,
     RunMemoryResolver,
 )
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
 from perdura.kernel.context.resolution import (
@@ -203,7 +202,7 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
             operation_origin: OperationOrigin,
             step_id: StepId | None,
             deadline: LocalDeadline,
-        ) -> RunOwnedOperationExecutor:
+        ) -> RunOwnedOperations:
             del step_id
             call = code.read_at_once(
                 OWNER, lambda rows: rows.get(OPERATION, str(operation_id))
@@ -216,7 +215,7 @@ async def _bound(root: Path, registry: PluginRegistry, snapshots: MemorySnapshot
                     "live_permissions": ContextLivePermissions(OWNER, queries),
                 },
             )
-            return replace(built, deadline_factory=lambda: deadline)
+            return with_call(built, deadline_factory=lambda: deadline)
 
         unused_ports = (
             MagicMock(spec=ContextOperationPort),
@@ -310,9 +309,9 @@ class _MemoryExecution:
             step_id=None,
             deadline=deadline,
         )
-        return await DriverCall(self.dispatcher, context).run(
-            request, operation_id=call.operation_id
-        )
+        return await DriverCall(
+            self.dispatcher, context, context.run_owned_operations.call
+        ).run(request, operation_id=call.operation_id)
 
 
 async def _call(executor: _MemoryExecution, name: str, arguments: dict[str, object]):

@@ -8,8 +8,6 @@ answer to the card its connection raised opens that same connection.
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
 
 import anyio
 import pytest
@@ -17,6 +15,7 @@ from anyio.streams.memory import MemoryObjectSendStream
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_store import SOURCE
 from helpers.lived_context import LivedContext, open_lived_context
+from helpers.recorded_call_operations import recorded_call_operations
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -31,15 +30,7 @@ from perdura.abi.plugin.interaction_protocol import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_live_permissions import ContextLivePermissions
-from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.runtime.context_call_questions import UNSETTLED, live_call
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOperationAdmission,
-    RunOperationCommands,
-    RunOperationContexts,
-    RunOperationServices,
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.network_egress_transport import (
     UnixEgressClient,
@@ -257,10 +248,11 @@ async def _allow(context: LivedContext, work: OperationId) -> None:
 
 def _executor(host: _Host, call: NativeOperationRecord, root: Path):
     context_id = host.held.store.context_id
-    return RunOwnedOperationExecutor(
-        contexts=cast("RunOperationContexts", host),
-        access=cast("RunOperationAdmission", host),
-        commands=cast("RunOperationCommands", _Unused()),
+    return recorded_call_operations(
+        {"live_permissions": ContextLivePermissions(context_id, host)},
+        contexts=host,
+        access=host,
+        commands=_Unused(),
         coordinator=ContextAdmissionCoordinator(),
         context_id=context_id,
         operation_id=call.operation_id,
@@ -269,19 +261,8 @@ def _executor(host: _Host, call: NativeOperationRecord, root: Path):
         clock=lambda: OccurredAt(host.held.time),
         deadline_factory=actor_test_deadline,
         user_timezone="UTC",
-        secret_backend=cast("SecretOperationPort", _Unused()),
-        services=cast(
-            "RunOperationServices",
-            SimpleNamespace(
-                configurations=None,
-                filesystem_projection=_Unused(),
-                im_admission=_Unused(),
-                interaction_support=_Unused(),
-                live_permissions=ContextLivePermissions(context_id, host),
-                requester_targets=_Unused(),
-            ),
-        ),
-    )
+        secret_backend=_Unused(),
+    ).call
 
 
 @pytest.mark.parametrize("starts", [_gives_its_handle, _starts_other_work])

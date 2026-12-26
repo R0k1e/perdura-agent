@@ -858,7 +858,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
         and isinstance(item.content, InteractionRequestContent)
     )
     assert len(cards) == 1
-    assert executor.committed_message_ids == cards
+    assert executor.call.committed_message_ids == cards
     assert descriptor["request_message_id"] == cards[0]
     assert tuple(
         item
@@ -872,7 +872,7 @@ async def test_one_recorded_approval_operation_names_one_atomic_card_in_commit_o
     state = InteractionOperation.STATE
     reader = await call_of(context, state.value, reader_arguments)
     await run_interaction(reader, state, reader_arguments)
-    assert reader.committed_message_ids == ()
+    assert reader.call.committed_message_ids == ()
 
 
 async def test_unsupported_exact_provider_route_refuses_before_request_commit(context):

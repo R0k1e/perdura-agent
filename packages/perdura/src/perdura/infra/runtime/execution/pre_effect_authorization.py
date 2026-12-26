@@ -20,7 +20,9 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalTermination,
+    PermissionRequest,
 )
+from perdura.abi.plugin.permission import PermissionRequirement
 from perdura.kernel.communication.card_queries import approval_answer
 from perdura.kernel.inbox.claims import calling_code
 from perdura.kernel.messaging.command import Command
@@ -50,6 +52,18 @@ _CALLER_BOUND_FILE_ACTIONS = frozenset(
         FileIOAction.CLOSE,
     }
 )
+
+
+def requested_requirements(
+    permissions: tuple[PermissionRequest, ...],
+) -> tuple[PermissionRequirement, ...]:
+    return tuple(
+        dict.fromkeys(
+            requirement
+            for permission in permissions
+            for requirement in permission.requirements
+        )
+    )
 
 
 def caller_bound_handle_operation(operation: OperationRecord) -> bool:

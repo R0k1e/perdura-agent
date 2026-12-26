@@ -75,6 +75,7 @@ class PreparedSearchFixture:
         provider_fixture: PreparedProviderSearchFixture | None = None,
     ) -> None:
         self.provider_fixture = provider_fixture
+        self.search = self
         credential = SecretBindingMetadata(
             name=SecretName("search_fixture_key"),
             owner=IMProfileOwner.instance(),
@@ -131,6 +132,7 @@ class PreparedProviderSearchFixture:
     ) -> None:
         self.selected = selected
         self._executor = executor
+        self.search = self
 
     async def prepare_provider_search(
         self,

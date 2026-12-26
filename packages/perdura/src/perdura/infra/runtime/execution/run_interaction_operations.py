@@ -83,12 +83,15 @@ from perdura.app.outside_conversations import (
     requester_conversation,
 )
 from perdura.app.prepared_communication_targets import RequesterApprovalTargets
-from perdura.infra.runtime.execution.pre_effect_authorization import note_authorization
+from perdura.infra.runtime.execution.pre_effect_authorization import (
+    note_authorization,
+    requested_requirements,
+)
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
     required_text,
 )
-from perdura.infra.runtime.execution.run_work_operations import RunMessageContext
 from perdura.infra.runtime.object_grant import grant_objects, unwrap_grant
 from perdura.kernel.communication.card_queries import (
     ApprovalCard,
@@ -244,7 +247,7 @@ class InteractionSupportPort(Protocol):
 
 @dataclass(frozen=True)
 class RunInteractionOperations:
-    context: RunMessageContext
+    context: RecordedCall
     source: CodeRunOperationSource
     communication: RunCommunicationOperations
     interaction_support: InteractionSupportPort
@@ -1228,18 +1231,6 @@ def _reached(
             member.endpoint_id in named
             if named
             else not descriptor.setup_person or descriptor.session is not None
-        )
-    )
-
-
-def requested_requirements(
-    permissions: tuple[PermissionRequest, ...],
-) -> tuple[PermissionRequirement, ...]:
-    return tuple(
-        dict.fromkeys(
-            requirement
-            for permission in permissions
-            for requirement in permission.requirements
         )
     )
 

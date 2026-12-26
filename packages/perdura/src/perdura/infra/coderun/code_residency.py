@@ -94,6 +94,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.work_result_files import SubmissionFile
+from perdura.infra.coderun.call_operations import code_call_operations
 from perdura.infra.coderun.context_operations import (
     CodeContextOperations,
     require_available_to_code,
@@ -147,9 +148,6 @@ from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExec
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     mcp_servers_connected_ahead,
 )
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.execution.pre_effect_authorization import (
     AuthorizationVerdict,
     approval_verdict,
@@ -160,9 +158,6 @@ from perdura.infra.runtime.execution.process_environment_preparation import (
 )
 from perdura.infra.runtime.execution.recorded_runtime_factory import (
     recorded_handle_authorities,
-)
-from perdura.infra.runtime.execution.run_owned_operation_factory import (
-    CodeRunOperations,
 )
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
@@ -602,14 +597,6 @@ class PublicationFiles(Protocol):
     def read(self, path: str, policy: CurrentFilePolicy) -> PreparedPublicationFile: ...
 
 
-class CodeCallOperations(Protocol):
-    """The Host operations of one recorded call this Context's code made."""
-
-    async def __call__(
-        self, operation_id: OperationId, origin: CodeRunOperationOrigin
-    ) -> RunOwnedOperationExecutor: ...
-
-
 _DOWNLOAD = "web.download"
 _TOOL_MCP_PLUGIN = "tool-mcp"
 
@@ -714,7 +701,8 @@ class ContextCodeEffects:
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
-    operations: CodeCallOperations
+    registry: PluginRegistry
+    user_timezone: str | None
     # The resident process of running code; a call that outlived its code has none.
     process: SandboxProcess | None
     # What the call being executed rests on, None when it named nothing.
@@ -843,8 +831,15 @@ class ContextCodeEffects:
         ):
             await entry.start(None)
             return await self._cancel_without_plugin(request)
-        operations = replace(
-            await self.operations(operation_id, origin),
+        operations = await code_call_operations(
+            runtime,
+            context_id=self.context_id,
+            operation_id=operation_id,
+            origin=origin,
+            security=self.security,
+            secret_parameters=self.registry.resolve_syscall_secret_parameters(
+                str(request.name)
+            ),
             sources=None
             if self.basis is None
             else _CallSources(
@@ -854,19 +849,15 @@ class ContextCodeEffects:
                     self.context_id, partial(_authorization, operation_id)
                 ),
             ),
-        )
-        operations = replace(
-            operations,
-            services=replace(
-                operations.services,
-                submission_files=_CodeSubmissionFiles(
-                    self.publications, self.context_id, self._file_policy_held
-                ),
-                cancel_delegated=self._cancel_delegated,
-                cancel_handle_work=self._cancel_handle_work,
-                run_beside=partial(
-                    run_beside, self.running, runtime.contexts, runtime.clock
-                ),
+            filesystem=self.publications.projection,
+            submission_files=_CodeSubmissionFiles(
+                self.publications, self.context_id, self._file_policy_held
+            ),
+            user_timezone=self.user_timezone,
+            cancel_delegated=self._cancel_delegated,
+            cancel_handle_work=self._cancel_handle_work,
+            run_beside=partial(
+                run_beside, self.running, runtime.contexts, runtime.clock
             ),
         )
         with self.publications.call_files() as files:
@@ -876,7 +867,7 @@ class ContextCodeEffects:
                 operations=operations,
                 contexts=CodeContextOperations(
                     runtime,
-                    operations,
+                    operations.call,
                     self.conversations,
                     self.creation,
                     self.capabilities,
@@ -890,13 +881,18 @@ class ContextCodeEffects:
                 filesystem=self.publications.projection,
                 files=files,
                 network=call_network(
-                    runtime, self.context_id, self.network, operations, operation_id
+                    runtime,
+                    self.context_id,
+                    self.network,
+                    operations.call,
+                    operation_id,
                 ),
                 deadline=LocalDeadline.idle_only(),
             )
             return await DriverCall(
                 selected.dispatcher,
                 context,
+                operations.call,
                 selected.registry.resolve_callable_documentation,
             ).run(request, operation_id=operation_id, entry=entry)
 
@@ -1875,21 +1871,16 @@ class ContextCodeRuntimeFactory:
                     files.network,
                     self.capabilities,
                     self.creation,
-                    self._call_operations(
-                        context_id,
-                        files.projection,
-                        files.user_timezone,
-                    ),
+                    registry,
+                    files.user_timezone,
                     None,
                 ),
-                registry,
                 values,
             ).continue_pre_effect_authorization(operation.operation_id)
 
     def _effects(
         self,
         effects: ContextCodeEffects,
-        registry: PluginRegistry,
         values: FilesystemPythonValueRepository,
     ) -> ContextEffects:
         """The calls of this Context's code, whether or not it still runs."""
@@ -1900,7 +1891,7 @@ class ContextCodeRuntimeFactory:
             contexts=runtime.contexts,
             running=self.running,
             carry_out=effects,
-            registry=registry,
+            registry=effects.registry,
             grants=runtime.approval_grants,
             values=values,
             clock=runtime.clock,
@@ -1911,34 +1902,6 @@ class ContextCodeRuntimeFactory:
 
     async def release_context(self, context_id: ContextId) -> None:
         await self.running.release_context(context_id)
-
-    def _call_operations(
-        self,
-        owner: ContextId,
-        filesystem: ContextFilesystemProjection,
-        user_timezone: str | None,
-    ) -> CodeCallOperations:
-        runtime = self.runtime
-
-        async def call_operations(
-            operation_id: OperationId, origin: CodeRunOperationOrigin
-        ) -> RunOwnedOperationExecutor:
-            security, _limited = await runtime.contexts.read(
-                owner, partial(code_call_flags, operation_id=operation_id)
-            )
-            return CodeRunOperations(
-                factory=runtime.operations(
-                    im=await runtime.im_operations(owner),
-                    im_admission=await runtime.im_admission(owner),
-                ),
-                context_id=owner,
-                security=security,
-                instance_root=runtime.instance_root,
-                filesystem=filesystem,
-                user_timezone=user_timezone,
-            )(operation_id, origin)
-
-        return call_operations
 
     @asynccontextmanager
     async def __call__(
@@ -2112,14 +2075,10 @@ class ContextCodeRuntimeFactory:
                     network,
                     self.capabilities,
                     self.creation,
-                    self._call_operations(
-                        owner,
-                        filesystem,
-                        configuration.settings.user_timezone,
-                    ),
+                    registry,
+                    configuration.settings.user_timezone,
                     process,
                 ),
-                registry,
                 values,
             )
         )

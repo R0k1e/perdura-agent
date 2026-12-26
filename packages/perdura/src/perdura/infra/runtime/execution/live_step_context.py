@@ -81,6 +81,7 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolve
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
 )
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.filesystem_grant import (
     grant_filesystem_route,
 )
@@ -377,8 +378,8 @@ class LiveStepKernelContext(HostExecutionFileAdmission, PreparedEffectAdmission)
         claim: EffectClaim,
     ) -> GrantedObject | None:
         operations = self.run_owned_operations
-        if isinstance(operations, PreparedEffectAdmission):
-            return await operations.admit_prepared_effect(
+        if isinstance(operations, RunOwnedOperations):
+            return await operations.call.admit_prepared_effect(
                 requirements,
                 reason=reason,
                 ownership=ownership,

@@ -17,6 +17,7 @@ from helpers.code_call_operations import (
 from helpers.live_step_contexts import live_step_contexts
 from helpers.lived_context import open_lived_context
 from helpers.native_filesystem_views import HeldViewLookup
+from helpers.recorded_call_operations import with_call
 from helpers.task_environment import host_file_service_context
 from helpers.unused_execution import reject_unused_execution_profile
 from helpers.verified_routes import bind_filesystem_admission
@@ -145,7 +146,7 @@ class _Fixture:
             ),
             user_root=root,
         )
-        self.executor = replace(
+        self.executor = with_call(
             code.executor(
                 record,
                 services=communication_services(code)
@@ -180,7 +181,7 @@ class _Fixture:
             pending_signals=frozenset(),
             runtime_config_resolver=MagicMock(),
             memory_runtime_resolver=MagicMock(spec=MemoryRuntimeResolver),
-            run_owned_operation_builder=lambda **values: replace(
+            run_owned_operation_builder=lambda **values: with_call(
                 self.executor,
                 operation_id=values["operation_id"],
                 operation_origin=values["operation_origin"],

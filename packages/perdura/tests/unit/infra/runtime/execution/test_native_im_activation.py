@@ -186,7 +186,7 @@ async def test_activation_rejects_session_from_another_recorded_profile(
         before = await runtime.view()
 
         with pytest.raises(ContextAccessDenied):
-            await executor.attach_im_session_for_activation(
+            await executor.messaging.attach_im_session_for_activation(
                 _ARGUMENTS,
                 session=IMDiscoveredSession(
                     platform=platform,
@@ -197,7 +197,7 @@ async def test_activation_rejects_session_from_another_recorded_profile(
                 ),
                 account=MessagingAccountPermissionObject(
                     instance_id=LOCAL_INSTANCE_ID,
-                    owner=IMProfileOwner.context(executor.context_id),
+                    owner=IMProfileOwner.context(executor.call.context_id),
                     platform="telegram",
                     profile_name="main",
                     account_identity="synthetic-sdk-sender",

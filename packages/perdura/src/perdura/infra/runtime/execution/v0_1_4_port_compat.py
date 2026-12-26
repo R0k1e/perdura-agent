@@ -1,101 +1,110 @@
-"""Thin v0.1.4 RunOwnedOperationPort compatibility adapters over current runtime authorities.
+"""The port methods a third-party Plugin called directly in v0.1.4.
 
-Built-in drivers do not call this module. Every adapter here delegates directly
-to the current runtime's existing Context rows, commands, and configuration
-reads — no second store, no second permission decision, and no second way to
-run an operation.
+No built-in provider calls them. Each asks the one owner of its answer.
 """
 
-from __future__ import annotations
-
-from functools import partial
-from typing import TYPE_CHECKING
-
-from perdura.abi.execution.syscall import OperationPhase
-from perdura.abi.plugin.provider_search import WebSearchProvider
+from perdura.abi.execution.search_admission import (
+    ConfiguredSearchAdmission,
+)
+from perdura.abi.json import JsonObject
+from perdura.abi.plugin.channel import (
+    IMSessionBinding,
+    SentMessageDelivery,
+)
+from perdura.abi.plugin.gateway import IMDiscoveredSession
+from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
+from perdura.abi.plugin.permission import (
+    MessagingAccountPermissionObject,
+)
+from perdura.abi.plugin.provider_search import (
+    PreparedProviderSearchPort,
+    WebSearchProvider,
+)
+from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
-from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.infra.runtime.execution.handle_records import HandleRecords
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_communication_operations import (
-    _session_of_channel,
+    RunCommunicationOperations,
 )
-from perdura.kernel.context.rows import OPERATION
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.syscall.commands import (
-    RECORD_OPERATION,
-    RecordOperation,
-    RecordSyscallExecutionStarted,
-    handle_command_id,
-)
-from perdura.primitive.identities import ChannelId, OperationId
-
-if TYPE_CHECKING:
-    from perdura.infra.runtime.execution.operation_executor import (
-        RunOwnedOperationExecutor,
-    )
+from perdura.infra.runtime.execution.search_selection import SearchSelection
+from perdura.primitive.identities import OperationId
 
 
-def handle_start_command(
-    executor: RunOwnedOperationExecutor, operation_id: OperationId
-) -> Command:
-    """Build the RECORD_OPERATION command that starts a deferred Handle operation."""
+class ReleasedPortMethods:
+    call: RecordedCall
+    search: SearchSelection
+    handles: HandleRecords
 
-    command_id = handle_command_id(operation_id, "execution-started")
-    now = executor.clock()
-    return Command(
-        command_id=command_id,
-        name=RECORD_OPERATION,
-        data=RecordOperation(
-            operation_id=operation_id,
-            occurred_at=now,
-            started=RecordSyscallExecutionStarted(
-                operation_id=operation_id,
-                message_id=derive_message_id(command_id, 0),
-                occurred_at=now,
-            ),
-        ),
-    )
+    @property
+    def messaging(self) -> RunCommunicationOperations:
+        raise NotImplementedError
 
+    async def record_handle_operation_started(self, operation_id: OperationId) -> None:
+        await self.handles.start(operation_id)
 
-async def record_handle_operation_started(
-    executor: RunOwnedOperationExecutor, operation_id: OperationId
-) -> None:
-    """Commit EXECUTING for a deferred Handle operation submitted with defer_start=True."""
+    async def read_web_search_service(
+        self, provider: WebSearchProvider
+    ) -> PreparedWebSearchService:
+        return await self.search.configured_service(provider)
 
-    async with executor.coordinator.hold():
-        record = await executor.read(
-            lambda rows: rows.get(OPERATION, str(operation_id))
-        )
-        if record is None or not executor._made(record):
-            raise ContextAccessDenied("Handle start does not match its recorded owner")
-        if record.phase is not OperationPhase.REQUEST_COMMITTED:
-            raise ContextAccessDenied(
-                "Handle start requires its operation to be unsent"
-            )
-        await executor.commands.submit_held(
-            executor.context_id,
-            handle_start_command(executor, operation_id),
-            deadline=executor.deadline_factory(),
+    async def prepare_search_service(
+        self, provider: WebSearchProvider
+    ) -> ConfiguredSearchAdmission:
+        return await self.search.prepare_search_service(provider)
+
+    async def prepare_provider_search(
+        self,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        return await self.search.prepare_provider_search(selected, host_egress)
+
+    def im_session_binding(
+        self, *, platform: str, name: str, chat_id: str
+    ) -> IMSessionBinding:
+        return self.messaging.im_session_binding(
+            platform=platform, name=name, chat_id=chat_id
         )
 
+    def im_session_of_channel(self, channel_id: str) -> str | None:
+        return self.messaging.im_session_of_channel(channel_id)
 
-async def read_web_search_service(
-    executor: RunOwnedOperationExecutor, provider: WebSearchProvider
-) -> PreparedWebSearchService:
-    """Read the configured keyed web search service through the current search authority."""
+    def owned_message_delivery(
+        self, *, channel_id: str, identity: str
+    ) -> SentMessageDelivery | None:
+        return self.messaging.owned_message_delivery(
+            channel_id=channel_id, identity=identity
+        )
 
-    if executor.coordinator.held_by_current_task():
-        return await executor._read_web_search_service_held(provider)
-    async with executor.coordinator.hold():
-        return await executor._read_web_search_service_held(provider)
+    async def post_owned_message(
+        self,
+        *,
+        channel_id: str,
+        identity: str,
+        text: str,
+        account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
+    ) -> SentMessageDelivery:
+        return await self.messaging.post_owned_message(
+            channel_id=channel_id,
+            identity=identity,
+            text=text,
+            account=account,
+            activation_id=activation_id,
+        )
 
+    def setup_conversations(
+        self, account: MessagingAccountPermissionObject
+    ) -> tuple[IMDiscoveredSession, ...]:
+        return self.messaging.setup_conversations(account)
 
-def im_session_of_channel(
-    executor: RunOwnedOperationExecutor, channel_id: str
-) -> str | None:
-    """Return the IM session endpoint attached to a Context channel, if any."""
+    def setup_person_for_conversation(
+        self,
+        account: MessagingAccountPermissionObject,
+        chat_id: str,
+    ) -> str | None:
+        return self.messaging.setup_person_for_conversation(account, chat_id)
 
-    executor.read_at_once(executor._source)
-    return executor.read_at_once(
-        partial(_session_of_channel, channel_id=ChannelId(channel_id))
-    )
+    def secret_replacements(self, arguments: JsonObject) -> tuple[tuple[str, str], ...]:
+        return self.call.secret_replacements(arguments)

@@ -5,7 +5,6 @@ which has its own acceptance boundary.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,8 +14,10 @@ from helpers.code_call_operations import (
     CodeCallContext,
     installed_runtime,
     open_code_call_context,
+    read_operation,
     records_shell_handle,
 )
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.run_owned_operations import OperationOperation, WorkOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
@@ -32,9 +33,7 @@ from perdura.abi.tool.handle_ready import (
     ShellInvocationIdentity,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.context.rows import OPERATION, WORK_ITEM
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -49,22 +48,6 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import TypeAdapter
-
-
-async def _read_operation_result(
-    executor: RunOwnedOperationExecutor, arguments: JsonObject
-):
-    ctx = SimpleNamespace(
-        context_id=executor.context_id,
-        run_id=None,
-        operation_id=executor.operation_id,
-        step_id=None,
-        instance_id=LOCAL_INSTANCE_ID,
-    )
-    prepared = await executor.prepare_operation(
-        OperationOperation.RESULT_READ, arguments, ctx
-    )
-    return await prepared.invoke(ctx)
 
 
 @pytest.fixture
@@ -125,7 +108,7 @@ async def fixture(
         else read_arguments,
         phase=OperationPhase.EXECUTING,
     )
-    executor = replace(
+    executor = with_call(
         context.executor(call, services={"configurations": installed_runtime(context)}),
         clock=lambda: OccurredAt(target.requested_at),
         deadline_factory=lambda: create_local_deadline(10),
@@ -166,7 +149,11 @@ async def test_operation_read_catches_completion_between_first_read_and_subscrip
         await context.held.returns(target, {"answer": 42})
 
     advances.on_subscribe = settles
-    result = await _read_operation_result(executor, arguments)
+    result = await read_operation(
+        executor,
+        OperationOperation.RESULT_READ,
+        arguments,
+    )
     assert result == {
         "kind": "succeeded",
         "result": {"value": {"answer": 42}, "committed_message_ids": []},
@@ -218,14 +205,14 @@ async def test_completion_uses_recorded_pending_operation_after_source_step_has_
     context: CodeCallContext,
 ):
     executor, producer, target, identity = await fixture(context)
-    source = await context.held.call(producer.operation_id)
+    source = await context.held.call(producer.call.operation_id)
     await context.held.returns(source)
     await context.held.ends(context.claim)
     await executor.complete_handle_operation(_completion(identity))
     settled = await context.held.call(target.operation_id)
     assert settled.outcome is OperationOutcome.SUCCEEDED
     assert settled.result == SyscallResult(value="done")
-    assert settled.context_id == executor.context_id
+    assert settled.context_id == executor.call.context_id
     assert handle_public_identity(settled) == identity
 
 
@@ -236,8 +223,9 @@ async def test_result_read_rejects_arguments_different_from_its_recording(
     executor, *_ = await fixture(context)
     advances = _Advances(context)
     with pytest.raises(ContextAccessDenied):
-        await _read_operation_result(
+        await read_operation(
             executor,
+            OperationOperation.RESULT_READ,
             {"operation_id": "foreign", "settle_seconds": None},
         )
     assert advances.subscribed is False
@@ -252,8 +240,9 @@ async def test_result_wait_closes_its_subscription_when_cancelled(
     advances.block_receive = True
     async with anyio.create_task_group() as group:
         group.start_soon(
-            _read_operation_result,
+            read_operation,
             executor,
+            OperationOperation.RESULT_READ,
             {"operation_id": "target", "settle_seconds": None},
         )
         await advances.receiving.wait()
@@ -262,7 +251,7 @@ async def test_result_wait_closes_its_subscription_when_cancelled(
 
 
 async def _submits(
-    producer: RunOwnedOperationExecutor,
+    producer: RunOwnedOperations,
     operation_id: str,
     identity: ShellInvocationIdentity,
     **submitted: object,
@@ -282,13 +271,13 @@ async def test_handle_submission_keeps_exact_owner_and_invoking_tool(
     context: CodeCallContext,
 ):
     _executor, producer, _target, identity = await fixture(context)
-    producer = replace(producer, clock=lambda: OccurredAt(1000))
+    producer = with_call(producer, clock=lambda: OccurredAt(1000))
     await _submits(producer, "new-handle", identity, timeout_seconds=5)
     record = await context.held.call(OperationId("new-handle"))
-    source = await context.held.call(producer.operation_id)
-    assert record.context_id == producer.context_id
+    source = await context.held.call(producer.call.operation_id)
+    assert record.context_id == producer.call.context_id
     assert record.run_id is None
-    assert record.origin == producer.operation_origin
+    assert record.origin == producer.call.operation_origin
     assert record.request.tool_name == source.request.tool_name
     assert record.deadline_at == OccurredAt(1005)
     assert record.request.arguments == {"identity": identity.model_dump(mode="json")}
@@ -302,7 +291,7 @@ async def test_submission_retry_uses_its_committed_request_time(
     _executor, producer, _target, identity = await fixture(context)
     await _submits(producer, "queued", identity, timeout_seconds=None)
     committed = await context.held.call(OperationId("queued"))
-    later = replace(producer, clock=lambda: OccurredAt(committed.requested_at + 50))
+    later = with_call(producer, clock=lambda: OccurredAt(committed.requested_at + 50))
     await _submits(later, "queued", identity, timeout_seconds=None)
     started = await context.held.call(OperationId("queued"))
     assert started.requested_at == committed.requested_at
@@ -344,7 +333,7 @@ async def test_operation_result_read_projects_the_owned_durable_result(
     )
     await producer.complete_handle_operation(_completion(identity, {"answer": 42}))
     advances = _Advances(context)
-    result = await _read_operation_result(executor, arguments)
+    result = await read_operation(executor, OperationOperation.RESULT_READ, arguments)
     assert result == {
         "kind": "succeeded",
         "result": {"value": {"answer": 42}, "committed_message_ids": []},
@@ -360,7 +349,7 @@ async def test_a_running_operation_outlasting_the_window_reports_pending(
     executor, *_ = await fixture(context, read_arguments=arguments)
     advances = _Advances(context)
     advances.block_receive = True
-    result = await _read_operation_result(executor, arguments)
+    result = await read_operation(executor, OperationOperation.RESULT_READ, arguments)
     assert result is None
     assert advances.subscribed and advances.closed
 
@@ -372,7 +361,7 @@ async def test_a_running_operation_without_a_window_never_subscribes(
     arguments = {"operation_id": "target"}
     executor, *_ = await fixture(context, read_arguments=arguments)
     advances = _Advances(context)
-    result = await _read_operation_result(executor, arguments)
+    result = await read_operation(executor, OperationOperation.RESULT_READ, arguments)
     assert result is None
     assert advances.subscribed is False
     assert advances.closed is False

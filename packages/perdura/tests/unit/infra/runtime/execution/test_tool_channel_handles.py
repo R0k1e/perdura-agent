@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +14,7 @@ from helpers.context_view import ContextView
 from helpers.native_im_run import NativeCallPorts, native_im_run
 from helpers.native_publication import ProjectedSubmissionFiles
 from helpers.prepared_communication import prepared_channel
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_owned_operations import (
@@ -254,7 +254,7 @@ class _ProviderContext(NativeCallPorts):
 
     @property
     def deadline(self):
-        return self.run_owned_operations.deadline_factory()
+        return self.run_owned_operations.call.deadline_factory()
 
 
 class _ToolFrameRecorder:
@@ -325,9 +325,9 @@ async def _recorded_call(access, dispatcher, request, operation_id):
         operation_id=operation_id,
         request=request,
     )
-    return await DriverCall(dispatcher, await access.provider_context(executor)).run(
-        request, operation_id=executor.operation_id
-    )
+    return await DriverCall(
+        dispatcher, await access.provider_context(executor), executor.call
+    ).run(request, operation_id=executor.call.operation_id)
 
 
 def _bound_sandbox(access: _Access) -> _Sandbox:
@@ -1306,14 +1306,16 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
             arguments,
             context=await access.provider_context(executor),
         )
-        assert await executor.accepted_channel_send_result(arguments) == result
+        assert (
+            await executor.messaging.accepted_channel_send_result(arguments) == result
+        )
         posted = await access.new_messages()
         foreign = executor
         if mismatch == "context":
             record = (await access.view()).record
-            foreign = replace(executor, context_id=record.parent_context_id)
+            foreign = with_call(executor, context_id=record.parent_context_id)
         elif mismatch == "code":
-            foreign = replace(
+            foreign = with_call(
                 executor,
                 operation_origin=CodeRunOperationOrigin(
                     claim_message_id=MessageId("foreign")
@@ -1327,5 +1329,5 @@ async def test_accepted_send_requires_the_exact_recorded_owner_and_arguments(
             else arguments
         )
         with pytest.raises(ContextAccessDenied):
-            await foreign.accepted_channel_send_result(changed)
+            await foreign.messaging.accepted_channel_send_result(changed)
         assert await access.new_messages() == posted

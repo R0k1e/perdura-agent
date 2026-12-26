@@ -144,6 +144,9 @@ class Context:
         self.receipts.append(receipt)
         return receipt
 
+    async def require_permissions(self, requirements, **stated):
+        del requirements, stated
+
     async def work_result_files(self, paths, command_id):
         assert paths == ()
         return ()
@@ -178,7 +181,7 @@ def step_call(context) -> SimpleNamespace:
 
 
 async def work(context: Context, operation: WorkOperation, arguments):
-    family = RunWorkOperations(context)
+    family = RunWorkOperations(context, context)
     execution = step_call(context)
     prepared = await family.prepare(
         operation, parse_work_request(operation, arguments), execution
@@ -214,12 +217,14 @@ async def test_work_authorization_preflights_dependencies_without_submitting(tmp
     before = len(context.commands)
     execution = step_call(context)
     request = parse_work_request(WorkOperation.START, {"work_item_id": str(item)})
-    await RunWorkOperations(context).prepare(WorkOperation.START, request, execution)
+    await RunWorkOperations(context, context).prepare(
+        WorkOperation.START, request, execution
+    )
     assert len(context.commands) == before
     other = await fixture(tmp_path / "other")
     foreign = request.model_copy(update={"context_id": ContextId("foreign")})
     with pytest.raises(PermissionError):
-        await RunWorkOperations(context).prepare(
+        await RunWorkOperations(context, context).prepare(
             WorkOperation.START, foreign, execution
         )
     assert len(context.commands) == before
@@ -557,7 +562,7 @@ class WebhookPorts:
     async def read_instance_message(self, message_id):
         return None
 
-    async def materialize_secrets(self, request):
+    async def materialize(self, request):
         values = []
         for binding in request.bindings:
             self.require_current(binding)
@@ -728,6 +733,10 @@ class WebhookNativeContext:
         return ContextId("leaf")
 
     @property
+    def contexts(self):
+        return self
+
+    @property
     def state(self):
         return self.runtime.contexts.now_at_once(self.context_id)
 
@@ -772,7 +781,7 @@ async def test_webhook_secret_adapter_uses_real_prepared_context_backend(
         context,
         settings=settings,
         bindings=NamedSecretBindings({}),
-        messages=context,
+        secrets=context,
     )
     name = f"webhook.wh-{context.operation_id}"
     command_id = CommandId("fixture-webhook-credential-creation")
@@ -825,7 +834,7 @@ async def test_webhook_secret_finish_without_a_context_commit_keeps_the_prepared
         context,
         settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
         bindings=NamedSecretBindings({}),
-        messages=context,
+        secrets=context,
     )
     command_id = CommandId("fixture-webhook-credential-creation")
     intent = derive_intent_digest("fixture.webhook.intent", "initial creation")
@@ -850,7 +859,7 @@ async def test_webhook_secret_bind_retry_keeps_the_original_domain_fact(tmp_path
         context,
         settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
         bindings=NamedSecretBindings({}),
-        messages=context,
+        secrets=context,
     )
     command_id = CommandId("fixture-webhook-credential-creation")
     intent = derive_intent_digest("fixture.webhook.intent", "initial creation")
@@ -864,7 +873,7 @@ async def test_webhook_secret_bind_retry_keeps_the_original_domain_fact(tmp_path
         context,
         settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
         bindings=NamedSecretBindings({}),
-        messages=context,
+        secrets=context,
     )
     await adapter.bind(prepared)
     assert context.state == first_state
@@ -882,7 +891,7 @@ async def test_webhook_secret_retry_cannot_replace_the_committed_revision(
         context,
         settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
         bindings=NamedSecretBindings({}),
-        messages=context,
+        secrets=context,
     )
     command_id = CommandId("fixture-webhook-credential-creation")
     intent = derive_intent_digest("fixture.webhook.intent", "initial creation")

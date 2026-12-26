@@ -349,6 +349,10 @@ class _RunOperations:
         )
     )
 
+    @property
+    def messaging(self) -> _RunOperations:
+        return self
+
     def im_session_binding(
         self, *, platform: str, name: str, chat_id: str
     ) -> IMSessionBinding:
@@ -1107,9 +1111,7 @@ class _SlowRunOperations(_RunOperations):
     seconds: float = math.inf
     committed_message_ids: tuple[MessageId, ...] = ()
 
-    async def secret_replacements(
-        self, arguments: JsonObject
-    ) -> tuple[tuple[str, str], ...]:
+    def secret_replacements(self, arguments: JsonObject) -> tuple[tuple[str, str], ...]:
         del arguments
         return ()
 
@@ -1144,7 +1146,7 @@ async def _activate_through_the_dispatcher(
         runtime_configs={"telegram": _admitted_main_profile()},
         settings=settings,
     )
-    return await DriverCall(dispatcher, context).run(
+    return await DriverCall(dispatcher, context, operations).run(
         request, operation_id=OperationId("op-im")
     )
 

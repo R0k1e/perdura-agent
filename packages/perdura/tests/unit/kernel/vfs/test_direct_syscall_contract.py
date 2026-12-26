@@ -160,16 +160,18 @@ async def _require(
         raise PermissionUnavailableError(decision.missing)
 
 
+class _RecordedOnly:
+    """A recorded call that names no secret and posted nothing."""
+
+    committed_message_ids = ()
+
+    def secret_replacements(self, arguments):
+        return ()
+
+
 class _RecordedOperations(UnexpectedRunOwnedOperations):
     def __init__(self, policy: _Policy):
         self.policy = policy
-
-    @property
-    def committed_message_ids(self):
-        return ()
-
-    async def secret_replacements(self, arguments):
-        return ()
 
     async def require_permissions(
         self,
@@ -808,7 +810,7 @@ async def test_work_that_ends_without_a_word_still_ends_with_a_reason(
         ),
         owner=_OWNER,
     )
-    call = DriverCall(dispatcher, _RecordedContext()).run(
+    call = DriverCall(dispatcher, _RecordedContext(), _RecordedOnly()).run(
         SyscallRequest(
             name=SyscallName("tool.long"),
             result_authority=MessageAuthority.RUNTIME,
@@ -947,7 +949,7 @@ async def test_recorded_boundary_adapter_binds_each_request_to_its_step(
             step_id=step_id,
             deadline=LocalDeadline(anyio.current_time() + 30.0),
         )
-        return await DriverCall(dispatcher, context).run(
+        return await DriverCall(dispatcher, context, _RecordedOnly()).run(
             request, operation_id=operation_id
         )
 

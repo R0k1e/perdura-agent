@@ -27,9 +27,7 @@ from perdura.infra.runtime.effects.outcomes import (
     FailingTool,
     normalize_vfs_error,
 )
-from perdura.infra.runtime.execution.operation_executor import (
-    WebSearchNotConfigured,
-)
+from perdura.infra.runtime.execution.search_services import WebSearchNotConfigured
 from perdura.kernel.context.open_lineage import (
     ContextLifecycleRefusalReason,
     ContextLifecycleRefused,

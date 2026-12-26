@@ -102,7 +102,7 @@ async def waiting_setup(tmp_path: Path) -> AsyncIterator[tuple]:
                 counterpart_id=SETUP_PERSON,
             ),
         )
-        correlation = await executor.post_setup_person_greeting(
+        correlation = await executor.messaging.post_setup_person_greeting(
             arguments,
             person=SETUP_PERSON,
             account=account,

@@ -136,7 +136,11 @@ class _SetupHost(HandleWorkHost):
 
         return await super().call(opening, name, arguments, ctx, permit=permit)
 
-    async def run_im_setup(
+    @property
+    def im_setup(self) -> _SetupHost:
+        return self
+
+    async def run(
         self, submission: IMSetupLifecycleSubmission, work: HandleWork
     ) -> OperationId:
         if self.refuse is not None:

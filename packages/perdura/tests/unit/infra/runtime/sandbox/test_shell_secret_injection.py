@@ -679,7 +679,7 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
 class _RecordedCalls(HandleWorkHost):
     committed_message_ids = ()
 
-    async def secret_replacements(self, arguments: object) -> tuple[()]:
+    def secret_replacements(self, arguments: object) -> tuple[()]:
         del arguments
         return ()
 
@@ -784,7 +784,7 @@ async def test_a_one_shot_command_is_recorded_by_what_is_known_of_its_run(
             )
             # The grant above is read again where the command starts.
             ctx.require_permissions = AsyncMock()
-            ended = await DriverCall(dispatcher, ctx).run(
+            ended = await DriverCall(dispatcher, ctx, ctx.run_owned_operations).run(
                 request, operation_id=ctx.operation_id, entry=_StartedCall()
             )
             assert not isinstance(ended, RecordedSyscallSuccess)

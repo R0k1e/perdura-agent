@@ -192,9 +192,9 @@ async def owns_setup_counterpart(
     def setup_person(
         candidate: MessagingAccountPermissionObject, conversation_id: str
     ) -> str | None:
-        return require_run_owned_operations(ctx).setup_person_for_conversation(
-            candidate, conversation_id
-        )
+        return require_run_owned_operations(
+            ctx
+        ).messaging.setup_person_for_conversation(candidate, conversation_id)
 
     return setup_counterpart_is_owned(
         account,

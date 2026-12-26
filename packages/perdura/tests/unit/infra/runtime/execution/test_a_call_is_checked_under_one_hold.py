@@ -65,7 +65,7 @@ async def test_the_live_check_does_not_read_a_long_argument_again(
         return read_text(self, reference)
 
     monkeypatch.setattr(FilesystemPythonValueRepository, "read_text", counted)
-    operations = code.executor(call)
+    operations = code.executor(call).call
     async with code.coordinator.hold():
         await operations.validate("communication.channel.send", {"text": text})
         assert len(reads) == 1

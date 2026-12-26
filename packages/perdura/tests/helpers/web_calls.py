@@ -94,6 +94,7 @@ from helpers.native_filesystem_views import (
     acquired_native_filesystem_view,
 )
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
+from helpers.recorded_call_operations import with_call
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.stored_context import StoredContext
 from helpers.web_request_execution import (
@@ -190,7 +191,7 @@ class WebRequestExecution:
         call = await self.context.records_call(
             name, arguments, phase=OperationPhase.EXECUTING
         )
-        executor = replace(
+        executor = with_call(
             self.ctx.run_owned_operations,
             operation_id=call.operation_id,
             operation_origin=call.origin,
@@ -235,7 +236,9 @@ class WebRequestExecution:
                 work = await begin(self.ctx)
                 entry.hand_over(work)
                 outcome = await DriverCall(
-                    _BegunWork(work, prepared.timeout_seconds), self.ctx
+                    _BegunWork(work, prepared.timeout_seconds),
+                    self.ctx,
+                    self.ctx.run_owned_operations.call,
                 ).run(request, operation_id=operation_id, entry=entry)
             if isinstance(outcome, RecordedSyscallSuccess):
                 return OperationEnd(
@@ -403,8 +406,8 @@ async def web_request_execution(
             context_lineage=(context_id,),
             run_id=None,
             step_id=None,
-            operation_id=executor.operation_id,
-            operation_origin=executor.operation_origin,
+            operation_id=executor.call.operation_id,
+            operation_origin=executor.call.operation_origin,
             request=source.request,
             workdir=root,
             private_root=private,
@@ -423,19 +426,19 @@ async def web_request_execution(
             memory_runtime_resolver=MagicMock(),
             run_owned_operations=executor,
             context_operations=MagicMock(),
-            live_permissions=executor.services.live_permissions,
+            live_permissions=executor.call.live_permissions,
             gateway_sessions=MagicMock(),
             email_connections=MagicMock(),
             email_operations=MagicMock(),
             im_operations=MagicMock(),
             network_egress=TaskEgressAuthority(
-                admission=executor,
+                admission=executor.call,
                 isolation_released=isolation_released,
                 upstream_proxy=upstream_proxy,
             )
             if transport is None
-            else AuthorizedTransportEgress(transport, executor),
-            deadline=executor.deadline_factory(),
+            else AuthorizedTransportEgress(transport, executor.call),
+            deadline=executor.call.deadline_factory(),
         )
         driver = (
             WebDownloadDriver()

@@ -65,9 +65,7 @@ from perdura.abi.plugin.selected_model import (
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.search_selection import SearchSelection
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
@@ -282,10 +280,10 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
 
     monkeypatch.setattr(module, "resolve_codex_credentials", resolve_selected)
     admissions: list[ModelSearchAdmission] = []
-    prepare = RunOwnedOperationExecutor.prepare_provider_search
+    prepare = SearchSelection.prepare_provider_search
 
     async def prepare_and_note(
-        self: RunOwnedOperationExecutor,
+        self: SearchSelection,
         selected: SelectedProviderModelMetadata,
         host_egress: HostConfiguredEgressFactory,
     ) -> PreparedProviderSearchPort:
@@ -293,9 +291,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
         admissions.append(port.host_admission)
         return port
 
-    monkeypatch.setattr(
-        RunOwnedOperationExecutor, "prepare_provider_search", prepare_and_note
-    )
+    monkeypatch.setattr(SearchSelection, "prepare_provider_search", prepare_and_note)
     first_attempt = anyio.Event()
     release_first = anyio.Event()
     carried: list[tuple[str, str]] = []

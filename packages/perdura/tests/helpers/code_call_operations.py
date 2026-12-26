@@ -6,7 +6,6 @@ collaborator a test does not state fails on first use.
 
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import cast
 
 import anyio
 from perdura.abi.execution.context import ExecutionSettings
@@ -15,7 +14,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.run_owned_operations import RunOperation
+from perdura.abi.execution.run_owned_operations import OperationOperation, RunOperation
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -50,10 +49,7 @@ from perdura.infra.persistence.security.secrets.backend import LocalSecretBacken
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOperationServices,
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
@@ -89,19 +85,10 @@ from helpers.context_store import SOURCE
 from helpers.held_code_call import NoExternalInteraction, NoIMSessions
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.permission_call import CallLineage
+from helpers.recorded_call_operations import recorded_call_operations
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.shell_runtime import default_shell_runtime_services
 from helpers.stored_context import StoredContext
-
-
-class _Unused:
-    """A collaborator the test does not reach."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __getattr__(self, member: str) -> object:
-        raise AssertionError(f"Unexpected use of {self._name}.{member}")
 
 
 class _NoAdvance:
@@ -233,18 +220,13 @@ class CodeCallContext:
         call: NativeOperationRecord,
         *,
         services: Mapping[str, object] | None = None,
-    ) -> RunOwnedOperationExecutor:
-        stated = dict(services or {})
-        collaborators = {
-            name: stated.get(name, _Unused(name))
-            for name in RunOperationServices.__dataclass_fields__
-        }
-        collaborators["configurations"] = stated.get("configurations")
-        collaborators["live_permissions"] = stated.get(
-            "live_permissions",
-            ContextLivePermissions(self.context_id, self),
-        )
-        return RunOwnedOperationExecutor(
+        secret_parameters: tuple[str, ...] = (),
+    ) -> RunOwnedOperations:
+        return recorded_call_operations(
+            {
+                "live_permissions": ContextLivePermissions(self.context_id, self),
+                **(services or {}),
+            },
             contexts=self,
             access=self,
             commands=self,
@@ -257,7 +239,7 @@ class CodeCallContext:
             deadline_factory=actor_test_deadline,
             user_timezone="UTC",
             secret_backend=self.backend,
-            services=RunOperationServices(**cast("dict[str, object]", collaborators)),
+            secret_parameters=secret_parameters,
         )
 
 
@@ -315,21 +297,21 @@ class CodeCallProviderContext:
 
     def __init__(
         self,
-        executor: RunOwnedOperationExecutor,
+        executor: RunOwnedOperations,
         request: SyscallRequest | None = None,
     ) -> None:
         self.run_owned_operations, self.request = executor, request
 
     @property
     def context_id(self) -> ContextId:
-        return self.run_owned_operations.context_id
+        return self.run_owned_operations.call.context_id
 
     pending_signals = frozenset()
     settings = ExecutionSettings()
 
     @property
     def deadline(self) -> object:
-        return self.run_owned_operations.deadline_factory()
+        return self.run_owned_operations.call.deadline_factory()
 
     @property
     def context_lineage(self) -> tuple[ContextId, ...]:
@@ -337,15 +319,15 @@ class CodeCallProviderContext:
 
     @property
     def operation_id(self) -> OperationId:
-        return self.run_owned_operations.operation_id
+        return self.run_owned_operations.call.operation_id
 
     @property
     def im_operations(self) -> object:
-        return self.run_owned_operations.services.im_admission
+        return self.run_owned_operations.conversations.im_admission
 
     @property
     def live_permissions(self) -> object:
-        return self.run_owned_operations.services.live_permissions
+        return self.run_owned_operations.call.live_permissions
 
     async def require_permissions(self, requirements: object, **asked: object) -> None:
         asked.setdefault("reason", "Permission required for this effect")
@@ -409,7 +391,7 @@ async def open_unattended_code_call_context(root: Path) -> CodeCallContext:
 
 
 async def run_interaction(
-    executor: RunOwnedOperationExecutor, operation: object, arguments: JsonObject
+    executor: RunOwnedOperations, operation: object, arguments: JsonObject
 ) -> object:
     """Prepare one interaction of code and run it as the Host does."""
 
@@ -426,13 +408,25 @@ async def run_interaction(
         prepared.close()
 
 
+async def read_operation(
+    executor: RunOwnedOperations,
+    operation: OperationOperation | RunOperation,
+    arguments: JsonObject,
+) -> object:
+    """Read a stored record for a call of code, as the Host answers it."""
+
+    ctx = CodeCallPorts(executor)
+    prepared = await executor.prepare_operation(operation, arguments, ctx)
+    return await prepared.invoke(ctx)
+
+
 async def records_shell_handle(
     context: CodeCallContext,
     operation_id: str,
     *,
     result: JsonValue = None,
     producer: str = "shell.spawn",
-) -> tuple[RunOwnedOperationExecutor, NativeOperationRecord, ShellInvocationIdentity]:
+) -> tuple[RunOwnedOperations, NativeOperationRecord, ShellInvocationIdentity]:
     """A call of code starts a shell command whose Handle may outlast it."""
 
     identity = ShellInvocationIdentity(
@@ -606,27 +600,27 @@ class CodeCallPorts:
     instance_id = LOCAL_INSTANCE_ID
     settings = ExecutionSettings(user_timezone="UTC")
 
-    def __init__(self, executor: RunOwnedOperationExecutor) -> None:
+    def __init__(self, executor: RunOwnedOperations) -> None:
         self.run_owned_operations = executor
-        self.context_id = executor.context_id
-        self.operation_id = executor.operation_id
-        self.context_lineage = (executor.context_id,)
-        self.workspace_context_id = executor.context_id
+        self.context_id = executor.call.context_id
+        self.operation_id = executor.call.operation_id
+        self.context_lineage = (executor.call.context_id,)
+        self.workspace_context_id = executor.call.context_id
 
     @property
     def deadline(self) -> LocalDeadline:
-        return self.run_owned_operations.deadline_factory()
+        return self.run_owned_operations.call.deadline_factory()
 
     @property
     def request(self) -> SyscallRequest:
         identity = str(self.operation_id)
-        return self.run_owned_operations.read_at_once(
+        return self.run_owned_operations.call.read_at_once(
             lambda rows: rows.get(OPERATION, identity)
         ).request
 
     @property
     def live_permissions(self) -> object:
-        return self.run_owned_operations.services.live_permissions
+        return self.run_owned_operations.call.live_permissions
 
     async def require_permissions(
         self,

@@ -1,7 +1,6 @@
 """Loaded primitives read exact canonical records through typed VFS effects."""
 
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from pathlib import Path
 
 import anyio
@@ -13,6 +12,7 @@ from helpers.code_call_operations import (
     open_code_call_context,
     records_shell_handle,
 )
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.run_owned_operations import OperationOperation, RunOperation
 from perdura.abi.execution.syscall import (
     OperationPhase,
@@ -95,7 +95,7 @@ async def _read_case(
     executor = code.executor(call, services={"configurations": configurations})
     if target is not None:
         # No time passes between the dispatch of the Operation and this read.
-        executor = replace(executor, clock=lambda: target.requested_at)
+        executor = with_call(executor, clock=lambda: target.requested_at)
     return CodeCallPorts(executor), validate_json_value(
         expected, location="Operation fixture expected result"
     )

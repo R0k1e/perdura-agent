@@ -27,6 +27,7 @@ from helpers.long_context_history import MODEL_ID
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.process_scratch import process_scratch_for_tests
+from helpers.recorded_call_operations import recorded_call_operations, with_call
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.run_operation_services import file_watch_authority
 from helpers.setup_service import FakeInstanceActorRef
@@ -130,10 +131,6 @@ from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOperationServices,
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -319,7 +316,7 @@ async def _fixture(
             user_namespace=FilesystemNamespace.HOST,
         )
         assert runtime.queries is not None
-        services = RunOperationServices(
+        services = dict(
             requester_targets=UnexpectedRequesterApprovalTargets(),
             context_messages=MagicMock(),
             filesystem_projection=projection,
@@ -345,7 +342,8 @@ async def _fixture(
             deliveries_per_minute=60,
             configurations=runtime.queries,
         )
-        operations = RunOwnedOperationExecutor(
+        operations = recorded_call_operations(
+            services,
             contexts=ports,
             access=access,
             commands=ports,
@@ -358,7 +356,6 @@ async def _fixture(
             deadline_factory=actor_test_deadline,
             user_timezone="UTC",
             secret_backend=backend,
-            services=services,
         )
         assert runtime.queries is not None
         queries = runtime.queries
@@ -1510,15 +1507,15 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
 
 
 async def _configured_search_service(runtime, context_id, operations, provider):
-    queries = operations.services.configurations
+    queries = operations.call.configurations
     assert queries is not None
-    async with operations.coordinator.hold():
+    async with operations.call.coordinator.hold():
         lineage = await queries.lineage_for_held(runtime.states[context_id])
         configuration = await queries.prepared_lineage(lineage)
     selected = select_configured_search_service(
         configuration,
         lineage=lineage,
-        instance=operations.services.instance_state(),
+        instance=operations.secrets.instance_state(),
         inheritance_units=queries.runtime_for(
             configuration
         ).registry.plugin_config_inheritance_units("tool-web"),
@@ -2040,7 +2037,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             {"query": "actual native admission", "num_results": 2, "timeout": 30},
         )
         source_id = started.operation_id
-        operations = replace(operations, operation_id=source_id)
+        operations = with_call(operations, operation_id=source_id)
         if route == "keyed":
             selected = await _configured_search_service(
                 runtime, caller.context_id, operations, WebSearchProvider.TAVILY
@@ -2053,7 +2050,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None
             before = (len(reads), len(writes), len(batches))
-            prepared_search = await operations.prepare_provider_search(
+            prepared_search = await operations.search.prepare_provider_search(
                 model, host_configured_egress
             )
             assert (len(reads), len(writes), len(batches)) == before
@@ -2097,11 +2094,11 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         )
         before_prepare = (len(reads), len(writes), len(batches))
         if route == "keyed":
-            admission = await operations.prepare_search_service(
+            admission = await operations.search.prepare_search_service(
                 WebSearchProvider.TAVILY
             )
         else:
-            port = await operations.prepare_provider_search(
+            port = await operations.search.prepare_provider_search(
                 model, host_configured_egress
             )
             admission = port.host_admission
@@ -2117,7 +2114,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         assert str(binding.binding_identity) not in public
         if route == "model":
             assert str(model.definition_message_id) not in public
-        resolver = await operations.running_search_secrets(admission)
+        resolver = await operations.search.running_search_secrets(admission)
         expected = (
             "isolated-instance-search-TAVILY_API_KEY"
             if route == "keyed"
@@ -2143,7 +2140,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
-            retained = await operations.running_search_secrets(admission)
+            retained = await operations.search.running_search_secrets(admission)
             assert retained.resolve(str(binding.name)) == expected
             expected_reads = before_retained[0] + 1
             assert (
@@ -2162,9 +2159,11 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             with pytest.raises(PermissionError):
                 if route == "keyed":
-                    await operations.prepare_search_service(WebSearchProvider.TAVILY)
+                    await operations.search.prepare_search_service(
+                        WebSearchProvider.TAVILY
+                    )
                 else:
-                    await operations.prepare_provider_search(
+                    await operations.search.prepare_provider_search(
                         model, host_configured_egress
                     )
             assert (
@@ -2186,7 +2185,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
-            retained_none = await operations.running_search_secrets(admission)
+            retained_none = await operations.search.running_search_secrets(admission)
             assert retained_none.resolve(str(binding.name)) == expected
             assert (
                 len(reads),
@@ -2212,7 +2211,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             assert current.binding_identity == binding.binding_identity
             before_read = len(reads)
-            rotated = await operations.running_search_secrets(admission)
+            rotated = await operations.search.running_search_secrets(admission)
             assert (
                 rotated.resolve(str(binding.name))
                 == "isolated-native-search-rotated-key"
@@ -2242,7 +2241,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     else PermissionLevel.READ,
                 )
             before_open = len(reads)
-            opened = await operations.running_search_secrets(admission)
+            opened = await operations.search.running_search_secrets(admission)
             assert opened.resolve(str(binding.name)) == expected
             assert len(reads) == before_open + 1
             return
@@ -2285,7 +2284,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 running, "web.search_start", {"query": "foreign source"}
             )
             foreign_operation, origin = called.operation_id, called.origin
-            operations = replace(
+            operations = with_call(
                 operations,
                 context_id=foreign_id,
                 operation_id=foreign_operation,
@@ -2301,9 +2300,9 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             assert (len(reads), len(writes), len(batches)) == before_empty
             # But it cannot act for a search of this Context.
-            operations = replace(operations, operation_id=source_id)
+            operations = with_call(operations, operation_id=source_id)
         else:
-            operations = replace(operations, operation_id=caller.operation_id)
+            operations = with_call(operations, operation_id=caller.operation_id)
         before_refusal = (
             len(reads),
             len(writes),
@@ -2312,7 +2311,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             _messages(runtime, caller.context_id),
         )
         with pytest.raises(expected_error) as refused:
-            await operations.running_search_secrets(admission)
+            await operations.search.running_search_secrets(admission)
         if change in {"service-revoked", "secret-revoked"}:
             assert refused.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
             assert tuple(item.object for item in refused.value.requirements) == (

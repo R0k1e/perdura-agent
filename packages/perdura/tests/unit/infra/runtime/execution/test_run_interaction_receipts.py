@@ -36,7 +36,7 @@ async def test_reconciled_interaction_replays_the_real_sqlite_receipt(tmp_path):
         replayed = await run_interaction(executor, operation, arguments)
         assert first == replayed
         assert await held() == before
-        assert executor.committed_message_ids == (first["request_message_id"],)
+        assert executor.call.committed_message_ids == (first["request_message_id"],)
         assert len(before[1]) == len(initial) + 1
     finally:
         await context.held.close()

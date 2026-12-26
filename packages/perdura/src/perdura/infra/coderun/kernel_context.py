@@ -36,12 +36,11 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimeResolver
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.execution.provider_session_ownership import (
     RuntimeProviderSessionOwnership,
 )
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
 )
@@ -101,16 +100,16 @@ def _calling_code(
 async def _memory(
     runtime: CodeHostServices,
     request: SyscallRequest,
-    operations: RunOwnedOperationExecutor,
+    call: RecordedCall,
     configuration: ResolvedContext,
     policy: CurrentFilePolicy,
     security: RequestFlags,
 ) -> MemoryRuntimeResolver:
     if not str(request.name).startswith("memory."):
         return _NoMemory()
-    context_id = operations.context_id
+    context_id = call.context_id
     calling = await runtime.contexts.read(
-        context_id, partial(_calling_code, operation_id=operations.operation_id)
+        context_id, partial(_calling_code, operation_id=call.operation_id)
     )
     if calling is None:
         return _NoMemory()
@@ -127,7 +126,7 @@ async def _memory(
             permission_goal_epoch=policy.goal_epoch,
             security=security,
             inference=admission,
-            operation_id=operations.operation_id,
+            operation_id=call.operation_id,
             claim_id=claim.claim_id,
         )
     )
@@ -137,7 +136,7 @@ async def code_run_kernel_context(
     runtime: CodeHostServices,
     *,
     request: SyscallRequest,
-    operations: RunOwnedOperationExecutor,
+    operations: RunOwnedOperations,
     contexts: ContextOperationPort,
     configuration: BuiltContext,
     policy: CurrentFilePolicy,
@@ -149,7 +148,8 @@ async def code_run_kernel_context(
 ) -> LiveStepKernelContext:
     """What a driver reads for this call: the Context as it is now."""
 
-    context_id = operations.context_id
+    call = operations.call
+    context_id = call.context_id
     root = runtime.instance_root
     selected = runtime.configurations.runtime_for(configuration)
     chain = contribution_owner_chain(
@@ -232,8 +232,8 @@ async def code_run_kernel_context(
         workspace_context_id=configuration.workspace_id,
         run_id=None,
         step_id=None,
-        operation_id=operations.operation_id,
-        operation_origin=operations.operation_origin,
+        operation_id=call.operation_id,
+        operation_origin=call.operation_origin,
         request=request,
         workdir=filesystem.workdir,
         private_root=filesystem.shared_root,
@@ -256,11 +256,11 @@ async def code_run_kernel_context(
         runtime_config_resolver=runtime_config,
         package_mcp_server_resolver=package_mcp_servers,
         memory_runtime_resolver=await _memory(
-            runtime, request, operations, configuration, policy, security
+            runtime, request, call, configuration, policy, security
         ),
         run_owned_operations=operations,
         context_operations=contexts,
-        live_permissions=operations.services.live_permissions,
+        live_permissions=call.live_permissions,
         gateway_sessions=await runtime.scoped_im.effective_sessions(
             context_id=context_id, run_id=None
         ),

@@ -800,7 +800,7 @@ allow_indirect_imports = true
 source_modules = [
     "perdura.infra.inbox",
     "perdura.infra.coderun",
-    "perdura.infra.runtime.execution.operation_executor",
+    "perdura.infra.runtime.execution",
 ]
 forbidden_modules = ["perdura.kernel.run.models"]
 

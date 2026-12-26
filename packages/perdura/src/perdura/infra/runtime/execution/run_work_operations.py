@@ -1,17 +1,13 @@
 """Native Context Work operations executed inside the admitted source guard."""
 
-from collections.abc import Callable
 from functools import partial
-from typing import Protocol
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
     WorkOperation,
-    require_run_owned_operations,
 )
-from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.work_operations import WorkRequest, require_work_request
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
@@ -21,6 +17,8 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.infra.runtime.execution.call_files import CallFiles
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.context.observation_rows import active_agent_subscriptions
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import WORK_ITEM
@@ -42,18 +40,12 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.projection import work_item_handle_data
-from perdura.kernel.context.work.publications import PublicationFile
 from perdura.kernel.context.work.records import WorkReturn, WorkWait
 from perdura.kernel.context.work.wait_rows import wait_ended, wait_for
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id, derive_work_item_id
-from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
     MessageId,
-    OccurredAt,
-    OperationId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict
@@ -71,51 +63,10 @@ class PreparedWorkOperation(BaseModel):
     title: str | None = None
 
 
-class RunMessageContext(Protocol):
-    @property
-    def context_id(self) -> ContextId: ...
-    @property
-    def user_timezone(self) -> str | None: ...
-
-    async def read[AnswerT](
-        self, question: Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        """Ask the rows of the Context this call belongs to."""
-        ...
-
-    def read_at_once[AnswerT](
-        self, question: Callable[[ContextRows], AnswerT]
-    ) -> AnswerT:
-        """The same as `read`, for a caller that cannot wait."""
-        ...
-
-    def clock(self) -> OccurredAt: ...
-    def command_id(self, operation: str) -> CommandId: ...
-    async def submit(self, command: Command) -> AppendReceipt: ...
-
-
-class RunWorkOperationContext(RunMessageContext, Protocol):
-    @property
-    def operation_id(self) -> OperationId: ...
-
-    @property
-    def code_claim_id(self) -> MessageId:
-        """The claim of the code that calls."""
-        ...
-
-    @property
-    def source_versions(self) -> tuple[SourceRead, ...]:
-        """The source versions this call rests on."""
-        ...
-
-    async def work_result_files(
-        self, files: tuple[str, ...], command_id: CommandId
-    ) -> tuple[PublicationFile, ...]: ...
-
-
 class RunWorkOperations:
-    def __init__(self, context: RunWorkOperationContext) -> None:
+    def __init__(self, context: RecordedCall, files: CallFiles) -> None:
         self.context = context
+        self.files = files
 
     async def prepare(
         self, operation: WorkOperation, request: WorkRequest, ctx: StepKernelCtx
@@ -127,7 +78,7 @@ class RunWorkOperations:
             instance_id=ctx.instance_id, context_id=self.context.context_id
         )
         read = PermissionRequirement(object=target, level=PermissionLevel.READ)
-        await require_run_owned_operations(ctx).require_permissions(
+        await self.context.require_permissions(
             (read,), reason="Read the actual Context Work targets", ownership=(read,)
         )
         arguments = validate_json_object_projection(
@@ -194,7 +145,7 @@ class RunWorkOperations:
                 # Registering the files is already an effect, so a completion
                 # that cannot happen is refused before it.
                 await self.context.read(partial(require_completable, data=command.data))
-                resources = await self.context.work_result_files(
+                resources = await self.files.work_result_files(
                     prepared.files, command.command_id
                 )
                 command = command.model_copy(

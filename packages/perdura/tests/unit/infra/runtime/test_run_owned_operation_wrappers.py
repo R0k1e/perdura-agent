@@ -1,7 +1,7 @@
 """Run aggregation validates its source and releases admission for external I/O."""
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import anyio
@@ -12,6 +12,7 @@ from helpers.code_call_operations import (
     communication_services,
     open_code_call_context,
 )
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.plugin_operations import PluginExternalSearchRequest
 from perdura.abi.execution.run_owned_operations import (
@@ -24,9 +25,7 @@ from perdura.abi.plugin.resource import MediaType
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.work_result_files import SubmissionFile
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.idempotency import IdempotencyKey
@@ -53,7 +52,7 @@ async def _call(
     name: str,
     arguments: dict[str, object],
     **services: object,
-) -> RunOwnedOperationExecutor:
+) -> RunOwnedOperations:
     """The operations of one recorded call of code."""
 
     record = await context.records_call(name, arguments, phase=OperationPhase.EXECUTING)
@@ -76,12 +75,14 @@ async def test_sync_binding_and_owned_delivery_read_without_admission_lock(
     context: CodeCallContext,
 ):
     executor = await _call(context, ChannelOperation.SEND.value, {})
-    binding = executor.im_session_binding(
+    binding = executor.messaging.im_session_binding(
         platform="provider", name="session", chat_id="room"
     )
     assert binding.status is IMSessionBindingStatus.DISCOVERED
     assert (
-        executor.owned_message_delivery(channel_id="unknown", identity="unposted")
+        executor.messaging.owned_message_delivery(
+            channel_id="unknown", identity="unposted"
+        )
         is None
     )
 
@@ -92,9 +93,9 @@ async def test_sync_read_refuses_foreign_source_owner(
 ):
     executor = await _call(context, ChannelOperation.SEND.value, {})
     foreign = (
-        replace(executor, operation_id=OperationId("foreign"))
+        with_call(executor, operation_id=OperationId("foreign"))
         if identity == "operation"
-        else replace(
+        else with_call(
             executor,
             operation_origin=CodeRunOperationOrigin(
                 claim_message_id=MessageId("stale")
@@ -102,7 +103,9 @@ async def test_sync_read_refuses_foreign_source_owner(
         )
     )
     with pytest.raises(ContextAccessDenied):
-        foreign.im_session_binding(platform="provider", name="session", chat_id="room")
+        foreign.messaging.im_session_binding(
+            platform="provider", name="session", chat_id="room"
+        )
 
 
 async def test_channel_rejects_changed_arguments_before_reading_or_publishing(
@@ -198,7 +201,7 @@ async def test_channel_wrapper_commits_native_origin_and_tracks_actual_message(
         lambda rows: rows.get(MESSAGE, str(result["message_id"]))
     )
     assert posted.code_run_id == str(context.claim.code_run_id)
-    assert executor.committed_message_ids == (posted.message_id,)
+    assert executor.call.committed_message_ids == (posted.message_id,)
 
 
 @dataclass

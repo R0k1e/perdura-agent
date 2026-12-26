@@ -284,7 +284,7 @@ class IMExecutionProvider:
             if item.profile_id != profile_id:
                 continue
             discovered = _discovered_session(item)
-            binding = _run_operations(ctx).im_session_binding(
+            binding = _run_operations(ctx).messaging.im_session_binding(
                 platform=request.platform,
                 name=request.name,
                 chat_id=discovered.session_id,
@@ -299,10 +299,10 @@ class IMExecutionProvider:
                 )
             )
         seen = {row.session_id for row in rows}
-        for discovered in _run_operations(ctx).setup_conversations(account):
+        for discovered in _run_operations(ctx).messaging.setup_conversations(account):
             if discovered.session_id in seen:
                 continue
-            binding = _run_operations(ctx).im_session_binding(
+            binding = _run_operations(ctx).messaging.im_session_binding(
                 platform=request.platform,
                 name=request.name,
                 chat_id=discovered.session_id,
@@ -368,7 +368,7 @@ class IMExecutionProvider:
             known = {row.session_id: row for row in matching}
             known.update(
                 (row.session_id, row)
-                for row in _run_operations(ctx).setup_conversations(account)
+                for row in _run_operations(ctx).messaging.setup_conversations(account)
                 if row.session_id == request.chat_id
             )
             if len(known) != 1:
@@ -419,7 +419,7 @@ class IMExecutionProvider:
         )
         operations = _run_operations(ctx)
         if prepared.setup_person:
-            correlation = await operations.post_setup_person_greeting(
+            correlation = await operations.messaging.post_setup_person_greeting(
                 {
                     "platform": request.platform,
                     "name": request.name,
@@ -651,7 +651,7 @@ async def _attach(
     account: MessagingAccountPermissionObject,
 ) -> str:
     attach_data = _json_result(
-        await _run_operations(ctx).attach_im_session_for_activation(
+        await _run_operations(ctx).messaging.attach_im_session_for_activation(
             _json_object(arguments), session=session, account=account, ctx=ctx
         ),
         location="IMExecutionProvider activation attach",
@@ -685,7 +685,7 @@ async def _attach_and_greet(
     try:
         generation = 0
         abandoned: SentMessageDelivery | None = None
-        greeting = run_operations.owned_message_delivery(
+        greeting = run_operations.messaging.owned_message_delivery(
             channel_id=channel_id,
             identity=_verification_greeting_identity(generation),
         )
@@ -696,13 +696,13 @@ async def _attach_and_greet(
         ):
             abandoned = greeting
             generation += 1
-            greeting = run_operations.owned_message_delivery(
+            greeting = run_operations.messaging.owned_message_delivery(
                 channel_id=channel_id,
                 identity=_verification_greeting_identity(generation),
             )
         replaced = abandoned if greeting is None else None
         if greeting is None:
-            greeting = await run_operations.post_owned_message(
+            greeting = await run_operations.messaging.post_owned_message(
                 channel_id=channel_id,
                 identity=_verification_greeting_identity(generation),
                 text=greeting_text,

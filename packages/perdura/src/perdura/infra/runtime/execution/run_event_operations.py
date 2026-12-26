@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -22,7 +23,6 @@ from perdura.abi.execution.event_operations import (
 )
 from perdura.abi.execution.run_owned_operations import (
     EventOperation,
-    require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
@@ -70,6 +70,7 @@ from perdura.abi.plugin.security import (
     SecretBindingMetadataReader,
     SecretLocalDecision,
     SecretNotBoundError,
+    SecretResolverPort,
 )
 from perdura.abi.plugin.webhook import (
     WebhookEndpointId,
@@ -87,12 +88,10 @@ from perdura.abi.plugin.webhook import (
     first_delivery_scheme_names,
 )
 from perdura.abi.tool.control_status import ControlState, control_status
-from perdura.app.context_execution_port import ContextExecutionReceipts
 from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
-from perdura.infra.runtime.execution.run_work_operations import (
-    RunWorkOperationContext,
-    _required_text,
-)
+from perdura.infra.runtime.execution.call_secrets import CallSecrets
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
+from perdura.infra.runtime.execution.run_work_operations import _required_text
 from perdura.infra.runtime.file_watch_authority import (
     FileWatchAuthority,
     PreparedFileWatch,
@@ -177,6 +176,9 @@ class WebhookPluginAgent(Protocol):
 
 
 class WebhookSecrets(Protocol):
+    async def materialize(
+        self, request: SecretMaterializationRequest
+    ) -> SecretResolverPort: ...
     def binding_metadata(self, name: str) -> SecretBindingMetadata: ...
     async def creation_binding(
         self, name: str, command_id: CommandId, intent_digest: str
@@ -239,7 +241,7 @@ class PreparedEventOperation(BaseModel):
 class RunEventOperations:
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
         webhooks: RunWebhookOperations,
         file_sources: FileWatchAuthority,
@@ -256,8 +258,7 @@ class RunEventOperations:
             instance_id=ctx.instance_id, context_id=self.context.context_id
         )
         read = PermissionRequirement(object=target, level=PermissionLevel.READ)
-        native = require_run_owned_operations(ctx)
-        await native.require_permissions(
+        await self.context.require_permissions(
             (read,),
             reason="Read the actual Context subscription targets",
             ownership=(read,),
@@ -313,7 +314,7 @@ class RunEventOperations:
                     ),
                     level=PermissionLevel.READ,
                 )
-                await native.require_permissions(
+                await self.context.require_permissions(
                     (endpoint_read,), reason="Read the actual webhook source endpoint"
                 )
                 self.webhooks.require_registered(source.endpoint_id)
@@ -632,7 +633,7 @@ class RunWebhookOperations:
 
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
         instance_state: Callable[[], InstanceRows],
         plugin_agent: WebhookPluginAgent,
@@ -924,7 +925,7 @@ class RunWebhookOperations:
                 )
                 await self.secrets.bind(backend_prepared)
             else:
-                resolver = await require_run_owned_operations(ctx).materialize_secrets(
+                resolver = await self.secrets.materialize(
                     SecretMaterializationRequest(
                         bindings=(prepared.binding,), account=None
                     )
@@ -1069,16 +1070,21 @@ class ContextWebhookSecrets:
 
     def __init__(
         self,
-        context: RunWorkOperationContext,
+        context: RecordedCall,
         *,
         settings: SettingsUseCases,
         bindings: SecretBindingMetadataReader,
-        messages: ContextExecutionReceipts,
+        secrets: CallSecrets,
     ) -> None:
         self.context = context
         self.settings = settings
         self.bindings = bindings
-        self.messages = messages
+        self.secrets = secrets
+
+    async def materialize(
+        self, request: SecretMaterializationRequest
+    ) -> SecretResolverPort:
+        return await self.secrets.materialize(request)
 
     def binding_metadata(self, name: str) -> SecretBindingMetadata:
         try:
@@ -1103,7 +1109,7 @@ class ContextWebhookSecrets:
             binding_identity=identity,
         )
         current = self._declared(name)
-        receipt = await self.messages.read_command_receipt(
+        receipt = await self.context.contexts.read_command_receipt(
             self.context.context_id, command_id
         )
         replay = None
@@ -1114,7 +1120,7 @@ class ContextWebhookSecrets:
                 raise ValueError(
                     "Webhook credential creation requires its exact native receipt"
                 )
-            fact = await self.messages.get_message(
+            fact = await self.context.contexts.get_message(
                 self.context.context_id, receipt.receipt.message_ids[0]
             )
             if fact is None or not isinstance(fact[2].data, ContextSecretChanged):
@@ -1155,7 +1161,7 @@ class ContextWebhookSecrets:
                 ),
             )
             replayed = await self.context.submit(replay)
-            observed = await self.messages.read_command_receipt(
+            observed = await self.context.contexts.read_command_receipt(
                 self.context.context_id, command_id
             )
             if replayed != receipt.receipt or observed != receipt:
@@ -1238,7 +1244,7 @@ class ContextWebhookSecrets:
     async def finish(self, prepared: tuple[PreparedSecretBinding, ...]) -> None:
         committed: list[PreparedSecretBinding] = []
         for item in prepared:
-            fact = await self.messages.get_message(
+            fact = await self.context.contexts.get_message(
                 self.context.context_id, derive_message_id(item.command_id, 0)
             )
             if fact is None:
@@ -1279,7 +1285,7 @@ class ContextWebhookSecrets:
         command_id: CommandId,
     ) -> None:
         revision = (await self.context.read(context_of)).revision
-        fact = await self.messages.get_message(
+        fact = await self.context.contexts.get_message(
             self.context.context_id, derive_message_id(command_id, 0)
         )
         if fact is not None:
@@ -1313,4 +1319,39 @@ class ContextWebhookSecrets:
                     ),
                 ),
             )
+        )
+
+
+@dataclass(frozen=True)
+class EventServices:
+    """What the subscriptions and webhooks of every call are prepared with."""
+
+    instance_state: Callable[[], InstanceRows]
+    plugin_agent: WebhookPluginAgent
+    settings: SettingsUseCases
+    file_sources: FileWatchAuthority
+    public_base_url: str
+    endpoint_limit: int
+    deliveries_per_minute: int
+
+    def operations(
+        self,
+        call: RecordedCall,
+        secrets: CallSecrets,
+        bindings: SecretBindingMetadataReader,
+    ) -> RunEventOperations:
+        return RunEventOperations(
+            call,
+            webhooks=RunWebhookOperations(
+                call,
+                instance_state=self.instance_state,
+                plugin_agent=self.plugin_agent,
+                secrets=ContextWebhookSecrets(
+                    call, settings=self.settings, bindings=bindings, secrets=secrets
+                ),
+                public_base_url=self.public_base_url,
+                endpoint_limit=self.endpoint_limit,
+                deliveries_per_minute=self.deliveries_per_minute,
+            ),
+            file_sources=self.file_sources,
         )

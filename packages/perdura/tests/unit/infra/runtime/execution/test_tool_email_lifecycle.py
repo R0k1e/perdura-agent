@@ -76,9 +76,7 @@ from perdura.app.provider_request import (
 from perdura.infra.persistence.context.layout import context_resources_root
 from perdura.infra.resource.store import ContentAddressedResourceStore
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
@@ -402,7 +400,7 @@ class _EmailStepCtx:
     context_id: ContextId = _CONTEXT_ID
     run_id: RunId | None = None
     outbound: list[EmailOutboundIntent] = field(default_factory=list)
-    run_owned_operations: RunOwnedOperationExecutor | None = None
+    run_owned_operations: RunOwnedOperations | None = None
     workdir: Path | None = None
 
     instance_id = LOCAL_INSTANCE_ID
@@ -531,7 +529,7 @@ async def _running_code(root: Path) -> AsyncIterator[CodeCallContext]:
 
 async def _executor(
     context: _EmailStepCtx, arguments, **collaborators: object
-) -> RunOwnedOperationExecutor:
+) -> RunOwnedOperations:
     """The product's executor of the recorded mail call."""
 
     code = context.code

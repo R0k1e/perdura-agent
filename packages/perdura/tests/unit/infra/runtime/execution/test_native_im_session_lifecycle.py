@@ -502,11 +502,11 @@ async def test_a_run_reads_the_delivery_of_the_message_it_owns_by_identity(
         await runtime.configure(_profile("main"), chat_id=_CHAT, title="Project Alpha")
         own = await _activation_call(runtime, suffix="first")
         result = await _activate_main_profile(runtime, call=own)
-        pending = own.owned_message_delivery(
+        pending = own.messaging.owned_message_delivery(
             channel_id=result.delivery.channel_id, identity=_GREETING_IDENTITY
         )
         await _settle_deliveries(runtime, _GreetingTransport(runtime))
-        delivered = own.owned_message_delivery(
+        delivered = own.messaging.owned_message_delivery(
             channel_id=result.delivery.channel_id, identity=_GREETING_IDENTITY
         )
         foreign_id, foreign_admission, foreign_claim = await admit_active_run(
@@ -525,13 +525,13 @@ async def test_a_run_reads_the_delivery_of_the_message_it_owns_by_identity(
         assert pending.state is SentMessageDeliveryState.PENDING
         assert delivered.state is SentMessageDeliveryState.DELIVERED
         assert (
-            other.owned_message_delivery(
+            other.messaging.owned_message_delivery(
                 channel_id=result.delivery.channel_id, identity=_GREETING_IDENTITY
             )
             is None
         )
         assert (
-            own.owned_message_delivery(
+            own.messaging.owned_message_delivery(
                 channel_id=result.delivery.channel_id, identity="unposted"
             )
             is None

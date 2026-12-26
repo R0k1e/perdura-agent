@@ -55,9 +55,7 @@ from perdura.app.plugin_host.code_run_tool_surface import absent_operations
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
@@ -112,7 +110,7 @@ class CodeContextOperations:
     """The Context operations of one recorded call this Context's code made."""
 
     runtime: CodeHostServices
-    operations: RunOwnedOperationExecutor
+    call: RecordedCall
     conversations: ContextConversationDispatcher
     creation: ContextAgentCreation
     capabilities: ContextCapabilitiesQuery
@@ -135,9 +133,9 @@ class CodeContextOperations:
         target_id = (
             request.context_id
             if isinstance(request, ContextTargetRequest)
-            else self.operations.context_id
+            else self.call.context_id
         )
-        async with self.operations.coordinator.hold():
+        async with self.call.coordinator.hold():
             await self._current_held(operation, request)
             owned = await self._is_own_held(target_id)
         target = PermissionRequirement(
@@ -185,7 +183,7 @@ class CodeContextOperations:
                     create,
                     PermissionTargetEvidence(
                         object=workspace_folder_object(
-                            ctx.instance_id, self.operations.context_id, folder
+                            ctx.instance_id, self.call.context_id, folder
                         ),
                         reason=f"Open a workspace in this folder: {folder}",
                     ),
@@ -224,7 +222,7 @@ class CodeContextOperations:
             request.model_dump(mode="json", exclude_unset=True),
             location="Context call of code",
         )
-        state = await self.operations.validate(operation.value, arguments)
+        state = await self.call.validate(operation.value, arguments)
         configurations = self.runtime.configurations
         configuration = await configurations.configuration_for_held(state)
         require_available_to_code(
@@ -237,7 +235,7 @@ class CodeContextOperations:
         return state
 
     async def _is_own_held(self, target_id: ContextId) -> bool:
-        source_id = self.operations.context_id
+        source_id = self.call.context_id
         if target_id == source_id:
             return True
         try:
@@ -253,17 +251,17 @@ class CodeContextOperations:
         request: ContextCreateOptions,
         _ctx: StepKernelCtx,
     ) -> JsonObject:
-        operations = self.operations
-        async with operations.coordinator.hold():
+        call = self.call
+        async with call.coordinator.hold():
             state = await self._current_held(operation, request)
-            if operations.sources is not None:
-                await operations.sources.confirm_held()
+            if call.sources is not None:
+                await call.sources.confirm_held()
             policy = await self.runtime.configurations.runtime_file_policy(state)
             receipt = await self.creation.create_from_code_held(
                 state,
                 request,
                 operation,
-                operation_id=operations.operation_id,
+                operation_id=call.operation_id,
                 folder=folder,
                 child_flags=flags_for_a_child(
                     self.security, instance=instance_flags(policy)
@@ -276,30 +274,30 @@ class CodeContextOperations:
     async def _send(
         self, request: ContextSendRequest, _ctx: StepKernelCtx
     ) -> JsonObject:
-        operations = self.operations
+        call = self.call
         message_id = await self.conversations.send_from_code_operation(
-            operations.context_id,
-            operations.operation_origin,
-            operations.operation_id,
+            call.context_id,
+            call.operation_origin,
+            call.operation_id,
             request,
             attach=self.attach(request.files, request.context_id),
         )
         return {
             "message_id": str(message_id),
             "channel_id": str(
-                parent_context_channel_id(request.context_id, operations.context_id)
+                parent_context_channel_id(request.context_id, call.context_id)
             ),
         }
 
     async def _delegate(
         self, request: ContextDelegateRequest, _ctx: StepKernelCtx
     ) -> JsonObject:
-        operations = self.operations
+        call = self.call
         return self.item_value(
             await self.conversations.delegate_from_code_operation(
-                operations.context_id,
-                operations.operation_origin,
-                operations.operation_id,
+                call.context_id,
+                call.operation_origin,
+                call.operation_id,
                 request,
                 attach=self.attach(request.files, request.context_id),
             )
@@ -308,9 +306,9 @@ class CodeContextOperations:
     async def _capabilities(
         self, request: ContextTargetRequest, _ctx: StepKernelCtx
     ) -> JsonValue:
-        if request.context_id != self.operations.context_id:
+        if request.context_id != self.call.context_id:
             raise PermissionError("A CodeRun reads only its own Context's capabilities")
-        async with self.operations.coordinator.hold():
+        async with self.call.coordinator.hold():
             state = await self._current_held(ContextHostOperation.CAPABILITIES, request)
             view = await self.capabilities.read_held(state)
         return view.model_dump(mode="json")
@@ -318,18 +316,18 @@ class CodeContextOperations:
     async def _history(
         self, request: ContextHistoryRequest, _ctx: StepKernelCtx
     ) -> JsonObject:
-        operations = self.operations
+        call = self.call
         configurations = self.runtime.configurations
-        async with operations.coordinator.hold():
+        async with call.coordinator.hold():
             state = await self._current_held(ContextHostOperation.HISTORY, request)
             target = (
                 state
-                if request.context_id == operations.context_id
+                if request.context_id == call.context_id
                 else await self.runtime.contexts.now(request.context_id)
             )
             require_context_control_access(
                 await configurations.lineage_for_held(target),
-                operations.context_id,
+                call.context_id,
                 FileAccess.READ_ONLY,
             )
             reader = await configurations.configuration_for_held(state)

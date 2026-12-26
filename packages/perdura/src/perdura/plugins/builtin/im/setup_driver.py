@@ -432,7 +432,7 @@ class IMSetupDriver:
 
         operations = _im_operations(ctx)
         try:
-            lifecycle_id = await require_run_owned_operations(ctx).run_im_setup(
+            lifecycle_id = await require_run_owned_operations(ctx).im_setup.run(
                 IMSetupLifecycleSubmission(
                     session_id=status.session_id,
                     platform=status.platform,

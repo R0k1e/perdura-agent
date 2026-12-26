@@ -531,7 +531,8 @@ _PERMISSION_READERS = {
             "perdura/app/email_connection_use_cases.py",
             "perdura/app/email_delivery_use_cases.py",
             "perdura/app/im_delivery_use_cases.py",
-            "perdura/infra/runtime/execution/operation_executor.py",
+            "perdura/infra/runtime/execution/im_setup_calls.py",
+            "perdura/infra/runtime/execution/search_selection.py",
             "perdura/infra/runtime/execution/web_transfer_operation.py",
         }
     ),

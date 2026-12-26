@@ -49,7 +49,7 @@ resolves the requirements of an account, counterpart, channel, MCP server or
 browser workspace once through `grant_objects` and returns a `GrantedObject` or a
 closed `Refusal` that carries the original refusal; `grant_with_approval` is the
 single wait loop that ends the hold, waits for a card's decision and grants
-again. The kernel context's `require_permissions`, the owned-operation executor, network
+again. The kernel context's `require_permissions`, the recorded call, network
 admission and the Web transfer operation all return that capability. A driver
 that acts on a connection takes it as a required argument rather than resolving
 again; later checks are named boundaries: delivery execution, setup completion,
@@ -442,8 +442,12 @@ different sibling scopes remain isolated.
   dispatch-independent syscall contracts.
 - [`perdura.infra.runtime.registration`](../../packages/perdura/src/perdura/infra/runtime/registration.py)
   installs Runtime drivers and builds the VFS dispatcher.
-- [`perdura.infra.runtime.execution.operation_executor`](../../packages/perdura/src/perdura/infra/runtime/execution/operation_executor.py)
-  executes admitted execution operations through the canonical Context writer.
+- [`perdura.infra.runtime.execution.recorded_call`](../../packages/perdura/src/perdura/infra/runtime/execution/recorded_call.py)
+  holds what one recorded call of code is and may do: its caller, its
+  permissions, its sources and its commits. It knows no capability.
+- [`perdura.infra.runtime.execution.run_owned_operations`](../../packages/perdura/src/perdura/infra/runtime/execution/run_owned_operations.py)
+  is what a provider is handed for that call. Each capability is a part built
+  from the call and the services it needs.
 - [`perdura.infra.runtime.execution.web_transfer_operation`](../../packages/perdura/src/perdura/infra/runtime/execution/web_transfer_operation.py)
   rechecks the current permission lineage for the registered transfer's network and write effects.
   Every CodeRun-owned transfer uses the same effect admission.

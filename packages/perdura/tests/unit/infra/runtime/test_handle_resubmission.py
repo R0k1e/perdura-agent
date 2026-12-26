@@ -1,7 +1,6 @@
 """A Handle submission made again keeps the request an earlier one recorded."""
 
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,6 +8,7 @@ from helpers.code_call_operations import (
     CodeCallContext,
     open_code_call_context,
 )
+from helpers.recorded_call_operations import with_call
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithResult,
@@ -16,9 +16,7 @@ from perdura.abi.tool.handle_ready import (
     ShellInvocationIdentity,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.context.rows import MESSAGE, OPERATION
 from perdura.primitive.identities import OccurredAt, OperationId
 
@@ -36,7 +34,7 @@ async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
 
 async def _submitted(
     context: CodeCallContext,
-) -> tuple[RunOwnedOperationExecutor, HandleOperationSubmission]:
+) -> tuple[RunOwnedOperations, HandleOperationSubmission]:
     """One submission, and the same call reading a later clock."""
 
     call = await context.records_call(
@@ -53,7 +51,7 @@ async def _submitted(
     )
     await producer.submit_handle_operation(submission)
     recorded = await context.held.call(SUBMITTED)
-    later = replace(producer, clock=lambda: OccurredAt(recorded.requested_at + 50))
+    later = with_call(producer, clock=lambda: OccurredAt(recorded.requested_at + 50))
     return later, submission
 
 

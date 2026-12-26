@@ -303,7 +303,7 @@ class _UnexpectedRunOwnedOperations:
         ):
             raise PermissionError("Registered callable is unavailable to this caller")
 
-    async def secret_replacements(
+    def secret_replacements(
         self,
         arguments: JsonObject,
     ) -> tuple[tuple[str, str], ...]:

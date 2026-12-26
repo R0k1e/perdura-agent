@@ -29,15 +29,13 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
 )
 from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
 )
@@ -111,7 +109,7 @@ def _external(path: str = "/srv/external-target.txt") -> PermissionRequirement:
 
 async def _held_call(
     context: CodeCallContext,
-) -> tuple[OperationId, RunOwnedOperationExecutor]:
+) -> tuple[OperationId, RunOwnedOperations]:
     """A call of code that is recorded and has not started its effect."""
 
     call = await context.records_call(_TOOL)
@@ -120,7 +118,7 @@ async def _held_call(
 
 async def _require(
     context: CodeCallContext,
-    executor: RunOwnedOperationExecutor,
+    executor: RunOwnedOperations,
     *requirements: PermissionRequirement,
     reason: str,
 ) -> None:
@@ -236,7 +234,7 @@ async def test_non_interactive_refusal_says_nobody_can_be_asked_and_how_to_autho
 
 def _admitted_interactions(
     context: CodeCallContext,
-    executor: RunOwnedOperationExecutor,
+    executor: RunOwnedOperations,
     *,
     goal_epoch: int,
     operation_id: OperationId,
@@ -249,19 +247,19 @@ def _admitted_interactions(
         operation_id=operation_id,
         goal_epoch=goal_epoch,
     )
-    services = executor.services
+    conversations = executor.conversations
     return RunInteractionOperations(
-        executor,
+        executor.call,
         source,
         RunCommunicationOperations(
-            executor,
-            services.filesystem_projection,
-            services.im_admission,
+            executor.call,
+            conversations.filesystem,
+            conversations.im_admission,
             source,
         ),
-        services.interaction_support,
-        services.live_permissions,
-        services.requester_targets,
+        conversations.interaction_support,
+        executor.call.live_permissions,
+        conversations.requester_targets,
     )
 
 

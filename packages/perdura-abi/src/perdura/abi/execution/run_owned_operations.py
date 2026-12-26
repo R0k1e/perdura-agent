@@ -165,22 +165,34 @@ class SkillOperation(StrEnum):
     DEACTIVATE = "skill_deactivate"
 
 
-class HandleCompletionPort(Protocol):
-    """Commit and observe the terminal of a recorded Handle operation."""
+class SearchOperations(Protocol):
+    """The service a search of this call uses."""
 
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None: ...
+    async def prepare_search_service(
+        self, provider: WebSearchProvider
+    ) -> ConfiguredSearchAdmission:
+        """Authorize and freeze the actual configured keyed service without values."""
+        ...
 
-    def handle_operation_record(
-        self, operation_id: OperationId
-    ) -> OperationRecord | None:
-        """Read a recorded Handle operation of the current Context across executions."""
+    async def prepare_provider_search(
+        self,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        """Prepare the actual selected provider's private admitted search effect."""
+        ...
+
+    async def running_search_secrets(
+        self, admission: SearchAdmission
+    ) -> SecretResolverPort:
+        """The key of this call's search, while the admitted service is still in use."""
         ...
 
 
-class WebTransferHandlePort(HandleCompletionPort, Protocol):
-    """Admit and settle an exact Web transfer under its recorded owner."""
+class WebTransferOperations(Protocol):
+    """The authority of this call's own transfer."""
 
-    async def prepare_web_transfer_admission(
+    async def prepare(
         self,
         *,
         directory: PermissionRequirement,
@@ -189,17 +201,206 @@ class WebTransferHandlePort(HandleCompletionPort, Protocol):
         refusal_aliases: FilesystemRefusalAliases = (),
     ) -> WebTransferGrant: ...
 
-    def web_transfer_operation(
+    def operation(
         self, operation_id: OperationId, grant: WebTransferGrant
     ) -> WebTransferOperationPort: ...
 
-    async def submit_handle_operation(
-        self, submission: HandleOperationSubmission
-    ) -> None: ...
+
+class MessagingOperations(Protocol):
+    """The Channels and IM sessions of this Context."""
+
+    async def attach_im_session_for_activation(
+        self,
+        arguments: JsonObject,
+        *,
+        session: IMDiscoveredSession,
+        account: MessagingAccountPermissionObject,
+        ctx: StepKernelCtx,
+    ) -> JsonValue:
+        """Attach an admitted session under the recorded IM activation call."""
+        ...
+
+    def im_session_binding(
+        self, *, platform: str, name: str, chat_id: str
+    ) -> IMSessionBinding:
+        """Whether one IM session is attached to this Task, and through what."""
+        ...
+
+    def owned_message_delivery(
+        self, *, channel_id: str, identity: str
+    ) -> SentMessageDelivery | None:
+        """The provider delivery of the Message this Task posted under an identity.
+
+        ``identity`` names one Message per Task and Channel: its MessageId is
+        derived from the three, so the Message is found without reading the
+        Channel's history. ``None`` means nothing was posted under it.
+        """
+        ...
+
+    async def post_owned_message(
+        self,
+        *,
+        channel_id: str,
+        identity: str,
+        text: str,
+        account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
+    ) -> SentMessageDelivery:
+        """Post one text Message under an identity and state its delivery.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
+        ...
+
+    async def post_setup_person_greeting(
+        self,
+        arguments: JsonObject,
+        *,
+        person: str,
+        account: MessagingAccountPermissionObject,
+        ctx: StepKernelCtx,
+        activation_id: OperationId | None = None,
+    ) -> IMActivationDelivery:
+        """Queue one canonical send to a verified setup recipient.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
+        ...
+
+    def setup_conversations(
+        self, account: MessagingAccountPermissionObject
+    ) -> tuple[IMDiscoveredSession, ...]:
+        """Project authenticated setup bindings from durable Context state."""
+        ...
+
+    def setup_person_for_conversation(
+        self,
+        account: MessagingAccountPermissionObject,
+        chat_id: str,
+    ) -> str | None:
+        """Prove a conversation from canonical provider acknowledgement."""
+        ...
+
+    async def accepted_channel_send_result(
+        self, arguments: JsonObject
+    ) -> JsonObject | None:
+        """The receipt of this call's own send, None while it has posted nothing."""
+        ...
 
 
-class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
-    """Run-bound implementation with one closed entrypoint per domain family."""
+class IMSetupOperations(Protocol):
+    """The setup session of an IM account."""
+
+    async def run(
+        self, submission: IMSetupLifecycleSubmission, work: HandleWork
+    ) -> OperationId:
+        """Admit the setup session this call opened and run its work.
+
+        It returns once the session's Operation has started. The runtime ends
+        the work and records its end; a setup that made its account is ended by
+        the configuration that holds the account.
+        """
+        ...
+
+
+class ReleasedOperations(Protocol):
+    """What v0.1.4 offered a third-party Plugin directly on the port.
+
+    Built-in providers use the parts of the port instead.
+    """
+
+    async def read_web_search_service(
+        self, provider: WebSearchProvider
+    ) -> PreparedWebSearchService:
+        """Read the actual configured singleton and its declaring-scope binding."""
+        ...
+
+    async def prepare_search_service(
+        self, provider: WebSearchProvider
+    ) -> ConfiguredSearchAdmission:
+        """Authorize and freeze the actual configured keyed service without values."""
+        ...
+
+    async def prepare_provider_search(
+        self,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        """Prepare the actual selected provider's private admitted search effect."""
+        ...
+
+    def im_session_binding(
+        self, *, platform: str, name: str, chat_id: str
+    ) -> IMSessionBinding:
+        """Whether one IM session is attached to this Task, and through what."""
+        ...
+
+    def im_session_of_channel(self, channel_id: str) -> str | None:
+        """The endpoint of the IM session a Channel of this Task carries, if any."""
+        ...
+
+    def owned_message_delivery(
+        self, *, channel_id: str, identity: str
+    ) -> SentMessageDelivery | None:
+        """The provider delivery of the Message this Task posted under an identity.
+
+        ``identity`` names one Message per Task and Channel: its MessageId is
+        derived from the three, so the Message is found without reading the
+        Channel's history. ``None`` means nothing was posted under it.
+        """
+        ...
+
+    async def post_owned_message(
+        self,
+        *,
+        channel_id: str,
+        identity: str,
+        text: str,
+        account: MessagingAccountPermissionObject,
+        activation_id: OperationId | None = None,
+    ) -> SentMessageDelivery:
+        """Post one text Message under an identity and state its delivery.
+
+        ``activation_id`` names the IM activation this Message greets for, so
+        that an incoming message finds it.
+        """
+        ...
+
+    def setup_conversations(
+        self, account: MessagingAccountPermissionObject
+    ) -> tuple[IMDiscoveredSession, ...]:
+        """Project authenticated setup bindings from durable Context state."""
+        ...
+
+    def setup_person_for_conversation(
+        self,
+        account: MessagingAccountPermissionObject,
+        chat_id: str,
+    ) -> str | None:
+        """Prove a conversation from canonical provider acknowledgement."""
+        ...
+
+    def secret_replacements(self, arguments: JsonObject) -> tuple[tuple[str, str], ...]:
+        """The secrets among these arguments, each with what a text shows for it."""
+        ...
+
+
+class RunOwnedOperationPort(ReleasedOperations, Protocol):
+    """What a provider may ask for the one recorded call it carries out."""
+
+    @property
+    def search(self) -> SearchOperations: ...
+
+    @property
+    def transfers(self) -> WebTransferOperations: ...
+
+    @property
+    def messaging(self) -> MessagingOperations: ...
+
+    @property
+    def im_setup(self) -> IMSetupOperations: ...
 
     async def require_callable_availability(
         self, name: str, *, provider_owner: str
@@ -218,32 +419,6 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
 
         A revision that cannot be read never equals any other value.
         """
-        ...
-
-    async def prepare_provider_search(
-        self,
-        selected: SelectedProviderModelMetadata,
-        host_egress: HostConfiguredEgressFactory,
-    ) -> PreparedProviderSearchPort:
-        """Prepare the actual selected provider's private admitted search effect."""
-        ...
-
-    async def read_web_search_service(
-        self, provider: WebSearchProvider
-    ) -> PreparedWebSearchService:
-        """Read the configured keyed web search service without materializing secrets."""
-        ...
-
-    async def prepare_search_service(
-        self, provider: WebSearchProvider
-    ) -> ConfiguredSearchAdmission:
-        """Authorize and freeze the actual configured keyed service without values."""
-        ...
-
-    async def running_search_secrets(
-        self, admission: SearchAdmission
-    ) -> SecretResolverPort:
-        """The key of this call's search, while the admitted service is still in use."""
         ...
 
     async def read_messaging_secret_bindings(
@@ -314,88 +489,6 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         ctx: StepKernelCtx,
     ) -> PreparedEffectPort: ...
 
-    async def attach_im_session_for_activation(
-        self,
-        arguments: JsonObject,
-        *,
-        session: IMDiscoveredSession,
-        account: MessagingAccountPermissionObject,
-        ctx: StepKernelCtx,
-    ) -> JsonValue:
-        """Attach an admitted session under the recorded IM activation call."""
-        ...
-
-    def im_session_binding(
-        self, *, platform: str, name: str, chat_id: str
-    ) -> IMSessionBinding:
-        """Whether one IM session is attached to this Task, and through what."""
-        ...
-
-    def im_session_of_channel(self, channel_id: str) -> str | None:
-        """The IM session a Channel of this Context was attached for, if any."""
-        ...
-
-    def owned_message_delivery(
-        self, *, channel_id: str, identity: str
-    ) -> SentMessageDelivery | None:
-        """The provider delivery of the Message this Task posted under an identity.
-
-        ``identity`` names one Message per Task and Channel: its MessageId is
-        derived from the three, so the Message is found without reading the
-        Channel's history. ``None`` means nothing was posted under it.
-        """
-        ...
-
-    async def post_owned_message(
-        self,
-        *,
-        channel_id: str,
-        identity: str,
-        text: str,
-        account: MessagingAccountPermissionObject,
-        activation_id: OperationId | None = None,
-    ) -> SentMessageDelivery:
-        """Post one text Message under an identity and state its delivery.
-
-        ``activation_id`` names the IM activation this Message greets for, so
-        that an incoming message finds it.
-        """
-        ...
-
-    async def post_setup_person_greeting(
-        self,
-        arguments: JsonObject,
-        *,
-        person: str,
-        account: MessagingAccountPermissionObject,
-        ctx: StepKernelCtx,
-        activation_id: OperationId | None = None,
-    ) -> IMActivationDelivery:
-        """Queue one canonical send to a verified setup recipient.
-
-        ``activation_id`` names the IM activation this Message greets for, so
-        that an incoming message finds it.
-        """
-        ...
-
-    def setup_conversations(
-        self, account: MessagingAccountPermissionObject
-    ) -> tuple[IMDiscoveredSession, ...]:
-        """Project authenticated setup bindings from durable Context state."""
-        ...
-
-    def setup_person_for_conversation(
-        self,
-        account: MessagingAccountPermissionObject,
-        chat_id: str,
-    ) -> str | None:
-        """Prove a conversation from canonical provider acknowledgement."""
-        ...
-
-    def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
-        """The actual revision of every secret binding this Context holds, by name."""
-        ...
-
     async def prepare_plugin(
         self, operation: PluginOperation, request: PluginRequest, ctx: StepKernelCtx
     ) -> PreparedEffectPort: ...
@@ -403,6 +496,10 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
     async def skill(
         self, operation: SkillOperation, arguments: JsonObject
     ) -> JsonValue: ...
+
+    def context_secret_revisions(self) -> Mapping[str, SecretRevision]:
+        """The actual revision of every secret binding this Context holds, by name."""
+        ...
 
     async def stage_attachments(
         self, files: tuple[str, ...]
@@ -418,16 +515,11 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
 
     async def publish_observation_shown(self, fact: ObservationShownFact) -> None: ...
 
-    async def run_im_setup(
-        self, submission: IMSetupLifecycleSubmission, work: HandleWork
-    ) -> OperationId:
-        """Admit the setup session this call opened and run its work.
+    async def submit_handle_operation(
+        self, submission: HandleOperationSubmission
+    ) -> None: ...
 
-        It returns once the session's Operation has started. The runtime ends
-        the work and records its end; a setup that made its account is ended by
-        the configuration that holds the account.
-        """
-        ...
+    async def complete_handle_operation(self, completion: HandleCompletion) -> None: ...
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Record that a deferred Handle operation has begun sending."""
@@ -443,12 +535,17 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """
         ...
 
-    async def secret_replacements(
-        self,
-        arguments: JsonObject,
-    ) -> tuple[tuple[str, str], ...]: ...
+    def handle_operation_record(
+        self, operation_id: OperationId
+    ) -> OperationRecord | None:
+        """Read a recorded Handle operation of the current Context across executions."""
+        ...
 
     def handle_operation_records(self) -> tuple[OperationRecord, ...]: ...
+
+    async def cancel_handle_work(self, operation_id: OperationId) -> bool:
+        """End running work of this Context; whether any was running."""
+        ...
 
 
 @runtime_checkable
@@ -468,16 +565,19 @@ def require_run_owned_operations(context: object) -> RunOwnedOperationPort:
 
 __all__ = [
     "EventOperation",
-    "HandleCompletionPort",
     "IMSetupLifecycleSubmission",
+    "IMSetupOperations",
     "InteractionOperation",
+    "MessagingOperations",
     "OperationOperation",
     "PluginOperation",
+    "ReleasedOperations",
     "RunOperation",
     "RunOwnedOperationContext",
     "RunOwnedOperationPort",
+    "SearchOperations",
     "SkillOperation",
-    "WebTransferHandlePort",
+    "WebTransferOperations",
     "WorkCancellationOutcome",
     "WorkOperation",
     "im_setup_lifecycle_id",

@@ -935,7 +935,7 @@ class WebRequestDriver:
                 "A web request requires its actual rebindable network owner"
             )
         operations = require_run_owned_operations(ctx)
-        grant = await operations.prepare_web_transfer_admission(
+        grant = await operations.transfers.prepare(
             directory=destination.requirement,
             endpoint=_endpoint_requirement(
                 ctx.instance_id, prepared.url, PermissionLevel.READ_WRITE
@@ -949,7 +949,7 @@ class WebRequestDriver:
             filled=None if filled is None else prepare_web_request(filled),
             credentials=boundary_credentials(),
         )
-        job = operations.web_transfer_operation(ctx.operation_id, grant)
+        job = operations.transfers.operation(ctx.operation_id, grant)
         identity = WebRequestIdentity(
             request_id=handle_token(ctx.operation_id),
             method=prepared.method,
@@ -1300,7 +1300,7 @@ class WebDownloadDriver:
         if not isinstance(network, NetworkPermissionBindingPort):
             raise TypeError("A download requires its actual rebindable network owner")
         operations = require_run_owned_operations(ctx)
-        grant = await operations.prepare_web_transfer_admission(
+        grant = await operations.transfers.prepare(
             directory=destination.requirement,
             endpoint=_endpoint_requirement(
                 ctx.instance_id, command.url, PermissionLevel.READ
@@ -1314,7 +1314,7 @@ class WebDownloadDriver:
             filled=filled_arguments(),
             credentials=boundary_credentials(),
         )
-        job = operations.web_transfer_operation(ctx.operation_id, grant)
+        job = operations.transfers.operation(ctx.operation_id, grant)
         identity = WebDownloadIdentity(
             download_id=handle_token(ctx.operation_id), url=command.url
         )
@@ -1907,7 +1907,7 @@ class WebSearchDriver:
         if effective_settings.providers:
             selected = effective_settings.providers[0]
             operations = require_run_owned_operations(ctx)
-            service = await operations.prepare_search_service(selected)
+            service = await operations.search.prepare_search_service(selected)
             if service.provider is not selected:
                 raise PermissionError(
                     "Search preparation changed its selected provider"
@@ -1921,7 +1921,7 @@ class WebSearchDriver:
         selected_model = ctx.active_model_metadata
         if selected_model is None:
             raise ValueError("web.search: no actual selected model is bound")
-        port = await require_run_owned_operations(ctx).prepare_provider_search(
+        port = await require_run_owned_operations(ctx).search.prepare_provider_search(
             selected_model, self._host_egress
         )
         return PreparedWebSearch(
@@ -1988,7 +1988,7 @@ class WebSearchDriver:
             operations = require_run_owned_operations(ctx)
 
             async def resolve_api_key() -> str:
-                secrets = await operations.running_search_secrets(admission)
+                secrets = await operations.search.running_search_secrets(admission)
                 value = secrets.resolve(str(admission.bindings[0].name))
                 if not value:
                     raise ValueError("The admitted search credential is unavailable")

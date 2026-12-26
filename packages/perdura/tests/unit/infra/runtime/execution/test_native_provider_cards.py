@@ -229,7 +229,7 @@ async def _card_effect(runtime, executor, operation, arguments, *, interaction):
         # the exact prepared account/Channel/counterpart, through the real writer.
         state = await runtime.view()
         command_id = CommandId(
-            f"card-authority:{runtime.claim.claim_id}:{executor.operation_id}"
+            f"card-authority:{runtime.claim.claim_id}:{executor.call.operation_id}"
         )
         permissions = materialize_permission_rules(
             PermissionRulesDraft(

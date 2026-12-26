@@ -39,6 +39,7 @@ from perdura.abi.plugin.gateway import (
     gateway_profile_id,
 )
 from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.run_communication_operations import (
     RunCommunicationOperations,
 )
@@ -82,6 +83,7 @@ class _Call:
     user_timezone = "UTC"
 
     def __init__(self, held: LivedContext, call: NativeOperationRecord) -> None:
+        self.coordinator = ContextAdmissionCoordinator()
         self._held, self._call = held, call
         self.context_id = held.store.context_id
 
@@ -94,6 +96,12 @@ class _Call:
         self, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         raise AssertionError("A Channel is read where the call can wait")
+
+    async def require_recorded(self, name: str, arguments: JsonObject) -> None:
+        """The recorded call is the one each test makes."""
+
+    async def live_held(self) -> None:
+        self.coordinator.require_held()
 
     def clock(self) -> OccurredAt:
         return OccurredAt(self._held.time)
@@ -126,6 +134,8 @@ class _Step:
     async def require_permissions(self, *_asked: object, **_why: object) -> None:
         return None
 
+
+class _NoFiles:
     async def stage_attachments(self, files: tuple[str, ...]) -> tuple[()]:
         assert not files
         return ()
@@ -183,7 +193,7 @@ async def _does(
     arguments: JsonObject,
 ) -> JsonObject:
     prepared = await _operations(context, call, root).prepare_channel(
-        operation, arguments, _Step(), instance_root=root
+        operation, arguments, _Step(), files=_NoFiles(), instance_root=root
     )
     answer = await prepared.invoke(_Step())
     assert isinstance(answer, dict)

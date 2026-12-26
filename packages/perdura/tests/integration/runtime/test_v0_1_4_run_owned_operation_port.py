@@ -516,15 +516,7 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
     report_path = workspace / "probe_report.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
 
-    # All 26 supported methods in this context must succeed (27 total including
-    # prepare_provider_search below). The 2 unadapted B4 boundaries are checked
-    # explicitly below:
-    # - secret_replacements: changed from sync (v0.1.4) to async on this host.
-    # - owned_message_delivery_after: cross-call lookup relied on retired RunId.
-    unadapted_b4 = {"secret_replacements"}
-    failures = {
-        k: v for k, v in report.items() if k not in unadapted_b4 and not v.get("ok")
-    }
+    failures = {k: v for k, v in report.items() if not v.get("ok")}
     assert not failures, (
         "Failed probes on host:\n"
         f"{json.dumps(failures, indent=2)}\n"
@@ -628,11 +620,13 @@ async def test_v0_1_4_run_owned_operation_port_28_methods_through_package(
         "filled_not_none": True,
         "filled_value": "ctx-secret-value-1",
     }
-    # B4 boundary: secret_replacements changed from sync (v0.1.4) to async on
-    # this host so it can await prepared_resident(); existing callers await it.
-    assert report["secret_replacements"]["ok"] is False
-    assert "coroutine" in report["secret_replacements"]["error"]
-
+    assert report["secret_replacements"]["value"] == {
+        "method": "secret_replacements",
+        "is_tuple": True,
+        "pairs": [
+            ["probe-inline-secret", "<secret:agent-input>"],
+        ],
+    }
     assert report["python_value_fingerprint"]["value"] == {
         "method": "python_value_fingerprint",
         "is_str": True,

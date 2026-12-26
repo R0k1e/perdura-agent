@@ -121,7 +121,7 @@ async def opened(tmp_path: Path):
             namespace=NetworkNamespace.TASK,
             level=PermissionLevel.READ_WRITE if request else PermissionLevel.READ,
         )
-        grant = await executor.prepare_web_transfer_admission(
+        grant = await executor.transfers.prepare(
             directory=directory, endpoint=endpoint, bindings=()
         )
         # A transfer runs as the work of its own call.
@@ -238,7 +238,7 @@ async def test_a_transfer_gets_no_operation_beside_its_call(opened) -> None:
             _submission("second", admission=grant.admission)
         )
     with pytest.raises(ContextAccessDenied, match="as the call that made it"):
-        executor.web_transfer_operation(OperationId("second"), grant)
+        executor.transfers.operation(OperationId("second"), grant)
     with pytest.raises(ContextCommandRefused):
         await _records(context, _handle(source, "second", admission=grant.admission))
     other = source.model_copy(
@@ -327,8 +327,8 @@ async def test_new_code_and_a_new_goal_do_not_erase_a_running_web_transfer_scope
 ):
     context, executor, grant, operation_id, security = await opened()
     await context.held.runs("later-code", context.inference, turn=1)
-    await _new_goal(context, executor.operation_id)
-    job = executor.web_transfer_operation(operation_id, grant)
+    await _new_goal(context, executor.call.operation_id)
+    job = executor.transfers.operation(operation_id, grant)
     await job.require_permissions((grant.admission.endpoint,))
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
@@ -339,7 +339,7 @@ async def test_new_code_and_a_new_goal_do_not_erase_a_running_web_transfer_scope
 @pytest.mark.anyio
 async def test_an_ended_transfer_may_do_nothing_more(opened) -> None:
     context, executor, grant, operation_id, _ = await opened()
-    job = executor.web_transfer_operation(operation_id, grant)
+    job = executor.transfers.operation(operation_id, grant)
     await context.held.returns(await _call(context, operation_id), "/a/file")
     with pytest.raises(PermissionUnavailableError) as failure:
         await job.require_permissions((grant.admission.endpoint,))
@@ -356,13 +356,13 @@ async def test_background_redirect_follows_the_network_switch(opened):
         level=PermissionLevel.READ,
     )
     commands_before = len(context.commands)
-    await executor.web_transfer_operation(operation_id, grant).require_permissions(
+    await executor.transfers.operation(operation_id, grant).require_permissions(
         (another,)
     )
     assert len(context.commands) == commands_before
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
-        await executor.web_transfer_operation(operation_id, grant).require_permissions(
+        await executor.transfers.operation(operation_id, grant).require_permissions(
             (another,)
         )
     assert another in failure.value.requirements
@@ -389,7 +389,7 @@ async def test_current_redirect_grant_cannot_change_the_transfer_route_or_varian
     )
     before = len(context.commands)
     with pytest.raises(PermissionUnavailableError) as failure:
-        await executor.web_transfer_operation(operation_id, grant).require_permissions(
+        await executor.transfers.operation(operation_id, grant).require_permissions(
             (endpoint,)
         )
     assert failure.value.requirements == (endpoint,)
@@ -434,7 +434,7 @@ async def test_network_off_never_stops_the_background_effect(opened):
     context, executor, grant, operation_id, security = await opened()
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
-        await executor.web_transfer_operation(operation_id, grant).require_permissions(
+        await executor.transfers.operation(operation_id, grant).require_permissions(
             (grant.admission.endpoint,)
         )
     assert grant.admission.endpoint in failure.value.requirements
@@ -448,7 +448,7 @@ async def test_network_off_on_request_refuses_a_background_attempt_without_askin
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.ON_REQUEST)
     before = len(context.commands)
     with pytest.raises(PermissionUnavailableError) as failure:
-        await executor.web_transfer_operation(operation_id, grant).require_permissions(
+        await executor.transfers.operation(operation_id, grant).require_permissions(
             (grant.admission.endpoint,)
         )
     assert failure.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
@@ -458,10 +458,10 @@ async def test_network_off_on_request_refuses_a_background_attempt_without_askin
 @pytest.mark.anyio
 async def test_a_stored_task_rule_does_not_keep_network_off_allowed(opened):
     context, executor, grant, operation_id, security = await opened()
-    await _new_goal(context, executor.operation_id)
+    await _new_goal(context, executor.call.operation_id)
     security.current = HostSecurity(network=False, approval=ApprovalPolicy.NEVER)
     with pytest.raises(PermissionDeniedError) as failure:
-        await executor.web_transfer_operation(operation_id, grant).require_permissions(
+        await executor.transfers.operation(operation_id, grant).require_permissions(
             (grant.admission.endpoint,)
         )
     assert grant.admission.endpoint in failure.value.requirements
@@ -471,7 +471,7 @@ async def test_a_stored_task_rule_does_not_keep_network_off_allowed(opened):
 async def test_arbitrary_request_requires_read_write_for_its_actual_endpoint(opened):
     context, executor, grant, operation_id, _security = await opened(request=True)
     assert grant.admission.endpoint.level is PermissionLevel.READ_WRITE
-    assert operation_id == executor.operation_id
-    await executor.web_transfer_operation(operation_id, grant).require_permissions(
+    assert operation_id == executor.call.operation_id
+    await executor.transfers.operation(operation_id, grant).require_permissions(
         (grant.admission.endpoint,)
     )

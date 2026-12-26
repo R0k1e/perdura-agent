@@ -2,7 +2,7 @@
 
 Every call below travels the production route: the declared ``WorkItemHandle``
 method, the real visible-tool invoker, the real VFS syscall dispatcher, the real
-``RunOwnedOperationExecutor``, and the real Work Command definitions that decide
+``RunOwnedOperations``, and the real Work Command definitions that decide
 and reduce the canonical Work facts. The fixture isolates external providers. Public argument binding,
 recorded-source admission and canonical command/reducer behavior stay real;
 this component boundary makes no Host or HTTP acceptance claim.
@@ -228,8 +228,11 @@ async def test_foreign_context_work_handle_cannot_cancel_a_colliding_local_ident
     context: CodeCallContext,
 ):
     work, sandbox = _bound_work_item(context)
-    # No Host here delegates work, so another Context's item is out of reach.
-    sandbox.services = {"cancel_delegated": None}
+
+    async def owned_elsewhere(request: object, operation_id: object) -> None:
+        raise PermissionError("The WorkItem belongs to another Context")
+
+    sandbox.services = {"cancel_delegated": owned_elsewhere}
     foreign = work.model_copy(update={"context_id": "foreign-context"})
     with pytest.raises(PermissionError, match="another Context"):
         await foreign.cancel()
@@ -316,7 +319,7 @@ async def test_a_failed_cancel_travels_from_the_call_to_the_row_and_the_line(
 
     The whole chain is production: the declared WorkItemHandle method, the
     real visible-tool invoker, the real VFS dispatcher, the real
-    RunOwnedOperationExecutor, the real Work Command definitions and their
+    RunOwnedOperations, the real Work Command definitions and their
     reducers. Nothing between the Agent call and the committed facts is
     replaced.
     """

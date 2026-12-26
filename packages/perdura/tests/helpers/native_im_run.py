@@ -34,13 +34,10 @@ from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.gateway_session_use_cases import GatewaySessionUseCases
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOperationServices,
-    RunOwnedOperationExecutor,
-)
 from perdura.infra.runtime.execution.run_gateway_session_admission import (
     GatewaySessionAdmission,
 )
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.kernel.actor.ref import ActorFaultedError
 from perdura.kernel.context.code_run_state import CodeRunClaim, InferenceAdmission
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -70,22 +67,13 @@ from helpers.actor_deadline import actor_test_deadline
 from helpers.context_view import ContextView, view_context
 from helpers.interaction_support import AcceptingInteractionSupport
 from helpers.native_active_run import native_active_run, start_native_code
+from helpers.recorded_call_operations import recorded_call_operations
 
 
 @dataclass(frozen=True)
 class _RunSessions(GatewaySessionUseCases):
     context_id: ContextId
     run_id: RunId | None
-
-
-class _Unused:
-    """A collaborator an IM call does not reach."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __getattr__(self, member: str) -> object:
-        raise AssertionError(f"Unexpected use of {self._name}.{member}")
 
 
 class _NoWorkspaceMessages:
@@ -106,21 +94,21 @@ class NativeCallPorts:
     pending_signals = frozenset()
     instance_id = LOCAL_INSTANCE_ID
 
-    def __init__(self, executor: RunOwnedOperationExecutor) -> None:
+    def __init__(self, executor: RunOwnedOperations) -> None:
         self.run_owned_operations = executor
-        self.context_id = executor.context_id
-        self.operation_id = executor.operation_id
+        self.context_id = executor.call.context_id
+        self.operation_id = executor.call.operation_id
 
     @property
     def request(self) -> SyscallRequest:
         identity = str(self.operation_id)
-        return self.run_owned_operations.read_at_once(
+        return self.run_owned_operations.call.read_at_once(
             lambda rows: rows.get(OPERATION, identity)
         ).request
 
     @property
     def live_permissions(self) -> object:
-        return self.run_owned_operations.services.live_permissions
+        return self.run_owned_operations.call.live_permissions
 
     async def require_permissions(
         self,
@@ -387,7 +375,8 @@ class NativeIMRuntime:
             ),
         }
         stated.update(collaborators)
-        return RunOwnedOperationExecutor(
+        return recorded_call_operations(
+            stated,
             contexts=self.opened.contexts,
             access=self.access,
             commands=self.opened.commands,
@@ -400,13 +389,6 @@ class NativeIMRuntime:
             deadline_factory=actor_test_deadline,
             user_timezone="UTC",
             secret_backend=self.opened.secret_backend,
-            services=RunOperationServices(
-                **{
-                    field: stated.get(field, _Unused(field))
-                    for field in RunOperationServices.__dataclass_fields__
-                    if field not in ("cancel_handle_work", "cancel_delegated")
-                }
-            ),
         )
 
 

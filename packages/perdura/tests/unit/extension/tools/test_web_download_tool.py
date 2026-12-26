@@ -69,9 +69,7 @@ from perdura.abi.plugin.web_search_configuration import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import SessionHandle
-from perdura.infra.runtime.execution.operation_executor import (
-    RunOwnedOperationExecutor,
-)
+from perdura.infra.runtime.execution.call_secrets import CallSecrets
 from perdura.infra.runtime.sandbox.network_egress import (
     host_configured_egress,
 )
@@ -277,13 +275,13 @@ async def test_web_download_sends_a_referenced_secret_and_masks_its_echo(
 
     reference = OpaqueSecretRef(name="download_token")
     materializations = []
-    original = RunOwnedOperationExecutor.materialize_secrets
+    original = CallSecrets.materialize
 
     async def materialize(executor, request):
         materializations.append(request)
         return await original(executor, request)
 
-    monkeypatch.setattr(RunOwnedOperationExecutor, "materialize_secrets", materialize)
+    monkeypatch.setattr(CallSecrets, "materialize", materialize)
     arguments = {
         "url": f"https://example.com/archive.bin?key={reference}",
         "headers": {"Authorization": reference.model_dump(mode="json")},
@@ -1229,13 +1227,13 @@ async def _request_materialization_echo(
         )
 
     materializations = []
-    original = RunOwnedOperationExecutor.materialize_secrets
+    original = CallSecrets.materialize
 
     async def materialize(executor, request):
         materializations.append(request)
         return await original(executor, request)
 
-    monkeypatch.setattr(RunOwnedOperationExecutor, "materialize_secrets", materialize)
+    monkeypatch.setattr(CallSecrets, "materialize", materialize)
     arguments = {
         "url": f"https://user:{reference}@example.com/path/{reference}?token={reference}",
         "headers": {"X-Token": reference.model_dump(mode="json")},
