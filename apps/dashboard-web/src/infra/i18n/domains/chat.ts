@@ -34,6 +34,7 @@ export const chat = {
     you: "You",
     jumpToOriginatingCodeRun: "Jump to sending code run",
     openReceivingInference: "Open the inference that read it",
+    unanswered: "Not answered: the stored record of this message is damaged. Send it again.",
     deliveryPending: "Waiting for Perdura to read this message",
     jumpToWorkItem: "Jump to work item",
     jumpToSenderContext: "Open Context · {sender}",

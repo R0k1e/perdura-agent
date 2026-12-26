@@ -54,7 +54,6 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN_RECORD,
-    INPUT,
     MESSAGE,
     NAMESPACE_VIEW,
     OPERATION,
@@ -85,6 +84,7 @@ from perdura.kernel.execution.variable_memory import (
     OVERSIZED_RESIDENT_VARIABLE_BYTES,
     is_oversized_resident_variable,
 )
+from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import OccurredAt
 
@@ -142,7 +142,7 @@ def _code_run_wake_kind(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunW
         or rows.get(MESSAGE, wake_id) is not None
     ):
         return DashboardCodeRunWakeKind.MESSAGE
-    entry = rows.get(INPUT, wake_id)
+    entry = sound_input(rows, MessageId(wake_id))
     if entry is not None:
         if entry.name == EVENT_FIRED:
             return DashboardCodeRunWakeKind.SUBSCRIPTION

@@ -215,7 +215,7 @@ def report_owner_lost(tx: ContextTransaction, data: ReportOwnerLost) -> None:
         or record.work_item_id != lost.work_item_id
     ):
         raise ContextCommandRefused("This Agent holds no such delegation now")
-    if tx.get(INPUT, str(data.message_id)) is not None:
+    if tx.number(INPUT, str(data.message_id)) is not None:
         raise ContextCommandRefused("This loss is already reported")
     tx.fact(
         data.message_id,
@@ -239,7 +239,7 @@ def report_owner_stopped(tx: ContextTransaction, data: ReportOwnerStopped) -> No
         or record.work_item_id != stopped.work_item_id
     ):
         raise ContextCommandRefused("This Agent holds no such delegation now")
-    if tx.get(INPUT, str(data.message_id)) is not None:
+    if tx.number(INPUT, str(data.message_id)) is not None:
         raise ContextCommandRefused("This stop is already reported")
     tx.fact(
         data.message_id,

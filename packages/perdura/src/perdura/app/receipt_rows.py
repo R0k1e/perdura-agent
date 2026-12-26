@@ -90,7 +90,7 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.usage import JobSpend, ModelPrices, UsageTally
-from perdura.kernel.inbox.claims import find_input, goal_revision
+from perdura.kernel.inbox.claims import goal_revision, sound_input
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     EndpointId,
@@ -827,7 +827,7 @@ def _firing_of_run(
     waker = require_inference(rows, address).origin.input_message_id
     if waker is None:
         return None
-    entry = find_input(rows, waker)
+    entry = sound_input(rows, waker)
     if entry is None or entry.name != EVENT_FIRED:
         return None
     fired = EventFired.model_validate(entry.body)
@@ -1018,7 +1018,7 @@ def opening_words(
         return ()
     # An input keeps the Message it carries after it settles.
     inputs = (
-        find_input(rows, identity)
+        sound_input(rows, identity)
         for identity in (
             inference.origin.input_message_id,
             *inference.additional_input_ids,

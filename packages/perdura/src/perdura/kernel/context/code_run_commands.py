@@ -106,7 +106,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     GROUNDED_WRITE_VERSION,
     INFERENCE,
-    INPUT,
     MESSAGE,
     NAMESPACE,
     NAMESPACE_VIEW,
@@ -155,6 +154,7 @@ from perdura.kernel.inbox.claims import (
     release_inputs,
     settlement_wakes,
 )
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -461,7 +461,7 @@ def _unread_answers(
             or operation.authorization is not None
         ):
             continue
-        for entry in tx.where(INPUT, "claimed_by", str(operation.operation_id)):
+        for entry in sound_inputs(tx, "claimed_by", str(operation.operation_id)):
             if (
                 not entry.ended
                 and entry.claimed_by is not None

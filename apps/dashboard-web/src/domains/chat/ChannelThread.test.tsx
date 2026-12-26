@@ -516,6 +516,17 @@ describe("ChannelThread", () => {
     expect(markup).not.toContain("task-2");
   });
 
+  it("says of a message nobody answers that it was not answered", () => {
+    const shown = (isUnanswered: boolean) => renderToStaticMarkup(
+      <ChannelThread interactionContext={interactionContext}
+        events={[eventBase({ id: "lost", kind: "user", isUnanswered })]}
+      />,
+    );
+
+    expect(shown(true)).toContain(t("chat.channelThread.unanswered"));
+    expect(shown(false)).not.toContain(t("chat.channelThread.unanswered"));
+  });
+
   it("passes the exact receiving Inference to navigation", async () => {
     const onOpenReceivingInference = vi.fn();
     const container = document.createElement("div");

@@ -34,11 +34,11 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     INFERENCE,
-    INPUT,
     MESSAGE,
     OPERATION,
 )
 from perdura.kernel.context.settled_code import settlement_of
+from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -158,7 +158,7 @@ def _inference_direct_channels_and_parents(
         parents.append(admission.continued_from)
     input_ids = (admission.origin.input_message_id, *admission.additional_input_ids)
     for input_id in input_ids:
-        entry = rows.get(INPUT, str(input_id))
+        entry = sound_input(rows, input_id)
         if entry is not None:
             if entry.channel_id is not None:
                 direct.add(entry.channel_id)

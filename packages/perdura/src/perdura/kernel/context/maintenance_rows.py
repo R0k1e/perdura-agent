@@ -19,12 +19,12 @@ from perdura.kernel.context.context_tail import CODE_KIND, SETTLEMENT_KIND
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     INFERENCE,
-    INPUT,
     SECTION_ENTRY,
     context_of,
     latest,
 )
 from perdura.kernel.context.section_rows import sections_head
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
@@ -103,9 +103,7 @@ def maintenance_to_start(
 def work_waits(rows: RowReader) -> bool:
     """Whether the work of a full Inference goes on only after its Maintenance."""
 
-    return any(
-        work_waits_for(rows, entry) for entry in rows.where(INPUT, "unclaimed", "1")
-    )
+    return any(work_waits_for(rows, entry) for entry in sound_inputs(rows, "unclaimed"))
 
 
 def work_waits_for(rows: RowReader, entry: InboxEntry) -> bool:

@@ -28,6 +28,7 @@ from perdura.abi.plugin.channel import (
     ChannelMessageView,
     ChannelSenderIdentity,
     ChannelTextMessageData,
+    UnreadableRecord,
 )
 from perdura.abi.plugin.ui import plugin_display_name
 from perdura.app.card_lifecycle import card_lifecycle
@@ -75,6 +76,7 @@ from perdura.kernel.context.rows import (
     active_inference,
 )
 from perdura.kernel.execution.agent_projection import message_preview
+from perdura.kernel.inbox.damaged_inputs import lost_input_of
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
@@ -243,6 +245,9 @@ def _message_view(
             for attachment in message.attachments
         ],
         inference_inbox_deliveries=message_deliveries(rows, message, arrivals),
+        unreadable=None
+        if (lost := lost_input_of(rows, message.message_id)) is None
+        else UnreadableRecord(kind=lost.kind, key=lost.key),
         created_at=float(message.occurred_at),
     )
 

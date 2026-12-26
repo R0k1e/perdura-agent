@@ -28,7 +28,7 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.execution.agent_projection import message_preview
-from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.name_record import RunNameRecord
 
@@ -61,7 +61,7 @@ def _own_text(rows: RowReader, admission: InferenceAdmission) -> str | None:
             if trigger is None
             else _without_host_paths(message_preview(rows, trigger))
         )
-    entry = find_input(rows, admission.origin.input_message_id)
+    entry = sound_input(rows, admission.origin.input_message_id)
     payload = None if entry is None else entry.body
     action = payload.get("action") if isinstance(payload, dict) else None
     text = action.get("text") if isinstance(action, dict) else None
@@ -77,7 +77,7 @@ def _answered_code_run_title(
     when that input has settled.
     """
 
-    entry = find_input(rows, admission.origin.input_message_id)
+    entry = sound_input(rows, admission.origin.input_message_id)
     settled = admission.origin.input_message_id if entry is None else entry.message_id
     ended = rows.where(CODE_RUN_RECORD, "settled", str(settled))
     return ended[-1].title if ended else None

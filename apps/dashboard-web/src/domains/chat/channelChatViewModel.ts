@@ -79,6 +79,8 @@ export type ChannelChatEventViewModel = {
   sentAt: number;
   sentAtLabel: string;
   originatingCodeRun: DashboardCodeRunRefOutput | null;
+  // Nobody answers the message, for its stored record is damaged.
+  isUnanswered?: boolean;
   runInboxDeliveries: ChannelRunInboxDeliveryViewModel[];
   workItemIds: string[];
   tagLabel: string | null;
@@ -226,6 +228,7 @@ export function toChannelChatEvent(
     sentAt,
     sentAtLabel: formatChannelChatTime(sentAt),
     originatingCodeRun: meta.origin,
+    isUnanswered: message.unreadable != null,
     runInboxDeliveries: message.inference_inbox_deliveries.map((delivery) => ({
       phase: delivery.phase,
       contextId: delivery.context_id,

@@ -23,6 +23,7 @@ from helpers.work_rows import queued_inference, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.channel_rows import channel_owner
 from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.communication.message_rows import MESSAGE_COMMANDS
 from perdura.kernel.context.code_run_state import (
@@ -41,7 +42,7 @@ from perdura.kernel.context.delegation import DELEGATION_SETTLED, WORK_IDLE_REMI
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
-from perdura.kernel.context.rows import DELEGATION, context_of
+from perdura.kernel.context.rows import DELEGATION, INPUT, context_of
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
@@ -52,6 +53,7 @@ from perdura.kernel.inbox.next_inference import (
     stopped_agent,
 )
 from perdura.kernel.inbox.wake_rows import entry_wakes
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
@@ -459,3 +461,40 @@ async def test_an_input_waits_while_the_delegation_it_belongs_to_does_not_read(
     lead, others = await _led_by(store)
     assert {lead, *others} == {"told", "hello"}
     await store.log.close()
+
+
+def _damage_input(path: Path, key: str) -> None:
+    with closing(sqlite3.connect(path / "domain.db")) as connection, connection:
+        changed = connection.execute(
+            "UPDATE object SET body = ? WHERE kind = ? AND key = ?",
+            (b"{}", INPUT.name, key),
+        )
+        assert changed.rowcount == 1
+
+
+async def test_a_damaged_input_hides_the_owner_of_a_channel_only_when_it_alone_says_it(
+    tmp_path: Path,
+) -> None:
+    helper = agent_endpoint(ContextId("child"))
+    said = post("sent", sender=helper.endpoint_id, at=1.5).message
+
+    def arrived(name: str, at: int) -> InboxEntry:
+        return inbox_entry(
+            MessageId(name),
+            source_context_id=ContextId("child"),
+            source_message_id=said.message_id,
+            channel_id=CONVERSATION,
+            position=LogPosition(at),
+        )
+
+    store = await _agent(tmp_path, _ended("first"), endpoint_row(helper), said)
+    await store.step(lambda tx: tx.put(arrived("copy-1", 1), arrived("copy-2", 2)))
+
+    async def owner() -> ContextId:
+        return await store.read(lambda rows: channel_owner(rows, CONVERSATION))
+
+    _damage_input(tmp_path, "copy-1")
+    assert await owner() == "child"
+    _damage_input(tmp_path, "copy-2")
+    with pytest.raises(StoredRowInvalid):
+        await owner()

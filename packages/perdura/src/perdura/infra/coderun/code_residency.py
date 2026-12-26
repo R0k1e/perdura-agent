@@ -241,7 +241,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     CODE_RUN_SETTLEMENT,
     DELEGATION,
-    INPUT,
     MESSAGE,
     NAMESPACE,
     OPERATION,
@@ -279,11 +278,8 @@ from perdura.kernel.execution.namespace_transport import (
     encode_namespace_restore,
 )
 from perdura.kernel.execution.unreferenced_resources import unreferenced_resources
-from perdura.kernel.inbox.claims import (
-    calling_code,
-    claimed_answer,
-    is_opening_input,
-)
+from perdura.kernel.inbox.claims import calling_code, claimed_answer, is_opening_input
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.next_inference import failure_leaving_open
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -398,7 +394,7 @@ def _settled_input(
 
     fallback: JsonObject = {}
     # A claim of a wait that has not ended is live.
-    for item in rows.where(INPUT, "live", "1"):
+    for item in sound_inputs(rows, "live"):
         claim = item.claimed_by
         if (
             item.name != DELEGATION_SETTLED

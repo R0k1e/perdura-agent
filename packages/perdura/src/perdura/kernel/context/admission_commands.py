@@ -58,7 +58,9 @@ from perdura.kernel.inbox.claims import (
     find_input,
     goal_revision,
     is_opening_input,
+    sound_input,
 )
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.messaging.definition_publication_names import INFERENCE_ADMITTED
@@ -386,7 +388,7 @@ def _answers_code_left(
     return tuple(
         answer
         for answer in settlement_of(tx, entry.body).unread_answers
-        if (held := tx.get(INPUT, str(answer))) is not None and held.claimed_by is None
+        if (held := sound_input(tx, answer)) is not None and held.claimed_by is None
     )
 
 
@@ -411,7 +413,7 @@ def _left_by_failed_inferences(
     )
     kept_for_retry = None if retried is None else str(retried.origin.operation_id)
     left: list[MessageId] = []
-    for entry in tx.where(INPUT, "live", "1"):
+    for entry in sound_inputs(tx, "live"):
         claim = entry.claimed_by
         if work is not None and entry.position >= work.position:
             # A wake that is no input came after every input held so far.
@@ -469,7 +471,7 @@ def _require_distinct_inputs(
     wake: MessageId | None,
 ) -> None:
     if len(set(input_ids)) != len(input_ids) or any(
-        input_id == wake or tx.get(INPUT, str(input_id)) is None
+        input_id == wake or tx.number(INPUT, str(input_id)) is None
         for input_id in input_ids
     ):
         raise ContextCommandRefused(

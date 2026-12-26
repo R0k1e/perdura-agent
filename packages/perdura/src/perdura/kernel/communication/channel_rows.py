@@ -97,6 +97,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -182,13 +183,22 @@ def channel_owner(rows: RowReader, channel_id: ChannelId) -> ContextId:
     """
 
     own = context_of(rows).context_id
+    received = rows.readable(INPUT, RowPage(lookup=("channel", str(channel_id))))
     owners = {
         item.source_context_id
-        for item in rows.where(INPUT, "channel", str(channel_id))
-        if item.source_context_id != own
+        for _number, item in received
+        if not isinstance(item, StoredRowInvalid) and item.source_context_id != own
     }
     if len(owners) > 1:
         raise ValueError("A Channel requires one canonical owning Context")
+    for _number, item in received:
+        if (
+            not owners
+            and isinstance(item, StoredRowInvalid)
+            and rows.number(MESSAGE, item.key) is None
+        ):
+            # It came from the owner, which only this row names.
+            raise item
     return next(iter(owners), own)
 
 

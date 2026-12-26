@@ -31,6 +31,7 @@ from helpers.http_sdk_lane_app import (
     open_served_lane_host,
 )
 from helpers.queued_inference import (
+    ProviderRefusal,
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
@@ -46,6 +47,7 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.rows import (
     CODE_RUN,
     CODE_RUN_SETTLEMENT,
@@ -324,6 +326,9 @@ async def test_a_damaged_delegation_leaves_the_rest_working(
                     refused = state.code_run_ends[-1]
                     assert refused.outcome is CodeRunOutcome.FAILED
                     assert key in str(refused.traceback), refused.traceback
+                    # The person's page names it too, though nothing came back yet.
+                    (shown,) = await _waiting_on_the_page(host, workspace)
+                    assert shown["subject"] == key
                     left = [said for said in warned if "left alone" in said]
                     assert len(left) == 1 and key in left[0], warned
 
@@ -489,3 +494,126 @@ async def test_a_reply_under_a_damaged_delegation_waits_and_the_next_message_is_
                 lambda state: "Which one?" in _claimed(state, claimed=True),
                 "the reply to be read",
             )
+
+
+async def _conversation(host: LaneHost, context_id: str) -> dict[str, object]:
+    """Which stored row, if any, keeps each Message of a person unanswered."""
+
+    channel = operator_channel_id(ContextId(context_id))
+    page = await host.http.get(
+        f"/ui-api/v1/contexts/{context_id}/channels/{channel}/messages"
+    )
+    assert page.status_code == 200, page.text
+    return {
+        item["data"]["text"]: item["unreadable"]
+        for item in page.json()["messages"]
+        if item["meta"]["sender_is_user"]
+    }
+
+
+async def _pages(host: LaneHost, context_id: str) -> None:
+    for path in ("summary", "state", "activity?filter=all", "inferences", "code-runs"):
+        page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/{path}")
+        assert page.status_code == 200, (path, page.text)
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=("running", "restarted"))
+async def test_a_damaged_message_is_left_out_and_everyone_learns_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warned: list[str], restarted: bool
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ["Noted."] * 12) as inference:
+
+        async def goes_on(host: LaneHost, workspace: str, key: str) -> None:
+            await _controls(host, workspace, "resume")
+            await converse(host, workspace, "Still there?")
+            await converse(host, workspace, "And now?")
+            row = {"kind": INPUT.name, "key": key}
+            assert await _conversation(host, workspace) == {
+                "Hello": None,
+                "Lost one": row,
+                "Still there?": None,
+                "And now?": None,
+            }
+            (shown,) = await _waiting_on_the_page(host, workspace)
+            assert shown["subject"] == key
+            prompt = json.dumps(inference.received_payloads[-1])
+            assert prompt.count(f"message {key} cannot be read") == 1
+            left = [said for said in warned if "is left out" in said]
+            assert len(left) == 1 and key in left[0], warned
+            await _pages(host, workspace)
+
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            await converse(host, workspace, "Hello")
+            await _controls(host, workspace, "pause")
+            key = str(await post_directed_message(host, workspace, "Lost one"))
+            if not restarted:
+                with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                    await goes_on(host, workspace, key)
+        if restarted:
+            with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                async with open_lane_host(root) as host:
+                    await goes_on(host, workspace, key)
+                    # Its row reads again only after the Host stopped.
+        async with open_lane_host(root) as host:
+            await _state(
+                host,
+                workspace,
+                lambda state: _claimed(state, claimed=False) == [],
+                "the message to be answered once it reads again",
+            )
+            assert (await _conversation(host, workspace))["Lost one"] is None
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=("running", "restarted"))
+async def test_failed_work_on_a_damaged_message_is_not_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restarted: bool
+) -> None:
+    root = tmp_path / "instance"
+    refusal = ProviderRefusal(400, {"error": {"message": "refused"}})
+    async with scripted_inference(
+        root, monkeypatch, ["Noted.", refusal, *["Noted."] * 12]
+    ):
+
+        async def goes_on(host: LaneHost, workspace: str, key: str) -> None:
+            state = await host.http.get(f"/api/v1/contexts/{workspace}/state")
+            refused = await host.http.post(
+                f"/ui-api/v1/contexts/{workspace}:retry",
+                json={"expected_revision": state.json()["control_revision"]},
+                headers=headers("retry", "retry"),
+            )
+            assert refused.status_code == 409, refused.text
+            assert "damaged" in refused.text
+            await converse(host, workspace, "Still there?")
+            shown = await _conversation(host, workspace)
+            assert shown == {
+                "Hello": None,
+                "Lost one": {"kind": INPUT.name, "key": key},
+                "Still there?": None,
+            }
+            await _pages(host, workspace)
+
+        async with open_lane_host(root) as host:
+            workspace = await permitted_workspace_context(host)
+            await converse(host, workspace, "Hello")
+            key = str(await post_directed_message(host, workspace, "Lost one"))
+            await _state(
+                host,
+                workspace,
+                lambda state: _has_failed(state),
+                "the refused work to fail",
+            )
+            if not restarted:
+                with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                    await goes_on(host, workspace, key)
+        if restarted:
+            with damaged_rows(root, workspace, INPUT.name, keys=(key,)):
+                async with open_lane_host(root) as host:
+                    await goes_on(host, workspace, key)
+
+
+def _has_failed(state: ContextView) -> bool:
+    return state.active_inference is None and state.ask(
+        lambda rows: failed_inference(rows) is not None
+    )

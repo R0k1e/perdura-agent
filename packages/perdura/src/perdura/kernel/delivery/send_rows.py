@@ -22,7 +22,6 @@ from perdura.kernel.context.context_tail import fact_entry_id
 from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.rows import (
     ENDPOINT,
-    INPUT,
     MESSAGE,
     OPERATION,
     ContextTransaction,
@@ -33,6 +32,7 @@ from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.delivery.notices import notice_of, refused_before_inbound
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.inbox.claims import receive_own_fact
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.rows import RowReader, row_key
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import EndpointId, MessageId
@@ -104,7 +104,7 @@ def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
 
     unread = {
         send.operation.operation_id: send
-        for entry in rows.where(INPUT, "unclaimed", "1")
+        for entry in sound_inputs(rows, "unclaimed")
         if (send := ended_send(rows, entry.name, entry.body)) is not None
         and not send.delivered
     }

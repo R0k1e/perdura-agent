@@ -36,7 +36,8 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.delivery.send_rows import ended_send
 from perdura.kernel.inbox.models import InboxEntry
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import ChannelId, EndpointId, OperationId
 
 
@@ -186,11 +187,14 @@ def _inputs_read_by(
     chain = _continued(rows, admission)
     if chain is None:
         return None
-    inputs = tuple(
-        entry
-        for item in chain
-        for entry in rows.where(INPUT, "claimed_by", str(item.origin.operation_id))
-    )
+    inputs: list[InboxEntry] = []
+    for item in chain:
+        held = RowPage(lookup=("claimed_by", str(item.origin.operation_id)))
+        for _number, entry in rows.readable(INPUT, held):
+            if isinstance(entry, StoredRowInvalid):
+                # Whoever sent it is unknown.
+                return None
+            inputs.append(entry)
     origin = admission.communication_origin
     if not inputs or (
         origin is not None
@@ -202,7 +206,7 @@ def _inputs_read_by(
         )
     ):
         return None
-    return inputs
+    return tuple(inputs)
 
 
 def _inference_carried_on(

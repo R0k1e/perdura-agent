@@ -227,6 +227,14 @@ Other inputs of the Agent are answered meanwhile. As long as it waits, the
 attention list shows it (`input_waits`), and the Agent reads the reason beside
 the input in its context.
 
+An input whose own row is damaged is left out the same way: what it says and
+whose work it belongs to are unknown, so it starts nothing, and the Agent goes
+on with the others. The Agent reads its name once, the attention list shows it,
+and a Message it brought states the row as `unreadable`, so the person sees in
+the conversation that it was not answered. Failed work that answers such an
+input is not tried again. The attention list also shows an open delegation
+whose row is damaged before anything of it has come back.
+
 An input that starts work is checked before it is stored: a person's message, a
 message or delegation of another Agent, a firing timer, a changed file and a
 webhook. `ContextCommandAdmission` asks for the rows the answering Inference will

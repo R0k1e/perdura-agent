@@ -110,6 +110,7 @@ from perdura.kernel.context.work.records import (
     WorkItemRecord,
 )
 from perdura.kernel.inbox.claims import calling_code, find_input
+from perdura.kernel.inbox.damaged_inputs import lost_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
     NextInference,
@@ -315,16 +316,17 @@ class ContextConversationDispatcher:
             except ContextAccessDenied:
                 return
             definitions = self._definitions(context_id)
-            due, forgotten, refused = await self._contexts.read(
+            due, forgotten, refused, lost = await self._contexts.read(
                 context_id,
                 lambda rows: (
                     next_inference(rows, definitions),
                     forgotten_work(rows, definitions),
                     refused_inputs(rows),
+                    lost_inputs(rows),
                 ),
             )
             self._delegations.name_damage(
-                context_id, tuple(damage for _entry, damage in refused)
+                context_id, (*(damage for _entry, damage in refused), *lost)
             )
             if due is None:
                 if forgotten is not None:

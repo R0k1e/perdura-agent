@@ -7,8 +7,9 @@ from perdura.abi.plugin.channel import (
     AddressableChannelMessageMeta,
     ChannelAttachmentView,
     ChannelLastMessageView,
+    UnreadableRecord,
 )
-from perdura.contracts.messaging.channels import ChannelEventKind, UnreadableRecord
+from perdura.contracts.messaging.channels import ChannelEventKind
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator

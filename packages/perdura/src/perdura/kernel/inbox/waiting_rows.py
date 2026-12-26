@@ -9,10 +9,10 @@ from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOrigin
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     INFERENCE,
-    INPUT,
     context_of,
 )
 from perdura.kernel.inbox.claims import open_to_code
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import EndpointId, MessageId, OccurredAt
@@ -31,7 +31,7 @@ def messages_waiting_for_inference(
     """
 
     own = context_endpoint_id(context_of(rows).context_id)
-    waiting = sorted(rows.where(INPUT, "unclaimed", "1"), key=_position)
+    waiting = sorted(sound_inputs(rows, "unclaimed"), key=_position)
     return tuple(
         entry.source_message_id
         for entry in waiting

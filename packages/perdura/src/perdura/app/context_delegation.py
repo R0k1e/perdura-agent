@@ -69,6 +69,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.communication.shared_channels import is_a_copy
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.delegation import (
@@ -128,6 +129,7 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import StoppedAgent, left_open, stopped_agent
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
@@ -324,7 +326,7 @@ def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
     person = dashboard_endpoint_id(context_id)
     replies = [
         (entry, posted)
-        for entry in rows.where(INPUT, "unclaimed", "1")
+        for entry in sound_inputs(rows, "unclaimed")
         if entry.channel_id == operator
         and (posted := message_row(rows, entry.source_message_id)).sender_endpoint_id
         == person
@@ -384,7 +386,7 @@ def _messages_for_subscriptions(
     if not subscriptions or rows.context.paused:
         return ()
     taken = []
-    for entry in rows.where(INPUT, "unclaimed", "1"):
+    for entry in sound_inputs(rows, "unclaimed"):
         if entry.channel_id is None:
             continue
         posted = message_row(rows, entry.source_message_id)
@@ -700,7 +702,7 @@ class ContextDelegations:
     def name_damage(
         self, context_id: ContextId, damage: tuple[StoredRowInvalid, ...]
     ) -> None:
-        """Say once of each damaged row that its work and inputs are left alone."""
+        """Say once of each damaged row what is left alone without it."""
 
         for row in damage:
             named = (context_id, row.kind, row.key)
@@ -708,7 +710,10 @@ class ContextDelegations:
                 continue
             self._named_damage.add(named)
             logger.warning(
-                "Delegated work of {} is left alone, and no input of it runs: a "
+                "An input of {} is left out, and nothing answers it: its stored "
+                "row does not read; kind={} key={}"
+                if row.kind == INPUT.name
+                else "Delegated work of {} is left alone, and no input of it runs: a "
                 "stored row does not read; "
                 "kind={} key={}",
                 *named,
@@ -969,7 +974,7 @@ class ContextDelegations:
             delegator_id,
             lambda rows: (
                 rows.context.lifecycle is not ContextLifecycle.OPEN
-                or rows.get(INPUT, str(message_id)) is not None
+                or rows.number(INPUT, str(message_id)) is not None
             ),
         ):
             return
@@ -1052,14 +1057,14 @@ class ContextDelegations:
         def is_told(rows: ContextRows) -> bool:
             return (
                 rows.context.lifecycle is not ContextLifecycle.OPEN
-                or rows.get(INPUT, str(message_id)) is not None
+                or rows.number(INPUT, str(message_id)) is not None
                 or (
                     episode is None
                     and any(
                         DelegationOwnerLost.model_validate(entry.body).delegation_id
                         == record.delegation_id
-                        for entry in rows.where(
-                            INPUT, "name", str(DELEGATION_OWNER_LOST)
+                        for entry in sound_inputs(
+                            rows, "name", str(DELEGATION_OWNER_LOST)
                         )
                     )
                 )
@@ -1265,10 +1270,7 @@ class ContextDelegations:
                 lambda rows: (
                     rows.context,
                     rows.get(WORK_ITEM, str(record.work_item_id)),
-                    any(
-                        entry.source_context_id == personal_id
-                        for entry in rows.where(INPUT, "source", str(posted.message_id))
-                    ),
+                    is_a_copy(rows, posted.message_id),
                     rows.get(CHANNEL, str(channel_id)),
                     channel_members(rows, channel_id),
                 ),

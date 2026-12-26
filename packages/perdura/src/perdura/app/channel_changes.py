@@ -37,7 +37,8 @@ from perdura.kernel.context.rows import (
     OPERATION,
 )
 from perdura.kernel.context.settled_code import settlement_of
-from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.claims import sound_input
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.syscall.messages import (
     SYSCALL_SUCCEEDED,
@@ -97,7 +98,7 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
     ):
         return {
             entry.source_message_id
-            for entry in rows.where(INPUT, "claimed_by", str(payload.operation_id))
+            for entry in sound_inputs(rows, "claimed_by", str(payload.operation_id))
         }
     if isinstance(payload, SyscallEnded):
         # A wait that ended without its answer gives back what it took.
@@ -109,7 +110,7 @@ def _touched(rows: RowReader, fact: Message) -> set[MessageId]:
             else {
                 reply.message_id
                 for reply in rows.where(MESSAGE, "reply_to", awaited)
-                if rows.get(INPUT, str(reply.message_id)) is not None
+                if rows.number(INPUT, str(reply.message_id)) is not None
             }
         )
     return set()
@@ -128,7 +129,7 @@ def _sources(rows: RowReader, inputs: Iterable[MessageId]) -> set[MessageId]:
 
     found: set[MessageId] = set()
     for identity in inputs:
-        entry = find_input(rows, identity)
+        entry = sound_input(rows, identity)
         found |= {identity} if entry is None else {identity, entry.source_message_id}
     return found
 

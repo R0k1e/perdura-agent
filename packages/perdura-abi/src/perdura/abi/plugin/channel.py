@@ -405,6 +405,13 @@ def _require_unique_inference_inbox_deliveries(
         )
 
 
+class UnreadableRecord(BaseModel, frozen=True):
+    """The kind and the key of a stored row that does not read."""
+
+    kind: str
+    key: str
+
+
 class ChannelMessageView(BaseModel, frozen=True):
     """One projected Message for a consumer that can resolve a ResourceId."""
 
@@ -418,6 +425,8 @@ class ChannelMessageView(BaseModel, frozen=True):
         json_schema_extra={"default": []},
     )
     inference_inbox_deliveries: list[ChannelInferenceInboxDeliveryView]
+    # The damaged stored row for which nobody answers this Message.
+    unreadable: UnreadableRecord | None = None
     created_at: float
 
     @model_validator(mode="after")

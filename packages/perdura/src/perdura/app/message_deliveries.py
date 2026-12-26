@@ -30,7 +30,7 @@ from perdura.kernel.context.rows import (
     context_of,
     latest,
 )
-from perdura.kernel.inbox.claims import find_input
+from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
@@ -86,7 +86,7 @@ def message_deliveries(
 ) -> list[ChannelInferenceInboxDeliveryView]:
     """Each Inference the Message reached, in the order they were admitted."""
 
-    received = find_input(rows, message.message_id)
+    received = sound_input(rows, message.message_id)
     if received is None:
         return []
     context_id = context_of(rows).context_id

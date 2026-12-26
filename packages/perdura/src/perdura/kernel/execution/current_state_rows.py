@@ -49,7 +49,6 @@ from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     DELEGATION,
     INFERENCE,
-    INPUT,
     MESSAGE,
     NAMESPACE,
     NAMESPACE_VIEW,
@@ -64,6 +63,11 @@ from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_variables_section,
 )
 from perdura.kernel.execution.workdir_listing import WorkdirListing
+from perdura.kernel.inbox.damaged_inputs import (
+    is_message_of_this_context,
+    lost_inputs,
+    sound_inputs,
+)
 from perdura.kernel.inbox.said_rows import what_input_says
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -264,7 +268,7 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Inputs waiting for a later inference, each once."""
 
     entries: list[ContextEntry] = []
-    for item in reading.rows.where(INPUT, "unclaimed", "1"):
+    for item in sound_inputs(reading.rows, "unclaimed"):
         said = what_input_says(reading.rows, item)
         body = json.dumps(said.body, ensure_ascii=False, default=str)
         text = f"{said.name} {item.message_id}: {excerpt_of(body, item.message_id)}"
@@ -279,6 +283,18 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                 f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
             )
         )
+    for damage in lost_inputs(reading.rows):
+        what = (
+            "message" if is_message_of_this_context(reading.rows, damage) else "input"
+        )
+        entries.append(
+            _entry(
+                f"inbox:unreadable:{damage.key}",
+                INBOX_KIND,
+                f"{what} {damage.key} cannot be read: its stored row is damaged, so it "
+                "starts no work; tell whoever waits for it",
+            )
+        )
     return tuple(entries)
 
 
@@ -286,7 +302,7 @@ def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Every NeedsDecision settlement whose input no inference has taken yet."""
 
     entries: list[ContextEntry] = []
-    for item in reading.rows.where(INPUT, "unclaimed", "1"):
+    for item in sound_inputs(reading.rows, "unclaimed"):
         if item.name != CODE_RUN_SETTLED:
             continue
         settlement = settlement_of(reading.rows, item.body)
@@ -628,7 +644,7 @@ def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     )
     routed = []
     # One routed or claimed before the last turn ended has ended.
-    for item in rows.where(INPUT, "live", "1"):
+    for item in sound_inputs(rows, "live"):
         if item.claimed_by is None or item.claimed_by.kind in {
             InputClaimKind.CODE,
             InputClaimKind.INFERENCE,

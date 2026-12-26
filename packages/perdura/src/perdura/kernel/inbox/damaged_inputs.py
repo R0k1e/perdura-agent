@@ -1,0 +1,88 @@
+"""The inputs of a Context whose stored rows do not read.
+
+Such an input is left out wherever the others are asked for, so the Context
+goes on without it. What it says is unknown, and so is whose work it belongs
+to: it starts nothing. Its lookups are stored beside the row and still say
+whether something has it.
+"""
+
+from __future__ import annotations
+
+from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.rows import INFERENCE, INPUT, MESSAGE
+from perdura.kernel.inbox.models import InboxEntry
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.identities import MessageId
+
+# An Inference that ended so did not answer what it took.
+_UNANSWERED = (InferencePhase.FAILED, InferencePhase.PAUSED)
+
+
+def sound_inputs(
+    rows: RowReader, lookup: str, value: str = "1"
+) -> tuple[InboxEntry, ...]:
+    """The inputs with this lookup value that read; `lost_inputs` has the others."""
+
+    return tuple(
+        entry
+        for _number, entry in rows.readable(INPUT, RowPage(lookup=(lookup, value)))
+        if not isinstance(entry, StoredRowInvalid)
+    )
+
+
+def lost_inputs(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
+    """Each damaged input that nothing answered, so nothing will."""
+
+    damaged = [
+        entry
+        for _number, entry in rows.readable(INPUT, RowPage(lookup=("live", "1")))
+        if isinstance(entry, StoredRowInvalid)
+    ]
+    if not damaged:
+        return ()
+    unanswered = _keys(rows, "unclaimed", "1")
+    if any(damage.key not in unanswered for damage in damaged):
+        for phase in _UNANSWERED:
+            for ended in rows.where(INFERENCE, "phase", phase.value):
+                unanswered |= _keys(rows, "claimed_by", str(ended.origin.operation_id))
+    return tuple(damage for damage in damaged if damage.key in unanswered)
+
+
+def _keys(rows: RowReader, lookup: str, value: str) -> set[str]:
+    return {key for _number, (key,) in rows.keys(INPUT, lookup, value)}
+
+
+def lost_input_of(rows: RowReader, message_id: MessageId) -> StoredRowInvalid | None:
+    """The damaged input a Message brought, when nothing answered it."""
+
+    brought = _keys(rows, "source", str(message_id))
+    return next((item for item in lost_inputs(rows) if item.key in brought), None)
+
+
+def answers_lost_input(rows: RowReader, admission: InferenceAdmission) -> bool:
+    """Whether what this Inference answers does not read, so none can go on."""
+
+    try:
+        rows.get(INPUT, str(admission.origin.input_message_id))
+    except StoredRowInvalid:
+        return True
+    return False
+
+
+def is_message_of_this_context(rows: RowReader, damage: StoredRowInvalid) -> bool:
+    """Whether the Message a damaged input stands for was posted here.
+
+    A copy of another Context's Message is an input under an id of its own.
+    """
+
+    return rows.number(MESSAGE, damage.key) is not None
+
+
+__all__ = [
+    "answers_lost_input",
+    "is_message_of_this_context",
+    "lost_input_of",
+    "lost_inputs",
+    "sound_inputs",
+]

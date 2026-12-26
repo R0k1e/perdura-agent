@@ -48,6 +48,7 @@ from perdura.kernel.context.rows import (
     last_ended_turn,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_rows import entry_wakes
 from perdura.kernel.messaging.definition_installation import (
@@ -259,7 +260,7 @@ def _waiting(
     messages: list[InboxEntry] = []
     events: list[InboxEntry] = []
     said = False
-    for entry in rows.where(INPUT, "unclaimed", "1"):
+    for entry in sound_inputs(rows, "unclaimed"):
         if entry.channel_id is None:
             if entry_wakes(rows, entry, definitions) and not work_waits_for(
                 rows, entry

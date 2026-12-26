@@ -60,10 +60,13 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
+    DELEGATION,
     INFERENCE,
     addressed_inference,
     context_of,
 )
+from perdura.kernel.inbox.damaged_inputs import lost_inputs
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.display_name import InferenceDisplays
 from perdura.primitive.identities import ContextId, InferenceAddress
@@ -597,8 +600,22 @@ def _inference_occurrences(
 
 
 def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
-    """The inputs that start nothing until a damaged record reads again."""
+    """What starts nothing until a damaged record reads again, by that record."""
 
+    waits: list[tuple[StoredRowInvalid, float | None, str]] = [
+        (damage, float(entry.at), "What a delegated task sent back is not used")
+        for entry, damage in refused_inputs(rows)
+    ]
+    waits += [
+        (damage, None, "An input of the Agent is not answered")
+        for damage in lost_inputs(rows)
+    ]
+    held = {damage.key for damage, _at, _what in waits}
+    waits += [
+        (record, None, "What a delegated task sends back will not be used")
+        for _number, record in rows.readable(DELEGATION, RowPage(lookup=("live", "1")))
+        if isinstance(record, StoredRowInvalid) and record.key not in held
+    ]
     return [
         _Occurrence(
             kind=AttentionKind.INPUT_WAITS,
@@ -607,15 +624,12 @@ def _waiting_occurrences(rows: RowReader) -> list[_Occurrence]:
             inference_id=None,
             inference_name=None,
             subject=damage.key,
-            summary=(
-                "What a delegated task sent back is not used: "
-                f"the stored {damage.kind} {damage.key} is damaged"
-            ),
-            occurred_at=float(entry.at),
+            summary=f"{what}: the stored {damage.kind} {damage.key} is damaged",
+            occurred_at=at,
             code_run_number=None,
             code_run_id=None,
         )
-        for entry, damage in refused_inputs(rows)
+        for damage, at, what in waits
     ]
 
 

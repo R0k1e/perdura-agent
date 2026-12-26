@@ -2058,6 +2058,16 @@
             "minimum": 0.0,
             "title": "Observation Position",
             "type": "integer"
+          },
+          "unreadable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnreadableRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

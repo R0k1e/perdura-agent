@@ -88,6 +88,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.delivery.sends import send_of
 from perdura.kernel.inbox.claims import find_input, is_opening_input
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
@@ -702,7 +703,7 @@ def refused_inputs(
 
     return tuple(
         (entry, damage)
-        for entry in rows.where(INPUT, "unclaimed", "1")
+        for entry in sound_inputs(rows, "unclaimed")
         if (damage := refusing_damage(rows, entry)) is not None
     )
 

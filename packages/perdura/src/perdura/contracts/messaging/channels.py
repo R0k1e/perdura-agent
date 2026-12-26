@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Self
 
-from perdura.abi.plugin.channel import ChannelMessageView
+from perdura.abi.plugin.channel import ChannelMessageView, UnreadableRecord
 from perdura.contracts.messaging.cursor import MessageLogCursor
 from perdura.primitive.identities import MessageId
 from pydantic import BaseModel, Field, model_validator
@@ -14,13 +14,6 @@ class ChannelEventKind(StrEnum):
     MESSAGE = "message"
     MESSAGE_UPDATED = "message_updated"
     UNREADABLE = "unreadable"
-
-
-class UnreadableRecord(BaseModel, frozen=True):
-    """The kind and the key of a stored row that does not read."""
-
-    kind: str
-    key: str
 
 
 class ChannelEvent(BaseModel, frozen=True):

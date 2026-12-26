@@ -40,6 +40,7 @@ from perdura.kernel.context.metadata_commands import (
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import INFERENCE, ContextTransaction
 from perdura.kernel.inbox.claims import goal_revision, receive_own_fact
+from perdura.kernel.inbox.damaged_inputs import answers_lost_input
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
@@ -201,6 +202,11 @@ def _failed_inference(
     failed = failed_inference(tx)
     if failed is None:
         raise ContextCommandRefused("Only a Context whose latest work failed retries")
+    if answers_lost_input(tx, failed):
+        raise ContextCommandRefused(
+            "The failed work cannot be tried again: the stored row of the input it "
+            "answers is damaged"
+        )
     return failed
 
 

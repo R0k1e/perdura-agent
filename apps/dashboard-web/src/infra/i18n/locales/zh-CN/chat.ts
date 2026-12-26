@@ -35,6 +35,7 @@ export const zhCNChat = {
     "you": "你",
     jumpToOriginatingCodeRun: "跳至发送它的代码运行",
     openReceivingInference: "打开读到它的推理",
+    unanswered: "未回复：这条消息的存储记录已损坏，请重新发送。",
     deliveryPending: "等待 Perdura 读取此消息",
     "jumpToWorkItem": "跳转到工作项",
     "jumpToSenderContext": "打开 Context · {sender}",

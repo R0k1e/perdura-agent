@@ -10,7 +10,6 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.rows import (
     CONFIGURATION,
     INFERENCE,
-    INPUT,
     MESSAGE,
     NOTE,
     TURN,
@@ -21,6 +20,7 @@ from perdura.kernel.execution.current_state_rows import (
     StateReading,
     current_state_entries,
 )
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.configuration_storage import configuration_ref
@@ -51,7 +51,7 @@ def read_what_answers(
     # and its end adds to the notes.
     latest(rows, INFERENCE)
     rows.all(NOTE)
-    for entry in rows.where(INPUT, "unclaimed", "1"):
+    for entry in sound_inputs(rows, "unclaimed"):
         rows.get(MESSAGE, str(entry.source_message_id))
     # Its prompt.
     latest(rows, TURN)

@@ -125,10 +125,10 @@ def _was_handed(
 def is_a_copy(rows: RowReader, message_id: MessageId) -> bool:
     """Whether a Message here was received from another Context's store."""
 
-    own = context_of(rows).context_id
+    # An input that stands for a Message posted here has that Message's id.
     return any(
-        entry.source_context_id != own
-        for entry in rows.where(INPUT, "source", str(message_id))
+        key != str(message_id)
+        for _number, (key,) in rows.keys(INPUT, "source", str(message_id))
     )
 
 

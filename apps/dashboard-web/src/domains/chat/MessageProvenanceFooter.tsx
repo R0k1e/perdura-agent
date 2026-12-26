@@ -39,6 +39,9 @@ export function MessageProvenanceFooter({ actions, canReply = false, event, pare
   return (
     <>
       <Text as="small" role="metadata" className="chat-bubble-time">{event.sentAtLabel}</Text>
+      {event.isUnanswered === true ? (
+        <Text as="small" role="metadata">{t("chat.channelThread.unanswered")}</Text>
+      ) : null}
       {canJumpToOriginatingCodeRun ? (
         <Button
           className="chat-bubble-nav"

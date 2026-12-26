@@ -82,6 +82,7 @@ from perdura.kernel.context.rows import (
     latest,
 )
 from perdura.kernel.delivery.send_rows import unread_failed_sends
+from perdura.kernel.inbox.damaged_inputs import answers_lost_input, sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
 from pydantic import BaseModel
@@ -173,7 +174,7 @@ def work_at_hand(rows: RowReader, wakes: Callable[[InboxEntry], bool]) -> str | 
     if context.paused:
         # Nothing begins before a person resumes it.
         return None
-    if any(wakes(entry) for entry in rows.where(INPUT, "unclaimed", "1")):
+    if any(wakes(entry) for entry in sound_inputs(rows, "unclaimed")):
         return INPUT.name
     if has_not_begun(rows):
         return "opening"
@@ -313,6 +314,7 @@ def control_waits(rows: RowReader) -> bool:
         and inference.lifecycle is not None
         and inference.lifecycle.phase is ended
         and not rows.where(INFERENCE, "continues", str(inference.origin.operation_id))
+        and not answers_lost_input(rows, inference)
         for inference in named
     )
 

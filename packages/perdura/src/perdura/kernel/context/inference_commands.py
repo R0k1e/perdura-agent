@@ -108,6 +108,7 @@ from perdura.kernel.inbox.claims import (
     goal_revision,
     receive_own_fact,
 )
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
@@ -599,7 +600,7 @@ def unfinished_inputs(
         if holder in seen:
             continue
         seen.add(holder)
-        for entry in rows.where(INPUT, "claimed_by", holder):
+        for entry in sound_inputs(rows, "claimed_by", holder):
             if entry.name == INFERENCE_CONTEXT_FULL:
                 earlier = InferenceContextFull.model_validate(entry.body)
                 hand_on(earlier.input_message_id)
@@ -814,7 +815,7 @@ def _claim_inputs_read_by_code(
     tx.put(
         *(
             entry.model_copy(update={"claimed_by": claim})
-            for entry in tx.where(INPUT, "unclaimed", "1")
+            for entry in sound_inputs(tx, "unclaimed")
             if entry.channel_id is not None
             and not read.isdisjoint((entry.source_message_id, entry.message_id))
             and entry.at < last_requested_at

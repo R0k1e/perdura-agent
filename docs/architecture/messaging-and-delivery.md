@@ -147,6 +147,10 @@ A replayed fact may need a stored row that is damaged. The stream then sends an
 `unreadable` event with the row's `kind` and `key` and the cursor of that fact,
 and goes on with the next one.
 
+A Message whose input is damaged and that nothing answered carries that row's
+`kind` and `key` in `unreadable`; the Dashboard then says beside it that it was
+not answered.
+
 The Channel projector shares canonical Message decoding with Dashboard
 invalidation. Communication and execution evidence remain separate: Channel
 updates do not emit execution lifecycle kinds or synthesize Messages from

@@ -63,9 +63,11 @@ from perdura.kernel.context.rows import (
     ContextTransaction,
     context_of,
 )
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.frame import inbox_frame
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_table import code_run_settlement_wakes
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
@@ -95,6 +97,18 @@ def find_input(rows: RowReader, message_id: MessageId) -> InboxEntry | None:
     return sent[-1] if sent else None
 
 
+def sound_input(rows: RowReader, message_id: MessageId) -> InboxEntry | None:
+    """The input `find_input` gives; None also when it is damaged.
+
+    For a reader that says less without it.
+    """
+
+    try:
+        return find_input(rows, message_id)
+    except StoredRowInvalid:
+        return None
+
+
 def input_message(rows: RowReader, entry: InboxEntry) -> PostedCommunicationMessage:
     """The Message of a Channel this input stands for, held here or copied here."""
 
@@ -116,7 +130,7 @@ def is_opening_input(rows: RowReader, message_id: MessageId) -> bool:
     context = context_of(rows)
     return (
         message_id in {context.creation_message_id, context.opened_message_id}
-        and rows.get(INPUT, str(message_id)) is None
+        and rows.number(INPUT, str(message_id)) is None
     )
 
 
@@ -135,7 +149,7 @@ def receive_input(
     """
 
     message_id = message.meta.id
-    if tx.get(INPUT, str(message_id)) is not None:
+    if tx.number(INPUT, str(message_id)) is not None:
         raise ValueError(f"Inbox input already exists: {message_id}")
     source_context_id, source_message_id = sent_from or (
         tx.context.context_id,
@@ -183,7 +197,7 @@ def take_awaited_input(tx: ContextTransaction, wait: NativeOperationRecord) -> N
 
     if not awaits_now(tx, wait):
         return
-    for entry in tx.where(INPUT, "unclaimed", "1"):
+    for entry in sound_inputs(tx, "unclaimed"):
         if open_to_code(tx, entry) and _ends_wait(tx, entry, wait):
             tx.put(entry.model_copy(update={"claimed_by": _code_claim(wait)}))
             return
@@ -202,7 +216,7 @@ def release_answer(tx: ContextTransaction, wait: NativeOperationRecord) -> None:
             tx,
             tuple(
                 entry.message_id
-                for entry in tx.where(INPUT, "claimed_by", str(wait.operation_id))
+                for entry in sound_inputs(tx, "claimed_by", str(wait.operation_id))
             ),
         )
 
@@ -243,7 +257,7 @@ def claimed_answer(
 ) -> PostedCommunicationMessage | None:
     """The message a wait is recorded as the consumer of."""
 
-    for entry in rows.where(INPUT, "claimed_by", str(operation_id)):
+    for entry in sound_inputs(rows, "claimed_by", str(operation_id)):
         if entry.channel_id is not None:
             return rows.get(MESSAGE, str(entry.source_message_id))
     return None
@@ -254,7 +268,7 @@ def end_inputs(tx: ContextTransaction) -> None:
 
     told: LogPosition | None = None
     asked = False
-    for entry in tx.where(INPUT, "live", "1"):
+    for entry in sound_inputs(tx, "live"):
         claim = entry.claimed_by
         if claim is None:
             continue
