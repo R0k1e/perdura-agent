@@ -975,13 +975,14 @@ def _scope(
     return DiagnosisScope.RUN
 
 
-def _load_subtree_directory(
+def _load_directory(
     store_root: Path,
     *,
-    context_id: str,
+    scope: DiagnosisScope,
+    context_id: str | None,
     run_id: str | None,
 ) -> ContextDirectory:
-    """Read parent links from the committed Instance directory.
+    """Read the committed Instance directory, which names each Context.
 
     A missing canonical log is distinct from an unreadable one. This never
     creates the log and never lists context directories.
@@ -996,7 +997,7 @@ def _load_subtree_directory(
             reason="Canonical Instance Context directory does not exist.",
             context={"message_log": log_path.as_posix()},
             store_root=store_root,
-            scope=DiagnosisScope.SUBTREE,
+            scope=scope,
             context_id=context_id,
             run_id=run_id,
         )
@@ -1012,26 +1013,15 @@ def _load_subtree_directory(
                 "exception": str(exc),
             },
             store_root=store_root,
-            scope=DiagnosisScope.SUBTREE,
+            scope=scope,
             context_id=context_id,
             run_id=run_id,
         )
 
 
-def _known_context_ids_by_root(store_root: Path) -> dict[Path, str]:
-    log_path = instance_message_log_path(store_root)
-    if not log_path.is_file():
-        return {}
-    try:
-        directory = anyio.run(read_committed_context_directory, store_root)
-    except Exception:
-        return {}
-    return {
-        context_store_root(store_root, entry.intent.context_id): str(
-            entry.intent.context_id
-        )
-        for entry in directory.entries
-    }
+def _stated(error: DiagnosticBundleError) -> str:
+    detail = error.context.get("exception", "")
+    return error.reason + (f" ({detail})" if detail else "")
 
 
 def _addressed_contexts(
@@ -1040,16 +1030,47 @@ def _addressed_contexts(
     context_id: str | None,
     run_id: str | None,
     scope: DiagnosisScope,
-) -> tuple[tuple[_AddressedContext, ...], DiagnosticSelection | None]:
+) -> tuple[
+    tuple[_AddressedContext, ...],
+    DiagnosticSelection | None,
+    tuple[CollectorDiagnostic, ...],
+]:
+    """The Contexts to read, and what is unknown of them when nothing names them."""
+
     if scope is not DiagnosisScope.SUBTREE:
         if context_id is None:
-            known_ids = _known_context_ids_by_root(store_root)
+            roots = tuple(iter_context_roots(store_root))
+            names: dict[Path, str] = {}
+            unnamed: tuple[CollectorDiagnostic, ...] = ()
+            if roots:
+                try:
+                    named = _load_directory(
+                        store_root, scope=scope, context_id=None, run_id=None
+                    )
+                except DiagnosticBundleError as error:
+                    unnamed = (
+                        CollectorDiagnostic(
+                            code=error.code.value,
+                            message=(
+                                f"{_stated(error)}; a damaged Context is named by "
+                                "its folder, not by its id"
+                            ),
+                        ),
+                    )
+                else:
+                    names = {
+                        context_store_root(store_root, entry.intent.context_id): str(
+                            entry.intent.context_id
+                        )
+                        for entry in named.entries
+                    }
             return (
                 tuple(
-                    _AddressedContext(known_ids.get(path), path, False, None)
-                    for path in iter_context_roots(store_root)
+                    _AddressedContext(names.get(path), path, False, None)
+                    for path in roots
                 ),
                 None,
+                unnamed,
             )
         return (
             (
@@ -1061,11 +1082,12 @@ def _addressed_contexts(
                 ),
             ),
             None,
+            (),
         )
     if context_id is None:
         raise RuntimeError("Subtree scope lost context_id")
-    directory = _load_subtree_directory(
-        store_root, context_id=context_id, run_id=run_id
+    directory = _load_directory(
+        store_root, scope=scope, context_id=context_id, run_id=run_id
     )
     root_id = ContextId(context_id)
     if directory.entry(root_id) is None:
@@ -1108,6 +1130,7 @@ def _addressed_contexts(
     return (
         tuple(addressed),
         DiagnosticSelection(root_context_id=context_id, members=tuple(members)),
+        (),
     )
 
 
@@ -1133,7 +1156,7 @@ def build_diagnostic_bundle(
             context_id=context_id,
             run_id=run_id,
         )
-    selected_contexts, selection = _addressed_contexts(
+    selected_contexts, selection, unnamed = _addressed_contexts(
         root,
         context_id=context_id,
         run_id=run_id,
@@ -1144,12 +1167,12 @@ def build_diagnostic_bundle(
     context_evidence: list[dict[str, object]] = []
     profiles: list[dict[str, object]] = []
     core_dumps: list[dict[str, object]] = []
-    diagnostics: list[CollectorDiagnostic] = []
+    diagnostics: list[CollectorDiagnostic] = [*unnamed]
     run_candidates: tuple[str, ...] = ()
     run_scope_pairs: list[tuple[str, str]] = []
     native_scope_origins: list[tuple[str, ContextInferenceOrigin]] = []
     readable_by_id: dict[str, bool] = {}
-    unreadable_instance_contexts = False
+    instance_evidence_incomplete = bool(unnamed)
     for addressed in selected_contexts:
         try:
             context_root, context = _read_context_records(
@@ -1172,20 +1195,15 @@ def build_diagnostic_bundle(
                     )
                 )
             else:
-                unreadable_instance_contexts = True
+                instance_evidence_incomplete = True
                 label = (
                     f"context_id={addressed.context_id}"
                     if addressed.context_id is not None
                     else f"context_root={addressed.root.name}"
                 )
-                detail = exc.context.get("exception", "")
                 diagnostics.append(
                     CollectorDiagnostic(
-                        code=exc.code.value,
-                        message=(
-                            f"{label}: {exc.reason}"
-                            + (f" ({detail})" if detail else "")
-                        ),
+                        code=exc.code.value, message=f"{label}: {_stated(exc)}"
                     )
                 )
             continue
@@ -1255,7 +1273,7 @@ def build_diagnostic_bundle(
             )
     evidence_status = (
         DiagnosticEvidenceStatus.PARTIAL
-        if unreadable_instance_contexts
+        if instance_evidence_incomplete
         else DiagnosticEvidenceStatus.COMPLETE
     )
     if selection is not None:

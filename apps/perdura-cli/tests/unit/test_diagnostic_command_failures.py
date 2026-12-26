@@ -207,3 +207,42 @@ def test_global_diagnose_names_a_damaged_context_and_exports_the_rest(
     ]
     assert len(unreadable) == 1
     assert "damaged-job" in unreadable[0]["message"]
+
+
+def test_global_diagnose_says_that_the_directory_of_contexts_does_not_read(
+    tmp_path: Path, capsys
+) -> None:
+    store_root = tmp_path / "instance"
+    seed_message_log(store_root, context_id="ledger", run_id="run-ledger")
+    directory = instance_message_log_path(store_root)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    directory.write_bytes(b"not-a-sqlite-database")
+    output = tmp_path / "unreadable-directory.zip"
+
+    assert (
+        cli_entrypoint.main(
+            [
+                "--instance",
+                str(store_root),
+                "export",
+                "diagnose",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+    assert json.loads(capsys.readouterr().out) == {"output": str(output)}
+    with ZipFile(output) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        evidence = json.loads(archive.read("runtime-evidence.json"))
+    assert [ctx["context_id"] for ctx in evidence["contexts"]] == ["ledger"]
+    assert manifest["evidence_status"] == "partial"
+    (said,) = [
+        item["message"]
+        for item in manifest["collector_diagnostics"]
+        if item["code"] == "context_directory_unreadable"
+    ]
+    assert "file is not a database" in said
+    assert "named by its folder" in said
