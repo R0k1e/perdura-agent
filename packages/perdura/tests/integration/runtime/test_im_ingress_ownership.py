@@ -376,6 +376,37 @@ async def test_a_person_who_connects_again_ends_the_outage_the_contexts_know(
         assert facts.heard(_FIRST) == [_AWAY, _BACK]
 
 
+class _ForbiddenAfterItsFirstConnection(_SequenceBuilder):
+    forbidden = True
+
+    def refusal(self, profile: GatewayProfile) -> str | None:
+        del profile
+        return "A rule forbids it." if self.builds and self.forbidden else None
+
+
+@pytest.mark.anyio
+async def test_an_outage_that_ends_when_a_rule_is_removed_is_told_as_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=0.01)
+    builder = _ForbiddenAfterItsFirstConnection([_DyingAdapter(), _Adapter()])
+    facts = _SourceFacts(routed=(_FIRST,))
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await _until(facts, 1)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while not runtime.presence(lambda _profile: False):
+                await anyio.sleep(0.01)
+            builder.forbidden = False
+            # Every visit of an open Context asks for its accounts again.
+            while len(facts.stated) < 2:
+                await runtime.restore(_PROFILE)
+                await anyio.sleep(0.01)
+        assert facts.heard(_FIRST) == [_AWAY, _BACK]
+
+
 @pytest.mark.anyio
 async def test_a_connection_that_comes_and_goes_waits_longer_each_time(
     monkeypatch: pytest.MonkeyPatch,

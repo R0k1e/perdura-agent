@@ -482,15 +482,17 @@ class IMAdapterRuntime(IMTransportControlPort):
         """Connect a profile now; an explicit connect replaces a background one."""
 
         self._stop_reconnect(profile.profile_id)
-        notices = self._notices(profile)
-        notices.start_afresh()
+        self._notices(profile).start_afresh()
         self._missing_dependency.discard(profile.profile_id)
         async with self._profile_lock(profile.platform, profile.connection_name):
             self._disconnected.pop(profile.profile_id, None)
             await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
             if (refused := self._refused.get(profile.profile_id)) is not None:
                 raise IMAccountCannotConnect(refused[1])
-        if notices.end_is_owed and profile.profile_id in self._live:
+        self._tell_owed_end(profile)
+
+    def _tell_owed_end(self, profile: GatewayProfile) -> None:
+        if self._notices(profile).end_is_owed and profile.profile_id in self._live:
             self._start_reconnect(profile, "")
 
     async def restore(self, profile: GatewayProfile) -> None:
@@ -517,6 +519,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                         return
                     del self._disconnected[profile.profile_id]
                 await self._connect_serialized(profile, attempts=1)
+            self._tell_owed_end(profile)
         except Exception as error:
             if self.profile_status(profile.profile_id) is not (
                 GatewayProfileRuntimeStatus.FAILED
