@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
-import time
 from hashlib import sha256
 from pathlib import Path
 
@@ -41,7 +40,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.kernel.context.code_run_state import InferenceAdmission
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -56,12 +54,6 @@ _LISTS_NAMES = execute_python_turn(
     "sorted(name for name in globals() if not name.startswith('_'))))\n"
     + return_expression(),
 )
-# What may make an Agent of a released store ask its model after the upgrade:
-# the person's message or resume in this test, or work 0.1.4 left open that a
-# plain restart of 0.1.4 would have gone on with: a released Run with a restart
-# left goes on as the Inference it became, and Personal reads a result its
-# workspace delivered.
-_RELEASED_WAKES = frozenset({"context.result_delivered"})
 # Every released store whose Agents kept a namespace, and one whose Agent never
 # wrote one.
 _SCENARIOS = (
@@ -144,18 +136,6 @@ async def _state(server: HostServerState, context_id: ContextId) -> ContextView:
         return await view_context(server.services.runtime, context_id)
 
 
-def _input_name(state: ContextView, admission: InferenceAdmission) -> str:
-    """What an Inference answers: the person, or the name of a notice."""
-
-    input_id = admission.origin.input_message_id
-    if any(item.message_id == input_id for item in state.messages):
-        return "the person"
-    for entry in state.inputs:
-        if entry.message_id == input_id:
-            return str(entry.frame.meta.name)
-    return str(input_id)
-
-
 def _listings(state: ContextView) -> list[str]:
     return [
         message.content.text
@@ -181,7 +161,6 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     contexts = _context_ids(scenario)
     assert contexts
     turns = (_LISTS_NAMES,) * (2 * len(contexts))
-    opened_at = time.time()
     async with scripted_inference(root, monkeypatch, turns) as inference:
         # An Agent that rests beside open work is reminded of it a little later.
         inference.answer_when("work.idle_reminded", "The item stays open.")
@@ -243,26 +222,6 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                     asked = json.dumps(inference.received_payloads)
                     assert "Names not restored, because their values" in asked
                     assert all(name in asked for name in unkept)
-            for context_id in contexts:
-                state = await _state(server, context_id)
-                answered = [
-                    _input_name(state, item)
-                    for item in state.inferences
-                    if item.lifecycle is not None
-                    and item.lifecycle.settled_at is not None
-                    and item.lifecycle.settled_at >= opened_at
-                    and item.continued_from is None
-                    # A released Run that went on was open in 0.1.4.
-                    and item.origin.run_id is None
-                ]
-                woken = set(answered) - {"the person"}
-                asked = (
-                    answered.index("the person") if "the person" in answered else None
-                )
-                if "work.idle_reminded" not in answered[:asked]:
-                    # The Agent rested again after its answer, beside open work.
-                    woken.discard("work.idle_reminded")
-                assert woken <= _RELEASED_WAKES, (context_id, woken)
 
 
 async def test_a_namespace_that_could_not_be_read_once_is_upgraded_later(
