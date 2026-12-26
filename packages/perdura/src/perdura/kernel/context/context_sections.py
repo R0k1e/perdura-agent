@@ -83,6 +83,19 @@ class ContextEntry(BaseModel):
         return entry_digest(self.kind, self.text, self.sources)
 
 
+class ReaderEntry(ContextEntry):
+    """An entry written for its reader, such as with times in the reader's zone.
+
+    Its digest is of the text for no reader in particular, so that it changes
+    with the fact and never with the reader.
+    """
+
+    plain_digest: str = Field(min_length=64, max_length=64, exclude=True)
+
+    def digest(self) -> str:
+        return self.plain_digest
+
+
 def entry_digest(kind: str, text: str, sources: tuple[str, ...]) -> str:
     return sha256_hex("\x00".join((kind, text, *sources)))
 
@@ -511,6 +524,7 @@ __all__ = [
     "HeldEntry",
     "MaintenanceRequest",
     "MessageEntry",
+    "ReaderEntry",
     "StagedMaintenance",
     "StateOverride",
     "StoredContextEntry",

@@ -65,6 +65,14 @@ class SaidInput(NamedTuple):
 
     name: MessageName
     body: JsonValue
+    # The body for no reader in particular, when the reader decides some of it.
+    plain: Callable[[], JsonObject] | None = None
+
+    @property
+    def fact(self) -> JsonValue:
+        """What the input states whoever reads it."""
+
+        return self.body if self.plain is None else self.plain()
 
 
 class InputReader(NamedTuple):
@@ -84,6 +92,17 @@ def what_input_says(
     if by_row is None:
         return SaidInput(entry.name, entry.body)
     return by_row(rows, entry, reader or InputReader())
+
+
+def _written(
+    entry: InboxEntry, reader: InputReader, body: Callable[[InputReader], JsonObject]
+) -> SaidInput:
+    nobody = InputReader()
+    return SaidInput(
+        entry.name,
+        body(reader),
+        None if reader == nobody else lambda: body(nobody),
+    )
 
 
 def _message(rows: RowReader, entry: InboxEntry, _reader: InputReader) -> SaidInput:
@@ -107,12 +126,14 @@ def _settled_code(rows: RowReader, entry: InboxEntry, reader: InputReader) -> Sa
         rows.where(OPERATION, "claim", str(settlement.claim.claim_id)),
         entry.message_id,
     )
-    return SaidInput(
-        entry.name,
-        {
-            **settlement.model_copy(update=files._asdict()).model_dump(mode="json"),
-            **subscription_end(rows, settlement.claim.code_run_id, reader),
-        },
+    said = settlement.model_copy(update=files._asdict()).model_dump(mode="json")
+    ended = subscription_ended_by(rows, settlement.claim.code_run_id)
+    if ended is None:
+        return SaidInput(entry.name, said)
+    return _written(
+        entry,
+        reader,
+        lambda reads: {**said, **_named(rows, ended, reads), **_ended(True)},
     )
 
 
@@ -121,14 +142,15 @@ def _firing(rows: RowReader, entry: InboxEntry, reader: InputReader) -> SaidInpu
 
     fired = EventFired.model_validate(entry.body)
     occurrence = readable_occurrence(rows, entry.message_id)
-    return SaidInput(
-        entry.name,
-        {
-            **_named(rows, fired.subscription_id, reader),
+    return _written(
+        entry,
+        reader,
+        lambda reads: {
+            **_named(rows, fired.subscription_id, reads),
             **(
                 {"unreadable": str(occurrence)}
                 if isinstance(occurrence, StoredRowInvalid)
-                else {"event": _firing_facts(occurrence.source, reader)}
+                else {"event": _firing_facts(occurrence.source, reads)}
             ),
             **_ended(fired.last_firing),
         },
@@ -150,17 +172,18 @@ def _missed_timer(rows: RowReader, entry: InboxEntry, reader: InputReader) -> Sa
     """Firings of a timer whose time passed, and when it fires next, if it does."""
 
     missed = EventTimerMissed.model_validate(entry.body)
-    return SaidInput(
-        entry.name,
-        {
-            **_named(rows, missed.subscription_id, reader),
+    return _written(
+        entry,
+        reader,
+        lambda reads: {
+            **_named(rows, missed.subscription_id, reads),
             "missed_firings": missed.missed_count,
-            "first_missed_at": _instant(missed.first_missed_at, reader),
-            "last_missed_at": _instant(missed.last_missed_at, reader),
+            "first_missed_at": _instant(missed.first_missed_at, reads),
+            "last_missed_at": _instant(missed.last_missed_at, reads),
             **(
                 _ended(True)
                 if missed.next_due_at is None
-                else {"next_fire_at": _instant(missed.next_due_at, reader)}
+                else {"next_fire_at": _instant(missed.next_due_at, reads)}
             ),
         },
     )

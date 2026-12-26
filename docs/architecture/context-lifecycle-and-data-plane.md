@@ -138,6 +138,10 @@ Pruning the tail is how an Agent drops context it no longer needs, such as
 folding a 2,000-line download log into one conclusion after reading it; the
 pruned entries stay in the raw records.
 
+A hidden or rewritten entry of the current state stays so until its fact
+changes. Its digest is of the text without a time zone, so a new time zone
+changes only the times that are shown.
+
 The current state section carries, besides the Inbox and the Agent's open
 WorkItems: the running code, one row per CodeRun with its id, the `title` the
 model gave it, how long it has run, what it is waiting on (an Operation, a

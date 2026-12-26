@@ -21,6 +21,7 @@ def context_view(
     maintenance_inference: OperationId | None = None,
     now: OccurredAt | None = None,
     workspaces: tuple[WorkspaceReading, ...] = (),
+    timezone_name: str | None = None,
 ) -> ContextView:
     """The four lists: the staged ones inside the Maintenance that edits them."""
 
@@ -33,7 +34,9 @@ def context_view(
         else None
     )
     shown_lists = sections if staged is None else staged
-    facts = current_state_entries(StateReading(rows, now=now, workspaces=workspaces))
+    facts = current_state_entries(
+        StateReading(rows, now=now, workspaces=workspaces, timezone_name=timezone_name)
+    )
     state = overridden(facts, sections.head.state_overrides)
     digests = {entry.id: entry.digest() for entry in facts}
     return ContextView(

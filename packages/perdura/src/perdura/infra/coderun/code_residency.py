@@ -1359,11 +1359,15 @@ class ContextCodeEffects:
                     else inference.operation_id,
                     now=runtime.clock(),
                     workspaces=workspaces,
+                    timezone_name=settings.user_timezone,
                 ).reading(),
                 location="me.context",
             )
 
         async with runtime.coordinator.hold():
+            settings = runtime.configurations.resident_configuration(
+                self.context_id
+            ).settings
             return await runtime.contexts.read(self.context_id, view)
 
     async def _request_maintenance(

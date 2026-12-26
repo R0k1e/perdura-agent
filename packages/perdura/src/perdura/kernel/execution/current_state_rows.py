@@ -34,6 +34,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.context_sections import (
     ContextEntry,
+    ReaderEntry,
     StateOverride,
 )
 from perdura.kernel.context.entry_text import entry_showing, read_whole
@@ -269,12 +270,23 @@ def _entry(
     kind: str,
     text: str | tuple[str, ...],
     sources: tuple[str, ...] = (),
+    *,
+    plain: str | None = None,
 ) -> ContextEntry:
-    """One fact of the current state; a long part of its text is shortened."""
+    """One fact of the current state; a long part of its text is shortened.
+
+    `plain` is the text for no reader in particular, where the reader decides
+    some of it.
+    """
 
     parts = (text,) if isinstance(text, str) else text
-    return entry_showing(
+    entry = entry_showing(
         entry_id, kind, *parts, sources=sources, limit=STATE_ENTRY_CHARS
+    )
+    if plain is None or plain == text:
+        return entry
+    return ReaderEntry(
+        **dict(entry), plain_digest=_entry(entry_id, kind, plain, sources).digest()
     )
 
 
@@ -288,10 +300,9 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     entries: list[ContextEntry] = []
     for item in sound_inputs(reading.rows, "unclaimed"):
         said = what_input_says(reading.rows, item, reading.reader)
-        body = json.dumps(said.body, ensure_ascii=False, default=str)
-        text = f"{said.name} {item.message_id}: {excerpt_of(body, item.message_id)}"
+        stops = ""
         if (damage := refusing_damage(reading.rows, item)) is not None:
-            text += (
+            stops = (
                 f"\n  starts no work: {damage.kind} {damage.key} cannot be read, "
                 "its stored row is damaged, so the permissions of this input are "
                 "unknown; "
@@ -301,9 +312,21 @@ def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                     else "tell whoever waits for it"
                 )
             )
+        text, plain = (
+            f"{said.name} {item.message_id}: "
+            + excerpt_of(
+                json.dumps(body, ensure_ascii=False, default=str), item.message_id
+            )
+            + stops
+            for body in (said.body, said.fact)
+        )
         entries.append(
             _entry(
-                f"inbox:{item.message_id}", INBOX_KIND, text, (str(item.message_id),)
+                f"inbox:{item.message_id}",
+                INBOX_KIND,
+                text,
+                (str(item.message_id),),
+                plain=plain,
             )
         )
     for damage in lost_inputs(reading.rows):
@@ -491,30 +514,31 @@ def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Bounded active and paused Agent subscriptions, read from Context rows."""
 
     candidates = [
-        _entry(
-            f"sub:{shown.subscription_id}",
-            SUBSCRIPTION_KIND,
-            f"{shown.subscription_id} "
-            + (
-                f"[{_pause_status_text(record.hold)}] "
-                if page is PAUSED_SUBSCRIPTIONS
-                else ""
-            )
-            + clip_cell(
-                subscription_line(shown, timezone_name=reading.timezone_name),
-                _SUBSCRIPTION_LINE_CHARS,
-                at_word=True,
+        (
+            shown.subscription_id,
+            *(
+                f"{shown.subscription_id} "
+                + (
+                    f"[{_pause_status_text(record.hold)}] "
+                    if page is PAUSED_SUBSCRIPTIONS
+                    else ""
+                )
+                + clip_cell(
+                    subscription_line(shown, timezone_name=zone),
+                    _SUBSCRIPTION_LINE_CHARS,
+                    at_word=True,
+                )
+                for zone in (reading.timezone_name, None)
             ),
-            (str(shown.subscription_id),),
         )
         for page in (PAUSED_SUBSCRIPTIONS, LIVE_SUBSCRIPTIONS)
         for record, shown in agent_subscriptions(reading.rows, page)
     ]
     entries: list[ContextEntry] = []
     used = 0
-    for index, entry in enumerate(candidates):
+    for index, (subscription_id, text, plain) in enumerate(candidates):
         if len(entries) >= _SUBSCRIPTION_LIMIT or (
-            entries and used + len(entry.text) > _SUBSCRIPTIONS_CHAR_LIMIT
+            entries and used + len(plain) > _SUBSCRIPTIONS_CHAR_LIMIT
         ):
             omitted = len(candidates) - index
             entries.append(
@@ -529,8 +553,16 @@ def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                 )
             )
             break
-        used += len(entry.text)
-        entries.append(entry)
+        used += len(plain)
+        entries.append(
+            _entry(
+                f"sub:{subscription_id}",
+                SUBSCRIPTION_KIND,
+                text,
+                (str(subscription_id),),
+                plain=plain,
+            )
+        )
     return tuple(entries)
 
 
