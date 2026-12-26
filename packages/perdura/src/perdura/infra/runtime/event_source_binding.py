@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Set
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -689,15 +689,14 @@ class _CensusFrame:
 
     A kernel notification for a directory below a wildcard pattern runs the same
     census a hint runs, so the census, its last result and the notifier it arms
-    belong to one frame guarded by the binding's census lock. `closed` is set
-    under that lock before the notifier is released.
+    belong to one frame guarded by the binding's census lock, which gives it up
+    before the notifier is released.
     """
 
     roots: tuple[NativeNotificationRoot, ...]
     notifier: NativeNotifications
     watch_filter: DefaultFilter
     previous: dict[tuple[str, str], _Present]
-    closed: bool = False
 
 
 @dataclass(frozen=True)
@@ -764,9 +763,9 @@ class _TreeReading:
 
     `directories` maps each directory the census listed to the paths of the
     entries it held; `readings` holds every entry read, by source token and
-    relative path. Kept for the next census of the same watcher, which reads
-    again only what its scope names, while the same held source decides with
-    the same inputs.
+    relative path. Kept for the next census: one of the same watcher reads again
+    only what its scope names, while the same held source decides with the same
+    inputs, and any keeps what it cannot read.
     """
 
     token: str
@@ -911,14 +910,6 @@ def _ancestors(relative: str) -> Iterable[str]:
         parent = _parent(parent)
 
 
-@dataclass
-class _CensusTree:
-    """What the last census of one watcher read, by subscription."""
-
-    notifier: NativeNotifications
-    subscriptions: dict[SubscriptionId, _TreeReading]
-
-
 @dataclass(frozen=True)
 class _FileNotification:
     source_token: str
@@ -1000,9 +991,8 @@ class _Binding:
         # and the directories that census reads: `None` for the whole tree.
         self._census_owed = False
         self._census_owed_listings: set[tuple[str, str]] | None = set()
-        # What the running watcher's last census read, for the next to start
-        # from.
-        self._census_tree: _CensusTree | None = None
+        # What the last census read, by subscription, for the next to start from.
+        self._census_trees: dict[SubscriptionId, _TreeReading] = {}
         self._census_asked: set[SubscriptionId] = set()
         # The reading of each notification-matched file at the moment it fired,
         # so a hint that arrives late for a version already fired, from FSEvents
@@ -1085,7 +1075,7 @@ class _Binding:
         self._told_unavailable: frozenset[str] = frozenset()
         self._retry_owed = False
 
-    async def _desired_roots(self) -> frozenset[NativeNotificationRoot] | None:
+    async def _desired_roots(self) -> frozenset[NativeNotificationRoot]:
         """The roots this Context's active file Events asked about.
 
         Each source names the root its patterns resolve against, and the same
@@ -1262,7 +1252,7 @@ class _Binding:
                 and not fired
                 and entry.mtime_ns >= registered_ns
             )
-            or (found and entry.ctime_ns >= since_ns)
+            or entry.ctime_ns >= since_ns
         }
         if not found:
             return dict.fromkeys(untold, Change.added)
@@ -1495,11 +1485,11 @@ class _Binding:
             observed = dict(self._directories_observed)
             try:
                 fires = await self._agent_changes(events)
+                rearmed = await self._rewatch_kernel()
             except OSError:
                 # The next comparison finds the changes this one cannot tell.
                 self._directories_observed = observed
                 raise
-            rearmed = await self._rewatch_kernel()
         for record, relative_path, change in fires:
             await self._offer(record, relative_path, change)
         # A notification may still be on its way for what only a census reads.
@@ -1510,13 +1500,12 @@ class _Binding:
         )
         if rearmed:
             await self.announce_compared_changes()
-        frame = self._census_frame
-        if self._census_owed and frame is not None:
+        if self._census_owed and self._census_frame is not None:
             # A census holds the census lock, and this may run inside one: the
             # owed census is a task of its own that waits for the lock.
             scope = self._take_owed_census()
             if self._task_group is not None:
-                self._task_group.start_soon(self._census_on_kernel, frame, scope)
+                self._task_group.start_soon(self._census_on_kernel, scope)
         await self._settle()
 
     async def reconcile_watches(self) -> None:
@@ -1540,9 +1529,12 @@ class _Binding:
             self._reconcile_owed = True
             return
         async with self._comparison_lock:
+            unread = self._unread
             desired = await self._desired_roots()
         await self._tell_unread()
-        if desired is None or desired == self._roots:
+        # What changed while a watch could not be read is found by a new first
+        # census: the notifications of it are spent.
+        if desired == self._roots and not unread.keys() - self._unread.keys():
             return
         await self._halt_watch()
         if self._closing:
@@ -1714,44 +1706,33 @@ class _Binding:
         while True:
             await anyio.wait_readable(kernel.fileno())
             ready = kernel.drain()
-            frame = self._census_frame
             changed = ready & self._census_paths
-            if (
-                frame is not None
-                and changed
-                and await self._census_on_kernel(
-                    frame,
-                    _CensusScope(frozenset(map(_census_location, changed))),
-                )
+            if changed and await self._census_on_kernel(
+                _CensusScope(frozenset(map(_census_location, changed)))
             ):
                 continue
             async with self.degrading():
                 await self.announce_compared_changes()
 
-    async def _census_on_kernel(
-        self, frame: _CensusFrame, scope: _CensusScope | None
-    ) -> bool:
+    async def _census_on_kernel(self, scope: _CensusScope | None) -> bool:
         """Take the census a kernel notification for a wildcard directory owes.
 
         A directory below a wildcard pattern's literal prefix changed, and a
         file written into it, or a directory made in it, is matched only from
         what the census reads: the census lists the directories `scope` names
-        again, or reads the whole tree for `None`. Returns whether the running
-        watcher took it; the census runs the comparison too, as every hint does.
+        again, or reads the whole tree for `None`. A watcher that is starting
+        may have read the directory before the change, so this waits until it
+        runs. Returns whether a running watcher took it: the first census of the
+        next one finds the change otherwise. The census runs the comparison
+        too, as every hint does.
         """
 
         async with self._census_lock:
-            if frame.closed:
+            frame = self._census_frame
+            if frame is None:
                 return False
             try:
-                frame.previous = await self._follow_hints(
-                    frame.roots,
-                    frame.notifier,
-                    (),
-                    frame.previous,
-                    frame.watch_filter,
-                    scope,
-                )
+                await self._follow_hints(frame, (), scope)
             except OSError as error:
                 await self._degrade(error, frame.roots[0].host_path)
         return True
@@ -1802,8 +1783,11 @@ class _Binding:
                             )
                             if frame.watch_filter(change, relative)
                         }
-                        if owed:
-                            await self._admit(owed)
+                        with self._telling():
+                            if owed:
+                                await self._admit(owed)
+                            self._census_owed_entries.clear()
+                            await self._settle()
                     await self._source_restored()
                     async with anyio.create_task_group() as group:
                         group.start_soon(stop_notifications, group)
@@ -1811,13 +1795,8 @@ class _Binding:
                             while True:
                                 hints = await notifier.receive()
                                 async with self._census_lock:
-                                    frame.previous = await self._follow_hints(
-                                        roots,
-                                        notifier,
-                                        hints,
-                                        frame.previous,
-                                        frame.watch_filter,
-                                        _hint_scope(hints),
+                                    await self._follow_hints(
+                                        frame, hints, _hint_scope(hints)
                                     )
                         except OSError as error:
                             await self._degrade(error, roots[0].host_path)
@@ -1827,12 +1806,6 @@ class _Binding:
                     # is about to close: wait out one that is running.
                     with anyio.CancelScope(shield=True):
                         async with self._census_lock:
-                            frame.closed = True
-                            if (
-                                self._census_tree is not None
-                                and self._census_tree.notifier is notifier
-                            ):
-                                self._census_tree = None
                             if self._census_frame is frame:
                                 self._census_frame = None
                                 # No census reads the tree until the next
@@ -1882,12 +1855,13 @@ class _Binding:
                     self._take_owed_census()
                     current = await self._notification_census(roots, notifier)
                     await self.announce_compared_changes()
-        finally:
-            self._installing = False
+            # A start that failed judged nothing: the next one judges afresh.
             for subscription_id, owed in self._install_owed.items():
                 self._census_judged.add(subscription_id)
                 self._census_baselines.pop(subscription_id, None)
                 self._census_owed_entries.update(owed)
+        finally:
+            self._installing = False
             self._install_owed.clear()
         return current
 
@@ -1912,30 +1886,31 @@ class _Binding:
 
     async def _follow_hints(
         self,
-        roots: tuple[NativeNotificationRoot, ...],
-        notifier: NativeNotifications,
+        frame: _CensusFrame,
         hints: tuple[NativeNotificationHint, ...],
-        previous: Mapping[tuple[str, str], _Present],
-        watch_filter: DefaultFilter,
         scope: _CensusScope | None,
-    ) -> dict[tuple[str, str], _Present]:
+    ) -> None:
         """Census, compare and match one batch of hints in one derivation pass.
 
         The census reads again what `scope` names, or the whole tree for
         `None`. The census, the comparison and the matching share one pass, so
         a notification derives each watch profile once; the next notification
-        derives afresh.
+        derives afresh. The frame takes the census once every change it found
+        waits to be told: until then a failure leaves them to the next census.
         """
 
         with self._file_sources.compilation_pass(), self._telling():
-            current = await self._notification_census(roots, notifier, scope)
+            previous = frame.previous
+            current = await self._notification_census(
+                frame.roots, frame.notifier, scope
+            )
             batch = self._notification_changes(previous, current)
             # An owed entry that also changed since the last census is in the
             # batch already, as that change.
             batch.update(
                 (token, relative, change)
                 for token, relative, change in self._owed_census_changes(current)
-                if previous.get((token, relative)) == current[(token, relative)]
+                if previous.get((token, relative)) == current.get((token, relative))
             )
             changed = {(token, relative) for token, relative, _ in batch}
             raw: dict[tuple[str, str], Change] = {}
@@ -1959,22 +1934,17 @@ class _Binding:
             filtered = {
                 (token, relative, change)
                 for token, relative, change in batch
-                if watch_filter(change, relative)
+                if frame.watch_filter(change, relative)
             }
             if filtered:
                 await self._admit(filtered)
             else:
                 await self.announce_compared_changes()
+            frame.previous = current
+            self._census_owed_entries.clear()
+            await self._settle()
         if await self._rewatch_after_census():
-            return await self._follow_hints(
-                roots,
-                notifier,
-                (),
-                current,
-                watch_filter,
-                self._take_owed_census(),
-            )
-        return current
+            await self._follow_hints(frame, (), self._take_owed_census())
 
     async def _notification_census(
         self,
@@ -2004,11 +1974,7 @@ class _Binding:
         records = {
             record.subscription.subscription_id: record for record in events.active
         }
-        kept = (
-            self._census_tree.subscriptions
-            if self._census_tree is not None and self._census_tree.notifier is notifier
-            else {}
-        )
+        kept = self._census_trees
         trees: dict[SubscriptionId, _TreeReading] = {}
         # Each directory is read under acquisitions of its own, one page each.
         work: deque[tuple[SubscriptionId, str, bool]] = deque()
@@ -2099,21 +2065,14 @@ class _Binding:
                     if source.decision_inputs == tree.decision_inputs:
                         kept_next[subscription_id] = tree
         notifier.retain_directories(frozenset(watched))
-        self._census_tree = _CensusTree(notifier, kept_next)
+        self._census_trees = kept_next
         directories = {
             subscription_id: tree.listed
             for subscription_id, tree in trees.items()
             if tree.directories
         }
         self._census_directories = directories
-        await self._judge_first_census(
-            {
-                subscription_id: trees[subscription_id].readings
-                if subscription_id in trees
-                else {}
-                for subscription_id in records
-            }
-        )
+        await self._judge_first_census(records.keys(), trees)
         return observed
 
     async def _census_listing(
@@ -2145,6 +2104,11 @@ class _Binding:
         restarts = 0
         while True:
             async with self._hold(now, record) as source:
+                if (
+                    source is None
+                    and record.subscription.subscription_id in self._unread
+                ):
+                    raise PermissionError("The watch cannot be read now")
                 if (
                     source is None
                     or source.notification_root not in roots
@@ -2211,7 +2175,9 @@ class _Binding:
                 self._retry_after(0.0)
 
     async def _judge_first_census(
-        self, readings: Mapping[SubscriptionId, Mapping[tuple[str, str], _Present]]
+        self,
+        active: Set[SubscriptionId],
+        trees: Mapping[SubscriptionId, _TreeReading],
     ) -> None:
         """Owe a subscription what changed before its census could see it.
 
@@ -2226,10 +2192,11 @@ class _Binding:
         that differs from its last census.
         """
 
-        for subscription_id in self._census_baselines.keys() - readings.keys():
+        for subscription_id in self._census_baselines.keys() - active:
             # The subscription ended before a census read it again.
             del self._census_baselines[subscription_id]
-        for subscription_id, reading in readings.items():
+        for subscription_id, tree in trees.items():
+            reading = tree.readings
             if (
                 subscription_id in self._census_judged
                 or subscription_id not in self._census_directories
@@ -2243,6 +2210,10 @@ class _Binding:
                     path: Change.modified if path in baseline else Change.added
                     for path, present in reading.items()
                     if baseline.get(path) != present
+                } | {
+                    path: Change.deleted
+                    for path in baseline.keys() - reading.keys()
+                    if path[0] == tree.token
                 }
             else:
                 changes = await self._owed_at_first_reading(
@@ -2264,13 +2235,11 @@ class _Binding:
     def _owed_census_changes(
         self, current: Mapping[tuple[str, str], _Present]
     ) -> set[tuple[str, str, Change]]:
-        owed = {
+        return {
             (*path, change)
             for path, change in self._census_owed_entries.items()
-            if path in current and self._fired_readings.get(path) != current[path]
+            if (path in current) is (change is not Change.deleted)
         }
-        self._census_owed_entries.clear()
-        return owed
 
     @staticmethod
     def _notification_changes(
@@ -2475,7 +2444,7 @@ class _Binding:
                 self._closed.set()
 
     async def _admit(self, batch: set[tuple[str, str, Change]]) -> None:
-        """Match one coalesced batch against active subscriptions, once.
+        """Offer one coalesced batch to the active subscriptions, once.
 
         The mechanism groups changes before waking this, so the Context state is
         read once for the batch rather than once per change.
@@ -2492,7 +2461,7 @@ class _Binding:
         # matched every directory it could name has been read: a path the
         # comparison holds is left to it, and a path it does not hold -- its
         # directory is over the limit -- still fires from the notification.
-        with self._file_sources.compilation_pass(), self._telling():
+        with self._file_sources.compilation_pass():
             await self.announce_compared_changes()
             if notifications:
                 events = await self.runtime.read(self.context_id, file_events)
@@ -2500,7 +2469,6 @@ class _Binding:
                 by_root = self._subscriptions_by_root(events.active)
                 for notification in notifications:
                     await self._admit_one(by_root, notification)
-                await self._settle()
 
     def _subscriptions_by_root(
         self, subscriptions: tuple[EventSubscriptionRecord, ...]
@@ -2562,20 +2530,19 @@ class _Binding:
         *,
         source_token: str | None = None,
     ) -> None:
-        """Fire a deletion now; hold a created or modified file until it settles.
+        """Hold a deletion until it is told, any other change until it settles.
 
         A file already waiting keeps its first kind, so a file created and
-        then written again fires `created` once. A deletion ends its wait.
+        then written again fires `created` once. A deletion takes its place.
         Beyond `SETTLING_FILE_LIMIT` waiting files a change fires at once.
         """
 
         key = (record.subscription.subscription_id, relative_path)
-        if change is FileChangeKind.DELETED:
-            self._settling.pop(key, None)
-            await self._submit(record, relative_path, change, source_token=source_token)
-            return
         waiting = self._settling.get(key)
-        if waiting is not None:
+        if waiting is not None and FileChangeKind.DELETED not in (
+            change,
+            waiting.change,
+        ):
             waiting.record = record
             return
         if len(self._settling) >= SETTLING_FILE_LIMIT:
@@ -2600,10 +2567,11 @@ class _Binding:
         self._settling_wakeup.set()
 
     async def _settle(self) -> None:
-        """Re-read every waiting file and fire each that has held still.
+        """Re-read every waiting file and fire each deletion or settled change.
 
         A reading that differs from the last one restarts that file's window;
         a file that is gone, unreadable or no longer subscribed stops waiting.
+        One whose folder cannot be read when it fires waits again.
         Every reading is taken, and every due file leaves the waiting set,
         before the first submission awaits, so one version fires once.
         """
@@ -2643,6 +2611,9 @@ class _Binding:
                     # It waits until its folder can be read again.
                     waiting.since = self._clock()
                     continue
+                if waiting.change is FileChangeKind.DELETED:
+                    due.append(waiting)
+                    continue
                 if current is None:
                     del self._settling[key]
                     continue
@@ -2653,21 +2624,35 @@ class _Binding:
                     waiting.reading = current
                     waiting.since = now
                 if now - waiting.since >= self._settle_seconds:
-                    del self._settling[key]
                     due.append(waiting)
-                    if waiting.source_token is not None:
-                        if len(self._fired_readings) >= SETTLING_FILE_LIMIT:
-                            self._fired_readings.clear()
-                        self._fired_readings[
-                            (waiting.source_token, waiting.relative)
-                        ] = current
+            for waiting in due:
+                del self._settling[
+                    (waiting.record.subscription.subscription_id, waiting.relative)
+                ]
+                if waiting.source_token is not None and waiting.reading is not None:
+                    if len(self._fired_readings) >= SETTLING_FILE_LIMIT:
+                        self._fired_readings.clear()
+                    self._fired_readings[(waiting.source_token, waiting.relative)] = (
+                        waiting.reading
+                    )
+        failed: OSError | None = None
         for waiting in due:
-            await self._submit(
-                waiting.record,
-                waiting.relative,
-                waiting.change,
-                source_token=waiting.source_token,
-            )
+            try:
+                await self._submit(
+                    waiting.record,
+                    waiting.relative,
+                    waiting.change,
+                    source_token=waiting.source_token,
+                )
+            except OSError as error:
+                subscription_id = waiting.record.subscription.subscription_id
+                waiting.since = self._clock()
+                self._settling.setdefault((subscription_id, waiting.relative), waiting)
+                self._settling_wakeup.set()
+                if subscription_id not in self._unread:
+                    failed = error
+        if failed is not None:
+            raise failed
 
     async def _follow_settling(self) -> None:
         """Re-read the waiting files when the earliest of them is due.
@@ -2710,10 +2695,9 @@ class _Binding:
             return
         async with self._hold(events.now, current) as source:
             if source is None:
-                if record.subscription.subscription_id in self._unread:
-                    # The stored time stays before this change, so the next
-                    # start of this Context's observers owes it again.
-                    self._telling_failed = True
+                unread = self._unread.get(record.subscription.subscription_id)
+                if unread is not None:
+                    raise unread
                 return
             if (
                 source_token is not None

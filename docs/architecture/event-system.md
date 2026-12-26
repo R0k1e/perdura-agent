@@ -102,8 +102,18 @@ exists before either comparison: on macOS the watcher starts only once its
 FSEvents stream runs, and on Linux each directory's inotify watch is installed
 before that directory is listed. The watcher then takes a census and compares,
 and takes a second census, which arms a directory created during the first, and
-compares again. Every later census and comparison follows a notification;
+compares again. A kernel notification that arrives during the start is taken
+once the watcher runs, because the last census may have read its directory
+before the change. Every later census and comparison follows a notification;
 nothing is timed.
+
+What a census or a comparison found counts as read only once every change waits
+to be told, and a change leaves that waiting set only with its Command. So a
+read that fails at any point leaves the change to the next reading. A watcher
+that replaces another one, or one that failed, compares its first census with
+the last one that counted, removed files included, and a watch that could not be
+read gets a new first census when it can be read again, since the notifications
+of that time are spent.
 
 The same comparison, on the same triggers, fires a file subscription an Agent
 registered, for each of its patterns that names one directory's own entries:
@@ -119,7 +129,8 @@ when they start, so a restarted Host builds the watcher and takes these readings
 for an idle Context with no other activity. A directory's first reading is the
 baseline, except for a subscription registered while the binding was already
 looking at the Context, or found with `fire_count` 0 at the binding's first look.
-For those, an entry modified since the subscription's `registered_at`, with the
+For those, an entry modified since the subscription's `registered_at` and, for
+the former, one moved in since then, which keeps its modification time, with the
 registration clock slack declared in `infra/runtime/event_source_binding.py`,
 fires once: `created`, or `modified` when the subscription asks only for that,
 because the one reading cannot tell them apart. So a file written while the Host
