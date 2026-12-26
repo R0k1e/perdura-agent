@@ -48,6 +48,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
+from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -872,6 +873,26 @@ def _as_recorded(
     )
 
 
+def _of_code_run(
+    operation: NativeOperationRecord, claim: MessageId
+) -> NativeOperationRecord:
+    """A call of a Step as the call of the CodeRun the Step became."""
+
+    admission = operation.host_admission
+    if isinstance(admission, WebTransferAdmission):
+        # A Web transfer names what ran it in its own admission too.
+        admission = admission.model_copy(
+            update={"run_id": None, "step_id": None, "code_run_claim_id": claim}
+        )
+    return operation.model_copy(
+        update={
+            "origin": CodeRunOperationOrigin(claim_message_id=claim),
+            "run_id": None,
+            "host_admission": admission,
+        }
+    )
+
+
 def _settle(
     operation: NativeOperationRecord, *, at: float
 ) -> tuple[NativeOperationRecord, tuple[Command, tuple[Message, ...]] | None]:
@@ -974,13 +995,9 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
                 continue
             calls.setdefault(step.step_id, set()).add(str(operation.operation_id))
             rewritten, settlement = _settle(
-                _as_recorded(operation, step, returned).model_copy(
-                    update={
-                        "origin": CodeRunOperationOrigin(
-                            claim_message_id=MessageId(step.started_message_id)
-                        ),
-                        "run_id": None,
-                    }
+                _of_code_run(
+                    _as_recorded(operation, step, returned),
+                    MessageId(step.started_message_id),
                 ),
                 at=at,
             )
