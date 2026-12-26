@@ -5,6 +5,7 @@ from __future__ import annotations
 import smtplib
 import socket
 from dataclasses import dataclass
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -56,6 +57,7 @@ from perdura.app.provider_request import (
     ResolvedEmailDeliveryEnvelope,
     SendAttempt,
 )
+from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
 from perdura.infra.runtime.provider_delivery import (
     ProductionProviderDeliveryPortResolver,
 )
@@ -715,4 +717,23 @@ async def test_a_wholly_refused_email_certainly_did_not_arrive() -> None:
     )
 
     assert isinstance(outcome, FailedAttempt)
+    assert outcome.error.possibly_delivered is False
+
+
+@pytest.mark.asyncio
+async def test_a_message_for_a_chat_that_is_not_connected_was_not_delivered() -> None:
+    adapters = IMAdapterRuntime(builder=MagicMock(), ingress=MagicMock())
+    request = _request(
+        provider="telegram",
+        endpoint_id=im_session_endpoint_id("telegram", "main", "chat-1"),
+        target="chat-1",
+    )
+    resolver, _, _ = _resolver(im=adapters)
+    async with adapters:
+        outcome = await resolver(request.provider_target).send(
+            request, idempotency_key="delivery-1:1"
+        )
+
+    assert isinstance(outcome, FailedAttempt)
+    assert outcome.error.category is DeliveryErrorCategory.TRANSPORT_UNAVAILABLE
     assert outcome.error.possibly_delivered is False

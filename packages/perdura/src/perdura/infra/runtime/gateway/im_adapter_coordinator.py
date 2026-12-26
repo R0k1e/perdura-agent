@@ -872,8 +872,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             or live.profile.platform != parsed.platform
             or live.profile.connection_name != parsed.connection
         ):
-            raise RuntimeError(
-                "IM delivery profile is unavailable or does not match its captured owner and endpoint"
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
+                    detail="IM delivery profile is unavailable or does not match its captured owner and endpoint",
+                    possibly_delivered=False,
+                )
             )
         if expected_account is not None and (
             expected_account.owner != profile_owner
@@ -883,8 +887,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             or live.permission_identity.principal != expected_account.account_identity
             or live.permission_identity.service != expected_account.service_identity
         ):
-            raise PermissionError(
-                "Frozen IM delivery account or service does not match the connected adapter"
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.AUTHENTICATION,
+                    detail="Frozen IM delivery account or service does not match the connected adapter",
+                    possibly_delivered=False,
+                )
             )
         if parsed.session != request.chat_id:
             raise ValueError("IM delivery request differs from its frozen counterpart")

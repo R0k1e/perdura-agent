@@ -1149,7 +1149,7 @@ async def test_prepared_delivery_requires_the_exact_connected_account_binding() 
                 update={"service_identity": "https://other.example.test"}
             ),
         ):
-            with pytest.raises(PermissionError):
+            with pytest.raises(ProviderDeliveryError) as refused:
                 await runtime.send_delivery(
                     IMSendRequest(chat_id="chat-1", text="Hello"),
                     context_id=lineage.record.context_id,
@@ -1162,6 +1162,9 @@ async def test_prepared_delivery_requires_the_exact_connected_account_binding() 
                     interaction=None,
                     request_message_id="message",
                 )
+            failure = refused.value.failure
+            assert failure.category is DeliveryErrorCategory.AUTHENTICATION
+            assert failure.possibly_delivered is False
         assert "send" not in adapter.calls
         result = await runtime.send_delivery(
             IMSendRequest(chat_id="chat-1", text="Hello"),
