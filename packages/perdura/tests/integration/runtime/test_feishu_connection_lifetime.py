@@ -571,7 +571,12 @@ async def test_websocket_thread_failure_logs_masked_traceback_without_secrets(
             return None
 
     fake_ws_module = SimpleNamespace(Client=_CrashingWsClient, loop=None)
+
+    async def no_identity(config: object) -> None:
+        return None
+
     monkeypatch.setattr(feishu, "load_websocket_client_module", lambda: fake_ws_module)
+    monkeypatch.setattr(feishu, "fetch_bot_identity", no_identity)
 
     captured: list[tuple[str, object]] = []
     sink_id = logger.add(
