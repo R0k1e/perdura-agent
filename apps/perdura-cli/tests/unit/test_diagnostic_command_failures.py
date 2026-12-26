@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -160,3 +162,48 @@ def test_unreadable_subtree_directory_is_partial(tmp_path: Path, capsys) -> None
     assert manifest["context_id"] == "workspace"
     assert manifest["error_code"] == "context_directory_unreadable"
     assert manifest["evidence_status"] == "partial"
+
+
+def test_global_diagnose_names_a_damaged_context_and_exports_the_rest(
+    tmp_path: Path, capsys
+) -> None:
+    store_root = tmp_path / "instance"
+    seed_message_log(store_root, context_id="healthy-job", run_id="run-healthy")
+    seed_message_log(store_root, context_id="damaged-job", run_id="run-damaged")
+    damaged_db = context_store_path(store_root, ContextId("damaged-job"))
+    with closing(sqlite3.connect(damaged_db)) as database:
+        database.execute(
+            "UPDATE object SET body = ? WHERE kind = 'context'",
+            (b"corrupted-not-valid",),
+        )
+        database.commit()
+    output = tmp_path / "global-with-damaged.zip"
+
+    assert (
+        cli_entrypoint.main(
+            [
+                "--instance",
+                str(store_root),
+                "export",
+                "diagnose",
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+    assert json.loads(capsys.readouterr().out) == {"output": str(output)}
+    with ZipFile(output) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        evidence = json.loads(archive.read("runtime-evidence.json"))
+    assert manifest["scope"] == "instance"
+    assert manifest["evidence_status"] == "partial"
+    assert [ctx["context_id"] for ctx in evidence["contexts"]] == ["healthy-job"]
+    unreadable = [
+        item
+        for item in manifest["collector_diagnostics"]
+        if item["code"] == "message_log_unreadable"
+    ]
+    assert len(unreadable) == 1
+    assert "damaged-job" in unreadable[0]["message"]
