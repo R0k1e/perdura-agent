@@ -21,6 +21,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.kernel.config import ResidencyConfig
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
@@ -81,6 +82,20 @@ def _package_files(root: Path) -> Counter[str]:
     )
 
 
+def _loaded_package_locks(held: Counter[str]) -> Counter[str]:
+    """One lock for each package whose modules this process has loaded.
+
+    The first use of a package loads them, and the process keeps that lock
+    until it ends.
+    """
+
+    return Counter(
+        path
+        for path in set(held)
+        if path.endswith(".lock") and PLUGIN_MODULE_LOADER.owns_file(path)
+    )
+
+
 async def _close_context(host: LaneHost, context_id: ContextId) -> None:
     state = await wait_for_context_state(
         host_server_state(host.app),
@@ -107,6 +122,7 @@ async def test_package_descriptors_are_bounded_by_the_resident_processes(
     ):
         async with open_lane_host(tmp_path / "instance") as host:
             idle = _package_files(packages)
+            loaded_before = _loaded_package_locks(idle)
             opened = [
                 await _open_context_that_ran_code(host, index) for index in range(2)
             ]
@@ -119,7 +135,9 @@ async def test_package_descriptors_are_bounded_by_the_resident_processes(
             for context_id in opened:
                 await _close_context(host, context_id)
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while _package_files(packages) - idle:
+                while (left := _package_files(packages) - idle) and (
+                    left - (_loaded_package_locks(left) - loaded_before)
+                ):
                     await anyio.sleep(0.05)
     # The resident processes do hold the packages they may read...
     assert held_by_two - idle
