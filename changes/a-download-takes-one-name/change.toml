@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "a-download-takes-one-name"
+
+[change.source]
+kind = "human_direction"
+summary = "The test of a stored secret in a Web request expects its download as report.pdf and found report-1.pdf on a loaded Linux machine. Two of its concurrent requests end in a response of that name, and the one saved first takes it."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the stability work this repair belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for the cause and its repair. The change is the implementer's and was not put before the owner."
+
+[change.contract]
+version = 1
+approved_base = "bad69c42ff88bea18c465e6f4262a23a0ebe06de" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The test passes in whichever order its concurrent requests are saved."
+acceptance = ["Each response of the test names its own file.", "The test finds exactly one file for each response that carries one."]
+
+[change.contract.autonomy]
+allowed = ["Change the test"]
+requires_confirmation = ["Any change of how a download is named"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Name each file of the test's origin after its address, and state which files were saved."
