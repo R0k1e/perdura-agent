@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView, view_context
 from helpers.native_external_runs import native_external_runs
 from perdura.abi.notice.message import (
@@ -15,16 +14,10 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_visibility import (
-    WakeNever,
-)
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
-)
-from perdura.kernel.context.work.messages import (
-    WORK_CREATED,
 )
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
@@ -129,12 +122,7 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
         bystander_after = _delivery_ids(bystander_state)
         actor_wake_after = _wake_ids(actor_state)
         bystander_wake_after = _wake_ids(bystander_state)
-        declaration = context_message_registry().resolve_visibility(CONTEXT_CHANGED)
-        definitions = context_message_registry()
 
-    assert declaration.inbox is False
-    assert isinstance(declaration.wake, WakeNever)
-    assert definitions.has_visibility(WORK_CREATED) is False
     assert change_id not in actor_after
     assert actor_after == actor_before
     assert bystander_after == bystander_before
@@ -150,11 +138,9 @@ async def test_context_lifecycle_facts_are_state_not_inference_input(
 
     async with native_external_runs(tmp_path) as opened:
         context_id, _ = await admit_active_inference(opened)
-        definitions = context_message_registry()
         context_opened = await _read_by_name(opened, context_id, CONTEXT_OPENED)
         state = await view_context(opened.contexts, context_id)
         delivered_ids = _delivery_ids(state)
 
     assert len(context_opened) == 1
-    assert definitions.has_visibility(CONTEXT_OPENED) is False
     assert context_opened[0][2].meta.id not in delivered_ids

@@ -28,10 +28,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-    WakeAlways,
-)
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     CommandId,
@@ -225,12 +221,6 @@ def decide_record_source_failure(command: RecordSourceFailure) -> tuple[Message,
     )
 
 
-SOURCE_FAILURE_VISIBILITY = MessageVisibility(
-    inbox=False,
-    wake=WakeAlways(),
-)
-
-
 __all__ = [
     "EVENT_SOURCE_ITEM_REFUSED",
     "EVENT_SOURCE_RESTORED",
@@ -240,7 +230,6 @@ __all__ = [
     "RECORD_SOURCE_FAILURE",
     "SOURCE_FAILURE_MESSAGE_NAMES",
     "SOURCE_FAILURE_PAYLOADS",
-    "SOURCE_FAILURE_VISIBILITY",
     "RecordSourceFailure",
     "SourceHandling",
     "SourceIdentity",

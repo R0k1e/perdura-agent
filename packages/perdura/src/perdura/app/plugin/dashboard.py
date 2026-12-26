@@ -58,7 +58,7 @@ from perdura.contracts.dashboard.plugins import (
     PluginAssetContent,
     ToolDirectoryCatalogView,
 )
-from perdura.kernel.context.visibility_catalog import AGENT_INPUT_NAMES
+from perdura.kernel.context.flag_rows import AGENT_INPUT_NAMES
 from perdura.primitive.identities import (
     CapabilityToken,
     PluginName,

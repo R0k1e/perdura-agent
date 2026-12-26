@@ -16,7 +16,7 @@ from perdura.abi.notice.message_transform import (
     WorkItemGoalBinding,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.kernel.execution.step_report import (
+from perdura.kernel.execution.step_report_body import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,

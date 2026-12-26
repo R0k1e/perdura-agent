@@ -15,7 +15,7 @@ from perdura.kernel.execution.models import (
     StepTerminal,
     StepTerminalKind,
 )
-from perdura.kernel.execution.step_report import (
+from perdura.kernel.execution.step_report_body import (
     STEP_REPORT,
     StepReport,
     StepReportOutcome,

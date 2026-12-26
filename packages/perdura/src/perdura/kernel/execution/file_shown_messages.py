@@ -18,7 +18,6 @@ from perdura.abi.notice.message import (
     Message,
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
-from perdura.abi.notice.message_visibility import MessageVisibility, WakeAlways
 from perdura.abi.plugin.file_shown import FILE_SHOWN, FileShownFact
 from perdura.primitive.identities import (
     CommandName,
@@ -41,9 +40,6 @@ class PublishFileShown(BaseModel):
     occurred_at: OccurredAt
 
 
-FILE_SHOWN_VISIBILITY = MessageVisibility(inbox=False, wake=WakeAlways())
-
-
 def _keeps_state(state: BaseModel, message: Message) -> BaseModel:
     """A shown-media fact owns no durable reducer state."""
 
@@ -62,7 +58,6 @@ def file_shown_message_definition() -> MessageDefinition:
 
 
 __all__ = [
-    "FILE_SHOWN_VISIBILITY",
     "SHOW_FILE_SHOWN",
     "PublishFileShown",
     "file_shown_message_definition",

@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from helpers.active_inference import admit_active_inference
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_definitions import context_message_registry
 from helpers.context_view import ContextView
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from perdura.abi.notice.message import (
@@ -344,17 +343,8 @@ async def test_canonical_work_facts_reach_no_run_without_their_change_line(
             name: await path.read_by_name(name)
             for name in (WORK_CREATED, WORK_STARTED, WORK_COMPLETED)
         }
-        definitions = context_message_registry()
 
     assert all(len(messages) == 1 for messages in canonical_facts.values())
-    assert all(
-        definitions.has_visibility(name) is False
-        for name in (
-            WORK_CREATED,
-            WORK_STARTED,
-            WORK_COMPLETED,
-        )
-    )
     assert created_change_id not in actor_inbox
     assert not ((owner_caused_change_ids | {created_change_id}) & bystander_inbox)
     assert not (owner_caused_change_ids & actor_inbox)
@@ -428,7 +418,6 @@ async def test_a_title_change_is_recorded_without_agent_delivery_or_waking(
         actor_after = _delivery_ids(state)
         bystander_after = _delivery_ids(path.bystander_state)
         canonical_metadata = await path.read_by_name(CONTEXT_METADATA_CHANGED)
-        definitions = context_message_registry()
 
     assert actor_wake_after == actor_wake_before
     assert bystander_wake_after == bystander_wake_before
@@ -437,7 +426,6 @@ async def test_a_title_change_is_recorded_without_agent_delivery_or_waking(
     assert tuple(message.meta.id for _, _, message in canonical_metadata) == (
         message_id,
     )
-    assert definitions.has_visibility(CONTEXT_METADATA_CHANGED) is True
     assert state.record.title == "Renamed Context"
     assert state.record.instructions == current.instructions
     assert state.record.revision == current.revision + 1

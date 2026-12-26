@@ -1,12 +1,9 @@
 # Message-to-Inbox pipeline
 
-The canonical input is `perdura.abi.notice.message.Message`. Each exact Message
-name either has one registered `MessageVisibility` or keeps the Message
-internal; `perdura.abi.notice.message_definition.MessageDefinition` carries no
-visibility itself. A visibility answers which Context input a committed fact
-becomes when the Context state is folded, and for a Step-era fact which Run
-inbox it entered. Whether a committed fact needs a consumer, and which one
-takes it, is decided by the Inbox claim below.
+The canonical input is `perdura.abi.notice.message.Message`. The Command that
+commits a fact decides whether it is also an input of its Context. Whether an
+input needs a consumer, and which one takes it, is decided by the Inbox claim
+below.
 
 ## The Inbox
 
@@ -104,8 +101,10 @@ from their actual sends and canonical requests; provider error text
 cannot reintroduce the private card into an Agent observation.
 
 A Plugin package may declare Messages, a presentation and message guides.
-Admission stores them with the package and the Dashboard lists them. No prompt
-runs a declared presentation. A guide runs when its target is a Message an
+Admission stores them with the package and the Dashboard lists them. No Message
+a package declares is ever sent, so its `MessageVisibility` decides nothing; it
+keeps the form of v0.1.4, for a package that states one. No prompt runs a
+declared presentation. A guide runs when its target is a Message an
 inference takes as input (`AGENT_INPUT_NAMES`): `infra/plugin/message_guides.py`
 calls it on a worker thread and the prompt shows its lines under the input. They
 are not stored.

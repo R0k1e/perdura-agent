@@ -26,6 +26,7 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
+    OperationOriginRunAudience,
     WakeNever,
 )
 from perdura.abi.plugin.capability import (
@@ -425,7 +426,7 @@ class _BothAdmit:
 
 
 PLUGIN_TOOL_RESULT_VISIBILITY = MessageVisibility(
-    inbox=False,
+    audience=OperationOriginRunAudience(operation_field="operation_id"),
     admit=TOOL_RESULT_ADMIT,
     wake=WakeNever(),
 )

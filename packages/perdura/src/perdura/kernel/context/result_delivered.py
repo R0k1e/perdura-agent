@@ -8,10 +8,6 @@ in the execution that did so.
 from __future__ import annotations
 
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-    WakeAlways,
-)
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -47,6 +43,9 @@ class ContextResultDelivered(BaseModel):
     files: tuple[DeliveredResultFile, ...] = Field(min_length=1)
 
 
+# The creator's own input: a released child tells it once its store opens.
+# Only ReleasedResultDelivery submits this command, and only for an Inference
+# the upgrade marked `owes_results`, so a native child never sends it.
 class RecordContextResultDelivered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -56,21 +55,9 @@ class RecordContextResultDelivered(BaseModel):
     occurred_at: OccurredAt
 
 
-# The creator's own input: a released child tells it once its store opens.
-# Only ReleasedResultDelivery submits this command, and only for an Inference
-# the upgrade marked `owes_results`, so a native child never sends it. v0.1.4
-# declared the same notice with WakeAlways; a notice it already told stays
-# read, because the upgrade builds the Inbox from the stored frames.
-RESULT_DELIVERED_VISIBILITY = MessageVisibility(
-    inbox=True,
-    wake=WakeAlways(),
-)
-
-
 __all__ = [
     "CONTEXT_RESULT_DELIVERED",
     "RECORD_CONTEXT_RESULT_DELIVERED",
-    "RESULT_DELIVERED_VISIBILITY",
     "ContextResultDelivered",
     "DeliveredResultFile",
     "RecordContextResultDelivered",

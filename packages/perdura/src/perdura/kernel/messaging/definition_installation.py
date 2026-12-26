@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from perdura.abi.notice.message_definition import MessageDefinition
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_visibility import MessageVisibility
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel
@@ -41,14 +40,6 @@ class EffectiveMessageDefinitionRegistry:
 
     def supported_versions(self, name: MessageName) -> tuple[SchemaVersion, ...]:
         return self.snapshot().supported_versions(name)
-
-    def resolve_visibility(self, name: MessageName) -> MessageVisibility:
-        """The registration's declared visibility."""
-
-        return self.snapshot().resolve_visibility(name)
-
-    def has_visibility(self, name: MessageName) -> bool:
-        return self.snapshot().has_visibility(name)
 
     def validate_current_payload(
         self,

@@ -6,12 +6,6 @@ from perdura.abi.notice.message_definition import (
     MessageDefinitionNotFoundError,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-)
-from perdura.kernel.messaging.presentation_registry import (
-    MessageVisibilityRegistry,
-)
 from perdura.primitive.identities import SchemaVersion
 from pydantic import BaseModel
 
@@ -50,7 +44,6 @@ class MessageDefinitionRegistry:
     def __init__(self) -> None:
         self._pending: list[MessageDefinition] = []
         self._definitions: dict[MessageName, MessageDefinition] = {}
-        self._visibilities = MessageVisibilityRegistry()
         self._closed = False
 
     @property
@@ -64,20 +57,6 @@ class MessageDefinitionRegistry:
                 f"name={definition.name!r} version={definition.schema_version}"
             )
         self._pending.append(definition)
-
-    def register_visibility(
-        self,
-        target: MessageName,
-        *,
-        owner: str,
-        visibility: MessageVisibility,
-    ) -> None:
-        if self._closed:
-            raise DefinitionRegistryClosedError(
-                "MessageDefinitionRegistry.register_visibility: registry is closed; "
-                f"target={target!r} owner={owner!r}"
-            )
-        self._visibilities.register(target, owner=owner, visibility=visibility)
 
     def close(self) -> None:
         if self._closed:
@@ -105,14 +84,6 @@ class MessageDefinitionRegistry:
         """Every closed definition, in registration order."""
         self._require_closed()
         return tuple(self._definitions.values())
-
-    def resolve_visibility(self, name: MessageName) -> MessageVisibility:
-        self._require_closed()
-        return self._visibilities.resolve(name)
-
-    def has_visibility(self, name: MessageName) -> bool:
-        self._require_closed()
-        return self._visibilities.contains(name)
 
     def resolve(
         self,

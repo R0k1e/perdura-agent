@@ -37,6 +37,9 @@ def answers_late(message, context):
     time.sleep(3)
     return ("LATE-GUIDE",)
 
+def missed(message, context):
+    return ("MISSED-GUIDE",)
+
 def own_result(message, context):
     return ("OWN-RESULT-GUIDE",)
 
@@ -59,6 +62,7 @@ def register(ctx: PluginContext) -> None:
                 _guide(posted, "answers_late"),
                 _guide(posted, "says_order"),
                 _guide("plugin.orders.tool_result", "own_result"),
+                _guide("event.timer_missed", "missed"),
             )
         )
     )

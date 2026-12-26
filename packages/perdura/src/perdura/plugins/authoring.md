@@ -159,12 +159,14 @@ A package may still declare Messages with `message_definitions(scope=...)` and
 manifest, and message guides through `ctx.declare_message_guide_surface`. Admission
 validates them and stores their payload JSON schemas and callable references; the
 Plugin page lists them. The Host writes every Message itself, so it runs no
-reducer or presentation of a package.
+reducer or presentation of a package. The `visibility` of a presentation, with its
+audience, lane and wake, is kept with the declaration and decides nothing: no
+Message a package declares is ever sent, so none reaches or wakes an Agent.
 
-A guide runs when the Agent is given a Message of its target as input:
-`communication.message_posted`, `event.fired`, `context.result_delivered`,
-`context.metadata_changed`, `code_run.settled`, `code_run.still_running` or
-`inference.context_full`. Its lines stand under the input, with the Plugin's name.
+A guide runs when the Agent is given a Message of its target as input, such as
+`communication.message_posted`, `event.fired`, `event.timer_missed`,
+`context.metadata_changed` or `code_run.settled`; validation names every target
+that runs. Its lines stand under the input, with the Plugin's name.
 It runs at every inference that works on the Message, so it must answer the same
 each time. It has one second and 500 characters; one that fails or is late adds
 nothing. No other target runs, `plugin.<name>.tool_result` included: validation

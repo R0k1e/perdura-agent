@@ -1,7 +1,6 @@
 """Every input that continues work carries the flags of the request behind it."""
 
 import pytest
-from helpers.context_definitions import context_message_registry
 from helpers.context_execution import responsible_descriptor
 from helpers.held_contexts import HeldContext
 from helpers.work_rows import subscribes
@@ -22,8 +21,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.notice.message_visibility import WakeNever
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -55,16 +52,14 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.delegation import (
-    DELEGATION_OWNER_LOST,
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
 )
 from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
-from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.flag_rows import (
-    INPUT_FLAGS,
+    AGENT_INPUT_NAMES,
     carried_flags,
     code_run_flags,
     limit_beside_running_code,
@@ -74,7 +69,6 @@ from perdura.kernel.context.flag_rows import (
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
@@ -90,7 +84,6 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.skill.commands import RUN_SKILL_DEACTIVATED
 from perdura.kernel.inbox.frame import RunInboxFrame
-from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -635,40 +628,55 @@ def test_a_posted_message_states_the_flags_of_the_code_that_sent_it() -> None:
     assert _carried(delivery, "input") == limit.flags
 
 
-# The rows of work and of code hand these to this Agent as inputs themselves; no
-# registered visibility wakes it for them.
-_OWN_INPUTS = frozenset(
-    {
-        DELEGATION_OWNER_LOST,
-        DELEGATION_SETTLED,
-        WORK_CANCEL_REQUESTED,
-        WORK_IDLE_REMINDED,
-        INFERENCE_CONTEXT_FULL,
-        INPUT_UNREADABLE,
-    }
+# The facts that are no input. A received message reads as the posted one it copies.
+_NO_INPUTS = frozenset(
+    """
+    code_run.cancel_requested code_run.claimed code_run.namespace_observed
+    code_run.submitted communication.channel_closed communication.channel_created
+    communication.channel_renamed communication.endpoint_registered
+    communication.endpoint_removed communication.member_added
+    communication.member_removed communication.read_cursor_advanced
+    context.builtin_plugins_upgraded context.changed context.close_requested
+    context.closed context.controlled context.conversation_input_assigned
+    context.creation_activated context.edited context.inference_skill_activated
+    context.inference_skill_deactivated context.input_routed
+    context.maintenance_requested context.message_received context.opened
+    context.permissions_changed context.plugin_bound
+    context.plugin_configuration_released context.plugin_configured
+    context.plugin_disabled context.plugin_released context.reclaim_archived
+    context.reference_attached context.reference_unlinked context.reopened
+    context.resource_exported context.resource_grants_changed
+    context.resource_registered context.resource_removed context.secret_changed
+    context.settings_changed context.steps_carried context.workspace_grant_revoked
+    context.workspace_granted event.source_condition_failed
+    event.subscription_cancelled event.subscription_registered
+    event.subscription_resumed event.subscription_updated inference.admitted
+    inference.prompt_recorded inference.reply_recorded inference.request_recorded
+    inference.terminated observation.show result.version_published run.admitted
+    run.cancel_requested run.compression_requested run.context_budget_unrelievable
+    run.failed run.maintenance_requested run.named run.opening_brief
+    run.pause_requested run.started schedule.cancelled schedule.fired
+    schedule.registered step.check_receipt step.exit_recorded step.started
+    step.write_receipt syscall.authorization_noted syscall.execution_started
+    syscall.postponed syscall.queued syscall.requested value.adopted work.cancelled
+    work.completed work.created work.delegated work.started work.updated
+    """.split()
 )
 
 
-def _waking_inputs() -> frozenset[MessageName]:
-    """Every Message the model can be woken by, as the registry declares them."""
-
-    registry = context_message_registry()
-    return _OWN_INPUTS | {
-        item.name
-        for item in context_message_definitions()
-        if registry.has_visibility(item.name)
-        and not isinstance(registry.resolve_visibility(item.name).wake, WakeNever)
-    }
-
-
 def test_every_kind_of_input_states_where_its_flags_come_from() -> None:
-    """A new waking Message without an entry in `INPUT_FLAGS` fails here."""
+    """A new fact fails here until it has an entry or is said to be no input."""
 
-    messages = {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED}
-    assert _waking_inputs() - messages - INPUT_FLAGS.keys() == set()
-    assert {name for name, source in INPUT_FLAGS.items() if source is None} == set(
-        SOURCE_FAILURE_MESSAGE_NAMES
-    )
+    facts = {str(item.name) for item in context_message_definitions()}
+    released = {
+        "handle.ready",
+        "run.skill_activated",
+        "run.skill_deactivated",
+        "step.report",
+    }
+    inputs = {str(name) for name in AGENT_INPUT_NAMES}
+    assert inputs.isdisjoint(_NO_INPUTS)
+    assert facts == inputs | _NO_INPUTS | released
 
 
 def test_an_old_input_without_a_source_goes_by_unfinished_and_latest_work() -> None:

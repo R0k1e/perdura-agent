@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
     context_endpoint_id,
@@ -60,7 +59,6 @@ from perdura.kernel.inbox.wake_table import InboxInputKind, input_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.delivery_wake import wake_admits
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
@@ -105,18 +103,7 @@ def entry_wakes(
         or (name == HANDLE_READY and _restates_to_a_resting_agent(rows, entry))
     ):
         return False
-    if not definitions.has_visibility(name):
-        return True
-    _, message = entry.message(definitions)
-    context = context_of(rows)
-    return wake_admits(
-        definitions.resolve_visibility(name).wake,
-        message,
-        # No wake condition reads more than the message and the Context's id.
-        MessageVisibilityContext(
-            context_id=context.context_id, committed_state=context
-        ),
-    )
+    return True
 
 
 def work_has_ended(rows: RowReader) -> bool:

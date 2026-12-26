@@ -105,8 +105,36 @@ def message_definitions(*, scope):
         ),
     )
 
+class NotedPresentation:
+    def __call__(self, message, context):
+        raise RuntimeError("the runtime called the presentation of a package")
+
+PRESENTER = NotedPresentation()
+
 def message_presentations():
-    return ()
+    from perdura.abi.notice.message_name import parse_message_name
+    from perdura.abi.notice.message_transform import (
+        MessagePresentation,
+        MessagePresentationRegistration,
+    )
+    from perdura.abi.notice.message_visibility import (
+        FixedLane,
+        MessageVisibility,
+        OwnRunAudience,
+        WakeNever,
+    )
+
+    return (
+        MessagePresentationRegistration(
+            target=parse_message_name("plugin.example_tool.noted"),
+            presentation=MessagePresentation(projector=PRESENTER),
+            visibility=MessageVisibility(
+                audience=OwnRunAudience(field="text"),
+                wake=WakeNever(),
+                lane=FixedLane(),
+            ),
+        ),
+    )
 """
 
 
@@ -118,7 +146,7 @@ def _show_the_status():
     return execute_python_turn("Show the status.", "print(await example_status())")
 
 
-async def test_a_package_with_a_reducer_of_its_own_installs_and_its_results_are_kept(
+async def test_a_package_with_a_message_of_its_own_installs_and_its_results_are_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     package = tmp_path / "example_tool"

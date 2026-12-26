@@ -10,12 +10,7 @@ only happen where the facts are minted: each Job command decision that commits
 one of those facts also commits the `job.changed` summarising it, in the same
 atomic batch.
 
-Audience and wake are per line and are answered by the mechanism that already
-exists: `MessageVisibility.admit` and `WakeWhen` are both read-only predicates
-over one Message and one Task, evaluated once per pair by
-`resolve_run_delivery`. That is what lets one fact carry three wake polarities
-at once -- two of which are exact opposites over the same relation -- without
-minting one Message per audience.
+A change is told where it is shown; it is no input of its own.
 """
 
 from __future__ import annotations
@@ -32,10 +27,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_visibility import (
-    MessageVisibility,
-    WakeNever,
-)
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -214,10 +205,6 @@ class ContextChanged(BaseModel):
         return self
 
 
-# A change is told where it is shown; it is no input of its own.
-CONTEXT_CHANGED_VISIBILITY = MessageVisibility(inbox=False, wake=WakeNever())
-
-
 def derive_context_changed_message_id(caused_by: MessageId) -> MessageId:
     """One id per summarising batch, seeded off the fact it summarises.
 
@@ -272,7 +259,6 @@ def context_changed_messages(
 
 __all__ = [
     "CONTEXT_CHANGED",
-    "CONTEXT_CHANGED_VISIBILITY",
     "ContextChangeKind",
     "ContextChangeLine",
     "ContextChanged",

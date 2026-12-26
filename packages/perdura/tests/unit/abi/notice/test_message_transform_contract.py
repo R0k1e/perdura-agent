@@ -21,8 +21,20 @@ from perdura.abi.notice.message_transform import (
     MediaRefBlock,
 )
 from perdura.abi.notice.message_visibility import (
+    ChannelMemberAudience,
+    ContextBroadcastAudience,
+    DeliveryOriginRunAudience,
+    FixedLane,
+    LanePolicy,
+    MessageAudience,
     MessageVisibility,
+    NoRunAudience,
+    OperationOriginRunAudience,
+    OwnerContextAudience,
+    OwnRunAudience,
+    ProducingStepLane,
     WakeAlways,
+    WakeNever,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -44,7 +56,7 @@ class _MutablePayload(BaseModel):
 
 
 _CONTEXT_BROADCAST_VISIBILITY = MessageVisibility(
-    inbox=True,
+    audience=ContextBroadcastAudience(),
     wake=WakeAlways(),
 )
 _CONTEXT_ID = ContextId("memory-context")
@@ -365,3 +377,24 @@ class _EchoPresenter:
     ) -> AgentVisibleMessageProjection:
         del context
         return AgentVisibleMessageProjection(data=message.data)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        OwnRunAudience(field="run_id"),
+        OwnerContextAudience(field="context_id"),
+        OperationOriginRunAudience(operation_field="operation_id"),
+        DeliveryOriginRunAudience(delivery_field="delivery_id"),
+        ChannelMemberAudience(channel_field="channel_id"),
+        ContextBroadcastAudience(),
+        NoRunAudience(reason="Only a person reads it."),
+    ],
+)
+@pytest.mark.parametrize("lane", [FixedLane(), ProducingStepLane(step_field="step_id")])
+def test_a_visibility_of_release_0_1_4_reads_back_as_it_was_stated(
+    audience: MessageAudience, lane: LanePolicy
+) -> None:
+    stated = MessageVisibility(audience=audience, wake=WakeNever(), lane=lane)
+
+    assert MessageVisibility.model_validate_json(stated.model_dump_json()) == stated

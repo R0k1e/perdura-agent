@@ -17,6 +17,7 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_name import MessageName, parse_message_name
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
@@ -468,7 +469,7 @@ def _input_sources(rows: RowReader, input_id: MessageId) -> _Sources:
     entry = find_input(rows, input_id)
     if entry is None:
         return ()
-    named = INPUT_FLAGS.get(entry.name, _call_named_by)
+    named = {**_RELEASED_INPUT_FLAGS, **INPUT_FLAGS}.get(entry.name, _call_named_by)
     return () if named is None else named(rows, entry)
 
 
@@ -811,22 +812,28 @@ INPUT_FLAGS = {
     EVENT_TIMER_MISSED: lambda rows, entry: _subscription(
         rows, EventTimerMissed.model_validate(entry.body).subscription_id
     ),
-    HANDLE_READY: _handle,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_named_by),
     CONTEXT_RESULT_DELIVERED: _call_named_by,
     AGENT_NOT_CREATED: _call_named_by,
-    # Facts of releases that ran the model in Runs and Steps.
-    parse_message_name("run.skill_activated"): _run_named_by,
-    parse_message_name("run.skill_deactivated"): _run_named_by,
-    parse_message_name("step.report"): _run_named_by,
     # The health of a connection or of the file watch, which many requests use.
     **dict.fromkeys(SOURCE_FAILURE_MESSAGE_NAMES),
 }
 
+# Inputs of releases that ran the model in Runs and Steps. No Agent is given one.
+_RELEASED_INPUT_FLAGS = {
+    HANDLE_READY: _handle,
+    parse_message_name("run.skill_activated"): _run_named_by,
+    parse_message_name("run.skill_deactivated"): _run_named_by,
+    parse_message_name("step.report"): _run_named_by,
+}
+
+# Every Message an Agent can be given. A received one reads as a posted one.
+AGENT_INPUT_NAMES = frozenset({MESSAGE_POSTED, *INPUT_FLAGS})
+
 
 __all__ = [
+    "AGENT_INPUT_NAMES",
     "ARRIVING",
-    "INPUT_FLAGS",
     "Arriving",
     "arriving_flags",
     "carried_flags",

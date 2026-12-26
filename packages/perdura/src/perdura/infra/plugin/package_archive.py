@@ -80,7 +80,7 @@ from perdura.infra.plugin.validation_rules import (
     check_python_dependencies,
 )
 from perdura.infra.runtime.process_scratch import ProcessScratch
-from perdura.kernel.context.visibility_catalog import AGENT_INPUT_NAMES
+from perdura.kernel.context.flag_rows import AGENT_INPUT_NAMES
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     PluginContentDigest,
