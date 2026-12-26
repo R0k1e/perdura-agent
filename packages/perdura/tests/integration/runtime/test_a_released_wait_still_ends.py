@@ -29,6 +29,8 @@ from helpers.queued_inference import (
 )
 from perdura.abi.plugin.events import TimerAtSource
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.projections import occurrences
 from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
@@ -88,11 +90,25 @@ def _told(state: ContextView, sentence: str) -> int:
 
 
 def _fired(name: str) -> Callable[[ContextView], bool]:
-    """Whether the only timer of this name fired and nothing works any more."""
+    """Whether the only timer of this name fired and its function has ended."""
 
     def ended(state: ContextView) -> bool:
         (record,) = _waits(state, name)
-        return record.fire_count == 1 and parked(state)
+        firings = state.ask(
+            lambda rows: occurrences(
+                rows, subscription_id=record.subscription.subscription_id
+            )
+        )
+        # The firing is stored before its function starts, and nothing works then.
+        return (
+            record.fire_count == 1
+            and all(
+                isinstance(firing, EventOccurrence)
+                and state.code_run_end(firing.code_run_id) is not None
+                for firing in firings
+            )
+            and parked(state)
+        )
 
     return ended
 
