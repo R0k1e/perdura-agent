@@ -69,8 +69,9 @@ def resolve_resource_file_path(instance_dir: Path) -> Path:
 class ContextResourceSample(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    db_bytes: int
-    # Absent for a Context that is not open.
+    # Absent when it could not be read.
+    db_bytes: int | None = None
+    # These too for a Context that is not open.
     cas_bytes: int | None = None
     records: int | None = None
     context_tokens: int | None = None
@@ -82,7 +83,7 @@ class ResourceSample(BaseModel):
     at: float
     host_rss_bytes: int
     children_rss_bytes: int
-    instance_db_bytes: int
+    instance_db_bytes: int | None = None
     contexts: dict[ContextId, ContextResourceSample]
 
 
@@ -133,15 +134,16 @@ class ResourceSampleFile:
         self._samples += 1
 
 
-def _file_bytes(path: str) -> int:
-    try:
-        return os.stat(path).st_size
-    except OSError:
-        return 0
-
-
-def _store_bytes(database: Path | str) -> int:
-    return sum(_file_bytes(f"{database}{suffix}") for suffix in ("", "-wal", "-shm"))
+def _store_bytes(database: Path | str) -> int | None:
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            total += os.stat(f"{database}{suffix}").st_size
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return total
 
 
 def _record_count(database: Path) -> int | None:
@@ -164,8 +166,10 @@ class _ContentSizes:
     def __init__(self) -> None:
         self._directories: dict[str, tuple[int, int]] = {}
 
-    def measure(self, content: Path) -> int:
+    def measure(self, content: Path) -> int | None:
         total = 0
+        if not os.path.lexists(content):
+            return total
         try:
             with os.scandir(content) as children:
                 for child in children:
@@ -178,7 +182,7 @@ class _ContentSizes:
                         self._directories[child.path] = known
                     total += known[1]
         except OSError:
-            return total
+            return None
         return total
 
 
@@ -221,7 +225,7 @@ class _Measured:
     position: int
     context_tokens: int
     database: str
-    cas_bytes: int
+    cas_bytes: int | None
     records: int | None
 
 

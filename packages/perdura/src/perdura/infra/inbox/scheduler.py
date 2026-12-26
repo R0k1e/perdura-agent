@@ -1967,23 +1967,20 @@ class ContextLanes:
             return
         try:
             work = await self._work()
-        except ContextRuntimeUnavailableError:
-            for active in running:
-                active.cancel("The Context execution authority became unavailable")
-            return
-        if work.now.record.lifecycle is not ContextLifecycle.OPEN:
-            for active in running:
-                active.cancel(_CODE_CONTEXT_CLOSING)
-            return
-        read = await self._current_authority(
-            *(active.authority for active in running), self._resident
-        )
-        try:
+            if work.now.record.lifecycle is not ContextLifecycle.OPEN:
+                for active in running:
+                    active.cancel(_CODE_CONTEXT_CLOSING)
+                return
+            read = await self._current_authority(
+                *(active.authority for active in running), self._resident
+            )
             # A goal revision changes the authority too; the revision may land
             # while the policy is read, and then it is the reason.
             work = await self._work()
         except ContextRuntimeUnavailableError:
-            pass
+            for active in running:
+                active.cancel("The Context execution authority became unavailable")
+            return
         for active in running:
             claim = active.claim
             asked = work.cancelled.get(claim.code_run_id)
@@ -2041,16 +2038,24 @@ class ContextLanes:
                     if isinstance(fact, ContextWorkspaceGrantRevoked) and fact.removed:
                         taken_back.append(_TakenBack(position, fact.entry))
                     after = position
-        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
+        except (ContextCommandRefused, PermissionError):
             return None
         return _AuthorityRead(policy, now.position, tuple(taken_back))
+
+    async def _resident_authority(self) -> _AuthorityRead | None:
+        """As above for the process, which keeps nothing while it is unreadable."""
+
+        try:
+            return await self._current_authority(self._resident)
+        except ContextRuntimeUnavailableError:
+            return None
 
     async def _resident_kept_by(self, current: CurrentFilePolicy) -> bool:
         """Whether the process holds nothing that `current` refuses."""
 
         async with self._code_observation_lock:
             resident = self._resident
-            read = await self._current_authority(resident)
+            read = await self._resident_authority()
             return (
                 read is not None
                 and resident is not None
@@ -2070,7 +2075,7 @@ class ContextLanes:
             changed = self._authority_changed = anyio.Event()
             async with self._code_observation_lock:
                 resident = self._resident
-                read = await self._current_authority(resident)
+                read = await self._resident_authority()
                 if (
                     read is None
                     or resident is None

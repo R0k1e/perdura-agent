@@ -300,7 +300,9 @@ def resource_report(samples: tuple[ResourceSample, ...]) -> ResourceReportView:
     ordered = sorted(samples, key=lambda sample: sample.at)
     spans: dict[tuple[str, str], tuple[float, int, float, int, int]] = {}
 
-    def record(context_id: str, metric: str, at: float, value: int) -> None:
+    def record(context_id: str, metric: str, at: float, value: int | None) -> None:
+        if value is None:
+            return
         known = spans.get((context_id, metric))
         spans[context_id, metric] = (
             (at, value, at, value, 1)
@@ -314,8 +316,7 @@ def resource_report(samples: tuple[ResourceSample, ...]) -> ResourceReportView:
         record("", "instance_db_bytes", sample.at, sample.instance_db_bytes)
         for context_id, context in sample.contexts.items():
             for metric, value in context:
-                if value is not None:
-                    record(str(context_id), metric, sample.at, value)
+                record(str(context_id), metric, sample.at, value)
     return ResourceReportView(
         sample_count=len(ordered),
         first_at=_iso(ordered[0].at) if ordered else None,

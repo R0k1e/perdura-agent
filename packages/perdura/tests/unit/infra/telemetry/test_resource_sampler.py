@@ -22,6 +22,11 @@ from helpers.work_counters import (
     counting_executed_lines,
 )
 from perdura.infra.diagnostics.observability_query import resource_report
+from perdura.infra.persistence.context.layout import (
+    context_resources_root,
+    context_store_path,
+)
+from perdura.infra.persistence.instance.store_layout import instance_message_log_path
 from perdura.infra.telemetry.resource_sampler import (
     ContextResourceSample,
     ResourceSample,
@@ -61,6 +66,40 @@ def test_the_report_states_first_last_and_slope_of_each_series() -> None:
     assert host.slope_per_hour == 400
     context = series[ContextId("a"), "db_bytes"]
     assert (context.sample_count, context.slope_per_hour) == (2, 60)
+
+
+async def test_a_size_that_cannot_be_read_is_not_a_size_of_nothing(
+    tmp_path: Path,
+) -> None:
+    owner = ContextId("unread")
+    context = await sampled_context(tmp_path, owner)
+    contexts = SampledContexts({owner: context})
+    sampler = ResourceSampler(
+        instance_root=tmp_path,
+        contexts=contexts,
+        directory=lambda: ready_directory(owner),
+        process_rss=lambda: (1, 2),
+        clock=lambda: 0.0,
+    )
+    instance = instance_message_log_path(tmp_path)
+    instance.parent.mkdir(parents=True, exist_ok=True)
+    content = context_resources_root(tmp_path, owner) / "sha256"
+    content.rename(content.with_name("aside"))
+    store = context_store_path(tmp_path, owner)
+    aside = store.rename(store.with_suffix(".aside"))
+    # A link to itself cannot be read, by a superuser either.
+    for path in (instance, store, content):
+        path.symlink_to(path)
+    try:
+        sample = await sampler.sample()
+    finally:
+        store.unlink()
+        aside.rename(store)
+        await context.close()
+
+    metrics = {row.metric for row in resource_report((sample,)).series}
+    assert metrics.isdisjoint({"db_bytes", "cas_bytes", "instance_db_bytes"})
+    assert "context_tokens" in metrics
 
 
 def test_the_sample_file_keeps_two_bounded_generations(tmp_path: Path) -> None:

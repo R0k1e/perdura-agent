@@ -43,6 +43,9 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.abi.plugin.webhook import WebhookEndpointId, WebhookSecretRef
 from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
+from perdura.infra.runtime.gateway.im_adapter_coordinator import (
+    EffectiveIMOperationPort,
+)
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.transport.gateway.webhook.ingress import (
     ConfiguredWebhookIngressAuthenticator,
@@ -543,6 +546,31 @@ async def test_every_approval_of_one_request_reaches_the_chat(
         phone.presses(card, "Allow once")
         phone.presses(await phone.reads_text("Say two."), "Allow once")
         await phone.reads_text("It said two.")
+
+
+async def test_an_approval_goes_to_its_chat_while_the_account_reconnects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send itself decides whether the account can be used, and says if not."""
+
+    def reconnecting(_self: object, **_account: object) -> None:
+        raise PermissionError("The exact connected IM account identity is unavailable")
+
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+
+        monkeypatch.setattr(
+            EffectiveIMOperationPort,
+            "bound_account_permission_identity",
+            reconnecting,
+        )
+        chat.script.when("Say one", _SAY_ONE)
+        phone.writes("Say one")
+        phone.presses(await phone.reads_text("Say one."), "Allow once")
+        await chat.person.rests(chat.context)
 
 
 async def test_an_answer_for_good_in_the_chat_is_asked_for_once(

@@ -713,8 +713,10 @@ class ContextDashboardQueries:
             workspace.item.latest_activity_at,
             home.updated_at,
         ]
+        incomplete = False
         for child_id in descendants:
             if self._observers_stopped(child_id) is not None:
+                incomplete = True
                 continue
             try:
                 outcome = await self._closed_children.get_or_read(
@@ -723,6 +725,7 @@ class ContextDashboardQueries:
                     read=partial(self._read_home_child, call, child_id, now),
                 )
             except ContextRuntimeUnavailableError:
+                incomplete = True
                 continue
             if isinstance(outcome, ClosedChildFigures):
                 updated.append(outcome.updated_at)
@@ -764,7 +767,7 @@ class ContextDashboardQueries:
                     since=0,
                     until=float(now),
                     day_starts=(),
-                    incomplete=False,
+                    incomplete=incomplete,
                     closed=tuple(closed_totals),
                 )
             ),

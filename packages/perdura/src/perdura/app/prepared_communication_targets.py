@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
-from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
+from perdura.abi.plugin.gateway import gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
 from perdura.abi.plugin.messaging_identity import (
     owns_setup_counterpart,
@@ -239,7 +239,6 @@ class CurrentRequesterApprovalTargets:
     """Prepare only the authenticated user conversation that asked for this work."""
 
     configurations: ContextRuntimeQueries
-    operations: IMOperationPort
     secret_backend: SecretOperationPort
     dashboard_base_url: str
 
@@ -272,7 +271,7 @@ class CurrentRequesterApprovalTargets:
     async def _target(
         self, now: ContextNow, person: CommunicationEndpoint
     ) -> DirectDeliveryTarget | None:
-        """The current, authenticated account that reaches this person."""
+        """The configured account that reaches this person; its send proves it."""
 
         descriptor = person.descriptor
         if (
@@ -298,21 +297,13 @@ class CurrentRequesterApprovalTargets:
             for profile in profiles.profiles
             if profile.name == descriptor.connection and profile.enabled
         )
-        if len(matches) != 1 or matches[0].account_identity is None:
+        if len(matches) != 1 or (identity := matches[0].account_identity) is None:
             return None
         owner = resolve_im_profile_owner(
             config_service.read_plugin_config_value_sources(),
             name=descriptor.connection,
         )
         if owner != descriptor.profile_owner:
-            return None
-        try:
-            identity = self.operations.bound_account_permission_identity(
-                profile_id=descriptor.profile_id, owner=owner
-            )
-        except (LookupError, PermissionError):
-            return None
-        if identity != matches[0].account_identity:
             return None
         account = MessagingAccountPermissionObject(
             instance_id=LOCAL_INSTANCE_ID,

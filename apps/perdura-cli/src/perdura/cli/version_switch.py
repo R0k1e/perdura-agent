@@ -362,7 +362,13 @@ def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> Non
         raise
     report = _open_report(log_path)
     log_path.unlink()
-    for context in () if report is None else report.already_unreadable:
+    if report is None:
+        _report(
+            "Warning: the installed Host did not report which Contexts it could open. "
+            "One that was already unreadable before this command may stay unavailable."
+        )
+        return
+    for context in report.already_unreadable:
         _report(
             f"Warning: Context {context.context_id} was already unreadable before "
             "this command and stays unavailable; its data was not changed. "

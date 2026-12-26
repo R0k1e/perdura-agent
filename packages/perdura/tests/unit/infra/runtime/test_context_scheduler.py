@@ -2,7 +2,7 @@
 
 import errno
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -71,6 +71,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import submit_model_code
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.inbox import scheduler
 from perdura.infra.inbox.scheduler import (
     ContextLanes,
@@ -1798,11 +1799,14 @@ class _LateReads(NativeExecutionConfigurationChecks):
         super().__init__(contexts, _OWNER)
         self.open = anyio.Event()
         self.open.set()
+        self.unavailable = False
 
     async def runtime_file_authority(
         self, context_id: ContextId
     ) -> tuple[ContextNow, CurrentFilePolicy]:
         await self.open.wait()
+        if self.unavailable:
+            raise ContextRuntimeUnavailableError(context_id)
         return await super().runtime_file_authority(context_id)
 
 
@@ -1877,6 +1881,36 @@ async def test_a_grant_given_and_taken_back_unseen_still_ends_what_it_allowed(
     something in between.
     """
 
+    async def give_and_take_back(
+        contexts: ContextSupervisor, reads: _LateReads
+    ) -> None:
+        reads.open = anyio.Event()
+        await _give(contexts)
+        await _take_back(contexts)
+        reads.open.set()
+
+    ended = await _ended_while(tmp_path, idle=idle, happens=give_and_take_back)
+    assert idle or "authority changed" in ended
+
+
+@pytest.mark.anyio
+async def test_code_whose_authority_cannot_be_read_is_told_so(tmp_path: Path) -> None:
+    async def cannot_be_read(contexts: ContextSupervisor, reads: _LateReads) -> None:
+        reads.unavailable = True
+        await _give(contexts)
+
+    ended = await _ended_while(tmp_path, idle=False, happens=cannot_be_read)
+    assert ended == "The Context execution authority became unavailable"
+
+
+async def _ended_while(
+    tmp_path: Path,
+    *,
+    idle: bool,
+    happens: Callable[[ContextSupervisor, _LateReads], Awaitable[None]],
+) -> str:
+    """What code that waits, or its idle process, was ended with."""
+
     entered, release, closed = anyio.Event(), anyio.Event(), anyio.Event()
 
     class _Cancelled(CallbackCodeRuns):
@@ -1924,15 +1958,12 @@ async def test_a_grant_given_and_taken_back_unseen_still_ends_what_it_allowed(
             await anyio.wait_all_tasks_blocked()
             assert not closed.is_set()
 
-            reads.open = anyio.Event()
-            await _give(contexts)
-            await _take_back(contexts)
-            reads.open.set()
+            await happens(contexts, reads)
 
             if idle:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await closed.wait()
-            else:
-                (ended,) = (await _settled(contexts)).settled
-                assert ended.outcome is CodeRunOutcome.CANCELLED
-                assert "authority changed" in ended.detail
+                return ""
+            (ended,) = (await _settled(contexts)).settled
+            assert ended.outcome is CodeRunOutcome.CANCELLED
+            return ended.detail

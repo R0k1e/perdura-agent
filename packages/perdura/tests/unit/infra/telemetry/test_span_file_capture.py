@@ -226,6 +226,17 @@ async def test_unknown_trace_id_reads_as_empty(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_span_file_that_cannot_be_read_is_not_an_empty_one(
+    tmp_path: Path,
+) -> None:
+    span_path = tmp_path / "spans.jsonl"
+    assert SpanFileReader(span_path).read_all() == ()
+    # A link to itself cannot be read, by a superuser either.
+    span_path.symlink_to(span_path)
+    with pytest.raises(OSError, match=span_path.name):
+        await SpanFileReader(span_path).list_recent_traces()
+
+
 async def test_disabled_capture_creates_no_span_file(tmp_path: Path) -> None:
     async with open_trace_capture(
         otel=CAPTURE_OFF,

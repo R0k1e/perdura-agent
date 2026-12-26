@@ -259,7 +259,7 @@ def _with_effective_identity(
 def _read_file(path: Path) -> Iterable[SpanRecord]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except FileNotFoundError:
         return
     for line in text.splitlines():
         if not line.strip():

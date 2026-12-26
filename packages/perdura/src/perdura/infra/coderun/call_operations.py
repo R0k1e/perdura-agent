@@ -48,7 +48,6 @@ async def code_call_operations(
         interaction_support=im,
         requester_targets=CurrentRequesterApprovalTargets(
             configurations=runtime.configurations,
-            operations=im,
             secret_backend=runtime.secret_backend,
             dashboard_base_url=runtime.bootstrap.public_base_url,
         ),

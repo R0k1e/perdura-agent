@@ -1704,7 +1704,14 @@ async def test_home_caches_closed_child_until_reopened_or_deleted_and_skips_unre
             (child.store.context_id, workspace.store.context_id, AgentRole.CHILD),
         ]
 
+        unread: set[ContextId] = set()
+
         class MutableFamilyReads(DashboardReads):
+            async def read(self, call, context_id, question):
+                if context_id in unread:
+                    raise ContextRuntimeUnavailableError(context_id)
+                return await super().read(call, context_id, question)
+
             async def directory(self, call_ctx: object) -> ContextDirectory:
                 del call_ctx
                 return ContextDirectory(
@@ -1789,6 +1796,13 @@ async def test_home_caches_closed_child_until_reopened_or_deleted_and_skips_unre
         await child.closes()
         pos = await child.store.read(lambda rows: rows.position)
         hub.publish_for_context(child.store.context_id, pos).unwrap()
+
+        # While the child cannot be read, the total says that it is not the whole.
+        unread.add(child.store.context_id)
+        without = (await queries.workspaces(call(), include_home=True)).home[0]
+        assert (without.totals.input_tokens, without.totals.incomplete) == (103, True)
+        unread.clear()
+        assert not after_reopen.totals.incomplete
         await queries.workspaces(call(), include_home=True)
         port.asked.clear()
         await queries.workspaces(call(), include_home=True)
