@@ -41,6 +41,7 @@ from helpers.served_http_app import serve_http_app
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.abi.tool.availability import AgentRole as RuntimeAgentRole
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.sdk import (
     AgentRole,
     Client,
@@ -267,6 +268,7 @@ async def _idle_after(cli: _Cli, inferences: int) -> ContextView:
                 entry.intent.context_id
                 for entry in host.services.runtime.state.contexts.entries
                 if entry.intent.layer is RuntimeAgentRole.WORKSPACE
+                and entry.phase is ContextProvisioningPhase.READY
             ]
         ):
             await anyio.sleep(0.05)
