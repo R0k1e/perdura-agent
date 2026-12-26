@@ -27,6 +27,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
+from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
@@ -91,7 +92,12 @@ async def file_versions(read_file: ReadFile, reads: Iterable[SourceRead]) -> Ver
                 answers[path] = error
         return answers
 
-    return await to_thread.run_sync(answer) if paths else {}
+    if not paths:
+        return {}
+    # The runtime reads them for its own check, so the call that is checked
+    # keeps its limit whole.
+    with outside_the_syscall_ceiling():
+        return await to_thread.run_sync(answer)
 
 
 async def page_versions(

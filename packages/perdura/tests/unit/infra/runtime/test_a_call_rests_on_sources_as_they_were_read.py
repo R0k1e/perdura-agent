@@ -2,12 +2,20 @@
 
 from pathlib import Path
 
+import anyio
 import pytest
+from helpers.held_loop_clock import held_loop_clock
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.execution.source_version import (
     SourceRead,
     SourceVersion,
     SourceVersionKind,
+)
+from perdura.abi.execution.syscall_budget import (
+    RESERVE_SECONDS,
+    SyscallBudget,
+    SyscallCeiling,
+    syscall_ceiling,
 )
 from perdura.infra.runtime.source_questions import (
     current_instructions,
@@ -96,6 +104,35 @@ async def test_a_call_is_refused_when_its_file_changed(tmp_path: Path) -> None:
     )
     with pytest.raises(SourceRefused, match="is recorded, so it cannot be checked"):
         await _basis(store, "/work/other.txt")
+    await store.close()
+
+
+async def test_reading_the_sources_again_takes_nothing_from_the_time_of_a_call(
+    tmp_path: Path,
+) -> None:
+    store = await _store(tmp_path)
+    basis = await _basis(store, _PATH)
+    now = await store.store.read(current_instructions)
+    seconds = 1.0
+    budget = SyscallBudget(
+        ceiling=SyscallCeiling.INLINE,
+        remaining_seconds=100 + RESERVE_SECONDS,
+        available_seconds=100,
+        allowed_seconds=seconds,
+    )
+    with held_loop_clock() as clock:
+
+        def slowly(path: str) -> bytes:
+            clock.advance(3 * seconds)
+            return b"old"
+
+        with (
+            anyio.move_on_after(seconds) as scope,
+            syscall_ceiling(scope, budget, entered_at=clock()),
+        ):
+            await basis.require_held(now, slowly)
+            assert scope.deadline - clock() == pytest.approx(seconds)
+        assert not scope.cancelled_caught
     await store.close()
 
 
