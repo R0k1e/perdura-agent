@@ -218,10 +218,10 @@ class _Chat:
         )
         return tested["ok"], str(tested["message"]).partition(";")[0]
 
-    async def ask(self, text: str, program: str) -> None:
+    async def ask(self, text: str, program: str, *, background: bool = False) -> None:
         """Write to the Agent on the Dashboard; it answers with `program`."""
 
-        self.script.when(text, program)
+        self.script.when(text, program, background=background)
         await self.person.write(self.context, text)
 
     async def holds(self, text: str) -> None:
@@ -488,7 +488,7 @@ async def test_an_approval_that_dashboard_work_may_share_waits_on_the_dashboard(
 
         # The Agent has been told that its code waits, and says nothing yet.
         chat.script.pause_after("Say one here")
-        await chat.ask("Say one here", _SAY_ONE)
+        await chat.ask("Say one here", _SAY_ONE, background=True)
         [card] = await chat.person.asked(chat.context)
 
         async def told() -> bool | None:
@@ -534,7 +534,7 @@ async def test_every_approval_of_one_request_reaches_the_chat(
         phone.writes("Hello bot")
         await chat.activate("telegram", phone)
 
-        chat.script.when("Say both", _SAY_ONE)
+        chat.script.when("Say both", _SAY_ONE, background=True)
         chat.script.when("code_run_settled", _SAY_TWO)
         phone.writes("Say both")
         card = await phone.reads_text("Say one.")

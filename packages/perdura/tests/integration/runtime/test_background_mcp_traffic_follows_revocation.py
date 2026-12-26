@@ -29,7 +29,11 @@ from helpers.host_context_observation import (
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
@@ -251,12 +255,14 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 ]
 
 
-_CALL_AGAIN = execute_python_turn(
+# The call waits for the person, and the Agent goes on beside it.
+_CALL_AGAIN = code_tool_turn(
     "Call the server whose grant was revoked.",
     """
 handle = server.call("add_one", value=1)
 await handle
 """,
+    background=True,
 )
 
 
