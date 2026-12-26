@@ -209,7 +209,7 @@ async def test_each_stop_with_open_work_is_told_once(
             assert len(helper.inputs_named(WORK_IDLE_REMINDED)) == 1
 
             # A new input starts afresh, and the next stop is told as well.
-            inference.answer_when(_REMINDED, "Still the same.")
+            inference.answer_when("Any news?", "Still the same.")
             await post_directed_message(host, str(helper_id), "Any news?")
             workspace = await _until(
                 host,
@@ -218,6 +218,9 @@ async def test_each_stop_with_open_work_is_told_once(
                 "the Workspace to read of the second stop",
             )
             assert _told(workspace)[1].last_reply == "Still the same."
+            # It knew of the open work, so it was not reminded once more.
+            helper = await _until(host, helper_id, _rests, "the helper to rest")
+            assert len(helper.inputs_named(WORK_IDLE_REMINDED)) == 1
 
             # The work can still end, and that end is told as any other.
             inference.answer_when(
