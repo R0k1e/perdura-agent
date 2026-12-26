@@ -960,3 +960,49 @@ async def test_permanent_poll_error_warns_once_and_redacts_credentials() -> None
     assert warning["extra"]["failure_count"] == 1
     assert "Unauthorized" in warning["extra"]["error_message"]
     assert token not in str(records)
+
+
+@pytest.mark.asyncio
+async def test_masked_http_status_error_preserves_retry_after_and_drops_sensitive_headers() -> (
+    None
+):
+    token = "778899:PDR_TG_RATE_LIMIT_TOKEN"  # pragma: allowlist secret
+    calls = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=_ok({"id": 1, "username": "bot"}))
+        return httpx.Response(
+            429,
+            text="Too Many Requests",
+            headers={
+                "Retry-After": "7",
+                "X-RateLimit-Remaining": "0",
+                "Set-Cookie": f"session={token}",
+            },
+        )
+
+    def _factory(_egress: object, _url: str, **_kwargs: object) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+
+    adapter = _make_adapter(token)
+    with patch(
+        "perdura.plugins.builtin.telegram.adapter.host_configured_client",
+        _factory,
+    ):
+        await adapter.connect()
+        try:
+            with pytest.raises(httpx.HTTPStatusError) as raised:
+                await adapter.send(IMSendRequest(chat_id="12345", text="hello"))
+        finally:
+            await adapter.disconnect()
+
+    exc = raised.value
+    assert exc.response.status_code == 429
+    assert exc.response.headers["Retry-After"] == "7"
+    assert exc.response.headers["X-RateLimit-Remaining"] == "0"
+    assert "set-cookie" not in exc.response.headers
+    assert token not in str(exc)
+    assert token not in str(exc.request.url)

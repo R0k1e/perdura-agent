@@ -572,6 +572,23 @@ class TelegramAdapter:
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
+_HARMLESS_RESPONSE_HEADERS = frozenset(
+    {"content-length", "content-type", "date", "retry-after"}
+)
+
+
+def _sanitized_response_headers(
+    headers: httpx.Headers, mask: SecretMask
+) -> list[tuple[str, str]]:
+    """Keep harmless rate-limit and content metadata headers, masked against the token."""
+    return [
+        (name, mask.text(value))
+        for name, value in headers.multi_items()
+        if (lowered := name.lower()) in _HARMLESS_RESPONSE_HEADERS
+        or lowered.startswith("x-ratelimit-")
+    ]
+
+
 def _sanitize_httpx_request(request: httpx.Request, mask: SecretMask) -> httpx.Request:
     return httpx.Request(request.method, mask.text(str(request.url)))
 
@@ -603,6 +620,7 @@ def _mask_httpx_error(exc: httpx.HTTPError, mask: SecretMask) -> httpx.HTTPError
             request=req,
             response=httpx.Response(
                 status_code=exc.response.status_code,
+                headers=_sanitized_response_headers(exc.response.headers, mask),
                 request=req,
             ),
         )
