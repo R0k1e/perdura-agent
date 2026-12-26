@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "unreadable-contexts-on-the-main-line"
+
+[change.source]
+kind = "human_direction"
+summary = "Core closure: the old state of a Context is gone and no feature is lost by it. This member carries six finished repairs onto the line that stores a subscription once: lists and the status command tell of a Context that cannot open, the connection settings wait for the Host's answer, and one test removes the Instance folder in one step."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-25
+statement = "Covered by the direction recorded in the change old-context-state-is-gone; this record narrows its scope to six repairs and adds none. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "b104981d437c2e34ae55ebbe5da5e008b3e9ab05" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Context that cannot open does not hide the sound ones."
+acceptance = ["The lists of Contexts, workspaces, activity, permission targets and workspace results give every sound entry and name each Context that cannot open with its cause.", "An answer without damage has the fields it had before.", "A workspace whose creation is not finished is named with a cause of its own."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The status command says how many workspaces cannot open."
+acceptance = ["Text and JSON carry the count.", "The command exits 0 when only a workspace cannot open."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "The connection settings offer access from anywhere once the Host has answered."
+acceptance = ["The choice is not offered before the state of the Host is known."]
+
+[change.contract.autonomy]
+allowed = ["Resolve conflicts with the subscription changes so that both sides stay", "Regenerate the public schemas and the SDK", "Adapt tests to rows the subscription changes store"]
+requires_confirmation = ["A user-visible feature is lost or changes", "A decision constraint has to be reopened"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Carry the six commits in their order and prove them beside the subscription changes."
