@@ -26,6 +26,12 @@ _OUTSIDE = "192.0.2.1"
 _NAME = "outside.invalid"
 
 
+def _as_one_integer(address: str) -> str:
+    """The same IPv4 address in the other spelling a resolver accepts."""
+
+    return str(int.from_bytes(socket.inet_aton(address)))
+
+
 @pytest.fixture
 def attempts() -> Iterator[Callable[[], list[dict[str, object]]]]:
     """Take what this test attempts on purpose, so that it does not fail for it."""
@@ -41,6 +47,21 @@ def _connects() -> None:
 def _sends_a_datagram() -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         sender.sendto(b"x", (_OUTSIDE, 53))
+
+
+def _connects_to_an_integer() -> None:
+    socket.create_connection((_as_one_integer(_OUTSIDE), 443), timeout=1)
+
+
+def _connects_to_an_integer_without_a_lookup() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as opened:
+        opened.settimeout(1)
+        opened.connect((_as_one_integer(_OUTSIDE), 443))
+
+
+def _sends_a_datagram_to_an_integer() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        sender.sendto(b"x", (_as_one_integer(_OUTSIDE), 53))
 
 
 def _looks_a_name_up() -> None:
@@ -71,6 +92,9 @@ def _asks_an_event_loop() -> None:
     [
         (_connects, f"{_OUTSIDE}:443"),
         (_sends_a_datagram, f"{_OUTSIDE}:53"),
+        (_connects_to_an_integer, f"{_OUTSIDE}:443"),
+        (_connects_to_an_integer_without_a_lookup, f"{_OUTSIDE}:443"),
+        (_sends_a_datagram_to_an_integer, f"{_OUTSIDE}:53"),
         (_looks_a_name_up, f"{_NAME}:443"),
         (_looks_a_name_up_as_bytes, f"{_NAME}:443"),
         (_asks_with_requests, f"{_OUTSIDE}:80"),
@@ -110,7 +134,7 @@ def test_a_python_process_a_test_starts_is_held_too(attempts, stated: bool) -> N
 def test_this_machine_stays_within_reach(attempts) -> None:
     with socket.create_server(("127.0.0.1", 0)) as server:
         port = server.getsockname()[1]
-        for host in ("127.0.0.1", "localhost"):
+        for host in ("127.0.0.1", _as_one_integer("127.0.0.1"), "localhost"):
             socket.create_connection((host, port)).close()
             # Event loop libraries state the name as bytes.
             assert socket.getaddrinfo(host.encode(), port)

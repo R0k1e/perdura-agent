@@ -23,7 +23,11 @@ import json
 import os
 import socket
 import sys
+import threading
 import traceback
+
+# Bound here, because a test may replace it.
+from socket import getaddrinfo as _resolve
 
 RECORD_ENV = "PERDURA_TEST_OUTSIDE_RECORD"
 ALLOWED_ENV = "PERDURA_TEST_MAY_GO_OUTSIDE"
@@ -37,23 +41,34 @@ class OutsideReached(OSError):
     """A test tried to reach something that is not this machine."""
 
 
+# Set while a thread asks the resolver itself, which raises the event again.
+_own_question = threading.local()
+
+
 def _address(name):
-    """The address a host name states itself, None for a name to look up."""
+    """The address a host name states itself, None for a name to look up.
 
+    The resolver decides, because it accepts more spellings than the dotted one,
+    such as one integer. For a numeric host it asks no network.
+    """
+
+    _own_question.asked = True
     try:
-        return ipaddress.ip_address(name.partition("%")[0])
-    except ValueError:
+        found = _resolve(name.partition("%")[0], None, flags=socket.AI_NUMERICHOST)
+    except (socket.gaierror, ValueError):
         return None
+    finally:
+        _own_question.asked = False
+    return ipaddress.ip_address(found[0][4][0])
 
 
-def _is_this_machine(name):
-    if name in {"", "localhost", socket.gethostname().lower()}:
-        return True
-    if name.endswith(".localhost"):
-        return True
-    address = _address(name)
-    if address is None:
-        return False
+def _is_own_name(name):
+    return name in {"", "localhost", socket.gethostname().lower()} or name.endswith(
+        ".localhost"
+    )
+
+
+def _is_own_address(address):
     if address.is_loopback or address.is_unspecified:
         return True
     # Only an address of this machine can be bound.
@@ -86,11 +101,14 @@ def _outside(event, args):
         return None
     # A library may state a name as bytes, as the resolver itself accepts it.
     name = (host.decode("ascii") if isinstance(host, bytes) else host).lower()
-    if event == "socket.getaddrinfo" and _address(name) is not None:
+    if _is_own_name(name):
+        return None
+    address = _address(name)
+    if address is not None:
         # An address needs no lookup.
-        return None
-    if _is_this_machine(name):
-        return None
+        if event == "socket.getaddrinfo" or _is_own_address(address):
+            return None
+        name = str(address)
     return name if port is None else f"{name}:{port}"
 
 
@@ -111,6 +129,8 @@ def refuse_to_go_outside():
 
     def refuse(event, args):
         if not event.startswith("socket.") or os.environ.get(ALLOWED_ENV) == "1":
+            return
+        if getattr(_own_question, "asked", False):
             return
         address = _outside(event, args)
         if address is None:
