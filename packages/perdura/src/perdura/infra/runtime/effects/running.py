@@ -99,7 +99,6 @@ class EffectRow:
 
         command_id = derive_syscall_command_id(self.operation_id, "queue")
         now = self._clock()
-        seconds = work.stated_seconds
         try:
             with CancelScope(shield=True):
                 await self._write(
@@ -113,9 +112,7 @@ class EffectRow:
                             queued=RecordSyscallQueued(
                                 operation_id=self.operation_id,
                                 message_id=derive_message_id(command_id, 0),
-                                deadline_at=None
-                                if seconds is None
-                                else OccurredAt(now + seconds),
+                                limit_seconds=work.stated_seconds,
                             ),
                         ),
                     )
@@ -131,7 +128,6 @@ class EffectRow:
         command_id = derive_syscall_command_id(self.operation_id, f"start:{uuid4()}")
         now = self._clock()
         returned = work is not None and self._gives_handle
-        seconds = work.stated_seconds if returned and work is not None else None
         try:
             with CancelScope(shield=True):
                 await self._write(
@@ -147,9 +143,9 @@ class EffectRow:
                                 message_id=derive_message_id(command_id, 0),
                                 occurred_at=now,
                                 returned_handle=returned,
-                                deadline_at=None
-                                if seconds is None
-                                else OccurredAt(now + seconds),
+                                limit_seconds=work.stated_seconds
+                                if returned and work is not None
+                                else None,
                             ),
                         ),
                     )

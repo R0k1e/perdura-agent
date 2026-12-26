@@ -106,14 +106,12 @@ def operation_stages(
     if (queued := command.queued) is not None:
         if held.phase is not OperationPhase.REQUEST_COMMITTED:
             raise ValueError("Only a call that has not started can be queued")
-        held = held.model_copy(
-            update={"returned_handle": True, "deadline_at": queued.deadline_at}
-        )
+        held = _limited(held, queued.limit_seconds, at)
         yield (
             _message(
                 SYSCALL_QUEUED,
                 queued.message_id,
-                SyscallQueued(operation_id=identity, deadline_at=queued.deadline_at),
+                SyscallQueued(operation_id=identity, deadline_at=held.deadline_at),
                 at=at,
                 caused_by=asked,
             ),
@@ -128,7 +126,7 @@ def operation_stages(
                 SyscallExecutionStarted(
                     operation_id=identity,
                     returned_handle=started.returned_handle,
-                    deadline_at=started.deadline_at,
+                    deadline_at=held.deadline_at if started.returned_handle else None,
                 ),
                 at=at,
                 caused_by=asked,
@@ -165,6 +163,10 @@ def _requested(request: RecordSyscallRequest) -> NativeOperationRecord:
         request_message_id=request.message_id,
         requested_at=request.occurred_at,
         deadline_at=request.deadline_at,
+        # A request states its deadline from its own time.
+        limit_seconds=None
+        if request.deadline_at is None
+        else request.deadline_at - request.occurred_at,
         host_admission=request.host_admission,
         host_source_operation_id=request.host_source_operation_id,
         host_handle_source_operation_id=request.host_handle_source_operation_id,
@@ -199,8 +201,20 @@ def _started(
     )
     if not started.returned_handle:
         return executing
-    return executing.model_copy(
-        update={"returned_handle": True, "deadline_at": started.deadline_at}
+    return _limited(executing, started.limit_seconds, started.occurred_at)
+
+
+def _limited(
+    held: NativeOperationRecord, seconds: float | None, at: OccurredAt
+) -> NativeOperationRecord:
+    """The call of a Handle, whose work may take that long from `at` on."""
+
+    return held.model_copy(
+        update={
+            "returned_handle": True,
+            "limit_seconds": seconds,
+            "deadline_at": None if seconds is None else OccurredAt(at + seconds),
+        }
     )
 
 

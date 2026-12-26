@@ -122,7 +122,7 @@ class RecordSyscallExecutionStarted(BaseModel):
     message_id: MessageId
     occurred_at: OccurredAt
     returned_handle: bool = False
-    deadline_at: OccurredAt | None = None
+    limit_seconds: float | None = None
 
 
 class RecordSyscallQueued(BaseModel):
@@ -130,7 +130,7 @@ class RecordSyscallQueued(BaseModel):
 
     operation_id: OperationId
     message_id: MessageId
-    deadline_at: OccurredAt | None
+    limit_seconds: float | None
 
 
 class RecordSyscallAuthorization(BaseModel):

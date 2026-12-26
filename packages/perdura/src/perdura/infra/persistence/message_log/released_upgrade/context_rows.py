@@ -270,6 +270,17 @@ def _report_said_once(operation: StoredJson) -> StoredJson:
     return {**operation, "request": {**request, "arguments": {}}}
 
 
+def _with_its_limit(operation: StoredJson) -> StoredJson:
+    """The limit stated for a call: a release counted its deadline from the request."""
+
+    deadline, requested = operation.get("deadline_at"), operation["requested_at"]
+    if deadline is None:
+        return operation
+    if not isinstance(deadline, int | float) or not isinstance(requested, int | float):
+        raise ValueError("A released call states its times as numbers")
+    return {**operation, "limit_seconds": deadline - requested}
+
+
 def _inputs(connection: sqlite3.Connection) -> Iterator[StoredJson]:
     """Every input in the order it arrived; a settled one has ended."""
 
@@ -361,7 +372,7 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
         rows.put_row(UnavailableSource(kind=SourceKind.FILE_EVENTS))
     calls: dict[MessageId, list[NativeOperationRecord]] = {}
     for body in _operations(connection):
-        call = rows.put(kinds.OPERATION, body)
+        call = rows.put(kinds.OPERATION, _with_its_limit(body))
         if isinstance(call.origin, CodeRunOperationOrigin):
             calls.setdefault(call.origin.claim_message_id, []).append(call)
     revision = _goal_revision(connection)

@@ -68,6 +68,7 @@ _CONTEXT_ID = ContextId("context-holder")
 _OTHER_RUN = RunId("task-other")
 _OPERATION_ID = OperationId("handle:shell:job:invocation-1")
 _REQUESTED_AT = 1_000.0
+_WAITED_SECONDS = 45.0
 _KIND = "shell_invocation"
 
 
@@ -91,7 +92,13 @@ def _handle_operation(
             arguments={},
         ),
         request_message_id=MessageId(f"request:{operation_id}"),
-        deadline_at=None if timeout is None else OccurredAt(_REQUESTED_AT + timeout),
+        # Its work waited a while before it started and the limit began.
+        deadline_at=(
+            None
+            if timeout is None
+            else OccurredAt(_REQUESTED_AT + _WAITED_SECONDS + timeout)
+        ),
+        limit_seconds=timeout,
         requested_at=OccurredAt(_REQUESTED_AT),
         phase=OperationPhase.SETTLED if settled else OperationPhase.EXECUTING,
         outcome=outcome,

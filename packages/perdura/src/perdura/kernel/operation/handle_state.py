@@ -2,13 +2,14 @@
 
 import math
 
-from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.notice.agent_context import AgentDataPlaneHandleOperation
 from perdura.primitive.identities import OccurredAt
 
+from .records import NativeOperationRecord
+
 
 def operation_handle_state(
-    record: OperationRecord, *, read: bool, observed_at: OccurredAt
+    record: NativeOperationRecord, *, read: bool, observed_at: OccurredAt
 ) -> AgentDataPlaneHandleOperation:
     """Project the current record, using the terminal clock once it has ended."""
     measured_to = observed_at if record.outcome is None else record.terminal_clock
@@ -19,8 +20,8 @@ def operation_handle_state(
         ),
         deadline_seconds=(
             None
-            if record.deadline_at is None
-            else max(1, round(float(record.deadline_at) - float(record.requested_at)))
+            if record.limit_seconds is None
+            else max(1, round(record.limit_seconds))
         ),
         read=read,
     )

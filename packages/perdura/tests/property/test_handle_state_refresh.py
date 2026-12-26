@@ -97,6 +97,7 @@ def _record(
         ),
         request_message_id=MessageId("request"),
         deadline_at=None if timeout is None else OccurredAt(requested_at + timeout),
+        limit_seconds=timeout,
         requested_at=OccurredAt(requested_at),
         phase=(OperationPhase.EXECUTING if ending is None else OperationPhase.SETTLED),
         outcome=outcome,

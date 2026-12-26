@@ -198,6 +198,35 @@ def test_a_released_tool_report_states_its_value_once(
         assert after.model_dump(mode="json")["result"] == before["result"]
 
 
+@pytest.mark.parametrize("released", ["context.operation"], indirect=True)
+def test_a_released_call_keeps_the_limit_it_stated(
+    released: sqlite3.Connection,
+) -> None:
+    first, second, *_ = released_records(released, "context.operation")
+    requested = first.fields["requested_at"]
+    assert isinstance(requested, int | float)
+    rewrite_record(
+        released,
+        "context.operation",
+        first.key,
+        {**first.fields, "deadline_at": requested + 600},
+    )
+    rewrite_record(
+        released,
+        "context.operation",
+        second.key,
+        {**second.fields, "deadline_at": None},
+    )
+
+    rows = _written(released)
+
+    limited = rows.get(OPERATION, str(first.fields["operation_id"]))
+    unlimited = rows.get(OPERATION, str(second.fields["operation_id"]))
+    assert limited is not None and unlimited is not None
+    assert limited.limit_seconds == pytest.approx(600)
+    assert unlimited.limit_seconds is None
+
+
 def test_a_summary_stands_for_the_steps_it_replaced(
     released: sqlite3.Connection,
 ) -> None:

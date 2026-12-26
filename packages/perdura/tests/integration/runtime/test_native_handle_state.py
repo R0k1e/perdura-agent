@@ -15,8 +15,10 @@ from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from perdura.abi.execution.handle_work import PreparedHandleWork
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.effects.running import EffectRow
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.primitive.identities import ContextId, OperationId
 
@@ -27,6 +29,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.anyio
 _TIMEOUT_SECONDS = 120
+_PREPARATION_SECONDS = 2.0
 
 
 def _record_state(name: str) -> str:
@@ -43,6 +46,16 @@ def _record_state(name: str) -> str:
 async def test_a_native_handle_observes_its_operation_without_reading_the_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    start = EffectRow.start
+
+    async def start_after_a_wait(
+        self: EffectRow, work: PreparedHandleWork | None
+    ) -> None:
+        if work is not None:
+            await anyio.sleep(_PREPARATION_SECONDS)
+        await start(self, work)
+
+    monkeypatch.setattr(EffectRow, "start", start_after_a_wait)
     with StreamingOrigin() as origin:
         url = origin.url("/gated?count=2&size=65536")
         script = (
@@ -85,17 +98,18 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                     operation = admitted.operation(operation_id)
                     assert operation.phase is OperationPhase.EXECUTING
                     assert operation.deadline_at is not None
-                    deadline = round(
-                        float(operation.deadline_at - operation.requested_at)
+                    # The limit counts from the start, after the held preparation.
+                    assert (
+                        operation.deadline_at - operation.requested_at
+                        >= _TIMEOUT_SECONDS + _PREPARATION_SECONDS
                     )
-                    assert deadline == _TIMEOUT_SECONDS
                     await converse(host, context, "Observe the download")
                     during = await view_context(runtime, owner)
                     assert during.operation(operation_id).outcome is None
                     running = json.loads((workspace / "running.json").read_text())
                     assert running["reference"] == "present"
                     assert running["outcome"] is None
-                    assert running["deadline_seconds"] == deadline
+                    assert running["deadline_seconds"] == _TIMEOUT_SECONDS
                     assert running["read"] is False
                     assert isinstance(running["elapsed_seconds"], int)
                     assert running["elapsed_seconds"] >= 0
@@ -135,7 +149,7 @@ async def test_a_native_handle_observes_its_operation_without_reading_the_result
                     assert observation["reference"] == "present"
                     assert observation["outcome"] == operation.outcome.value
                     assert observation["elapsed_seconds"] == elapsed
-                    assert observation["deadline_seconds"] == deadline
+                    assert observation["deadline_seconds"] == _TIMEOUT_SECONDS
                 assert running["elapsed_seconds"] <= elapsed
                 assert unread["read"] is False
                 assert read["read"] is True

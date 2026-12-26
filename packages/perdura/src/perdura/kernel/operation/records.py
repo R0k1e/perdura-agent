@@ -46,6 +46,11 @@ class NativeOperationRecord(OperationRecord):
     host_source_operation_id: OperationId | None = None
     # The calling code holds a Handle to this Operation, whose work goes on.
     returned_handle: bool = Field(default=False, exclude_if=lambda value: not value)
+    # The limit stated for the work. `deadline_at` counts it from where the work
+    # started, so the time from the request to it also holds the wait before.
+    limit_seconds: float | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     shell_execution: ShellExecutionInterval | None = None
     value_ref: ResultValueRef | None = Field(
         default=None, exclude_if=lambda ref: ref is None
@@ -90,6 +95,7 @@ class NativeOperationRecord(OperationRecord):
                     "host_source_operation_id",
                     "host_handle_source_operation_id",
                     "returned_handle",
+                    "limit_seconds",
                     "shell_execution",
                     "value_ref",
                     "sources",

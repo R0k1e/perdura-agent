@@ -135,6 +135,22 @@ def test_a_call_names_the_facts_that_asked_for_it_and_ended_it() -> None:
     assert ended.terminal_message_id == MessageId("end-message")
 
 
+def test_the_limit_of_a_handles_work_counts_from_its_start() -> None:
+    started = _after(
+        _requested(at=1.0),
+        started=RecordSyscallExecutionStarted(
+            operation_id=_CALL,
+            message_id=MessageId("execution-message"),
+            occurred_at=OccurredAt(41.0),
+            returned_handle=True,
+            limit_seconds=120.0,
+        ),
+    )
+
+    assert (started.requested_at, started.deadline_at) == (1.0, 161.0)
+    assert started.limit_seconds == 120.0
+
+
 def test_a_call_is_requested_once_and_ends_once() -> None:
     requested = _requested()
     with pytest.raises(ValueError, match="duplicate request"):
