@@ -27,6 +27,11 @@ async def test_a_row_counts_once_and_only_for_its_own_store(
     assert seen.of(asked, MESSAGE) == 1
     assert seen.of(asked, INFERENCE) == 0
     assert seen.of(other, MESSAGE) == 0
+    seen.take(asked)
+    assert len(await context.read(lambda rows: rows.named(MESSAGE, [first]))) == 1
+    assert seen.take(asked) == {MESSAGE.name: 1}
+    await context.read(lambda rows: rows.stored_by_kind(MESSAGE))
+    assert seen.take(asked) == {MESSAGE.name: stored}
 
     await context.read(lambda rows: rows.all(MESSAGE))
     assert seen.of(asked, MESSAGE) == stored

@@ -2,14 +2,14 @@
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from typing import Concatenate
 from weakref import WeakKeyDictionary
 
 import pytest
 from perdura.infra.persistence.message_log.object_rows import SQLiteRows
-from perdura.kernel.messaging.rows import RowKind, RowPage, StoredRow
-from perdura.primitive.identities import LogPosition
+from perdura.kernel.messaging.rows import RowKind, StoredRow
 from pydantic import BaseModel
 
 
@@ -46,21 +46,25 @@ def record_rows_read(monkeypatch: pytest.MonkeyPatch) -> RowsRead:
 
     seen = RowsRead()
     stores: WeakKeyDictionary[SQLiteRows, Path] = WeakKeyDictionary()
-    open_rows, get, select = SQLiteRows.__init__, SQLiteRows.get, SQLiteRows.select
+    get = SQLiteRows.get
 
-    def opened(
-        rows: SQLiteRows,
-        connection: sqlite3.Connection,
-        changed: LogPosition,
-        *,
-        owner_database: Path | None = None,
-    ) -> None:
-        open_rows(rows, connection, changed, owner_database=owner_database)
-        stores[rows] = next(
-            Path(path)
-            for _number, name, path in connection.execute("PRAGMA database_list")
-            if name == "main"
-        )
+    def opening[**P](
+        opens: Callable[Concatenate[SQLiteRows, sqlite3.Connection, P], None],
+    ) -> Callable[Concatenate[SQLiteRows, sqlite3.Connection, P], None]:
+        def opened(
+            rows: SQLiteRows,
+            connection: sqlite3.Connection,
+            *args: P.args,
+            **kwargs: P.kwargs,
+        ) -> None:
+            opens(rows, connection, *args, **kwargs)
+            stores[rows] = next(
+                Path(path)
+                for _number, name, path in connection.execute("PRAGMA database_list")
+                if name == "main"
+            )
+
+        return opened
 
     def got(rows: SQLiteRows, kind: str, key: str) -> StoredRow | None:
         row = get(rows, kind, key)
@@ -68,14 +72,23 @@ def record_rows_read(monkeypatch: pytest.MonkeyPatch) -> RowsRead:
             seen.note(stores[rows], row)
         return row
 
-    def selected(rows: SQLiteRows, kind: str, page: RowPage) -> Iterator[StoredRow]:
-        for row in select(rows, kind, page):
-            seen.note(stores[rows], row)
-            yield row
+    def giving[**P](
+        gives: Callable[Concatenate[SQLiteRows, P], Iterable[StoredRow]],
+    ) -> Callable[Concatenate[SQLiteRows, P], Iterator[StoredRow]]:
+        def given(
+            rows: SQLiteRows, *args: P.args, **kwargs: P.kwargs
+        ) -> Iterator[StoredRow]:
+            for row in gives(rows, *args, **kwargs):
+                seen.note(stores[rows], row)
+                yield row
 
-    monkeypatch.setattr(SQLiteRows, "__init__", opened)
+        return given
+
+    monkeypatch.setattr(SQLiteRows, "__init__", opening(SQLiteRows.__init__))
     monkeypatch.setattr(SQLiteRows, "get", got)
-    monkeypatch.setattr(SQLiteRows, "select", selected)
+    monkeypatch.setattr(SQLiteRows, "named", giving(SQLiteRows.named))
+    monkeypatch.setattr(SQLiteRows, "select", giving(SQLiteRows.select))
+    monkeypatch.setattr(SQLiteRows, "select_kinds", giving(SQLiteRows.select_kinds))
     return seen
 
 
