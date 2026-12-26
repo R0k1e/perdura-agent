@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import importlib.util
 import json
 import threading
@@ -12,10 +11,13 @@ import urllib.parse
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from lark_oapi.ws.enum import FrameType, MessageType
+from lark_oapi.ws.pb.pbbp2_pb2 import Frame
 from loguru import logger
 from perdura.abi.plugin.gateway import (
     GatewayStartupAdapterContext,
@@ -77,11 +79,13 @@ class _Socket:
         self.origin = origin
         self.loop = asyncio.get_running_loop()
         self.closed = False
-        self._received = asyncio.Event()
+        self.frames: asyncio.Queue[bytes | None] = asyncio.Queue()
 
     async def recv(self) -> bytes:
-        await self._received.wait()
-        raise OSError("socket closed")
+        frame = await self.frames.get()
+        if frame is None:
+            raise OSError("socket closed")
+        return frame
 
     async def send(self, payload: bytes) -> None:
         return None
@@ -90,18 +94,40 @@ class _Socket:
         if self.origin.close_failure is not None:
             raise self.origin.close_failure
         self.closed = True
-        self._received.set()
+        self.frames.put_nowait(None)
 
 
 @dataclass
 class _Connection:
     module: ModuleType
     client: object
-    handler: object
-    dispatch: asyncio.Task[None] | None = None
+    handler: Any
+    socket: _Socket | None = None
 
     def message(self, message_id: str, text: str) -> None:
-        payload = {
+        """Feishu sends one message; the SDK delivers it on its own thread."""
+
+        frame = Frame(SeqID=1, LogID=1, service=1, method=FrameType.DATA.value)
+        for key, value in {
+            "type": MessageType.EVENT.value,
+            "message_id": message_id,
+            "trace_id": "trace",
+            "sum": "1",
+            "seq": "0",
+        }.items():
+            header = frame.headers.add()
+            header.key, header.value = key, value
+        frame.payload = _message_event(message_id, text)
+        socket = self.socket
+        assert socket is not None, "the connection has no socket yet"
+        socket.loop.call_soon_threadsafe(
+            socket.frames.put_nowait, frame.SerializeToString()
+        )
+
+
+def _message_event(message_id: str, text: str) -> bytes:
+    return json.dumps(
+        {
             "schema": "2.0",
             "header": {"event_type": "im.message.receive_v1"},
             "event": {
@@ -115,20 +141,7 @@ class _Connection:
                 },
             },
         }
-        previous = self.dispatch
-
-        async def deliver() -> None:
-            if previous is not None:
-                await previous
-            try:
-                await anyio.to_thread.run_sync(
-                    self.handler.do_without_validation, json.dumps(payload).encode()
-                )
-            except concurrent.futures.CancelledError:
-                # A stopped connection leaves this callback unacknowledged.
-                return
-
-        self.dispatch = asyncio.create_task(deliver())
+    ).encode()
 
 
 class _Origin:
@@ -243,7 +256,15 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
                     loop.run_until_complete = run
 
         module.Client = Client
-        module.websockets = SimpleNamespace(connect=origin.connect)
+
+        async def connect(url: str, **options: object) -> _Socket:
+            socket = await origin.connect(url, **options)
+            for connection in origin.connections:
+                if connection.module is module:
+                    connection.socket = socket
+            return socket
+
+        module.websockets = SimpleNamespace(connect=connect)
         return module
 
     async def identity(config: object) -> SimpleNamespace:
@@ -277,13 +298,6 @@ async def origin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Origin]:
     origin.lookup_release.set()
     origin.allow_idle_wait.set()
     origin.startup_join_started.set()
-    await asyncio.gather(
-        *(
-            connection.dispatch
-            for connection in origin.connections
-            if connection.dispatch is not None
-        )
-    )
 
 
 def _adapter() -> IMAdapter:
@@ -318,7 +332,10 @@ async def test_disconnect_releases_the_sdk_transport_before_reconnecting(
         assert socket.loop.is_closed()
 
         await adapter.connect()
-        old.message("old-event", "stale")
+        # Its thread has ended, so only a callback kept from it could deliver.
+        await anyio.to_thread.run_sync(
+            old.handler.do_without_validation, _message_event("old-event", "stale")
+        )
         origin.connections[1].message("current-event", "current")
         event = await asyncio.wait_for(
             anext(adapter.events()), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -510,6 +527,30 @@ async def test_disconnect_drains_an_admitted_provider_lookup(origin: _Origin) ->
         )
         assert event.text == "new"
     finally:
+        await adapter.disconnect()
+
+
+async def test_a_message_sent_during_a_callback_is_delivered_after_it(
+    origin: _Origin,
+) -> None:
+    origin.hold_lookup = True
+    adapter = _adapter()
+    await adapter.connect()
+    try:
+        origin.connections[0].message("first", "one")
+        origin.connections[0].message("second", "two")
+        await asyncio.wait_for(
+            origin.lookup_entered.wait(), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+        origin.lookup_release.set()
+        for text in ("one", "two"):
+            event = await asyncio.wait_for(
+                anext(adapter.events()), timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+            assert event.text == text
+            await adapter.acknowledge(event)
+    finally:
+        origin.lookup_release.set()
         await adapter.disconnect()
 
 
