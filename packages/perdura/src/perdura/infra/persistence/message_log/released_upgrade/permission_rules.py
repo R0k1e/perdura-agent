@@ -20,16 +20,18 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from pathlib import PurePath
 
-from perdura.abi.plugin.permission import PERSON_ANSWERED_RESOURCES
-from pydantic import JsonValue
+from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
+    PermissionDecider,
+    PermissionObject,
+)
+from pydantic import JsonValue, TypeAdapter
 
 from .stored_records import released_records
 
 RELEASED_PERMISSION_RULES = "context.permission_rule"
 
-_DECIDES_NOTHING = frozenset(
-    {"filesystem", "network_endpoint", "plugin_binding", "execution_environment"}
-)
+_OBJECT: TypeAdapter[PermissionObject] = TypeAdapter(PermissionObject)
 _KINDS = (
     "write-outside",
     "read-protected",
@@ -85,16 +87,13 @@ def always_allow_entries(
 def rule_stays(rule: _Record) -> bool:
     """Whether this rule decides something, and so remains with its Context."""
 
-    target = _object(rule)
-    kind = target["kind"]
+    target = _OBJECT.validate_python(_object(rule))
     forbids = rule["level"] == "none"
-    if kind == "all":
+    if isinstance(target, AllPermissionObjects):
         return forbids
-    if forbids and kind == "runtime_resource":
-        return target["resource_kind"] in PERSON_ANSWERED_RESOURCES
-    if forbids and kind == "context":
-        return False
-    return kind not in _DECIDES_NOTHING
+    if target.decided_by is PermissionDecider.NOBODY:
+        return not forbids
+    return target.decided_by is not PermissionDecider.SANDBOX_MODE
 
 
 def _object(rule: _Record) -> _Record:
