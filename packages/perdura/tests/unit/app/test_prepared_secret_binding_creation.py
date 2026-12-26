@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,12 +44,19 @@ from perdura.abi.execution.context_operations import (
 )
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.handle_work import HandleWorkFailed
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.syscall import (
+    DeveloperDiagnostic,
     OperationOutcome,
+    OperationOutcomeUnknown,
     OperationPhase,
+    SyscallError,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     SyscallName,
     SyscallRequest,
+    SyscallResult,
 )
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.message import (
@@ -127,10 +134,12 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.plugin.package_archive import CanonicalPluginArchiveAdapter
 from perdura.infra.plugin.validation_sandbox import run_sandbox_checks
 from perdura.infra.runtime.context_execution_access import LocalContextExecutionAccess
+from perdura.infra.runtime.effects.driver_call import DriverCall
 from perdura.infra.runtime.effects.outcomes import (
     redact_syscall_request,
 )
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
+from perdura.infra.runtime.execution.run_owned_operations import RunOwnedOperations
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -935,6 +944,75 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == (before_none[0] + 1, *before_none[1:])
+
+
+def _stated(text: str) -> SyscallError:
+    return SyscallError(
+        category=SyscallErrorCategory.EXTERNAL,
+        code=SyscallErrorCode("provider_refused"),
+        developer=DeveloperDiagnostic(summary=text),
+        agent_sentence=text,
+        details={"answer": {"header": text}},
+    )
+
+
+@dataclass(frozen=True)
+class _SecretUser:
+    """A driver that is handed a secret and lets its value out in one way."""
+
+    operations: RunOwnedOperations
+    binding: SecretBindingMetadata
+    ends: str
+
+    async def dispatch(self, request, ctx, entry=None):
+        resolver = await self.operations.materialize_secrets(
+            SecretMaterializationRequest(bindings=(self.binding,))
+        )
+        text = f"Bearer {resolver.resolve(str(self.binding.name))} was refused"
+        if self.ends == "raises":
+            raise RuntimeError(text)
+        if self.ends == "work failed":
+            raise HandleWorkFailed(_stated(text))
+        if self.ends == "outcome unknown":
+            raise OperationOutcomeUnknown(_stated(text))
+        return SyscallResult(value={"header": text})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "ends", ("raises", "work failed", "outcome unknown", "returns")
+)
+async def test_an_error_holds_no_secret_its_call_was_handed(tmp_path, ends):
+    async with _fixture(
+        tmp_path, profile_setup=_authenticated_materialization_profile
+    ) as (runtime, _backend, operator, _host, ctx, caller, *_rest):
+        binding = (
+            next(
+                item
+                for item in runtime.states[
+                    caller.context_id
+                ].record.declarations.plugin_configurations
+                if item.name == "sample"
+            )
+            .credential_admissions[0]
+            .credentials[0]
+            .binding
+        )
+        await _operator_store(
+            runtime, operator, caller.context_id, "handed-out", "handed-out-value"
+        )
+        operations = ctx.run_owned_operations
+        outcome = await DriverCall(
+            _SecretUser(operations, binding, ends), ctx, operations.call
+        ).run(ctx.request, operation_id=ctx.operation_id)
+        if ends == "returns":
+            # A driver returns a value on purpose.
+            assert outcome.result.value == {
+                "header": "Bearer handed-out-value was refused"
+            }
+            return
+        assert "handed-out-value" not in outcome.model_dump_json()
+        assert "Bearer <secret:agent-input> was refused" in outcome.error.agent_sentence
 
 
 @pytest.mark.anyio

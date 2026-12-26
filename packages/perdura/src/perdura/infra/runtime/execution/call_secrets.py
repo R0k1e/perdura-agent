@@ -228,7 +228,7 @@ class CallSecrets:
                 queries, self.instance_state(), target, built(current), lineage
             )
 
-        return await materialize_current_secrets(
+        resolver = await materialize_current_secrets(
             request,
             context_id=self.call.context_id,
             current_configuration=lambda: queries.resolve_lineage(lineage),
@@ -239,3 +239,6 @@ class CallSecrets:
             backend=self.backend,
             configured_service=service_selection,
         )
+        for binding in request.bindings:
+            self.call.hand_out(resolver.resolve(str(binding.name)))
+        return resolver

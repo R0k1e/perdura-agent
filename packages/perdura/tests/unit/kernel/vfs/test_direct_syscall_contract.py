@@ -168,6 +168,9 @@ class _RecordedOnly:
     def secret_replacements(self, arguments):
         return ()
 
+    def handed_out_replacements(self):
+        return ()
+
 
 class _RecordedOperations(UnexpectedRunOwnedOperations):
     def __init__(self, policy: _Policy):

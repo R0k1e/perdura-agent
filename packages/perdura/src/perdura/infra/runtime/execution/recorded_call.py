@@ -122,7 +122,10 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
 )
-from perdura.primitive.text_redaction import secret_argument_replacements
+from perdura.primitive.text_redaction import (
+    REDACTION_PLACEHOLDER,
+    secret_argument_replacements,
+)
 from returns.result import Result
 
 _Granted = TypeVar("_Granted")
@@ -184,6 +187,8 @@ class RecordedCall:
     # As the registry of the code states them, read once for the whole call.
     secret_parameters: tuple[str, ...] = ()
     sources: CallSources | None = None
+    # Shared with the Operations this call goes on as.
+    _handed_out: list[str] = field(default_factory=list, repr=False)
     _posted_message_ids: list[MessageId] = field(default_factory=list, init=False)
     _committed: list[CommandId] = field(default_factory=list, init=False)
     # What the start of this call was granted.
@@ -372,6 +377,17 @@ class RecordedCall:
 
         self.read_at_once(self.recorded)
         return secret_argument_replacements(arguments, self.secret_parameters)
+
+    def hand_out(self, secret: str) -> None:
+        self._handed_out.append(secret)
+
+    def handed_out_replacements(self) -> tuple[tuple[str, str], ...]:
+        """The values this call was handed, each with what an error shows for it."""
+
+        return tuple(
+            (secret, REDACTION_PLACEHOLDER)
+            for secret in dict.fromkeys(self._handed_out)
+        )
 
     def context_read_requirement(self) -> PermissionRequirement:
         return PermissionRequirement(

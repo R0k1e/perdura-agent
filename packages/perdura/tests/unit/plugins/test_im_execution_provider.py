@@ -1115,6 +1115,9 @@ class _SlowRunOperations(_RunOperations):
         del arguments
         return ()
 
+    def handed_out_replacements(self) -> tuple[tuple[str, str], ...]:
+        return ()
+
     async def post_owned_message(self, **greeting) -> SentMessageDelivery:
         await anyio.sleep(self.seconds)
         return await super().post_owned_message(**greeting)

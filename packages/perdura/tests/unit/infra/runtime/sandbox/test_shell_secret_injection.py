@@ -683,6 +683,9 @@ class _RecordedCalls(HandleWorkHost):
         del arguments
         return ()
 
+    def handed_out_replacements(self) -> tuple[tuple[str, str], ...]:
+        return ()
+
 
 class _StartedCall:
     """The entry of a call whose row the runner keeps."""

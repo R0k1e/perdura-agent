@@ -70,10 +70,39 @@ class DriverCall:
         operation_id: OperationId,
         entry: EffectEntry | None = None,
     ) -> RecordedSyscallOutcome:
-        replacements: tuple[tuple[str, str], ...] = ()
+        """Its end, with no secret of its arguments in it.
+
+        An error also holds none of the values this call was handed: a value
+        reaches a result on purpose, an error only by accident.
+        """
+
+        given = (
+            self.call.secret_replacements(request.arguments)
+            if isinstance(request.arguments, dict)
+            else ()
+        )
+        outcome = await self._outcome(request, operation_id, entry, given)
+        if isinstance(outcome, RecordedSyscallSuccess):
+            return outcome.model_copy(
+                update={
+                    "result": outcome.result.model_copy(
+                        update={"value": redact_exact_json(outcome.result.value, given)}
+                    )
+                }
+            )
+        hidden = (*given, *self.call.handed_out_replacements())
+        return outcome.model_copy(
+            update={"error": redact_syscall_error(outcome.error, hidden)}
+        )
+
+    async def _outcome(
+        self,
+        request: SyscallRequest,
+        operation_id: OperationId,
+        entry: EffectEntry | None,
+        replacements: tuple[tuple[str, str], ...],
+    ) -> RecordedSyscallOutcome:
         try:
-            if isinstance(request.arguments, dict):
-                replacements = self.call.secret_replacements(request.arguments)
             result = await self.dispatcher.dispatch(request, self.context, entry)
         except asyncio.CancelledError as cancelled:
             task = asyncio.current_task()
@@ -87,16 +116,11 @@ class DriverCall:
         except HandleWorkFailed as failed:
             if entry is not None and failed.shell_execution is not None:
                 entry.measured(failed.shell_execution)
-            return recorded_failure_outcome(
-                failed.outcome, redact_syscall_error(failed.error, replacements)
-            )
+            return recorded_failure_outcome(failed.outcome, failed.error)
         except HandleWorkTimedOut as expiry:
             return RecordedSyscallTimedOut(
-                error=redact_syscall_error(
-                    expiry.error
-                    or work_timed_out_error(expiry, operation_id=operation_id),
-                    replacements,
-                )
+                error=expiry.error
+                or work_timed_out_error(expiry, operation_id=operation_id)
             )
         except PermissionCancelledError:
             return RecordedSyscallCancelled(
@@ -106,21 +130,16 @@ class DriverCall:
                 )
             )
         except OperationOutcomeUnknown as unknown:
-            return RecordedSyscallOutcomeUnknown(
-                error=redact_syscall_error(unknown.error, replacements)
-            )
+            return RecordedSyscallOutcomeUnknown(error=unknown.error)
         except KernelOperationTimeoutError as expiry:
             # The guard's two answers are not failures. A refused call was
             # never dispatched, so nothing ran; a provider cancelled in flight
             # has not been shown to have done nothing, and `OperationFailed`
             # would promise the Agent that the effect did not apply.
-            error = redact_syscall_error(
-                syscall_guard_error(
-                    expiry,
-                    operation_id=operation_id,
-                    call=request_call_label(request, replacements),
-                ),
-                replacements,
+            error = syscall_guard_error(
+                expiry,
+                operation_id=operation_id,
+                call=request_call_label(request, replacements),
             )
             if expiry.refused:
                 return RecordedSyscallTimedOut(error=error)
@@ -128,7 +147,7 @@ class DriverCall:
             if posted_send is not None:
                 return RecordedSyscallSuccess(
                     result=SyscallResult(
-                        value=redact_exact_json(posted_send, replacements),
+                        value=posted_send,
                         committed_message_ids=self.call.committed_message_ids
                         or _posted_ids_from_send_result(posted_send),
                     )
@@ -141,13 +160,10 @@ class DriverCall:
             if isinstance(cause, ShellCommandOutcomeUnknown):
                 # Its start or its end got no answer: it may have run.
                 return RecordedSyscallOutcomeUnknown(
-                    error=redact_syscall_error(
-                        unknown_command_error(
-                            cause,
-                            operation_id=operation_id,
-                            call=request_call_label(request, replacements),
-                        ),
-                        replacements,
+                    error=unknown_command_error(
+                        cause,
+                        operation_id=operation_id,
+                        call=request_call_label(request, replacements),
                     )
                 )
             normalized_error = normalize_vfs_error(
@@ -156,12 +172,10 @@ class DriverCall:
                 operation_id=operation_id,
                 tool=failing_tool(request.tool_name, self.callable_documentation),
             )
-            return RecordedSyscallFailure(
-                error=redact_syscall_error(normalized_error, replacements)
-            )
+            return RecordedSyscallFailure(error=normalized_error)
         return RecordedSyscallSuccess(
             result=SyscallResult(
-                value=redact_exact_json(result.value, replacements),
+                value=result.value,
                 # Read from the call rather than from `value`: the call is
                 # the side that posted them.
                 committed_message_ids=self.call.committed_message_ids,
