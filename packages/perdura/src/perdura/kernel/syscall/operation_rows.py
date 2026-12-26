@@ -225,7 +225,7 @@ def _require_live_caller(
     ):
         return
     raise ContextCommandRefused(
-        "A call requires the Host, live code or an App that makes it; "
+        "A call requires the live code or App that makes it; "
         f"operation_id={request.operation_id!r} origin={origin!r}"
     )
 
