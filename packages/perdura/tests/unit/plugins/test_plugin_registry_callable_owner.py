@@ -4,6 +4,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 
+import pytest
 from helpers.tool_surfaces import register_tool_classes
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.declaration_document import PluginToolSurfaceDocument
@@ -246,3 +247,42 @@ def test_list_plugin_providers_for_owner_filters_by_owner() -> None:
         spec.name for spec in registry.provider_registry.specs_for_owner("owner-a")
     } == {"owner-a-provider"}
     assert registry.provider_registry.specs_for_owner("owner-c") == ()
+
+
+class _OtherPingTool(_PingTool):
+    contract = _PingTool.contract.model_copy(update={"description": "Another one."})
+
+
+def _found(registry: PluginRegistry) -> set[str]:
+    names = ("unit.ping", "unit.silent", "comms.session.attach")
+    return {name for name in names if registry.resolve_callable_documentation(name)}
+
+
+def test_a_callable_is_found_from_its_registration_to_its_release() -> None:
+    registry = PluginRegistry()
+    assert _found(registry) == set()
+    register_tool_classes(registry, "unit", tools=(_PingTool,), owner="owner-a")
+    assert _found(registry) == {"unit.ping"}
+    register_tool_classes(registry, "unit", tools=(_SilentTool,), owner="owner-b")
+    register_tool_classes(
+        registry, "comms", handles=(IMSessionHandle,), owner="owner-b"
+    )
+    assert len(_found(registry)) == 3
+    registry.unregister_owner("owner-a")
+    assert "unit.ping" not in _found(registry)
+    registry.unregister_owner("owner-b")
+    assert _found(registry) == set()
+
+
+def test_nothing_of_a_refused_surface_is_found() -> None:
+    registry = PluginRegistry()
+    register_tool_classes(registry, "unit", tools=(_PingTool,), owner="owner-a")
+    before = registry.resolve_callable_documentation("unit.ping")
+    with pytest.raises(ValueError, match="conflicting contracts"):
+        register_tool_classes(
+            registry, "unit", tools=(_SilentTool, _OtherPingTool), owner="owner-b"
+        )
+    assert _found(registry) == {"unit.ping"}
+    assert registry.resolve_callable_documentation("unit.ping") == before
+    registry.unregister_owner("owner-b")
+    assert _found(registry) == {"unit.ping"}

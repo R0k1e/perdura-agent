@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import cached_property
 
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
@@ -182,7 +183,11 @@ def _require_module_docs(declaration: PluginModuleDocsDeclaration) -> None:
 
 @dataclass
 class _Catalog:
-    """Everything the held surfaces declare, by the name a reader asks for."""
+    """Everything the held surfaces declare, by the name a reader asks for.
+
+    One that a reader can find changes no more, so what is derived from it here
+    is derived once, by whichever thread asks first.
+    """
 
     tools: dict[str, _Tool] = field(default_factory=dict)
     handles: dict[str, _Handle] = field(default_factory=dict)
@@ -220,6 +225,60 @@ class _Catalog:
                     "Two surfaces declare conflicting docs for one module; "
                     f"module={page.module_name!r} owner={owner!r}"
                 )
+
+    def with_surface(self, owner: str, surface: PluginToolSurfaceDocument) -> _Catalog:
+        """This catalog and one more surface; a refused one changes nothing."""
+
+        catalog = _Catalog(dict(self.tools), dict(self.handles), dict(self.module_docs))
+        catalog.add(owner, surface)
+        return catalog
+
+    @cached_property
+    def ordered_tools(self) -> tuple[_Tool, ...]:
+        """Module tools by module, in registration order, then top-level tools."""
+
+        modules = list(dict.fromkeys(tool.spec.module for tool in self.tools.values()))
+        return tuple(
+            sorted(
+                self.tools.values(),
+                key=lambda tool: (
+                    not tool.spec.module,
+                    modules.index(tool.spec.module),
+                ),
+            )
+        )
+
+    def _callables(self) -> Iterator[_Callable]:
+        for tool in self.ordered_tools:
+            yield _Callable(tool.spec.qualified_name, tool.owner, tool.spec)
+        for handle in self.handles.values():
+            spec = handle.declaration.contract
+            for method in spec.methods:
+                yield _Callable(
+                    handle_tool_result_name_for_spec(spec, method.name),
+                    handle.owner,
+                    method,
+                    spec,
+                )
+
+    @cached_property
+    def callables(self) -> Mapping[str, _Callable]:
+        """The first callable of each name."""
+
+        named: dict[str, _Callable] = {}
+        for item in self._callables():
+            named.setdefault(item.name, item)
+        return named
+
+    @cached_property
+    def performers(self) -> Mapping[str, tuple[_Callable, ...]]:
+        """The callables that may ask the kernel for each operation."""
+
+        found: dict[str, tuple[_Callable, ...]] = {}
+        for item in self._callables():
+            for operation in dict.fromkeys(item.kernel_ops):
+                found[operation] = (*found.get(operation, ()), item)
+        return found
 
 
 @dataclass(kw_only=True)
@@ -261,13 +320,14 @@ class ToolSurfaceRegistry:
     ) -> None:
         """Hold one admitted surface; a conflict with another one is refused.
 
-        The first owner of an equal contract keeps it. A refusal can leave a
-        part of the surface behind, which releasing the owner removes.
+        The first owner of an equal contract keeps it. Nobody finds a refused
+        surface; releasing its owner forgets it.
         """
 
         self._tool_surfaces.setdefault(owner, []).append(surface)
         self._declare_handles(surface)
-        self._catalog.add(owner, surface)
+        # Another thread may read the registry; it sees the old or the new one.
+        self._catalog = self._catalog.with_surface(owner, surface)
         self._tool_docs = {}
 
     def _declare_handles(self, surface: PluginToolSurfaceDocument) -> None:
@@ -292,7 +352,6 @@ class ToolSurfaceRegistry:
         for remaining, surface in self.tool_surfaces():
             self._declare_handles(surface)
             catalog.add(remaining, surface)
-        # Another thread may read the registry; it sees the old or the new one.
         self._catalog = catalog
         self._tool_docs = {}
 
@@ -318,17 +377,6 @@ class ToolSurfaceRegistry:
         for handle in self._catalog.handles.values():
             _require_module_rooted_prefix(handle.declaration.contract, handle.modules)
 
-    def _ordered_tools(self) -> list[_Tool]:
-        """Module tools by module, in registration order, then top-level tools."""
-
-        modules = list(
-            dict.fromkeys(tool.spec.module for tool in self._catalog.tools.values())
-        )
-        return sorted(
-            self._catalog.tools.values(),
-            key=lambda tool: (not tool.spec.module, modules.index(tool.spec.module)),
-        )
-
     def iter_tool_specs(self) -> tuple[ToolSpec, ...]:
         """The admitted contract of every registered Tool, with its owner."""
 
@@ -341,7 +389,7 @@ class ToolSurfaceRegistry:
 
         return tuple(
             tool.spec.model_copy(update={"owner": tool.owner})
-            for tool in self._ordered_tools()
+            for tool in self._catalog.ordered_tools
             if tool.owner not in excluded_plugins
         )
 
@@ -385,7 +433,7 @@ class ToolSurfaceRegistry:
 
         names = {spec.qualified_name for spec in visible}
         modules: dict[str, list[ToolClassSpec]] = {}
-        for tool in self._ordered_tools():
+        for tool in self._catalog.ordered_tools:
             if tool.spec.module and tool.spec.qualified_name in names:
                 modules.setdefault(tool.spec.module, []).append(tool.declaration)
         factories = {
@@ -411,31 +459,15 @@ class ToolSurfaceRegistry:
         names = {spec.name for spec in visible if not spec.module}
         return tuple(
             tool.declaration
-            for tool in self._ordered_tools()
+            for tool in self._catalog.ordered_tools
             if not tool.spec.module and tool.spec.name in names
         )
 
-    def _callables(self) -> Iterator[_Callable]:
-        for tool in self._ordered_tools():
-            yield _Callable(tool.spec.qualified_name, tool.owner, tool.spec)
-        for handle in self._catalog.handles.values():
-            spec = handle.declaration.contract
-            for method in spec.methods:
-                yield _Callable(
-                    handle_tool_result_name_for_spec(spec, method.name),
-                    handle.owner,
-                    method,
-                    spec,
-                )
-
     def _callable(self, name: str) -> _Callable | None:
-        normalized = name.strip()
-        return next(
-            (item for item in self._callables() if item.name == normalized), None
-        )
+        return self._catalog.callables.get(name.strip())
 
-    def _performers(self, operation: str) -> Iterator[_Callable]:
-        return (item for item in self._callables() if operation in item.kernel_ops)
+    def _performers(self, operation: str) -> tuple[_Callable, ...]:
+        return self._catalog.performers.get(operation, ())
 
     def resolve_callable_result_authority(self, callable_name: str) -> MessageAuthority:
         """The result authority one registered visible callable declares.
