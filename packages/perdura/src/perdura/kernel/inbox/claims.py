@@ -531,13 +531,25 @@ def _claim_of_ended_code(
     if ended is None or (
         ended.outcome is CodeRunOutcome.INTERRUPTED
         and any(
-            call.certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
-            and call.name not in WAIT_ONLY_SYSCALLS
+            _may_have_run(rows, call) and call.name not in WAIT_ONLY_SYSCALLS
             for call in ended.operations
         )
     ):
         return None
     return ended.claim
+
+
+def _may_have_run(rows: RowReader, call: CodeRunOperationSummary) -> bool:
+    """Whether a call of ended code is uncertain by now.
+
+    Work that ran on when its code ended may have been lost since.
+    """
+
+    certainty = call.certainty
+    if certainty is OperationOutcomeCertainty.RUNNING:
+        now = rows.get(OPERATION, str(call.operation_id))
+        certainty = certainty if now is None else now.certainty
+    return certainty is OperationOutcomeCertainty.MAY_HAVE_RUN
 
 
 def settlement_of(rows: RowReader, claim_id: str) -> CodeRunSettlement | None:
