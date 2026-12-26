@@ -23,7 +23,6 @@ from helpers.verified_routes import bind_filesystem_admission
 from perdura.abi.execution.context import ExecutionSettings, StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextHistoryRequest,
     ContextHostOperation,
     ContextOperationPort,
     ContextTargetRequest,
@@ -245,7 +244,6 @@ class _Fixture:
             deliveries=MagicMock(),
             access=self.access,
             coordinator=self.coordinator,
-            runs=MagicMock(),
             reads=MagicMock(),
             settings=MagicMock(),
             secrets=MagicMock(),
@@ -438,18 +436,14 @@ async def test_current_none_precedes_operation_read_ownership(tmp_path, target):
         ContextHostOperation.CANCEL,
         ContextHostOperation.PAUSE,
         ContextHostOperation.RESUME,
-        ContextHostOperation.HISTORY,
+        ContextHostOperation.SECRETS,
     ],
 )
 async def test_context_preparation_uses_its_actual_owned_object_and_current_none(
     tmp_path, operation
 ):
     context_id = ContextId("context-1")
-    request = (
-        ContextHistoryRequest(context_id=context_id, limit=10)
-        if operation is ContextHostOperation.HISTORY
-        else ContextTargetRequest(context_id=context_id)
-    )
+    request = ContextTargetRequest(context_id=context_id)
     raw = request.model_dump(mode="json", exclude_unset=True)
     async with _opened(
         tmp_path,
@@ -467,7 +461,7 @@ async def test_context_preparation_uses_its_actual_owned_object_and_current_none
             assert prepared.requirements[0].object == target
             assert prepared.requirements[0].level is (
                 PermissionLevel.READ
-                if operation is ContextHostOperation.HISTORY
+                if operation is ContextHostOperation.SECRETS
                 else PermissionLevel.READ_WRITE
             )
             await fixture.context.require_permissions(
@@ -482,12 +476,12 @@ async def test_context_preparation_uses_its_actual_owned_object_and_current_none
 
 
 @pytest.mark.anyio
-async def test_context_history_does_not_cross_an_unrelated_actor(tmp_path):
-    request = ContextHistoryRequest(context_id=ContextId("foreign"), limit=10)
+async def test_a_context_operation_does_not_cross_an_unrelated_actor(tmp_path):
+    request = ContextTargetRequest(context_id=ContextId("foreign"))
     async with _opened(
         tmp_path,
         lambda _result: SyscallRequest(
-            name=ContextHostOperation.HISTORY.value,
+            name=ContextHostOperation.SECRETS.value,
             result_authority=MessageAuthority.RUNTIME,
             arguments=request.model_dump(mode="json", exclude_unset=True),
         ),
@@ -500,7 +494,7 @@ async def test_context_history_does_not_cross_an_unrelated_actor(tmp_path):
         )
         with pytest.raises(ContextAccessDenied):
             await fixture.host().prepare(
-                ContextHostOperation.HISTORY,
+                ContextHostOperation.SECRETS,
                 request,
                 ctx=fixture.context,
             )

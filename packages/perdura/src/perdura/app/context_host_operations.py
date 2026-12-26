@@ -2,15 +2,13 @@
 
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Protocol, assert_never
+from typing import assert_never
 
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextConfigureRequest,
-    ContextCreateOptions,
-    ContextCreateReceipt,
     ContextEnableRequest,
     ContextFetchRequest,
     ContextHostOperation,
@@ -23,7 +21,6 @@ from perdura.abi.execution.context_operations import (
     ContextReviseRequest,
     ContextSearchRequest,
     ContextSecretRequest,
-    ContextSendRequest,
     ContextStoreSecretRequest,
     ContextTargetRequest,
     DeliveredFile,
@@ -49,7 +46,6 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     PluginBindingPermissionObject,
     person_answered_object,
-    workspace_folder_object,
 )
 from perdura.abi.plugin.runtime_settings import (
     MCPServerConfig,
@@ -105,31 +101,6 @@ _JSON = TypeAdapter(JsonValue)
 _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
-class AgentRunAdmission(Protocol):
-    async def __call__(
-        self,
-        caller: ContextCaller,
-        requested: ContextCreateOptions,
-        operation: ContextHostOperation,
-        *,
-        folder: str | None = None,
-    ) -> ContextCreateReceipt: ...
-
-    def admit_options(
-        self, requested: ContextCreateOptions, operation: ContextHostOperation
-    ) -> str | None:
-        """The resolved folder, or the refusal of the folder or the model."""
-        ...
-
-
-class PreparedContextCreation(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    caller: ContextCaller
-    request: ContextCreateOptions
-    # The resolved folder the person approved, re-admitted before provisioning.
-    folder: str | None
-
-
 class PreparedWorkspaceDeletion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     caller: ContextCaller
@@ -170,7 +141,6 @@ class ContextHostOperations:
         *,
         access: ContextExecutionAccess,
         coordinator: ContextAdmissionCoordinator,
-        runs: AgentRunAdmission,
         reads: ContextAgentReads,
         settings: ContextAgentSettings,
         secrets: ContextAgentSecrets,
@@ -192,7 +162,6 @@ class ContextHostOperations:
         self._instance = instance
         self._access = access
         self._coordinator = coordinator
-        self._runs = runs
         self._reads = reads
         self._settings = settings
         self._secrets = secrets
@@ -227,9 +196,7 @@ class ContextHostOperations:
                 ContextHostOperation.SEARCH,
                 ContextHostOperation.SETTINGS_SCHEMA,
                 ContextHostOperation.SETTINGS,
-                ContextHostOperation.CAPABILITIES,
                 ContextHostOperation.SECRETS,
-                ContextHostOperation.HISTORY,
                 ContextHostOperation.DELIVERIES,
                 ContextHostOperation.FETCH,
             }
@@ -256,7 +223,7 @@ class ContextHostOperations:
                 target_id == caller.context_id
                 or target.record.parent_context_id == caller.context_id
             )
-        if operation in {ContextHostOperation.SEND, ContextHostOperation.LIST}:
+        if operation is ContextHostOperation.LIST:
             await ctx.require_permissions(
                 (target_read,),
                 ownership=(target_read,) if owns_target else (),
@@ -380,14 +347,6 @@ class ContextHostOperations:
                 requirements=(*requirements, *children),
                 ownership=(*ownership, *children),
             )
-        if operation is ContextHostOperation.SEND:
-            return await self._messages.prepare_send(
-                caller,
-                require_context_request(request, ContextSendRequest),
-                ctx,
-                requirements=requirements,
-                ownership=ownership,
-            )
         if operation in INSTANCE_OPERATIONS:
             async with self._coordinator.hold():
                 change = self._instance.prepare(caller, operation, request)
@@ -446,55 +405,12 @@ class ContextHostOperations:
                     ),
                 ),
             )
-        if isinstance(request, ContextCreateOptions):
-            folder = self._runs.admit_options(request, operation)
-            evidence: tuple[PermissionTargetEvidence, ...] = ()
-            if folder is not None:
-                # The person answers the folder itself before anything opens.
-                target = workspace_folder_object(
-                    ctx.instance_id, caller.context_id, folder
-                )
-                requirements += (
-                    PermissionRequirement(
-                        object=target, level=PermissionLevel.READ_WRITE
-                    ),
-                )
-                evidence = (
-                    PermissionTargetEvidence(
-                        object=target,
-                        reason=f"Open a workspace in this folder: {folder}",
-                    ),
-                )
-            return PreparedEffect(
-                provider_input=PreparedContextCreation(
-                    caller=caller, request=request, folder=folder
-                ),
-                _execute=partial(self._execute_creation, operation),
-                requirements=requirements,
-                ownership=ownership,
-                target_evidence=evidence,
-            )
         return PreparedEffect(
             provider_input=request,
             _execute=partial(self._execute, operation, caller),
             requirements=requirements,
             ownership=ownership,
         )
-
-    async def _execute_creation(
-        self,
-        operation: ContextHostOperation,
-        prepared: PreparedContextCreation,
-        ctx: StepKernelCtx,
-    ) -> JsonObject:
-        caller = context_caller(ctx)
-        if caller != prepared.caller:
-            raise PermissionError("Prepared Context creation belongs to another caller")
-        return (
-            await self._runs(
-                caller, prepared.request, operation, folder=prepared.folder
-            )
-        ).model_dump(mode="json")
 
     async def _execute_instance_change(
         self, prepared: PreparedInstanceChange, ctx: StepKernelCtx
@@ -569,20 +485,6 @@ class ContextHostOperations:
             request.model_dump(mode="json", exclude_unset=True)
         )
         match operation:
-            case ContextHostOperation.SEND:
-                raise RuntimeError(
-                    "Context sends require their prepared Channel targets"
-                )
-            case ContextHostOperation.DELEGATE | ContextHostOperation.HISTORY:
-                raise PermissionError(f"{operation.value} runs in CodeRuns only")
-            case ContextHostOperation.CREATE | ContextHostOperation.OPEN:
-                raise RuntimeError(
-                    "Context creation requires its prepared folder admission"
-                )
-            case ContextHostOperation.LIST:
-                raise RuntimeError(
-                    "Context listing requires its prepared child identities"
-                )
             case ContextHostOperation.SEARCH:
                 request = require_context_request(request, ContextSearchRequest)
                 return await self._reads.search(
@@ -646,30 +548,12 @@ class ContextHostOperations:
                     secret_args=request.secret_args,
                     removals=request.removals,
                 )
-            case ContextHostOperation.REGISTER_MCP_SERVER:
-                raise RuntimeError(
-                    "MCP registration requires its prepared server identity"
-                )
-            case ContextHostOperation.CAPABILITIES:
-                request = require_context_request(request, ContextTargetRequest)
-                async with self._coordinator.hold():
-                    await self._access.validate_call(caller, operation, arguments)
-                    target = await self._access.target(
-                        caller, request.context_id, FileAccess.READ_ONLY
-                    )
-                    return (await self._capabilities.read_held(target)).model_dump(
-                        mode="json"
-                    )
             case ContextHostOperation.SECRETS:
                 request = require_context_request(request, ContextTargetRequest)
                 return [
                     value.model_dump(mode="json")
                     for value in await self._secrets.list(caller, request.context_id)
                 ]
-            case ContextHostOperation.STORE_SECRET:
-                raise RuntimeError(
-                    "Secret storage requires its frozen prepared binding"
-                )
             case (
                 ContextHostOperation.CANCEL
                 | ContextHostOperation.PAUSE
@@ -713,20 +597,10 @@ class ContextHostOperations:
                     arguments=arguments,
                     instructions=request.instructions,
                 )
-            case ContextHostOperation.DELETE:
-                raise RuntimeError("Workspace deletion requires its prepared card")
             case ContextHostOperation.DELETE_SECRET:
                 request = require_context_request(request, ContextSecretRequest)
                 await self._secrets.delete(caller, request.context_id, request.name)
                 return {"name": request.name, "deleted": True}
-            case (
-                ContextHostOperation.INSTANCE_DELETE_SECRET
-                | ContextHostOperation.INSTANCE_ENABLE_PLUGIN
-                | ContextHostOperation.INSTANCE_DISABLE_PLUGIN
-                | ContextHostOperation.INSTANCE_CONFIGURE_PLUGIN
-                | ContextHostOperation.INSTANCE_WRITE_SETTING
-            ):
-                raise RuntimeError("An instance change requires its prepared card")
             case ContextHostOperation.DELIVERIES:
                 return await self._deliveries.deliveries(
                     caller,
@@ -735,8 +609,27 @@ class ContextHostOperations:
                     ).context_id,
                     arguments=arguments,
                 )
-            case ContextHostOperation.FETCH:
-                raise RuntimeError("Context fetches require their prepared destination")
+            case (
+                ContextHostOperation.LIST
+                | ContextHostOperation.REGISTER_MCP_SERVER
+                | ContextHostOperation.STORE_SECRET
+                | ContextHostOperation.DELETE
+                | ContextHostOperation.FETCH
+                | ContextHostOperation.INSTANCE_DELETE_SECRET
+                | ContextHostOperation.INSTANCE_ENABLE_PLUGIN
+                | ContextHostOperation.INSTANCE_DISABLE_PLUGIN
+                | ContextHostOperation.INSTANCE_CONFIGURE_PLUGIN
+                | ContextHostOperation.INSTANCE_WRITE_SETTING
+                | ContextHostOperation.CREATE
+                | ContextHostOperation.OPEN
+                | ContextHostOperation.SEND
+                | ContextHostOperation.DELEGATE
+                | ContextHostOperation.HISTORY
+                | ContextHostOperation.CAPABILITIES
+            ):
+                raise RuntimeError(
+                    f"{operation.value} executes only what its own preparation fixed"
+                )
             case _:
                 assert_never(operation)
 

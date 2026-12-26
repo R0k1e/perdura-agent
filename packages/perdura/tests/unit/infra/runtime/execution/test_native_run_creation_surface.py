@@ -189,9 +189,7 @@ class _InputSandbox(SandboxCtxBus):
                 action=ContextControlAction.CANCEL,
             )
         requested = ContextCreateOptions.model_validate(raw.arguments)
-        return (
-            await self.scenario.admission(bound, requested, ContextHostOperation.CREATE)
-        ).model_dump(mode="json")
+        return (await self.scenario.create(bound, requested)).model_dump(mode="json")
 
 
 @pytest.mark.parametrize("owner", ["context", "run"])

@@ -40,7 +40,6 @@ from perdura.abi.execution.run_owned_operations import (
     WorkOperation,
     im_setup_lifecycle_id,
 )
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.search_admission import (
     WEB_SEARCH_START,
@@ -435,7 +434,6 @@ class RunOperationServices:
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
-    sandbox_profile: SandboxProfile
     configurations: ContextRuntimeQueries | None = None
     cancel_handle_work: Callable[[OperationId], Awaitable[bool]] | None = None
     # Runs work a call started on an Operation of its own, which outlives the call.

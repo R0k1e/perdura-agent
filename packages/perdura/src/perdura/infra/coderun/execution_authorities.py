@@ -151,7 +151,6 @@ def compose_context_execution_authorities(
     creation = ContextAgentCreation(
         access=access,
         configurations=configurations,
-        coordinator=coordinator,
         provisioning=provisioning,
         directory=lambda: instance().contexts,
         folders=folders,
@@ -201,7 +200,6 @@ def compose_context_execution_authorities(
         ),
         access=access,
         coordinator=coordinator,
-        runs=creation,
         reads=ContextAgentReads(
             access=access,
             messages=contexts,

@@ -165,14 +165,14 @@ async def test_a_message_lands_once_with_the_flags_of_the_work_that_sent_it(
     copies: list[tuple[ContextId, ContextId]] = []
     messages = _messages(parent, child, copies=copies)
     caller = await _calls(parent, "a")
+    await _receives_a_reply(parent, child)
     members = tuple(sorted((context_endpoint_id(CONTEXT), context_endpoint_id(CHILD))))
 
     async def send(expected: tuple[object, ...]) -> object:
-        return await messages.send(
+        return await messages.send_channel(
             caller,
-            context_id=CHILD,
-            message="Look again",
-            files=(),
+            ChannelSendIntent(channel_id=SHARED, text="Look again"),
+            expected_owner=CHILD,
             delivery_targets=(),
             expected_members=cast("tuple", expected),
         )
@@ -184,7 +184,9 @@ async def test_a_message_lands_once_with_the_flags_of_the_work_that_sent_it(
     assert first == again
     # Its code may name the Message next, so the sender's own rows get it first.
     assert copies == [(CHILD, CONTEXT)] * 2
-    (held,) = await child.read(lambda rows: rows.where(MESSAGE, "channel", str(SHARED)))
+    _reply, held = await child.read(
+        lambda rows: rows.where(MESSAGE, "channel", str(SHARED))
+    )
     assert held.sender_endpoint_id == context_endpoint_id(CONTEXT)
     assert held.request_flags == READ_ONLY
     await parent.close()

@@ -16,7 +16,6 @@ def _creation(tmp_path: Path) -> ContextAgentCreation:
     return ContextAgentCreation(
         access=MagicMock(),
         configurations=MagicMock(),
-        coordinator=MagicMock(),
         provisioning=MagicMock(),
         directory=MagicMock(),
         folders=WorkspaceFolderPolicy(

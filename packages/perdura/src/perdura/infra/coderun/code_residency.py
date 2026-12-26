@@ -22,7 +22,6 @@ from perdura.abi.execution.handle_work import EffectEntry
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import NO_REQUEST_FLAGS, RequestFlags
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
@@ -1889,7 +1888,6 @@ class ContextCodeRuntimeFactory:
                     self._call_operations(
                         context_id,
                         files.projection,
-                        files.compiled.profile,
                         files.user_timezone,
                     ),
                     None,
@@ -1931,7 +1929,6 @@ class ContextCodeRuntimeFactory:
         self,
         owner: ContextId,
         filesystem: ContextFilesystemProjection,
-        profile: SandboxProfile,
         user_timezone: str | None,
     ) -> CodeCallOperations:
         runtime = self.runtime
@@ -1951,7 +1948,6 @@ class ContextCodeRuntimeFactory:
                 security=security,
                 instance_root=runtime.instance_root,
                 filesystem=filesystem,
-                sandbox_profile=profile,
                 user_timezone=user_timezone,
             )(operation_id, origin)
 
@@ -2134,7 +2130,6 @@ class ContextCodeRuntimeFactory:
                     self._call_operations(
                         owner,
                         filesystem,
-                        compiled.profile,
                         configuration.settings.user_timezone,
                     ),
                     process,

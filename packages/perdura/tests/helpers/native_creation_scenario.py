@@ -89,7 +89,6 @@ class NativeCreationScenario:
         self.admission = ContextAgentCreation(
             access=self.access,
             configurations=opened.configurations,
-            coordinator=self.coordinator,
             provisioning=opened.provisioning,
             directory=lambda: opened.instance.state.contexts,
             folders=workspace_folder_policy(root),
@@ -156,9 +155,24 @@ class NativeCreationScenario:
         caller = await self.record(
             ContextHostOperation.CREATE.value, requested.model_dump(mode="json")
         )
-        receipt = await self.admission(caller, requested, ContextHostOperation.CREATE)
+        receipt = await self.create(caller, requested)
         target = await view_context(self.opened.contexts, receipt.context_id)
         return caller, receipt, target.record
+
+    async def create(self, caller, requested):
+        async with self.coordinator.hold():
+            return await self.admission.create_from_code_held(
+                await self.access.validate_call(
+                    caller,
+                    ContextHostOperation.CREATE,
+                    requested.model_dump(mode="json"),
+                ),
+                requested,
+                ContextHostOperation.CREATE,
+                operation_id=caller.operation_id,
+                folder=None,
+                child_flags=None,
+            )
 
     async def projection(self):
         execution = await self.opened.configurations.inference_execution(

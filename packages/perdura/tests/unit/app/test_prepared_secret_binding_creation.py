@@ -44,7 +44,6 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
 from perdura.abi.execution.process_boundary import SandboxMode
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -302,7 +301,6 @@ async def _fixture(
             access=access,
             coordinator=runtime.coordinator,
             secrets=secrets,
-            runs=MagicMock(),
             reads=MagicMock(),
             settings=MagicMock(),
             plugins=MagicMock(),
@@ -322,7 +320,6 @@ async def _fixture(
             workspace_namespace=FilesystemNamespace.HOST,
             user_namespace=FilesystemNamespace.HOST,
         )
-        profile = SandboxProfile(profile_id="native-secret-store")
         assert runtime.queries is not None
         services = RunOperationServices(
             requester_targets=UnexpectedRequesterApprovalTargets(),
@@ -348,7 +345,6 @@ async def _fixture(
             public_base_url="",
             endpoint_limit=8,
             deliveries_per_minute=60,
-            sandbox_profile=profile,
             configurations=runtime.queries,
         )
         operations = RunOwnedOperationExecutor(

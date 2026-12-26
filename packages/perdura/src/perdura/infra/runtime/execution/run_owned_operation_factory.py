@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.plugin.permission import LivePermissionResolver
@@ -50,7 +49,6 @@ class CodeRunOperations:
     security: RequestFlags
     instance_root: Path
     filesystem: ContextFilesystemProjection
-    sandbox_profile: SandboxProfile
     user_timezone: str | None
 
     def __call__(
@@ -63,7 +61,6 @@ class CodeRunOperations:
             operation_origin=origin,
             instance_root=self.instance_root,
             filesystem=self.filesystem,
-            sandbox_profile=self.sandbox_profile,
             user_timezone=self.user_timezone,
             live_permissions=factory.live_permissions_factory.for_code_run(
                 self.context_id, self.security
@@ -105,7 +102,6 @@ class NativeRunOwnedOperationBuilderFactory:
         operation_origin: CodeRunOperationOrigin,
         instance_root: Path,
         filesystem: ContextFilesystemProjection,
-        sandbox_profile: SandboxProfile,
         user_timezone: str | None,
         live_permissions: LivePermissionResolver,
     ) -> RunOwnedOperationExecutor:
@@ -140,7 +136,6 @@ class NativeRunOwnedOperationBuilderFactory:
                 public_base_url=self.public_base_url,
                 endpoint_limit=self.endpoint_limit,
                 deliveries_per_minute=self.deliveries_per_minute,
-                sandbox_profile=sandbox_profile,
                 configurations=self.configurations,
             ),
         )

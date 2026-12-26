@@ -4,7 +4,6 @@ from collections.abc import Callable, Collection
 
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_operations import (
-    ContextCaller,
     ContextCreateOptions,
     ContextCreateReceipt,
     ContextHostOperation,
@@ -12,7 +11,6 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_creation import (
     ContextCreationOrigin,
     context_creation_intent,
@@ -28,7 +26,6 @@ from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     OperationId,
-    RunId,
 )
 from pydantic import TypeAdapter
 
@@ -41,7 +38,6 @@ class ContextAgentCreation:
         *,
         access: LocalContextExecutionAccess,
         configurations: ContextRuntimeQueries,
-        coordinator: ContextAdmissionCoordinator,
         provisioning: ContextProvisioningService,
         directory: Callable[[], ContextDirectory],
         folders: WorkspaceFolderPolicy,
@@ -49,7 +45,6 @@ class ContextAgentCreation:
     ) -> None:
         self._access = access
         self._configurations = configurations
-        self._coordinator = coordinator
         self._provisioning = provisioning
         self._directory = directory
         self._folders = folders
@@ -81,29 +76,6 @@ class ContextAgentCreation:
             return None
         return str(self._folders.admit(requested.folder))
 
-    async def __call__(
-        self,
-        caller: ContextCaller,
-        requested: ContextCreateOptions,
-        operation: ContextHostOperation,
-        *,
-        folder: str | None = None,
-    ) -> ContextCreateReceipt:
-        async with self._coordinator.hold():
-            source = await self._access.validate_call(
-                caller,
-                operation,
-                _JSON_OBJECT.validate_python(requested.model_dump(mode="json")),
-            )
-            return await self._create_held(
-                source,
-                requested,
-                operation,
-                operation_id=caller.operation_id,
-                run_id=caller.run_id,
-                folder=folder,
-            )
-
     async def create_from_code_held(
         self,
         source: ContextNow,
@@ -127,7 +99,6 @@ class ContextAgentCreation:
             requested,
             operation,
             operation_id=operation_id,
-            run_id=None,
             folder=folder,
             child_flags=child_flags,
         )
@@ -139,12 +110,11 @@ class ContextAgentCreation:
         operation: ContextHostOperation,
         *,
         operation_id: OperationId,
-        run_id: RunId | None,
         folder: str | None,
         child_flags: RequestFlags | None = None,
     ) -> ContextCreateReceipt:
         source_id = source.record.context_id
-        identity = (source_id, run_id, operation_id)
+        identity = (source_id, None, operation_id)
         context_id = self._directory().mint_context_id(
             derive_intent_digest(operation.value, str(source_id), str(operation_id)),
             identity,
@@ -195,7 +165,7 @@ class ContextAgentCreation:
                 origin=ContextCreationOrigin(
                     operation_id=operation_id,
                     source_context_id=source_id,
-                    source_run_id=run_id,
+                    source_run_id=None,
                 ),
                 settings=None
                 if child_flags is None or operation is ContextHostOperation.OPEN
