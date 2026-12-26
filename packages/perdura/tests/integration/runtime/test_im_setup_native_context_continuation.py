@@ -47,7 +47,9 @@ from perdura.abi.plugin.gateway import IMConnectivityLevel, IMConnectivityProof
 from perdura.abi.plugin.im_setup_permission import im_setup_permission
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
     PermissionLevel,
+    PermissionObject,
     PermissionRuleLifetime,
     PermissionRulesDraft,
 )
@@ -2074,21 +2076,21 @@ async def _rebind_provider(dashboard: httpx.AsyncClient, context_id: str) -> Jso
     }
 
 
-async def _replace_setup_resource_level(
-    dashboard: httpx.AsyncClient, context_id: str, level: PermissionLevel
+async def _replace_rule(
+    dashboard: httpx.AsyncClient,
+    context_id: str,
+    target: PermissionObject,
+    level: PermissionLevel,
 ) -> JsonObject:
     current = await _read_context_permissions(dashboard, context_id)
-    selected = im_setup_permission(
-        LOCAL_INSTANCE_ID, ContextId(context_id), platform="weixin", name="main"
-    )
     rules = [
         rule.model_dump(mode="json", include={"object", "level", "lifetime"})
         for rule in current.local_permissions.rules
-        if rule.object != selected.object
+        if rule.object != target
     ]
     rules.append(
         {
-            "object": selected.object.model_dump(mode="json"),
+            "object": target.model_dump(mode="json"),
             "level": level.value,
             "lifetime": PermissionRuleLifetime.CONTINUING.value,
         }
@@ -2096,7 +2098,7 @@ async def _replace_setup_resource_level(
     changed = PermissionRulesDraft.model_validate({"rules": rules})
     response = await dashboard.patch(
         f"/ui-api/v1/contexts/{context_id}/permissions",
-        headers={"Idempotency-Key": f"context:setup-resource-{level.value}"},
+        headers={"Idempotency-Key": f"context:{target.kind.value}-{level.value}"},
         json={
             "expected_revision": current.revision,
             "permissions": changed.model_dump(mode="json"),
@@ -2109,16 +2111,22 @@ async def _replace_setup_resource_level(
 async def _change_permission_basis(
     dashboard: httpx.AsyncClient, context_id: str
 ) -> JsonObject:
-    return await _replace_setup_resource_level(
-        dashboard, context_id, PermissionLevel.READ
+    selected = im_setup_permission(
+        LOCAL_INSTANCE_ID, ContextId(context_id), platform="weixin", name="main"
+    )
+    return await _replace_rule(
+        dashboard, context_id, selected.object, PermissionLevel.READ
     )
 
 
-async def _deny_pending_setup_resource(
+async def _forbid_everything(
     dashboard: httpx.AsyncClient, context_id: str
 ) -> JsonObject:
-    return await _replace_setup_resource_level(
-        dashboard, context_id, PermissionLevel.NONE
+    return await _replace_rule(
+        dashboard,
+        context_id,
+        AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID),
+        PermissionLevel.NONE,
     )
 
 
@@ -2148,7 +2156,7 @@ async def _remove_provider_binding(
 _REVOCATIONS: dict[str, Callable[[httpx.AsyncClient, str], Awaitable[JsonObject]]] = {
     "rebind": _rebind_provider,
     "permission-basis": _change_permission_basis,
-    "resource-none": _deny_pending_setup_resource,
+    "everything-forbidden": _forbid_everything,
     "removed-binding": _remove_provider_binding,
 }
 
@@ -2309,13 +2317,13 @@ async def test_changed_permission_basis_prevents_pending_setup_commit(
 
 @pytest.mark.anyio
 @pytest.mark.xdist_group("pending-setup-revocations")
-async def test_current_setup_resource_none_prevents_pending_setup_commit(
+async def test_forbidding_everything_prevents_pending_setup_commit(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_qr_login: _LoginSignals,
 ) -> None:
     facets = await _revocation(
-        module_temp_root, monkeypatch, controlled_qr_login, "resource-none"
+        module_temp_root, monkeypatch, controlled_qr_login, "everything-forbidden"
     )
     assert facets["outcome"] == OperationOutcome.FAILED.value
     assert facets["error_code"] == "im_setup_lifecycle_failed"
