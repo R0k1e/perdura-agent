@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import (
     AbstractContextManager,
     ExitStack,
@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
+from types import MappingProxyType
 from typing import Final, Protocol
 from uuid import uuid4
 
@@ -84,6 +85,7 @@ from perdura.kernel.context.filesystem_sources import (
     source_binding,
 )
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID, InstanceRows
@@ -185,10 +187,34 @@ class FileWatchPage:
     """Entries of one census directory read under one acquisition.
 
     `rest` names what is still to be read, or is `None` once the last entry was.
+    `unread` names the entries that are there and could not be read.
     """
 
     entries: tuple[FileWatchEntry, ...]
+    unread: tuple[str, ...]
     rest: FileWatchListing | None
+
+
+@contextmanager
+def _watches_unread() -> Iterator[None]:
+    try:
+        yield
+    except ContextLifecycleRefused:
+        raise
+    except (OSError, ValueError) as error:
+        raise OSError(f"The watches of this Agent cannot be read: {error}") from error
+
+
+class HeldFileWatches(dict[SubscriptionId, "AuthorizedFileWatchSource"]):
+    """The sources held now, and why each other one that is there does not read."""
+
+    def __init__(
+        self,
+        held: Mapping[SubscriptionId, AuthorizedFileWatchSource] = MappingProxyType({}),
+        unread: Mapping[SubscriptionId, OSError] = MappingProxyType({}),
+    ) -> None:
+        super().__init__(held)
+        self.unread = unread
 
 
 class AuthorizedFileWatchSource(Protocol):
@@ -510,6 +536,7 @@ class _AuthorizedWatch:
         self, parent: FilesystemTargetPort, listing: FileWatchListing
     ) -> FileWatchPage:
         entries: list[FileWatchEntry] = []
+        unread: list[str] = []
         started = time.monotonic()
         read = listing.start
         apart = self._names_apart(parent, listing.relative)
@@ -518,11 +545,8 @@ class _AuthorizedWatch:
                 observed = self._read_child(
                     parent, listing.relative, name, apart, _observed, notification=True
                 )
-            except (
-                PermissionError,
-                PermissionDeniedError,
-                PermissionUnavailableError,
-            ):
+            except PermissionError:
+                unread.append(name)
                 observed = None
             if observed is not None:
                 entries.append(FileWatchEntry(name=name, **observed.model_dump()))
@@ -531,6 +555,7 @@ class _AuthorizedWatch:
                 break
         return FileWatchPage(
             entries=tuple(entries),
+            unread=tuple(unread),
             rest=replace(listing, start=read) if read < len(listing.names) else None,
         )
 
@@ -806,39 +831,34 @@ class FileWatchAuthority:
         commit and cancel that lifetime even while preparation is blocked.
         Once preparation completes, re-read the actual configuration, policy
         and subscriptions before retaining or reading any filesystem source.
+        What cannot be read is an `OSError`, never an Agent without watches.
         """
 
-        for attempt in range(3):
+        for _attempt in range(3):
             async with self.coordinator.hold():
-                try:
+                with _watches_unread():
                     current, active = await self.contexts.read(
                         context_id, partial(active_watches, records=records)
                     )
-                except (OSError, ValueError):
-                    yield None
-                    return
                 if not active:
                     yield None
                     return
                 try:
-                    policy = await self.configurations.runtime_file_policy(current)
-                    configuration = await self.configurations.read_configuration_held(
-                        current
-                    )
-                except (OSError, ValueError):
+                    with _watches_unread():
+                        policy = await self.configurations.runtime_file_policy(current)
+                        configuration = (
+                            await self.configurations.read_configuration_held(current)
+                        )
+                except ContextLifecycleRefused:
+                    # It or an Agent above it is closing: it watches nothing.
                     yield None
                     return
                 if self.configurations.materialized_runtime(configuration) is not None:
                     yield current, BuiltContext(configuration), policy, active
                     return
-            if attempt == 2:
-                break
-            try:
+            with _watches_unread():
                 await self.configurations.prepare_configuration(configuration)
-            except (OSError, ValueError):
-                yield None
-                return
-        yield None
+        raise OSError("The configuration of this Agent kept changing")
 
     @contextmanager
     def compilation_pass(self) -> Iterator[None]:
@@ -1119,17 +1139,23 @@ class FileWatchAuthority:
     @asynccontextmanager
     async def hold_many(
         self, state: ContextNow, records: tuple[EventSubscriptionRecord, ...]
-    ) -> AsyncIterator[dict[SubscriptionId, AuthorizedFileWatchSource]]:
+    ) -> AsyncIterator[HeldFileWatches]:
+        """Hold every source that may be read now.
+
+        A folder that is not there or may not be read is left out; any other
+        reason is in `unread`.
+        """
         async with self._observation_inputs(
             state.record.context_id, records
         ) as observation:
             if observation is None:
-                yield {}
+                yield HeldFileWatches()
                 return
             current, configuration, policy, active = observation
             # Every watch reads the Context's folders.
             projection = self.filesystems.context_projection_held(configuration)
             selected: dict[SubscriptionId, _AuthorizedWatch] = {}
+            unread: dict[SubscriptionId, OSError] = {}
             try:
                 for watch in active:
                     record = watch.record
@@ -1150,9 +1176,11 @@ class FileWatchAuthority:
                         if source is not None:
                             source.resource.held = True
                             selected[subscription_id] = source
-                    except (OSError, ValueError):
+                    except (FileNotFoundError, NotADirectoryError):
                         continue
-                yield dict(selected)
+                    except (OSError, ValueError) as error:
+                        unread[subscription_id] = OSError(str(error))
+                yield HeldFileWatches(selected, unread)
             finally:
                 for source in selected.values():
                     source.active = False
@@ -1198,7 +1226,10 @@ class FileWatchAuthority:
         self, state: ContextNow, record: EventSubscriptionRecord
     ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
         async with self.hold_many(state, (record,)) as selected:
-            yield selected.get(record.subscription.subscription_id)
+            subscription_id = record.subscription.subscription_id
+            if (error := selected.unread.get(subscription_id)) is not None:
+                raise error
+            yield selected.get(subscription_id)
 
     async def current_policy(self, state: ContextNow) -> CurrentFilePolicy:
         """The current file policy of this Context and every ancestor, as one value.

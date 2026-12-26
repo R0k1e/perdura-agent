@@ -10,8 +10,8 @@ import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from functools import partial
@@ -58,6 +58,7 @@ from perdura.infra.runtime.file_watch_authority import (
     FileWatchListing,
     FileWatchObservation,
     FileWatchPage,
+    HeldFileWatches,
 )
 from perdura.infra.runtime.native_notification import (
     NativeNotificationHint,
@@ -771,6 +772,12 @@ class _TreeReading:
     decision_inputs: object
     readings: dict[tuple[str, str], _Present]
     directories: dict[str, set[str]]
+    # What could not be read again since, whose earlier reading stands.
+    unread: set[str] = field(default_factory=set)
+
+    @property
+    def listed(self) -> frozenset[str]:
+        return frozenset(self.directories.keys() - self.unread)
 
     def copy(self) -> _TreeReading:
         return _TreeReading(
@@ -778,6 +785,7 @@ class _TreeReading:
             self.decision_inputs,
             dict(self.readings),
             {directory: set(names) for directory, names in self.directories.items()},
+            set(self.unread),
         )
 
     def forget(self, relative: str) -> None:
@@ -785,18 +793,40 @@ class _TreeReading:
 
         pending = [relative]
         while pending:
-            listed = self.directories.pop(pending.pop(), None)
+            directory = pending.pop()
+            self.unread.discard(directory)
+            listed = self.directories.pop(directory, None)
             if listed is None:
                 continue
             for child in listed:
                 self.readings.pop((self.token, child), None)
                 pending.append(child)
 
-    def relist(self, directory: str, entries: Iterable[FileWatchEntry]) -> list[str]:
+    def keep(self, before: _TreeReading, relative: str) -> None:
+        """Take over what was read of an entry that cannot be read now."""
+
+        pending = [relative]
+        while pending:
+            path = pending.pop()
+            if (reading := before.readings.get((self.token, path))) is not None:
+                self.readings[(self.token, path)] = reading
+            if (listed := before.directories.get(path)) is not None:
+                self.directories[path] = set(listed)
+                pending.extend(listed)
+            self.unread.add(path)
+
+    def relist(
+        self,
+        directory: str,
+        entries: Iterable[FileWatchEntry],
+        unread: Iterable[str],
+        before: _TreeReading | None,
+    ) -> list[str]:
         """Take a directory's fresh listing; the directories to list next.
 
         Those are the directories it holds that are not listed yet, and those
-        whose own entry changed, which a change to their listing does.
+        whose own entry changed, which a change to their listing does. For an
+        entry that is `unread`, what `before` read of it stands.
         """
 
         previous = self.directories.get(directory, set())
@@ -806,17 +836,23 @@ class _TreeReading:
             child = f"{directory}/{entry.name}" if directory else entry.name
             listed.add(child)
             reading = _reading(entry)
-            before = self.readings.get((self.token, child))
+            earlier = self.readings.get((self.token, child))
             self.readings[(self.token, child)] = reading
             if entry.is_directory and not entry.is_symlink:
-                if child not in self.directories or before != reading:
+                if child not in self.listed or earlier != reading:
                     unlisted.append(child)
             else:
                 self.forget(child)
+        for name in unread:
+            child = f"{directory}/{name}" if directory else name
+            if before is not None and (self.token, child) in before.readings:
+                listed.add(child)
+                self.keep(before, child)
         for child in previous - listed:
             self.readings.pop((self.token, child), None)
             self.forget(child)
         self.directories[directory] = listed
+        self.unread.discard(directory)
         return unlisted
 
     def plan(self, scope: _CensusScope) -> tuple[set[str], set[str]] | None:
@@ -830,7 +866,7 @@ class _TreeReading:
 
         if "" not in self.directories:
             return None
-        listings: set[str] = set()
+        listings = set(self.unread)
         subtrees: set[str] = set()
 
         def anchor(relative: str) -> None:
@@ -1038,6 +1074,11 @@ class _Binding:
         # subscription whose root is not there.
         self._moment: _FilesystemMoment | None = None
         self._reconcile_owed = False
+        # The watches that could not be read at the last look, whether the
+        # Agent was told of one, and whether another attempt is on its way.
+        self._unread: Mapping[SubscriptionId, OSError] = {}
+        self._unread_told = False
+        self._retry_owed = False
 
     async def _desired_roots(self) -> frozenset[NativeNotificationRoot] | None:
         """The roots this Context's active file Events asked about.
@@ -1068,6 +1109,7 @@ class _Binding:
                 # Equal directory spellings do not make two separately
                 # acquired subscription sources the same lifetime lease.
                 resolved[subscription_id] = source.notification_root
+            self._unread = held.unread
         self._resolved_roots = resolved
         if len(resolved) < len(candidates):
             # A root not there yet, or not acquirable now, is asked for again
@@ -1325,7 +1367,7 @@ class _Binding:
             for compared in target.directories:
                 slot = (subscription_id, compared.directory)
                 previous = self._directories_observed.get(slot)
-                async with self._file_sources.hold(events.now, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
                     current = await _observe_directory(source, compared)
@@ -1440,7 +1482,13 @@ class _Binding:
                     return
                 events = await self.runtime.read(self.context_id, file_events)
             read_ns = _file_time_ns()
-            fires = await self._agent_changes(events)
+            observed = dict(self._directories_observed)
+            try:
+                fires = await self._agent_changes(events)
+            except OSError:
+                # The next comparison finds the changes this one cannot tell.
+                self._directories_observed = observed
+                raise
             rearmed = await self._rewatch_kernel()
         for record, relative_path, change in fires:
             await self._offer(record, relative_path, change)
@@ -1483,7 +1531,12 @@ class _Binding:
             return
         async with self._comparison_lock:
             desired = await self._desired_roots()
+        if self._unread:
+            self._unread_told = True
+            await self._tell_unavailable(next(iter(self._unread.values())), None)
         if desired is None or desired == self._roots:
+            if self._unread_told and not self._unread:
+                await self._source_restored()
             return
         await self._halt_watch()
         if self._closing:
@@ -1539,7 +1592,7 @@ class _Binding:
         self._agent_subscriptions(events)
         with ExitStack() as release:
             for target in self._agent_targets.values():
-                async with self._file_sources.hold(events.now, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
                     root = Path(source.notification_root.token)
@@ -1580,9 +1633,7 @@ class _Binding:
                     # Never retain current authority across this cooperative
                     # yield: each page of directories is acquired afresh.
                     await checkpoint()
-                    async with self._file_sources.hold(
-                        events.now, target.record
-                    ) as source:
+                    async with self._hold(events.now, target.record) as source:
                         if source is None:
                             break
                         root = Path(source.notification_root.token)
@@ -1601,7 +1652,7 @@ class _Binding:
                             except (FileNotFoundError, NotADirectoryError):
                                 census_paths.discard(path)
             for subscription_id, target in self._agent_targets.items():
-                async with self._file_sources.hold(events.now, target.record) as source:
+                async with self._hold(events.now, target.record) as source:
                     if source is None:
                         continue
                     root = Path(source.notification_root.token)
@@ -1668,7 +1719,8 @@ class _Binding:
                 )
             ):
                 continue
-            await self.announce_compared_changes()
+            async with self.degrading():
+                await self.announce_compared_changes()
 
     async def _census_on_kernel(
         self, frame: _CensusFrame, scope: _CensusScope | None
@@ -1948,9 +2000,7 @@ class _Binding:
         }
         kept = (
             self._census_tree.subscriptions
-            if scope is not None
-            and self._census_tree is not None
-            and self._census_tree.notifier is notifier
+            if self._census_tree is not None and self._census_tree.notifier is notifier
             else {}
         )
         trees: dict[SubscriptionId, _TreeReading] = {}
@@ -1959,6 +2009,7 @@ class _Binding:
         async with self._file_sources.hold_many(
             events.now, tuple(records.values())
         ) as held:
+            self._require_read(held)
             for subscription_id in records:
                 source = held.get(subscription_id)
                 if source is None or source.notification_root not in roots:
@@ -1992,21 +2043,29 @@ class _Binding:
             await checkpoint()
             subscription_id, directory, observe_itself = work.popleft()
             tree = trees[subscription_id]
-            entries = await self._census_listing(
-                events.now,
-                records[subscription_id],
-                roots,
-                notifier,
-                tree,
-                directory,
-                observe_itself=observe_itself,
-            )
-            if entries is None:
+            before = kept.get(subscription_id)
+            if before is not None and before.token != tree.token:
+                before = None
+            try:
+                listing = await self._census_listing(
+                    events.now,
+                    records[subscription_id],
+                    roots,
+                    notifier,
+                    tree,
+                    directory,
+                    observe_itself=observe_itself,
+                )
+            except (PermissionError, BlockingIOError):
+                if before is not None:
+                    tree.keep(before, directory)
+                continue
+            if listing is None:
                 tree.forget(directory)
                 continue
             work.extend(
                 (subscription_id, child, False)
-                for child in tree.relist(directory, entries)
+                for child in tree.relist(directory, *listing, before)
             )
         await checkpoint()
         observed: dict[tuple[str, str], _Present] = {}
@@ -2015,19 +2074,20 @@ class _Binding:
         async with self._file_sources.hold_many(
             events.now, tuple(records.values())
         ) as held:
+            self._require_read(held)
             for subscription_id, source in held.items():
                 if source.notification_root not in roots:
                     continue
                 tree = trees.get(subscription_id)
                 if tree is not None:
                     observed.update(tree.readings)
-                    watched.update((tree.token, listed) for listed in tree.directories)
+                    watched.update((tree.token, listed) for listed in tree.listed)
                     if source.decision_inputs == tree.decision_inputs:
                         kept_next[subscription_id] = tree
         notifier.retain_directories(frozenset(watched))
         self._census_tree = _CensusTree(notifier, kept_next)
         directories = {
-            subscription_id: frozenset(tree.directories)
+            subscription_id: tree.listed
             for subscription_id, tree in trees.items()
             if tree.directories
         }
@@ -2052,22 +2112,25 @@ class _Binding:
         directory: str,
         *,
         observe_itself: bool,
-    ) -> list[FileWatchEntry] | None:
-        """One directory's authorized entries, a page per acquisition.
+    ) -> tuple[list[FileWatchEntry], list[str]] | None:
+        """One directory's authorized entries and unread names, page by page.
 
         Every page acquires the subscription's source afresh and is bracketed
         by the directory's acquisition, and the loop is yielded between pages,
         never with authority held. A page that fails discards the directory's
         whole listing, as a directory replaced between pages restarts it.
         With `observe_itself`, the directory's own entry is read again too, as
-        its parent's listing would. `None` when the directory cannot be read.
+        its parent's listing would. `None` when the directory is gone. One that
+        may not be read is a `PermissionError`, and one that keeps changing a
+        `BlockingIOError`: neither says anything of the files below it.
         """
 
         entries: list[FileWatchEntry] = []
+        unread: list[str] = []
         rest: FileWatchListing | None = None
         restarts = 0
         while True:
-            async with self._file_sources.hold(now, record) as source:
+            async with self._hold(now, record) as source:
                 if (
                     source is None
                     or source.notification_root not in roots
@@ -2079,11 +2142,7 @@ class _Binding:
                     if rest is None:
                         if observe_itself:
                             key = (tree.token, directory)
-                            try:
-                                itself = source.notification_observe(directory)
-                            except PermissionError:
-                                tree.readings.pop(key, None)
-                                raise
+                            itself = source.notification_observe(directory)
                             if itself is None:
                                 tree.readings.pop(key, None)
                             else:
@@ -2096,8 +2155,6 @@ class _Binding:
                         )
                     else:
                         page = await source.notification_page_after(rest)
-                except PermissionError:
-                    return None
                 except OSError as error:
                     if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
                         return None
@@ -2105,16 +2162,37 @@ class _Binding:
             if page is None:
                 restarts += 1
                 if restarts > _CENSUS_RESTARTS:
-                    return None
+                    raise BlockingIOError("The watched folder kept changing")
                 entries.clear()
+                unread.clear()
                 rest = None
             else:
                 entries.extend(page.entries)
+                unread.extend(page.unread)
                 rest = page.rest
                 if rest is None:
-                    return entries
+                    return entries, unread
             # Never retain current authority across this cooperative yield.
             await checkpoint()
+
+    @asynccontextmanager
+    async def _hold(
+        self, now: ContextNow, record: EventSubscriptionRecord
+    ) -> AsyncIterator[AuthorizedFileWatchSource | None]:
+        """Its source, `None` also for one the last look could not read."""
+
+        if record.subscription.subscription_id in self._unread:
+            yield None
+            return
+        async with self._file_sources.hold(now, record) as source:
+            yield source
+
+    def _require_read(self, held: HeldFileWatches) -> None:
+        """Refuse a census that would miss a watch the last look could read."""
+
+        for subscription_id, error in held.unread.items():
+            if subscription_id not in self._unread:
+                raise error
 
     async def _judge_first_census(
         self, readings: Mapping[SubscriptionId, Mapping[tuple[str, str], _Present]]
@@ -2228,6 +2306,24 @@ class _Binding:
         """
 
         self._degraded = True
+        await self._tell_unavailable(error, path)
+
+    @asynccontextmanager
+    async def degrading(self) -> AsyncIterator[None]:
+        """Handle a failed read of what is watched like a refused watch."""
+
+        try:
+            yield
+        except OSError as error:
+            await self._degrade(error, None)
+
+    async def _tell_unavailable(
+        self, error: OSError | WatchfilesRustInternalError, path: Path | None
+    ) -> None:
+        """Tell this Context once per episode, and try again after a while."""
+
+        if self._retry_owed:
+            return
         delay = self._watch_retries.failed()
         logger.warning(
             "[event_source_binding] file event sources unavailable for this "
@@ -2245,25 +2341,32 @@ class _Binding:
             await self._state_file_source(
                 SourceHandling.UNAVAILABLE,
                 episode.episode_id,
-                reason=episode.reason(f"the OS refused the file watch: {error}"),
+                reason=episode.reason(f"files could not be watched: {error}"),
             )
         task_group = self._task_group
         if task_group is not None:
+            self._retry_owed = True
             task_group.start_soon(self._retry_watch, delay)
 
     async def _retry_watch(self, delay: float) -> None:
         """After `delay`, ask for the watch again from the current roots."""
 
         await anyio.sleep(delay)
+        self._retry_owed = False
         if self._closing:
             return
-        self._degraded = False
-        self._roots = frozenset()
-        await self.reconcile_watches()
+        if self._degraded:
+            self._degraded = False
+            self._roots = frozenset()
+        async with self.degrading():
+            await self.reconcile_watches()
 
     async def _source_restored(self) -> None:
-        """A watcher started: end an unavailability episode, if one is open."""
+        """All is watched again: end an unavailability episode, if one is open."""
 
+        if self._unread:
+            return
+        self._unread_told = False
         episode = self._watch_retries.started()
         if episode is not None:
             await self._state_file_source(SourceHandling.RESTORED, episode)
@@ -2482,7 +2585,7 @@ class _Binding:
                 record = active.get(key[0])
                 current: _Present | None = None
                 if record is not None:
-                    async with self._file_sources.hold(events.now, record) as source:
+                    async with self._hold(events.now, record) as source:
                         if source is not None:
                             try:
                                 observed = source.notification_observe(waiting.relative)
@@ -2534,8 +2637,10 @@ class _Binding:
                 continue
             earliest = min(waiting.since for waiting in self._settling.values())
             await anyio.sleep(max(0.0, earliest + self._settle_seconds - self._clock()))
-            with self._file_sources.compilation_pass(), self._telling():
-                await self._settle()
+            with self._file_sources.compilation_pass():
+                async with self.degrading():
+                    with self._telling():
+                        await self._settle()
 
     async def _submit(
         self,
@@ -2557,7 +2662,7 @@ class _Binding:
         )
         if current is None:
             return
-        async with self._file_sources.hold(events.now, current) as source:
+        async with self._hold(events.now, current) as source:
             if source is None:
                 return
             if (
@@ -2674,10 +2779,11 @@ class EventSourceBindingRuntime:
         # File watching and webhook targets both reconcile from committed
         # state advances. Only a filesystem moment requires file work.
         with self._file_sources.compilation_pass():
-            if await binding.filesystem_moment():
-                await binding.reconcile_watches()
-                await binding.reconcile_kernel_watches()
-                await binding.announce_compared_changes()
+            async with binding.degrading():
+                if await binding.filesystem_moment():
+                    await binding.reconcile_watches()
+                    await binding.reconcile_kernel_watches()
+                    await binding.announce_compared_changes()
         await self._reconcile_webhooks(context_id)
 
     async def _reconcile_webhooks(self, context_id: ContextId) -> None:
