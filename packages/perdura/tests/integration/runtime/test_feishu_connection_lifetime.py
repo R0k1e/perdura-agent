@@ -7,6 +7,8 @@ import concurrent.futures
 import importlib.util
 import json
 import threading
+import traceback
+import urllib.parse
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
@@ -14,6 +16,7 @@ from types import ModuleType, SimpleNamespace
 import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from loguru import logger
 from perdura.abi.plugin.gateway import (
     GatewayStartupAdapterContext,
     IMAdapter,
@@ -536,3 +539,66 @@ async def test_a_provider_close_failure_is_reported_after_the_loop_is_released(
     with pytest.raises(OSError, match="close refused"):
         await adapter.disconnect()
     assert origin.sockets[0].loop.is_closed()
+
+
+async def test_websocket_thread_failure_logs_masked_traceback_without_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_secret = "PDR_FS_WS_SECRET:a/b+c=91"  # pragma: allowlist secret
+    encrypt_key = "PDR_FS_ENC_KEY_92"  # pragma: allowlist secret
+    verify_token = "PDR_FS_VER_TOK_93"  # pragma: allowlist secret
+    encoded_secret = urllib.parse.quote(app_secret, safe="")
+
+    def _boom_inner() -> None:
+        raise ValueError(f"cause carried {encrypt_key} and {encoded_secret}")
+
+    def _boom_outer() -> None:
+        try:
+            _boom_inner()
+        except ValueError as err:
+            raise RuntimeError(
+                f"ws crash with {app_secret} and {verify_token}"
+            ) from err
+
+    class _CrashingWsClient:
+        def __init__(self, app_id: str, secret: str, event_handler: object) -> None:
+            del app_id, secret, event_handler
+
+        def start(self) -> None:
+            _boom_outer()
+
+        async def _disconnect(self) -> None:
+            return None
+
+    fake_ws_module = SimpleNamespace(Client=_CrashingWsClient, loop=None)
+    monkeypatch.setattr(feishu, "load_websocket_client_module", lambda: fake_ws_module)
+
+    captured: list[tuple[str, object]] = []
+    sink_id = logger.add(
+        lambda message: captured.append((str(message), message.record["exception"])),
+        level="CRITICAL",
+    )
+    adapter = feishu.FeiShuAdapter(
+        app_id="cli_ws_tb",
+        app_secret=app_secret,
+        encrypt_key=encrypt_key,
+        verification_token=verify_token,
+        egress=host_configured_egress,
+    )
+    try:
+        with pytest.raises(feishu.FeiShuWebSocketStartupFailure) as raised:
+            await adapter.connect()
+    finally:
+        logger.remove(sink_id)
+        await adapter.disconnect()
+
+    assert captured, "expected a CRITICAL log entry for the failed websocket thread"
+    log_text = "\n".join(text for text, _exc in captured)
+    assert "Traceback (most recent call last):" in log_text
+    assert "_boom_outer" in log_text
+    assert "_boom_inner" in log_text
+    assert all(exc is None for _text, exc in captured)
+    raised_tb = "".join(traceback.format_exception(raised.value))
+    for secret in (app_secret, encoded_secret, encrypt_key, verify_token):
+        assert secret not in log_text
+        assert secret not in raised_tb

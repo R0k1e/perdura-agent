@@ -31,6 +31,7 @@ import importlib.util
 import io
 import json
 import threading
+import traceback
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine
 from contextvars import Context
 from dataclasses import dataclass, field
@@ -880,15 +881,18 @@ class FeiShuAdapter:
                         RuntimeError("[feishu] websocket task cancelled"), connection
                     )
             except Exception as exc:
+                masked_traceback = self._secret_mask.text(
+                    "".join(traceback.format_exception(exc))
+                ).rstrip()
                 logger.critical(
                     "[feishu] websocket thread failed platform={!r} profile={!r} "
-                    "thread={!r} readiness={!r} exception_type={!r} detail={!r}",
+                    "thread={!r} readiness={!r} exception_type={!r}\n{}",
                     self._platform,
                     self._connection_name,
                     threading.current_thread().name,
                     connection.ready_once,
                     type(exc).__qualname__,
-                    self._secret_mask.text(str(exc)),
+                    masked_traceback,
                 )
                 self._publish_thread_failure(exc, connection)
             finally:
@@ -996,7 +1000,11 @@ class FeiShuAdapter:
             and (
                 exc.code in {429, SYSTEM_BUSY, INTERNAL_ERROR} or 500 <= exc.code < 600
             )
-            else exc
+            else (
+                exc
+                if masked_exc == str(exc) and exc.__cause__ is None
+                else RuntimeError(masked_exc)
+            )
         )
         return failure
 
