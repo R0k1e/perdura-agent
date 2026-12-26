@@ -50,6 +50,9 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
 )
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.persistence.message_log.schema import (
+    remove_unwritten_earlier_store,
+)
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
@@ -1037,6 +1040,7 @@ class ContextSupervisor:
                 creation_requires_activation=intent.creation_preparation is not None,
                 provisioning_message_id=entry.provisioning_message_id,
             )
+            await to_thread.run_sync(remove_unwritten_earlier_store, path)
             try:
                 return await SQLiteMessageLog.create_exclusive(
                     path,

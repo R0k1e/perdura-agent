@@ -178,11 +178,12 @@ def acknowledge_context(tx: InstanceTransaction, data: AcknowledgeContext) -> No
 
 
 def mark_contexts_deleting(tx: InstanceTransaction, data: MarkContextsDeleting) -> None:
-    """Mark one whole READY subtree DELETING before any of its files go."""
+    """Mark one whole subtree DELETING before any of its files go.
+
+    A member whose creation never finished has nothing running and goes too.
+    """
 
     entries = _whole_subtree(tx.rows.contexts, data.context_ids)
-    if any(entry.phase is ContextProvisioningPhase.INTENT for entry in entries):
-        raise ValueError("A Context is deleted only after its store is ready")
     if all(entry.phase is ContextProvisioningPhase.DELETING for entry in entries):
         raise ValueError("The subtree is already marked deleting; use its receipt")
     tx.put(

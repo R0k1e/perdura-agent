@@ -98,6 +98,7 @@ _DELEGATION_RESULTS = frozenset(
         "work.delegation_owner_stopped",
         "handle.ready",
         "context.result_delivered",
+        "context.agent_not_created",
     }
 )
 

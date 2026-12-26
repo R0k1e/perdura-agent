@@ -42,6 +42,9 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("context.reopened"): PersistedStructure(
         digest="66b198aea813142dabeae00a1d349ec33734e804e2f919296a7b9e871d5eb0ac"
     ),
+    MessageName("context.agent_not_created"): PersistedStructure(
+        digest="1b27c616af3b9726d6cc81376844934c312bab55b7e0c272a6a3a61bd39672b4"  # pragma: allowlist secret
+    ),
     MessageName("context.creation_activated"): PersistedStructure(
         digest="c80e68bb256de574a4355c012ef8235e0e319cde0c0c01b04905bd6f6a28a376"
     ),

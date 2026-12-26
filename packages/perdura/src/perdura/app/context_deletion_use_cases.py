@@ -132,6 +132,17 @@ def _command_id(step: str, root: ContextId) -> CommandId:
     return CommandId(derive_intent_digest("context.delete", step, str(root)))
 
 
+def _is_uncreated(directory: ContextDirectory, context_id: ContextId) -> bool:
+    """Whether its creation was recorded and not finished.
+
+    A creation finishes under the admission hold, so inside that hold such a
+    Context runs nothing, holds no reference and has nothing to close.
+    """
+
+    entry = directory.entry(context_id)
+    return entry is not None and entry.phase is ContextProvisioningPhase.INTENT
+
+
 _LIVE_OWNERS = frozenset({ContextLifecycle.OPEN, ContextLifecycle.CLOSING})
 
 
@@ -248,7 +259,7 @@ class ContextDeletionUseCases:
         require_workspace_target(directory, context_id)
         subtree = deletion_subtree(directory, context_id)
         if damaged:
-            await self._require_damaged_member(context_id, subtree)
+            await self._require_damaged_member(context_id, subtree, directory)
         else:
             await self._require_closed_members(context_id, subtree, directory)
         await self._require_no_live_reference(
@@ -276,9 +287,12 @@ class ContextDeletionUseCases:
         self,
         context_id: ContextId,
         subtree: tuple[ContextId, ...],
+        directory: ContextDirectory,
     ) -> None:
         damaged = False
         for member in subtree:
+            if _is_uncreated(directory, member):
+                continue
             try:
                 await self._runtime.require_owner(member)
             except ContextRuntimeUnavailableError:
@@ -294,6 +308,8 @@ class ContextDeletionUseCases:
     ) -> None:
         blockers: list[ContextDeletionBlocker] = []
         for member in subtree:
+            if _is_uncreated(directory, member):
+                continue
             entry = directory.entry(member)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 blockers.append(
@@ -334,7 +350,7 @@ class ContextDeletionUseCases:
         blockers: list[ContextDeletionBlocker] = []
         for entry in directory.entries:
             owner = entry.intent.context_id
-            if owner in members:
+            if owner in members or _is_uncreated(directory, owner):
                 continue
             if entry.phase is not ContextProvisioningPhase.READY:
                 if require_complete:

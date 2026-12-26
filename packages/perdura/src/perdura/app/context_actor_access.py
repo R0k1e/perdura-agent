@@ -145,21 +145,41 @@ class ContextRuntimeUnavailableError(RuntimeError):
         return detail
 
     @property
+    def _broken(self) -> str:
+        if self.cause is ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE:
+            return (
+                "the Plugin packages it is bound to are missing from the Catalog "
+                f"({', '.join(self.plugins)})"
+            )
+        if self.failure is ContextOwnerFailure.RECORDS_INVALID:
+            named = "" if self.record is None else f" ({' '.join(self.record)})"
+            return f"a stored record it needs is damaged{named}"
+        if self.failure is ContextOwnerFailure.STORE_FAILED:
+            return "its store could not be read or written"
+        return "its owner stopped with an error"
+
+    @property
+    def lasting_reason(self) -> str | None:
+        """Why the Context cannot open, unless it may open when tried again."""
+
+        if self.cause is None or (
+            self.failure is not None and self.failure.is_tried_again
+        ):
+            return None
+        return self._broken
+
+    @property
     def agent_sentence(self) -> str:
         """The fact an Agent reads when a call addressed this Context."""
 
         subject = f"Agent {self.context_id} is unavailable"
         if self.cause is ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE:
-            return (
-                f"{subject}: the Plugin packages it is bound to are missing from "
-                f"the Catalog ({', '.join(self.plugins)})."
-            )
+            return f"{subject}: {self._broken}."
         if self.cause is ContextUnavailableCause.PARENT_UNAVAILABLE:
             return f"{subject}: a Context above it cannot open."
         if self.cause is ContextUnavailableCause.OWNER_FAILED:
             if self.failure is ContextOwnerFailure.RECORDS_INVALID:
-                named = "" if self.record is None else f" ({' '.join(self.record)})"
-                return f"{subject}: a stored record it needs is damaged{named}."
+                return f"{subject}: {self._broken}."
             tried_again = {
                 ContextOwnerFailure.STORE_NOT_OPENED: "its store could not be opened, for a reason the system did not give",
                 ContextOwnerFailure.OPEN_FILES_EXHAUSTED: "Perdura has no open files left",
@@ -171,12 +191,7 @@ class ContextRuntimeUnavailableError(RuntimeError):
                     f"{subject}: {tried_again[self.failure]}. Perdura tries it "
                     "again until it opens."
                 )
-            reason = {
-                ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
-                ContextOwnerFailure.OTHER: "its owner stopped with an error",
-                None: "its owner stopped with an error",
-            }[self.failure]
-            return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
+            return f"{subject}: {self._broken}. It stays unavailable until Perdura restarts."
         return f"{subject} right now."
 
     def seen_from(

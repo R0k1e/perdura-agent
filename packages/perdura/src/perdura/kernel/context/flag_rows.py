@@ -44,6 +44,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferenceContextFull,
 )
+from perdura.kernel.context.creation import AGENT_NOT_CREATED
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_LOST,
     DELEGATION_OWNER_STOPPED,
@@ -738,6 +739,7 @@ INPUT_FLAGS = {
     HANDLE_READY: _handle,
     **dict.fromkeys(CALL_END_MESSAGE_NAMES, _call_named_by),
     CONTEXT_RESULT_DELIVERED: _call_named_by,
+    AGENT_NOT_CREATED: _call_named_by,
     # Facts of releases that ran the model in Runs and Steps.
     parse_message_name("run.skill_activated"): _run_named_by,
     parse_message_name("run.skill_deactivated"): _run_named_by,

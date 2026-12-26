@@ -12,6 +12,7 @@ from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_applications import ContextOwnedApplications
 from perdura.app.context_close_completion import ContextCloseCompletion
+from perdura.app.context_creation_finishing import RecordedCreationFinishing
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
@@ -28,12 +29,14 @@ from perdura.bootstrap.context_services import ContextServices
 from perdura.bootstrap.host_services import HostServices
 from perdura.infra.inbox.scheduler import ContextScheduler
 from perdura.infra.persistence.context.layout import context_environment_root
+from perdura.infra.process.exhausted_resource import failure_to_try_again
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
     PendingConversationDispatcher,
 )
+from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
@@ -113,6 +116,10 @@ async def _reconcile_delegator(
         )
 
 
+async def _allowed_when_recorded(_parent_id: ContextId | None) -> None:
+    """A recorded creation is finished also when its parent has closed since."""
+
+
 def compose_context_lifecycle_services(
     host: HostServices,
     runtime: InstanceLifecycle,
@@ -126,6 +133,7 @@ def compose_context_lifecycle_services(
     ContextRunClosing,
     ContextResidencyCoordinator,
     ContextDeletionUseCases,
+    RecordedCreationFinishing,
     WebhookDeliverySupervisor,
 ]:
     run_closing = ContextRunClosing(
@@ -208,6 +216,20 @@ def compose_context_lifecycle_services(
         )
     )
     context.execution_authorities.workspace_deletion.bind(context_deletion)
+    recorded_creations = RecordedCreationFinishing(
+        port=LocalContextProvisioning(
+            instance=runtime,
+            contexts=context.actors,
+            authorize=_allowed_when_recorded,
+            clock=runtime.command_time,
+        ),
+        contexts=context.actors,
+        commands=context.execution_authorities.commands,
+        coordinator=context.admission,
+        is_tried_again=lambda error: failure_to_try_again(error) is not None,
+        deadline=runtime.new_deadline,
+        clock=runtime.command_time,
+    )
 
     def resolve_telegram_webhook_planner() -> CommittedWebhookIngressPlanner:
         binding = runtime.state.plugins.binding(PluginName("telegram"))
@@ -241,4 +263,10 @@ def compose_context_lifecycle_services(
         tell_untaken=scoped_im_runtime.tell_untaken_answer,
         subscribe=host.activity.subscribe,
     )
-    return (run_closing, residencies, context_deletion, webhook_deliveries)
+    return (
+        run_closing,
+        residencies,
+        context_deletion,
+        recorded_creations,
+        webhook_deliveries,
+    )

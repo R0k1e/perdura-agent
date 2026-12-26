@@ -38,6 +38,8 @@ STORES = sorted(
     {
         str(path.parents[2].relative_to(FIXTURES / "persisted"))
         for path in (FIXTURES / "persisted").glob("**/contexts/*/domain.db")
+        # Its Agents were never at work.
+        if "released_half_created_1" not in path.parts
     }
 )
 TOKENS = (

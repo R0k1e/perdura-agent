@@ -149,9 +149,10 @@ class ContextDirectoryEntry(BaseModel):
 
     @model_validator(mode="after")
     def valid_acknowledgement(self) -> Self:
-        if (self.phase is ContextProvisioningPhase.INTENT) != (
-            self.opened_message_id is None
-        ):
+        # A Context deleted before its creation finished was never opened.
+        if self.phase is not ContextProvisioningPhase.DELETING and (
+            self.phase is ContextProvisioningPhase.INTENT
+        ) != (self.opened_message_id is None):
             raise ValueError("Ready Context requires its actual opened acknowledgement")
         return self
 

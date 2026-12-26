@@ -57,7 +57,9 @@ from perdura.kernel.context.context_editing import (
 from perdura.kernel.context.context_sections import MaintenanceRequest
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.creation import (
+    AGENT_NOT_CREATED,
     CONTEXT_CREATION_ACTIVATED,
+    AgentNotCreated,
     ContextCreationActivated,
 )
 from perdura.kernel.context.delegation import (
@@ -302,6 +304,7 @@ CONTEXT_FACTS: dict[MessageName, type[BaseModel]] = {
     VALUES_ADOPTED: ValuesAdopted,
     CONTEXT_CONTROLLED: ContextControlled,
     CONTEXT_CREATION_ACTIVATED: ContextCreationActivated,
+    AGENT_NOT_CREATED: AgentNotCreated,
     RUN_NAMED: RunNamed,
     RUN_STARTED: RunStarted,
     RUN_FAILED: RunChanged,

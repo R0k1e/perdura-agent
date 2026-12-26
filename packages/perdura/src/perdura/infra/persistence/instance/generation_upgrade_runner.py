@@ -18,6 +18,7 @@ from perdura.infra.persistence.message_log.generation_upgrade import (
     default_generation_migrator_chain,
 )
 from perdura.infra.persistence.message_log.schema import (
+    is_unwritten_earlier_store,
     read_store_generation,
 )
 from pydantic import BaseModel, ConfigDict
@@ -135,6 +136,11 @@ def upgrade_message_log_generations(
     records: list[GenerationUpgradeRecord] = []
     not_upgraded: list[InstanceStoreViolation] = []
     for database_path, generation, plan in upgrade_targets:
+        if is_context_store_directory(
+            instance_root, database_path.parent
+        ) and is_unwritten_earlier_store(database_path):
+            # Host start makes it anew when it finishes the Context's creation.
+            continue
         try:
             publish_message_log_upgrade(database_path, plan=plan)
         except Exception as error:

@@ -66,7 +66,19 @@ typed decode was checked through. A later open checks only the rows after
 those positions; changed definitions decode the whole history once. The typed
 decode checks the reference of a Run's configuration and does not read its body.
 
-Before serving, closed-ancestor reconciliation reads the validated lifecycle
+Before serving, Host start finishes every creation an earlier Host recorded and
+left (`perdura.app.context_creation_finishing`). The Instance records a
+creation before the Context's store is made, so a Host that stops in between
+leaves a Context nobody can use. Each step has an identity derived from the
+recorded creation, and a start that is cut off repeats the same Commands. The
+Context above is not asked again, so a child of a closed Workspace is finished
+and then closed by the cascade below. A creation that cannot be finished ends:
+the Context above receives `context.agent_not_created` with the reason once,
+and no later start tries it. One refused for want of a machine resource is
+tried by the next start. Neither holds up the deletion of the Workspace, which
+takes what was made.
+
+Closed-ancestor reconciliation then reads the validated lifecycle
 metadata of provisioned parents. It checks the Context's directory ownership
 and opening acknowledgement. The repair opens a parent only when it is
 closed and eligible for the existing descendant cascade.

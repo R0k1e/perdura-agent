@@ -19,12 +19,16 @@ from perdura.kernel.context.commands import (
 )
 from perdura.kernel.context.creation import (
     ACTIVATE_CONTEXT_CREATION,
+    AGENT_NOT_CREATED,
     CONTEXT_CREATION_ACTIVATED,
+    REPORT_AGENT_NOT_CREATED,
     ActivateContextCreation,
     ContextCreationActivated,
+    ReportAgentNotCreated,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.rows import ContextTransaction
+from perdura.kernel.inbox.claims import receive_own_fact
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.primitive.identities import CommandName
 
@@ -98,9 +102,32 @@ def activate_creation(tx: ContextTransaction, data: ActivateContextCreation) -> 
     )
 
 
+def report_agent_not_created(
+    tx: ContextTransaction, data: ReportAgentNotCreated
+) -> None:
+    """Tell the Context that an Agent below it could not be created."""
+
+    if tx.context.lifecycle is not ContextLifecycle.OPEN:
+        raise ContextCommandRefused("A Context that is not open is told nothing")
+    tx.fact(
+        data.message_id,
+        AGENT_NOT_CREATED,
+        data.agent,
+        at=data.occurred_at,
+        source=data.source,
+    )
+    receive_own_fact(tx)
+
+
 CREATION_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {
     OPEN_CONTEXT: row_command(OpenContext, open_context),
     ACTIVATE_CONTEXT_CREATION: row_command(ActivateContextCreation, activate_creation),
+    # One Agent is told of once, whatever a later start finds as the reason.
+    REPORT_AGENT_NOT_CREATED: row_command(
+        ReportAgentNotCreated,
+        report_agent_not_created,
+        lambda data: str(data.agent.context_id),
+    ),
 }
 
 

@@ -132,7 +132,7 @@ archive: browser-local archive labels are gone.
 workspace and its whole subtree. The kernel still deletes a CLOSED subtree.
 `ContextDeletionUseCases` refuses, changing
 nothing, when the target is not a workspace, when the target is the personal
-root Context, when a subtree member is
+root Context, when a subtree member whose creation finished is
 not CLOSED, or when an OPEN or CLOSING Context outside the subtree, or one of
 its nonterminal executions, references an export of a member; each refusal names its
 blockers. Under the admission hold it marks the subtree DELETING in the Instance

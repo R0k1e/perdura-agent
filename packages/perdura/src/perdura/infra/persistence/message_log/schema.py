@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 
 import aiosqlite
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.infra.persistence.instance.store_layout import (
+    SQLITE_JOURNAL_SIDECAR_SUFFIXES,
+)
 from perdura.kernel.messaging.log_owner import (
     LogOwnerId,
 )
@@ -341,6 +345,41 @@ def read_store_generation(path: Path) -> int:
     finally:
         if connection is not None:
             connection.close()
+
+
+# The opening of a Context registers its own endpoint.
+_OPENED_WITH = "context.communication_endpoint"
+
+
+def is_unwritten_earlier_store(path: Path) -> bool:
+    """Whether a released Host made this store and stopped before its first fact.
+
+    It holds nothing, so there is nothing to upgrade. A file that is no store
+    is not one of these; whoever opens it states what is wrong with it.
+    """
+
+    if not path.exists():
+        return False
+    try:
+        if read_store_generation(path) >= CURRENT_MESSAGE_LOG_GENERATION:
+            return False
+        with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
+            (written,) = connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM message_log) OR EXISTS ("
+                "SELECT 1 FROM actor_state_record WHERE partition = ?)",
+                (_OPENED_WITH,),
+            ).fetchone()
+            return not written
+    except (LegacyRuntimeStateDetected, sqlite3.DatabaseError):
+        return False
+
+
+def remove_unwritten_earlier_store(path: Path) -> None:
+    """Make room for the current store of a Context that was never opened."""
+
+    if is_unwritten_earlier_store(path):
+        for suffix in ("", *SQLITE_JOURNAL_SIDECAR_SUFFIXES):
+            path.with_name(f"{path.name}{suffix}").unlink(missing_ok=True)
 
 
 def require_no_earlier_format(connection: sqlite3.Connection, *, path: Path) -> None:
@@ -828,8 +867,10 @@ __all__ = [
     "TABLE_SQL",
     "initialize_auxiliary_storage",
     "initialize_store",
+    "is_unwritten_earlier_store",
     "read_store_generation",
     "readonly_uri",
+    "remove_unwritten_earlier_store",
     "require_no_earlier_format",
     "row_owner_on",
     "stored_scope_on",

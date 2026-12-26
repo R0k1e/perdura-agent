@@ -1355,16 +1355,20 @@ async def _open_live_host(
                     ),
                     owns_live_operation=app_shell.owns_operation,
                 )
-                run_closing, residencies, context_deletion, webhook_deliveries = (
-                    compose_context_lifecycle_services(
-                        host,
-                        runtime,
-                        context,
-                        execution=execution,
-                        scoped_im_runtime=scoped_im_runtime,
-                        context_observers=context_observers,
-                        enrich_committed_im_event=enrich_committed_im_event,
-                    )
+                (
+                    run_closing,
+                    residencies,
+                    context_deletion,
+                    recorded_creations,
+                    webhook_deliveries,
+                ) = compose_context_lifecycle_services(
+                    host,
+                    runtime,
+                    context,
+                    execution=execution,
+                    scoped_im_runtime=scoped_im_runtime,
+                    context_observers=context_observers,
+                    enrich_committed_im_event=enrich_committed_im_event,
                 )
                 email_restore = partial(
                     retry_email_restores,
@@ -1392,6 +1396,8 @@ async def _open_live_host(
                     create_task_group() as context_tasks,
                 ):
                     await context_deletion.resume()
+                    # Before the cascade, which closes only what is ready.
+                    await recorded_creations.finish_all()
 
                     async def lifecycle(context_id: ContextId) -> ContextLifecycle:
                         now = await context.actors.now(context_id)
