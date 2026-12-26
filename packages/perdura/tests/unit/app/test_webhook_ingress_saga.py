@@ -581,7 +581,9 @@ async def test_a_press_that_came_by_webhook_is_taken_or_told(
         enrich=_unchanged_event,
         approval_grants=HostApprovalGrants(),
         always_allow=AlwaysAllowSettings(settings),
-        tell_untaken=lambda _profile, chat_id, text: told.append((chat_id, text)),
+        tell_untaken=lambda _profile, chat_id, refusal: told.append(
+            (chat_id, refusal.told)
+        ),
     ).execute(runtime, runtime.committed)
 
     if asked:

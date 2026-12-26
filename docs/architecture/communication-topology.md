@@ -110,7 +110,8 @@ pressed provider message once the receipt is known. A press on a card of
 an earlier release states only that provider message, and ingress resolves it
 through the receipt, as it does for a provider reply. Anything else is refused as
 `unknown_request`. The person whose answer was refused is told so once in the
-chat, without a word about the request, which others there may not know. This also
+chat, without a word about the request, which others there may not know; pressing
+the same card again repeats nothing. This also
 holds for a committed webhook delivery, which a refused event ends.
 
 A provider reply names only a provider message. While a send to its Endpoint is

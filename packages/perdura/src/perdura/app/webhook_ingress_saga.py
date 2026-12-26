@@ -87,7 +87,9 @@ class CommittedIMIngressEnricher(Protocol):
 
 
 class UntakenAnswers(Protocol):
-    def __call__(self, profile: GatewayProfile, chat_id: str, told: str) -> None:
+    def __call__(
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
+    ) -> None:
         """Start telling the person in the chat; it holds up no delivery."""
         ...
 
@@ -316,7 +318,7 @@ class CommittedWebhookIngressSaga:
                     isinstance(refusal, AnswerNotTaken)
                     and self._tell_untaken is not None
                 ):
-                    self._tell_untaken(profile, event.chat_id, refusal.told)
+                    self._tell_untaken(profile, event.chat_id, refusal)
                 failures.append(
                     WebhookIngressFailure(
                         kind=WebhookIngressFailureKind.INGRESS_REFUSED,

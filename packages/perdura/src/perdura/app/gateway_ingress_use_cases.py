@@ -559,6 +559,7 @@ class CommunicationIngressService:
                     InboundEventRefused(
                         InboundEventRefusalKind.UNKNOWN_REQUEST,
                         "An unrouted interaction response has no authorized request",
+                        request_reference=_request_reference(envelope),
                     ),
                 )
             retained = await self._retain_discovery(profile, event, envelope)

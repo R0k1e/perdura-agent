@@ -752,7 +752,9 @@ async def test_a_press_that_has_no_effect_is_answered_in_the_chat(
         phone.presses(_with_a_button(card, "Red", "choice|cmVk"), "Red")
         await phone.reads_text("Chosen: red")
 
-        phone.presses(card, "Blue")
+        # The chat is told once, however often the answered card is pressed.
+        for _ in range(3):
+            phone.presses(card, "Blue")
         await phone.reads_text("This request already has an answer.")
         phone.presses(_with_a_button(card, "Red", "option|0|m_forged"), "Red")
         told = await phone.reads_text("this card is no longer in use")

@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
+from typing import NamedTuple, Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 import anyio
@@ -342,6 +342,19 @@ class _LiveAdapter:
     credentials: str | None = None
 
 
+# How many notices about untaken answers a Host remembers as told.
+_TOLD_UNTAKEN_KEPT = 1_024
+
+
+class _UntakenNotice(NamedTuple):
+    """What a chat is told of the answers to one card that had no effect."""
+
+    profile_id: GatewayProfileId
+    chat_id: str
+    card: str
+    told: str
+
+
 class IMAdapterRuntime(IMTransportControlPort):
     """One RAII owner for every live IM adapter and its ingress consumer."""
 
@@ -360,6 +373,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._failure_reporter = failure_reporter
         self._source_failures = source_failures
         self._dashboard_base_url = dashboard_base_url.rstrip("/")
+        self._told_untaken: dict[_UntakenNotice, None] = {}
         self._reconnects: dict[GatewayProfileId, _Reconnect] = {}
         # Kept from one reconnect of a connection to the next. A person who
         # connects or disconnects one starts it afresh.
@@ -1015,9 +1029,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                     _record_refused_event(live, event, refusal)
                     live.activity.dropped(refusal.kind.value)
                     if isinstance(refusal, AnswerNotTaken):
-                        self.tell_untaken_answer(
-                            live.profile, event.chat_id, refusal.told
-                        )
+                        self.tell_untaken_answer(live.profile, event.chat_id, refusal)
                     if isinstance(live.adapter, AcknowledgingIMAdapter):
                         await live.adapter.acknowledge(event)
                     continue
@@ -1058,9 +1070,12 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
 
     def tell_untaken_answer(
-        self, profile: GatewayProfile, chat_id: str, told: str
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
     ) -> None:
-        """Answer in the chat a press that had no effect; nobody waits for it."""
+        """Answer in the chat a press that had no effect; nobody waits for it.
+
+        Once for each card and answer: a chat reads what its members press.
+        """
 
         live = self._live.get(profile.profile_id)
         if live is None or self._task_group is None:
@@ -1071,17 +1086,28 @@ class IMAdapterRuntime(IMTransportControlPort):
                 profile.connection_name,
             )
             return
-        self._task_group.start_soon(self._tell, live, chat_id, told)
+        notice = _UntakenNotice(
+            profile.profile_id, chat_id, refusal.request_reference, refusal.told
+        )
+        if notice in self._told_untaken:
+            return
+        self._told_untaken[notice] = None
+        if len(self._told_untaken) > _TOLD_UNTAKEN_KEPT:
+            del self._told_untaken[next(iter(self._told_untaken))]
+        self._task_group.start_soon(self._tell, live, notice)
 
-    async def _tell(self, live: _LiveAdapter, chat_id: str, told: str) -> None:
+    async def _tell(self, live: _LiveAdapter, notice: _UntakenNotice) -> None:
+        told = notice.told
         if self._dashboard_base_url:
             told += (
                 " Open requests are on your Dashboard: "
                 f"{self._dashboard_base_url}/dashboard/ui"
             )
         try:
-            await live.adapter.send(IMSendRequest(chat_id=chat_id, text=told))
+            await live.adapter.send(IMSendRequest(chat_id=notice.chat_id, text=told))
         except Exception as error:
+            # The next press may tell it.
+            self._told_untaken.pop(notice, None)
             logger.warning(
                 "[gateway-runtime] a refused answer was not told platform={!r} "
                 "profile={!r} exception_type={!r}",
@@ -2071,16 +2097,16 @@ class ScopedIMRuntimeSupervisor:
         )
 
     def tell_untaken_answer(
-        self, profile: GatewayProfile, chat_id: str, told: str
+        self, profile: GatewayProfile, chat_id: str, refusal: AnswerNotTaken
     ) -> None:
         """Answer in the chat a press that had no effect, by its own connection."""
 
         if profile.owner.scope is OwnerScopeKind.INSTANCE:
-            self._instance_transport.tell_untaken_answer(profile, chat_id, told)
+            self._instance_transport.tell_untaken_answer(profile, chat_id, refusal)
             return
         holder = self._holders.get(_runtime_owner_key(profile.owner))
         if holder is not None:
-            holder.transport.tell_untaken_answer(profile, chat_id, told)
+            holder.transport.tell_untaken_answer(profile, chat_id, refusal)
 
     def _effective(
         self,
