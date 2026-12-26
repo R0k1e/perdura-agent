@@ -183,6 +183,35 @@ async def test_a_write_in_a_protected_folder_asks_for_that_file_alone(
     assert on_the_host() == {**before, "added": "from the Agent"}
 
 
+async def test_a_folder_linked_while_the_host_runs_is_protected_where_it_leads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    programs = {
+        said: _report(f'[attempt((home / "{vault}/credentials").read_text)]').replace(
+            "Report", said.title()
+        )
+        for said, vault in (("before", "first"), ("linked", "first"), ("moved", "next"))
+    }
+    for vault in ("first", "next"):
+        (home / vault).mkdir()
+        (home / vault / "credentials").write_text(_invented(vault), encoding="utf-8")
+    async with _agent(tmp_path, monkeypatch, **programs) as (person, agent):
+        await person.write(agent, "before")
+        before = await person.told(agent, "Before ")
+        assert json.loads(before.removeprefix("Before ")) == [_invented("first")]
+        for said, vault in (("linked", "first"), ("moved", "next")):
+            await person.rests(agent)
+            (home / ".aws").unlink(missing_ok=True)
+            (home / ".aws").symlink_to(home / vault)
+            await person.write(agent, said)
+            card = await _asked_for(person, agent, home / vault / "credentials")
+            await person.approve(agent, card, "deny")
+            told = await person.told(agent, f"{said.title()} ")
+            assert json.loads(told.removeprefix(f"{said.title()} ")) == [
+                "PermissionError 13"
+            ]
+
+
 async def test_always_allow_is_for_one_file_until_it_is_revoked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> None:

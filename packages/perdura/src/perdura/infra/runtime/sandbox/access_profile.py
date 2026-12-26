@@ -122,22 +122,25 @@ def confined_protected_roots(
     """
 
     roots: list[str] = []
+    seen: dict[str, str] = {}
     if host_environment is not None:
         declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
         if declared_home and facts.is_dir(declared_home):
             home = Path(declared_home)
             for name in PROTECTED_HOME_DIRECTORIES:
-                roots.extend(_spelling_and_resolved(home / name, facts))
-    roots.extend(confined_protected_files(host_environment, facts))
+                roots.extend(_spelling_and_resolved(home / name, facts, seen))
+    roots.extend(_protected_files(host_environment, facts, seen))
     if sys.platform == "darwin":
-        roots.extend(_spelling_and_resolved(Path(_SYSTEM_KEYCHAIN_DIRECTORY), facts))
+        roots.extend(
+            _spelling_and_resolved(Path(_SYSTEM_KEYCHAIN_DIRECTORY), facts, seen)
+        )
     for root in (
         *_macos_host_credential_store_roots(host_environment, facts),
         *_linux_host_credential_store_roots(host_environment, facts),
     ):
-        roots.extend(_spelling_and_resolved(Path(root), facts))
+        roots.extend(_spelling_and_resolved(Path(root), facts, seen))
     if instance_private_root:
-        roots.extend(_spelling_and_resolved(Path(instance_private_root), facts))
+        roots.extend(_spelling_and_resolved(Path(instance_private_root), facts, seen))
     return tuple(dict.fromkeys(roots))
 
 
@@ -146,6 +149,14 @@ def confined_protected_files(
 ) -> tuple[str, ...]:
     """The protected roots that are one credential file of the Host home."""
 
+    return _protected_files(host_environment, facts, {})
+
+
+def _protected_files(
+    host_environment: HostExecutionSnapshot | None,
+    facts: FilesystemFacts,
+    seen: dict[str, str],
+) -> tuple[str, ...]:
     if host_environment is None:
         return ()
     declared_home = host_environment.mapping().get(_HOME_ENV, "").strip()
@@ -156,18 +167,33 @@ def confined_protected_files(
             spelling
             for file in PROTECTED_HOME_FILES
             for spelling in _spelling_and_resolved(
-                Path(declared_home) / file.path, facts
+                Path(declared_home) / file.path, facts, seen
             )
         )
     )
 
 
-def _spelling_and_resolved(path: Path, facts: FilesystemFacts) -> tuple[str, ...]:
+def _spelling_and_resolved(
+    path: Path, facts: FilesystemFacts, seen: dict[str, str]
+) -> tuple[str, ...]:
     spelling = str(path)
-    resolved = str(facts.resolved(path))
-    if resolved == spelling:
-        return (spelling,)
-    return (spelling, resolved)
+    return tuple(dict.fromkeys((spelling, _resolved(spelling, facts, seen))))
+
+
+def _resolved(path: str, facts: FilesystemFacts, seen: dict[str, str]) -> str:
+    """Where a path leads now, looking once at each folder that several share.
+
+    Every permission check asks this of every root, as a person may link one
+    elsewhere at any time. `seen` therefore serves one derivation only.
+    """
+
+    if path not in seen:
+        folder, name = os.path.split(path)
+        if name in ("", "..") or facts.is_symlink(path):
+            seen[path] = str(facts.resolved(path))
+        else:
+            seen[path] = os.path.join(_resolved(folder, facts, seen), name)
+    return seen[path]
 
 
 def runtime_process_home(

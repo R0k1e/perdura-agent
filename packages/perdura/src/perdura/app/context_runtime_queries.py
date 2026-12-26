@@ -262,18 +262,14 @@ class ContextRuntimeQueries:
     def resident_lineage(self, context_id: ContextId) -> ContextLineage:
         """The committed ancestry, for a decision nothing may come between."""
         nodes: list[ContextRecord] = []
-        leaf_grants: tuple[AlwaysAllowEntry, ...] = ()
         current: ContextId | None = context_id
         while current is not None:
             if any(node.context_id == current for node in nodes):
                 raise ValueError("Context configuration lineage contains a cycle")
-            now = self._contexts.now_at_once(current)
-            if not nodes:
-                leaf_grants = now.workspace_grants
-            record = now.record
+            record = self._contexts.now_at_once(current).record
             nodes.append(record)
             current = record.parent_context_id
-        return self._lineage_from(tuple(reversed(nodes)), leaf_grants)
+        return ContextLineage(nodes=tuple(reversed(nodes)))
 
     async def prepared_resident(self, context_id: ContextId) -> BuiltContext:
         """The newest configuration of an open Context, with its view built.
@@ -400,9 +396,9 @@ class ContextRuntimeQueries:
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         """Check current lineage while the caller holds this graph's coordinator."""
-        lineage = await self._lineage(await self._current(context_id))
+        nodes = await self._nodes(await self._current(context_id))
         try:
-            require_open_lineage(lineage.nodes)
+            require_open_lineage(nodes)
         except ContextLifecycleRefused as refusal:
             raise ContextLineageNotOpen(refusal) from refusal
 
@@ -421,6 +417,11 @@ class ContextRuntimeQueries:
         if not _same_configuration_scope(current.record, state.record):
             raise ContextCommandRefused("Context changed while reading configuration")
         return await self._lineage(current)
+
+    def _configuration(self, nodes: tuple[ContextRecord, ...]) -> ResolvedContext:
+        """What these records declare, which no permission of the Host changes."""
+
+        return self.resolve_lineage(ContextLineage(nodes=nodes))
 
     def resolve_lineage(self, lineage: ContextLineage) -> ResolvedContext:
         """The configuration of a lineage without the flags of one request."""
@@ -486,7 +487,7 @@ class ContextRuntimeQueries:
                 raise ContextCommandRefused(
                     "Context changed while reading configuration"
                 )
-            return self.resolve_lineage(await self._lineage(current))
+            return self._configuration(await self._nodes(current))
 
         def admitted(rows: ContextRows) -> ResolvedContext:
             admission = addressed_inference(rows, run_id)
@@ -529,6 +530,22 @@ class ContextRuntimeQueries:
         return await self._contexts.now(context_id)
 
     async def _lineage(self, leaf: ContextNow) -> ContextLineage:
+        nodes = await self._nodes(leaf)
+        security = self.security
+        return ContextLineage(
+            nodes=nodes,
+            sandbox=security.sandbox,
+            approval=security.approval,
+            network=security.network,
+            always_allow=security.always_allow,
+            workspace_grants=leaf.workspace_grants,
+            instance_private_root=security.instance_private_root,
+            protected_read_roots=security.protected_read_roots,
+        )
+
+    async def _nodes(self, leaf: ContextNow) -> tuple[ContextRecord, ...]:
+        """The Context and those above it, the topmost one first."""
+
         nodes = [leaf.record]
         seen = {leaf.record.context_id}
         parent = leaf.record.parent_context_id
@@ -539,21 +556,4 @@ class ContextRuntimeQueries:
             state = await self._current(parent)
             nodes.append(state.record)
             parent = state.record.parent_context_id
-        return self._lineage_from(tuple(reversed(nodes)), leaf.workspace_grants)
-
-    def _lineage_from(
-        self,
-        nodes: tuple[ContextRecord, ...],
-        workspace_grants: tuple[AlwaysAllowEntry, ...],
-    ) -> ContextLineage:
-        security = self.security
-        return ContextLineage(
-            nodes=nodes,
-            sandbox=security.sandbox,
-            approval=security.approval,
-            network=security.network,
-            always_allow=security.always_allow,
-            workspace_grants=workspace_grants,
-            instance_private_root=security.instance_private_root,
-            protected_read_roots=security.protected_read_roots,
-        )
+        return tuple(reversed(nodes))

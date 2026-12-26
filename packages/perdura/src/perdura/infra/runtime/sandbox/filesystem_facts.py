@@ -29,7 +29,7 @@ def _ask(question: str, path: Path) -> _Answer:
         case "is_file":
             return path.is_file()
         case "is_symlink":
-            return path.is_symlink()
+            return os.path.islink(path)
         case "readlink":
             return str(path.readlink())
         case "entries":
@@ -46,7 +46,7 @@ class FilesystemFacts:
         self._answers: dict[tuple[str, str], _Answer] = {}
         self._consistent = True
 
-    def _read[T: _Answer](self, question: str, path: Path, answer: T) -> T:
+    def _read[T: _Answer](self, question: str, path: Path | str, answer: T) -> T:
         previous = self._answers.setdefault((question, str(path)), answer)
         if previous != answer:
             # The filesystem changed under the derivation itself; the result
@@ -71,8 +71,7 @@ class FilesystemFacts:
         return self._read("is_file", target, target.is_file())
 
     def is_symlink(self, path: Path | str) -> bool:
-        target = Path(path)
-        return self._read("is_symlink", target, target.is_symlink())
+        return self._read("is_symlink", path, os.path.islink(path))
 
     def readlink(self, path: Path | str) -> Path:
         target = Path(path)
