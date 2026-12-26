@@ -556,14 +556,20 @@ class ToolSurfaceRegistry:
             )
         return matches[0]
 
-    def resolve_produced_handle_spec(self, syscall_name: str) -> HandleSpec:
-        """Resolve the native Handle actually declared by one producing call."""
+    def resolve_produced_handle_spec(self, syscall_name: str) -> HandleSpec | None:
+        """The native Handle one producing call declares.
 
+        None once nothing registered makes that call: its Plugin is off.
+        """
+
+        performers = tuple(self._performers(syscall_name))
+        if not performers:
+            return None
         produced = {
             item.contract.handle_type
             if isinstance(item.contract, ToolSpec)
             else item.contract.return_handle_type
-            for item in self._performers(syscall_name)
+            for item in performers
         } - {""}
         matches = tuple(
             spec

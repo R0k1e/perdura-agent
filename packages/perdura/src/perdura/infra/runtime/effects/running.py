@@ -16,6 +16,7 @@ from perdura.abi.execution.handle_work import (
     HandleWork,
     PreparedHandleWork,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -265,6 +266,7 @@ class _Running:
         self.work: HandleWork | None = None
         self.cancelled_by_agent = False
         self.shell_execution: ShellExecutionInterval | None = None
+        self.sources: tuple[SourceRead, ...] = ()
 
     async def start(self, work: PreparedHandleWork | None) -> None:
         await self.row.start(work)
@@ -278,6 +280,9 @@ class _Running:
 
     def measured(self, interval: ShellExecutionInterval) -> None:
         self.shell_execution = interval
+
+    def read_from(self, sources: tuple[SourceRead, ...]) -> None:
+        self.sources = sources
 
     def stated(self, outcome: OperationOutcome, error: SyscallError) -> OperationEnd:
         """The driver's own words for work the runtime stopped, when it has any."""
@@ -321,6 +326,8 @@ class _Running:
     async def _ended(self, end: OperationEnd) -> OperationEnd:
         if end.shell_execution is None and self.shell_execution is not None:
             end = end.model_copy(update={"shell_execution": self.shell_execution})
+        if self.sources and end.outcome is OperationOutcome.SUCCEEDED:
+            end = end.model_copy(update={"sources": self.sources})
         try:
             await self.row.end(end)
             return end

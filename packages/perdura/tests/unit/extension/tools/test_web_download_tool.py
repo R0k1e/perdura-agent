@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
+import os
 import urllib.parse
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,6 +34,7 @@ from helpers.web_search import (
     end_of,
     search_envelope,
 )
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.sandbox import ISandboxCtx
@@ -43,15 +46,10 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
 )
-from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
-from perdura.abi.plugin.module_reference import (
-    PluginCallableReference,
-    PluginModulePackage,
-)
+from perdura.abi.plugin.host_ports import PreparedEffectPort
 from perdura.abi.plugin.provider_search import (
     ProviderSearchError,
     ProviderSearchExecutor,
@@ -71,7 +69,6 @@ from perdura.abi.plugin.web_search_configuration import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import SessionHandle
-from perdura.app.plugin_host.deferred_bindings import DeferredRegistrar, DeferredRuntime
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
 )
@@ -96,8 +93,6 @@ from perdura.primitive.identities import (
     ContextId,
     InstanceId,
     OperationId,
-    PluginContentDigest,
-    PluginName,
     RunId,
 )
 
@@ -129,7 +124,7 @@ class _FakeSandboxCtx(ISandboxCtx):
     current_output_buf = None
 
     def __init__(self) -> None:
-        self._result: dict[str, object] = {
+        self.result: dict[str, object] = {
             "operation_id": "op-web-search",
             "search_id": "abc123",
             "query": "query",
@@ -163,7 +158,7 @@ class _FakeSandboxCtx(ISandboxCtx):
     async def sys_call(
         self, op: str, args: dict[str, object] | None = None
     ) -> dict[str, object]:
-        return self._result
+        return self.result
 
     @contextmanager
     def tool_scope(self, name: str, effect: ToolEffect | None) -> Iterator[None]:
@@ -252,16 +247,12 @@ async def test_web_download_get_returns_the_absolute_capability_path(
         transport=transport,
         download=True,
     ) as peer:
-        receipt = await peer.start()
+        await peer.start()
         path = await peer.result()
         assert path == str(
             (peer.ctx.private_root / "downloads" / "paper.pdf").resolve()
         )
         assert Path(path).read_bytes() == b"%PDF-1.4 body"
-        assert isinstance(peer.driver, WebDownloadDriver)
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
 
 
 # The stored value a download's secret reference resolves to: the origin is
@@ -322,17 +313,23 @@ def test_web_download_handle_is_async_and_cancellable_not_a_session() -> None:
     assert WebDownloadHandle.contract.result_reader() is not None
 
 
+async def _prepare_cancel(
+    peer: WebRequestExecution, arguments: JsonObject, ctx: StepKernelCtx
+) -> PreparedEffectPort:
+    registration = next(
+        item for item in peer.driver.ops() if item.name == "web.download_cancel"
+    )
+    assert registration.prepare is not None
+    return await registration.prepare(arguments, ctx)
+
+
 async def _cancel_download(
     peer: WebRequestExecution, arguments: JsonObject, *, successor: bool = False
 ) -> JsonObject:
     ctx = await peer.command_context(
         "web.download_cancel", arguments, successor=successor
     )
-    registration = next(
-        item for item in peer.driver.ops() if item.name == "web.download_cancel"
-    )
-    assert registration.prepare is not None
-    prepared = await registration.prepare(arguments, ctx)
+    prepared = await _prepare_cancel(peer, arguments, ctx)
     try:
         await ctx.require_permissions(
             prepared.requirements,
@@ -366,22 +363,18 @@ async def test_web_download_cancel_cleans_partial_state_and_is_idempotent(
     ) as peer:
         receipt = await peer.start()
         await started.wait()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        identity = {"download_id": receipt["download_id"]}
-        assert peer.driver.holds(identity, context_id=peer.ctx.context_id)
-        assert not peer.driver.holds(identity, context_id=ContextId("foreign-context"))
         arguments = {
             "operation_id": receipt["operation_id"],
             "download_id": receipt["download_id"],
         }
         foreign = replace(peer.ctx, context_id=ContextId("foreign-context"))
-        with pytest.raises(RuntimeError):
-            await peer.driver.web_download_cancel(arguments, foreign)
-        with pytest.raises(RuntimeError):
-            await peer.driver.web_download_cancel(
-                {**arguments, "download_id": "foreign-download"}, peer.ctx
+        with pytest.raises(PermissionError):
+            await _prepare_cancel(peer, arguments, foreign)
+        with pytest.raises(PermissionError):
+            await _prepare_cancel(
+                peer, {**arguments, "download_id": "foreign-download"}, peer.ctx
             )
-        assert peer.driver.holds(identity, context_id=peer.ctx.context_id)
+        assert peer.effects.owns(peer.ctx.context_id, arguments["operation_id"])
         first = await _cancel_download(
             peer, arguments, successor=observing_execution == "successor"
         )
@@ -392,38 +385,7 @@ async def test_web_download_cancel_cleans_partial_state_and_is_idempotent(
         assert second["cancelled"] is False
         assert peer.operation_id is not None
         assert (await peer.record_of(peer.operation_id)).outcome.value == "cancelled"
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
         assert list((peer.ctx.private_root / "downloads").glob(".*.part")) == []
-
-
-def test_observing_a_deferred_download_driver_does_not_acquire_it() -> None:
-    def acquire() -> WebDownloadDriver:
-        raise AssertionError("Handle observation must not acquire the web driver")
-
-    reference = PluginCallableReference(module="factories", attribute="build")
-    driver = DeferredRegistrar(
-        kernel_registrar_document(
-            reference,
-            WebDownloadDriver.operation_declarations(),
-            held_handle_types=frozenset({WebDownloadHandle.contract.handle_type}),
-        ),
-        DeferredRuntime(
-            PluginModulePackage(
-                name=PluginName("tool-web"),
-                content_digest=PluginContentDigest("a" * 64),
-                root=Path("."),
-            ),
-            reference,
-            object(),
-            PluginKernelOpRegistrar,
-            lambda _package, _reference: lambda _context: acquire(),
-        ),
-    )
-    identity = {"download_id": "not-acquired"}
-    assert not driver.holds(identity, context_id=ContextId("context-web-1"))
-    assert driver.recorded_end(identity, context_id=ContextId("context-web-1")) is None
 
 
 @pytest.mark.asyncio
@@ -440,7 +402,7 @@ async def test_web_download_past_its_deadline_commits_timed_out_and_leaves_no_pa
         transport=httpx.MockTransport(blocked),
         download=True,
     ) as peer:
-        receipt = await peer.start()
+        await peer.start()
         with pytest.raises(OperationTimedOut):
             await peer.result()
         assert peer.operation_id is not None
@@ -449,76 +411,7 @@ async def test_web_download_past_its_deadline_commits_timed_out_and_leaves_no_pa
         assert record.error is not None
         assert record.error.category.value == "timeout"
         assert str(record.error.code) == "web_download_timed_out"
-        assert isinstance(peer.driver, WebDownloadDriver)
-        assert not peer.driver.holds(
-            {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-        )
         assert list((peer.ctx.private_root / "downloads").glob(".*.part")) == []
-
-
-@pytest.mark.asyncio
-async def test_web_download_reconnect_reuses_its_context_across_executions(
-    tmp_path: Path,
-) -> None:
-    async def blocked(request: httpx.Request) -> httpx.Response:
-        await asyncio.Event().wait()
-        raise AssertionError("Blocked origin answered without cancellation")
-
-    async with web_request_execution(
-        tmp_path,
-        {"url": "https://example.com/paper.pdf"},
-        transport=httpx.MockTransport(blocked),
-        download=True,
-    ) as peer:
-        source = peer.ctx.operation_id
-        receipt = await peer.start()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        original_ctx = peer.ctx
-        resource = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, original_ctx
-        )
-        successor = await peer.command_context(
-            "web.download_cancel",
-            {
-                "operation_id": receipt["operation_id"],
-                "download_id": receipt["download_id"],
-            },
-            successor=True,
-        )
-        assert successor.operation_origin != original_ctx.operation_origin
-        reopened = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, successor
-        )
-        assert reopened is resource
-        assert (
-            await peer.record_of(OperationId(receipt["operation_id"]))
-        ).host_source_operation_id == source
-
-
-@pytest.mark.asyncio
-async def test_web_download_reconnect_rejects_foreign_context(tmp_path: Path) -> None:
-    async def blocked(request: httpx.Request) -> httpx.Response:
-        await asyncio.Event().wait()
-        raise AssertionError("Blocked origin answered without cancellation")
-
-    async with web_request_execution(
-        tmp_path,
-        {"url": "https://example.com/paper.pdf"},
-        transport=httpx.MockTransport(blocked),
-        download=True,
-    ) as peer:
-        receipt = await peer.start()
-        assert isinstance(peer.driver, WebDownloadDriver)
-        resource = await peer.driver.open(
-            {"connect_id": receipt["download_id"]}, peer.ctx
-        )
-        foreign = replace(peer.ctx, context_id=ContextId("foreign-context"))
-        with pytest.raises(PermissionError):
-            await peer.driver.open({"connect_id": receipt["download_id"]}, foreign)
-        assert (
-            await peer.driver.open({"connect_id": receipt["download_id"]}, peer.ctx)
-            is resource
-        )
 
 
 @pytest.mark.asyncio
@@ -557,7 +450,7 @@ async def test_web_search_tool_returns_a_handle_for_the_started_search() -> None
 @pytest.mark.asyncio
 async def test_web_request_tool_returns_a_handle_for_the_started_request() -> None:
     ctx = _FakeSandboxCtx()
-    ctx._result = {
+    ctx.result = {
         "operation_id": "handle:web-request:context-web-1:def456",
         "request_id": "def456",
         "method": "GET",
@@ -943,41 +836,7 @@ async def test_web_download_writes_bytes_before_the_origin_finishes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ending", ("job_release", "owner_shutdown"))
-async def test_a_mid_body_download_has_ended_when_its_owner_lets_go(
-    tmp_path: Path, ending: str
-) -> None:
-    downloads = tmp_path / ".perdura" / "downloads"
-    with StreamingOrigin() as origin:
-        async with web_request_execution(
-            tmp_path,
-            {"url": origin.url(f"/gated?count=2&size={1024 * 1024}")},
-            download=True,
-        ) as peer:
-            receipt = await peer.start()
-            assert (
-                await _wait_for_partial_bytes(
-                    downloads, deadline_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
-                )
-                > 0
-            )
-            assert isinstance(peer.driver, WebDownloadDriver)
-            if ending == "job_release":
-                await peer.driver.release_context(peer.ctx.context_id)
-            else:
-                await peer.driver.shutdown()
-            assert sorted(path.name for path in downloads.iterdir()) == []
-            assert not peer.driver.holds(
-                {"download_id": receipt["download_id"]}, context_id=peer.ctx.context_id
-            )
-            origin.release.set()
-            assert peer.operation_id is not None
-            assert (await peer.record_of(peer.operation_id)).outcome is None
-    assert sorted(path.name for path in downloads.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_releasing_a_download_preserves_a_replaced_reservation(
+async def test_a_mid_body_download_has_ended_when_its_context_is_released(
     tmp_path: Path,
 ) -> None:
     downloads = tmp_path / ".perdura" / "downloads"
@@ -994,16 +853,75 @@ async def test_releasing_a_download_preserves_a_replaced_reservation(
                 )
                 > 0
             )
-            reserved = downloads / "gated"
-            assert reserved.read_bytes() == b""
-            replacement = tmp_path / "replacement"
-            replacement.write_bytes(b"unrelated replacement")
-            replacement.replace(reserved)
-            await peer.driver.release_context(peer.ctx.context_id)
-            assert reserved.read_bytes() == b"unrelated replacement"
-            assert sorted(path.name for path in downloads.iterdir()) == ["gated"]
+            await peer.effects.release_context(peer.ctx.context_id)
+            assert sorted(path.name for path in downloads.iterdir()) == []
             origin.release.set()
-    assert reserved.read_bytes() == b"unrelated replacement"
+            assert peer.operation_id is not None
+            assert (await peer.record_of(peer.operation_id)).outcome is None
+    assert sorted(path.name for path in downloads.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ("released", "whole"))
+async def test_a_download_never_replaces_a_file_that_took_its_name(
+    tmp_path: Path, ending: str
+) -> None:
+    downloads = tmp_path / ".perdura" / "downloads"
+    size = 2 * 1024 * 1024
+    with StreamingOrigin() as origin:
+        async with web_request_execution(
+            tmp_path,
+            {"url": origin.url(f"/gated?count=2&size={size // 2}")},
+            download=True,
+        ) as peer:
+            await peer.start()
+            assert (
+                await _wait_for_partial_bytes(
+                    downloads, deadline_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS
+                )
+                > 0
+            )
+            taken = downloads / "gated"
+            assert not taken.exists()
+            taken.write_bytes(b"unrelated file")
+            if ending == "released":
+                await peer.effects.release_context(peer.ctx.context_id)
+                left = {"gated"}
+            else:
+                origin.release.set()
+                saved = Path(await peer.result())
+                assert saved.stat().st_size == size
+                left = {"gated", saved.name}
+                assert len(left) == 2
+            assert {path.name for path in downloads.iterdir()} == left
+            origin.release.set()
+    assert taken.read_bytes() == b"unrelated file"
+
+
+@pytest.mark.asyncio
+async def test_a_download_gets_its_name_without_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_links(*_args: object, **_keywords: object) -> None:
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    downloads = tmp_path / ".perdura" / "downloads"
+    downloads.mkdir(parents=True)
+    (downloads / "paper.txt").write_bytes(b"mine")
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, request=request, content=b"theirs")
+    )
+    async with web_request_execution(
+        tmp_path,
+        {"url": "https://example.com/paper.txt"},
+        transport=transport,
+        download=True,
+    ) as peer:
+        monkeypatch.setattr(os, "link", no_links)
+        await peer.start()
+        saved = Path(await peer.result())
+    files = {path.name: path.read_bytes() for path in downloads.iterdir()}
+    assert files == {"paper.txt": b"mine", saved.name: b"theirs"}
 
 
 def _search_driver() -> WebSearchDriver:

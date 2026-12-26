@@ -28,7 +28,10 @@ from perdura.bootstrap.context_execution_observers import ContextExecutionObserv
 from perdura.bootstrap.context_services import ContextServices
 from perdura.bootstrap.host_services import HostServices
 from perdura.infra.inbox.scheduler import ContextScheduler
-from perdura.infra.persistence.context.layout import context_environment_root
+from perdura.infra.persistence.context.layout import (
+    context_environment_root,
+    discard_staged_download,
+)
 from perdura.infra.process.exhausted_resource import failure_to_try_again
 from perdura.infra.runtime.context_deletion import LocalContextDeletion
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -86,6 +89,7 @@ def compose_context_observers(
             runtime=context.runtime,
             owns_live_operation=owns_live_operation,
             setup_account_exists=ConfiguredSetupAccounts(context.configurations),
+            discard_file=partial(discard_staged_download, host.instance_root),
         ),
         source_bindings=EventSourceBindingRuntime(
             runtime=context.runtime,

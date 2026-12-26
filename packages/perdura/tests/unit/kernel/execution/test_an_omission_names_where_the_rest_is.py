@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from helpers.authorized_memory_store import AuthorizedMemoryStore
@@ -16,7 +15,6 @@ from helpers.builtin_plugins import builtin_implementations
 from perdura.abi.execution.long_text import (
     parse_long_text_marker,
 )
-from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -28,13 +26,12 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageMeta,
 )
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK, upstream_error_text
-from perdura.abi.tool.handle_ready import ShellInvocationIdentity
+from perdura.infra.runtime.effects.outcomes import end_not_recorded_error
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.plugins.builtin.llm_wiki.store import INDEX_FILE_NAME
-from perdura.plugins.tool.handle_completion_tasks import CompletionSettlement
 from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
@@ -157,36 +154,11 @@ def test_an_upstream_error_past_the_old_bound_is_masked_whole() -> None:
     assert _CREDENTIAL not in stated.message
 
 
-@pytest.mark.asyncio
-async def test_a_long_completion_cause_is_recorded_whole() -> None:
-    class _Operations:
-        def __init__(self) -> None:
-            self.completion = None
-
-        def handle_operation_record(self, operation_id: OperationId) -> SimpleNamespace:
-            del operation_id
-            return SimpleNamespace(phase=OperationPhase.EXECUTING)
-
-        async def complete_handle_operation(self, completion: object) -> None:
-            self.completion = completion
-
-    operations = _Operations()
-    settlement = CompletionSettlement(
-        operations=operations,
-        identity=ShellInvocationIdentity(
-            invocation_id="inv-1", command=("printf", "done")
-        ),
-        operation="shell",
-    )
+def test_a_long_cause_of_a_lost_end_is_recorded_whole() -> None:
     cause = RuntimeError("c" * 5_000)
 
-    settled = await settlement.settle_unrecorded(OperationId("completion-1"), cause)
+    error = end_not_recorded_error(cause, operation_id=OperationId("call-1"))
 
-    assert settled is True
-    assert operations.completion is not None
-    summary = operations.completion.error.developer.summary
-    assert "c" * 5_000 in summary
+    assert "c" * 5_000 in error.developer.summary
     # The work had ended when its result was lost, so nobody may call it failed.
-    assert operations.completion.status is OperationOutcome.OUTCOME_UNKNOWN
-    sentence = operations.completion.error.agent_sentence
-    assert "may or may not have taken effect" in sentence
+    assert "may or may not have taken effect" in error.agent_sentence

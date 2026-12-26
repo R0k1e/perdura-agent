@@ -1,29 +1,9 @@
-"""A background Handle completion must not outlive the Job it commands.
+"""A download must not outlive the Context that started it.
 
-A real Step starts a `web.download` and returns without awaiting it, so the
-transfer is still in flight when its Job departs. Every driver on the shared
-async Handle submission path schedules a background `asyncio.Task` that awaits
-the operation's own future and then commits `complete_handle_operation`; that
-commit reaches `JobActorAccess.submit`, which answers a departed Job with
-`JobNotFoundError`. Nothing retrieved that exception, so asyncio's default
-handler reported it after the run had already produced its result:
-
-    ERROR asyncio:default_exception_handler - Task exception was never retrieved
-    future: <Task-4654 coro=<WebDownloadDriver
-      ._complete_download_operation_and_cleanup() ...>
-      exception=JobNotFoundError("job_supervisor.py:JobSupervisor._require_actor:
-                                  Job does not exist; job_id='...' active_jobs=()")>
-
-Two contracts follow, and this file states both against the same run, because
-they are only meaningful together: a released Job's Job-scoped work is killed
-rather than left running unobserved, and a completion that still arrives for a
-released Job -- cancellation and a resolving future race, so one still can --
-commits nothing and reports nothing.
-
-The Step here drives `web`; all four drivers on that path (`shell`, `mcp`,
-`web`, `code`) share the one `HandleCompletionTasks` authority where both
-halves live, so repeating this traversal per driver would state one mechanism
-four times.
+Code starts a `web.download` and returns without awaiting it, so the transfer
+is still in flight when its Context is released. The runtime then stops the
+transfer: it writes no more bytes, commits nothing for a Context that is gone,
+and reports no exception nobody retrieved.
 """
 
 from __future__ import annotations

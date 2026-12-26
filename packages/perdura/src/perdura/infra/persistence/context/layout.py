@@ -7,8 +7,15 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+from anyio import to_thread
+from loguru import logger
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.workdir import RUNTIME_MEDIA_INPUTS_DIRECTORY
+from perdura.abi.execution.handle_work import handle_token
+from perdura.abi.execution.workdir import (
+    PRIVATE_DOWNLOADS_ROOT_RELATIVE,
+    RUNTIME_MEDIA_INPUTS_DIRECTORY,
+    staged_download_name,
+)
 from perdura.abi.plugin.manifest import plugin_name
 from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
@@ -18,7 +25,7 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.termination import core_dump_path
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 if TYPE_CHECKING:
     from perdura.kernel.instance.context_provisioning import ContextDirectory
@@ -55,6 +62,30 @@ def context_workspace_root(instance_root: Path, context_id: ContextId) -> Path:
 def context_shared_root(instance_root: Path, context_id: ContextId) -> Path:
     """The Context's one private directory, `me.agentdir`, across its Runs."""
     return context_store_root(instance_root, context_id) / "shared"
+
+
+async def discard_staged_download(
+    instance_root: Path, context_id: ContextId, operation_id: OperationId
+) -> None:
+    """Remove what a stopped Host left of a file this call was writing."""
+
+    downloads = context_shared_root(instance_root, context_id) / (
+        PRIVATE_DOWNLOADS_ROOT_RELATIVE
+    )
+    left = staged_download_name("*", handle_token(operation_id))
+
+    def discard() -> None:
+        for file in downloads.glob(left):
+            file.unlink(missing_ok=True)
+
+    try:
+        await to_thread.run_sync(discard)
+    except OSError as error:
+        logger.warning(
+            "[context] a half written download stays; operation_id={} error={}",
+            operation_id,
+            error,
+        )
 
 
 def context_app_data_dir(instance_root: Path, context_id: ContextId, name: str) -> Path:

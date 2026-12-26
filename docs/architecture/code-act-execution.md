@@ -1245,6 +1245,15 @@ chooses the service again and gives the key only when it is the same service and
 secret, still permitted, for a running search of an open Context. The search
 goes on when its code ends or its Context is paused.
 
+`web.download` is one Operation: the call returns a `WebDownloadHandle` at once,
+while the runtime runs the transfer against the Agent's `timeout` and commits the
+path of the file as the end of that same Operation. The bytes are written to a
+hidden `.part` file, which gets the name of the download, or the next free
+numbered one, only when it is whole. A download that ends earlier removes it, and
+when a Host was killed the next start of the Context removes it before it records
+the unknown outcome. A download goes on, and can be read and cancelled, when its
+code ended, its Context is paused or the Web Plugin is turned off.
+
 `web.request` is one Operation: the call returns a `WebRequestHandle` at once,
 while the runtime runs the HTTP work against the Agent's `timeout` (whose
 default is declared by `plugins/builtin/web/http_request.py`)

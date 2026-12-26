@@ -88,7 +88,6 @@ def record_handle_request(
     source: OperationRecord,
     submission: HandleOperationSubmission,
     *,
-    admission: NativeOperationAdmission | None,
     requested_at: OccurredAt,
 ) -> RecordSyscallRequest:
     """Build a durable Handle request with the exact recorded caller identity."""
@@ -112,9 +111,7 @@ def record_handle_request(
             if submission.timeout_seconds is None
             else OccurredAt(requested_at + submission.timeout_seconds)
         ),
-        host_admission=admission,
         host_handle_source_operation_id=source.operation_id,
-        host_source_operation_id=None if admission is None else source.operation_id,
     )
 
 

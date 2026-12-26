@@ -13,7 +13,6 @@ from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.released_result_delivery import ReleasedResultDelivery
 from perdura.bootstrap.code_page_versions import page_reader
-from perdura.bootstrap.code_run_downloads import CodeRunDownloads
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
 from perdura.bootstrap.context_services import ContextServices
@@ -127,7 +126,6 @@ def compose_context_scheduler(
             python_runtime.configurations, dashboard_url=host.dashboard_url
         ),
         context.execution_authorities.creation,
-        CodeRunDownloads(host.bootstrap),
         running,
     )
     code_windows = CodeWindows()

@@ -60,6 +60,7 @@ from perdura.app.event_pause import tell_damage
 from perdura.app.im_setup_restart import is_code_setup_call
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
+    discard_staged_download,
 )
 from perdura.infra.process.exhausted_resource import (
     TRY_AGAIN_SECONDS,
@@ -587,6 +588,9 @@ class ContextLanes:
 
         decision = self._operation_recovery(operation, occurred_at=self._clock())
         if decision.command is not None:
+            await discard_staged_download(
+                self._instance_root, self.context_id, operation.operation_id
+            )
             await self._submit_retry(decision.command)
 
     async def _submit(self, command: Command) -> AppendReceipt:

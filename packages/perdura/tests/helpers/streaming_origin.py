@@ -14,6 +14,7 @@ import socketserver
 import ssl
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,6 +86,7 @@ class _StreamingHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         route = self._route()
+        self.origin.asked[self.path] += 1
         if route == "/large-page":
             self._serve_large_page()
             return
@@ -249,6 +251,8 @@ class StreamingOrigin:
     host: str = "0.0.0.0"
     port: int = 0
     upload_total: int = 0
+    # How often each path was asked for, its query included.
+    asked: Counter[str] = field(default_factory=Counter)
     release: threading.Event = field(default_factory=threading.Event)
     first_block_written: threading.Event = field(default_factory=threading.Event)
     first_upload_block: threading.Event = field(default_factory=threading.Event)

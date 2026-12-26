@@ -110,13 +110,8 @@ async def _conversation(
 
 
 def _download(state: ContextView):
-    """The download itself, not the call that started it and returned its Handle."""
-
     (operation,) = (
-        item
-        for item in state.operations
-        if item.request.name == "web.download"
-        and item.host_handle_source_operation_id is not None
+        item for item in state.operations if item.request.name == "web.download"
     )
     return operation
 

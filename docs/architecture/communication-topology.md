@@ -432,9 +432,9 @@ out-of-range index or a part whose encoded size already proves it exceeds
 `max_bytes`, and returns the bytes to the Host only (`EmailAttachmentContent`).
 The email execution provider requires the account read and the
 `me.agentdir/downloads/` directory together before any fetch, then publishes the
-part through the shared `plugins/tool/download_files.py` reservation used by Web
-downloads: one basename by `attachment_basename`, a numbered suffix on collision,
-a staged write and a rename, leaving no partial file on failure.
+part through the shared `plugins/tool/download_files.py` used by Web downloads: a
+staged write, then one basename by `attachment_basename` with a numbered suffix on
+collision, leaving no partial file on failure.
 
 The watch reads no content either. For each new UID it fetches UID, FLAGS,
 RFC822.SIZE, BODYSTRUCTURE and the header as PEEK, through the same reader, so

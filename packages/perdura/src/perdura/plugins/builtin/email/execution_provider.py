@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
@@ -422,25 +422,23 @@ class EmailExecutionProvider:
         authority = StepWriteAuthority(ctx)
         directory = await destination.acquire(ctx)
         try:
-            saved = await directory.reserve(
-                attachment_basename(prepared.filename or part.name), authority
+            stage = await directory.stage(
+                attachment_basename(prepared.filename or part.name),
+                handle_token(ctx.operation_id),
+                authority,
             )
             try:
-                stage = await saved.stage(secrets.token_hex(8), authority)
-                try:
-                    async with authority.admit_filesystem_route(
-                        stage.target, required_access=FileAccess.READ_WRITE
-                    ):
-                        stage.stream.write(part.content)
-                    await stage.commit(authority)
-                finally:
-                    stage.close()
+                async with authority.admit_filesystem_route(
+                    stage.target, required_access=FileAccess.READ_WRITE
+                ):
+                    stage.stream.write(part.content)
+                saved = await stage.commit(authority)
             finally:
-                saved.close()
+                stage.close()
         finally:
             directory.close()
         return EmailAttachmentFile(
-            path=str(saved.path),
+            path=str(saved),
             name=part.name,
             content_type=part.content_type,
             size_bytes=len(part.content),

@@ -513,7 +513,6 @@ ANY_BOUNDARY_INVENTORY = {
         1,
         "runtime-schema",
     ),
-    "packages/perdura/src/perdura/plugins/builtin/web/driver.py": (2, "third-party"),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
         4,
         "external-protocol",

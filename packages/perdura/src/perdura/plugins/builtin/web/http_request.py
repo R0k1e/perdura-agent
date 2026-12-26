@@ -47,7 +47,6 @@ from perdura.abi.tool.results import KernelError
 from perdura.plugins.network_httpx import EgressAsyncTransport
 from perdura.plugins.tool.download_files import (
     DownloadDirectory,
-    DownloadFile,
     DownloadStage,
 )
 
@@ -603,14 +602,13 @@ async def _receive_body(
     blocks: AsyncIterator[bytes],
     *,
     to_file_at_once: bool,
-    open_file: Callable[[], Awaitable[tuple[DownloadFile, DownloadStage]]],
+    open_file: Callable[[], Awaitable[DownloadStage]],
     mask: SecretMask,
     job: WebTransferOperationPort,
 ) -> _ReceivedBody:
     """Keep small text inline and stream larger bodies through the retained sink."""
     held = bytearray()
     size = 0
-    destination: DownloadFile | None = None
     stage: DownloadStage | None = None
     writer: MaskedFileWriter | None = None
     starts_as_pdf = False
@@ -624,7 +622,7 @@ async def _receive_body(
             if writer is None and (
                 to_file_at_once or starts_as_pdf or size > INLINE_BODY_BYTES
             ):
-                destination, stage = await open_file()
+                stage = await open_file()
                 writer = MaskedFileWriter(stage.stream, mask)
                 await stage.authorize_write()
                 writer.write(bytes(held))
@@ -637,12 +635,12 @@ async def _receive_body(
                 await stage.authorize_write()
                 writer.write(block)
         if writer is None and (to_file_at_once or starts_as_pdf) and size:
-            destination, stage = await open_file()
+            stage = await open_file()
             writer = MaskedFileWriter(stage.stream, mask)
             await stage.authorize_write()
             writer.write(bytes(held))
             held.clear()
-        if writer is None or stage is None or destination is None:
+        if writer is None or stage is None:
             return _ReceivedBody(
                 size_bytes=size,
                 inline=bytes(held),
@@ -651,18 +649,15 @@ async def _receive_body(
             )
         await stage.authorize_write()
         writer.finish()
-        await stage.commit(job)
         return _ReceivedBody(
             size_bytes=size,
             inline=None,
-            path=destination.path,
+            path=await stage.commit(job),
             starts_as_pdf=starts_as_pdf,
         )
     finally:
         if stage is not None:
             stage.close()
-        if destination is not None:
-            destination.close()
 
 
 def _response_headers(response: httpx.Response) -> dict[str, JsonValue]:
@@ -834,17 +829,12 @@ async def _exchange(
         content_type = response_content_type(response)
         final_url = request.mask.text(str(response.url))
 
-        async def open_file() -> tuple[DownloadFile, DownloadStage]:
-            destination = await download_dir.reserve(
+        async def open_file() -> DownloadStage:
+            return await download_dir.stage(
                 filename_from_response(final_url, response, None, mask=request.mask),
+                request_id,
                 job,
             )
-            try:
-                stage = await destination.stage(request_id, job)
-                return destination, stage
-            except BaseException:
-                destination.close()
-                raise
 
         received = await _receive_body(
             response.aiter_bytes(),

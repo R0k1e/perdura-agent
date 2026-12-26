@@ -16,10 +16,6 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
 )
-from perdura.abi.execution.web_transfer_admission import (
-    WebTransferAdmission,
-    WebTransferKind,
-)
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
@@ -255,31 +251,19 @@ def _code_calls(
     *,
     ended: bool,
 ) -> bool:
-    admission = request.host_admission
-    transfer = admission if isinstance(admission, WebTransferAdmission) else None
+    if request.host_admission is not None:
+        return False
     source_id = request.host_handle_source_operation_id
     if source_id is None:
-        return transfer is None and (
-            _claimed(tx, origin) is not None if ended else runs_now(tx, origin)
-        )
+        return _claimed(tx, origin) is not None if ended else runs_now(tx, origin)
     source = tx.get(OPERATION, str(source_id))
-    if (
-        source is None
-        or source.context_id != request.context_id
-        or source.origin != origin
-        or source.phase is not OperationPhase.EXECUTING
-        or source.host_handle_source_operation_id is not None
-    ):
-        return False
-    if transfer is None:
-        return calling_code(tx, source) is not None
-    # A transfer rests on its executing call alone.
     return (
-        transfer.source_operation_id == source_id
-        and transfer.transfer_kind is WebTransferKind.DOWNLOAD
-        and source.request.name == "web.download"
-        and source.host_admission is None
-        and transfer.goal_epoch == tx.context.permission_goal_epoch
+        source is not None
+        and source.context_id == request.context_id
+        and source.origin == origin
+        and source.phase is OperationPhase.EXECUTING
+        and source.host_handle_source_operation_id is None
+        and calling_code(tx, source) is not None
     )
 
 

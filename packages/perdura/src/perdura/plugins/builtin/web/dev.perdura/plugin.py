@@ -70,7 +70,6 @@ def register(ctx: PluginContext) -> None:
                     module="factories", attribute="build_web_download_driver"
                 ),
                 WebDownloadDriver.operation_declarations(),
-                held_handle_types=frozenset({WebDownloadHandle.contract.handle_type}),
             ),
         ),
     )

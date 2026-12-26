@@ -23,7 +23,6 @@ from perdura.abi.execution.effect_admission import (
 )
 from perdura.abi.execution.event_operations import EventRequest
 from perdura.abi.execution.handle_work import HandleWork
-from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.python_value import (
@@ -173,9 +172,7 @@ from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
     HandlePublicIdentity,
     IMActivationDelivery,
-    WebDownloadIdentity,
 )
-from perdura.abi.tool.specification import HandleSpec
 from perdura.app.authorization_review import complete_recorded_ancestor_reviews
 from perdura.app.configured_search_service import select_configured_search_service
 from perdura.app.context_actor_access import (
@@ -2469,10 +2466,11 @@ class RunOwnedOperationExecutor(
         state: ContextNow,
         record: NativeOperationRecord,
         source: NativeOperationRecord | None,
-    ) -> HandleSpec:
+    ) -> None:
         """Refuse a result whose producer or reader is not this Agent's.
 
         `source` is the call that returned the Handle, None when it is none.
+        A result stays readable once the Plugin that produced it is off.
         """
 
         self.coordinator.require_held()
@@ -2488,6 +2486,8 @@ class RunOwnedOperationExecutor(
             raise ContextAccessDenied("Operation is not a Host-produced result Handle")
         try:
             spec = registry.resolve_produced_handle_spec(str(source.request.name))
+            if spec is None:
+                return
             arguments = record.request.arguments
             if (
                 source is not record
@@ -2515,7 +2515,6 @@ class RunOwnedOperationExecutor(
             raise ContextAccessDenied(
                 "Handle result is not available to this caller and actual owner"
             )
-        return spec
 
     async def _authorized_operation_result_held(
         self, prepared: _PreparedOperationResult
@@ -2721,11 +2720,13 @@ class RunOwnedOperationExecutor(
     def web_transfer_operation(
         self, operation_id: OperationId, grant: WebTransferGrant
     ) -> WebTransferOperationPort:
+        if operation_id != self.operation_id:
+            raise ContextAccessDenied("A Web transfer runs as the call that made it")
         return WebTransferOperation(
             coordinator=self.coordinator,
             grant=grant,
             read_authority_held=partial(
-                self._web_transfer_handle_held, operation_id, grant.admission
+                self._web_transfer_handle_held, grant.admission
             ),
             permission_revision=self.permission_revision,
             write_revision=partial(self._web_transfer_write_revision, operation_id),
@@ -2773,38 +2774,17 @@ class RunOwnedOperationExecutor(
         return source
 
     async def _web_transfer_handle_held(
-        self, operation_id: OperationId, admission: WebTransferAdmission
+        self, admission: WebTransferAdmission
     ) -> tuple[ContextLineage, tuple[PermissionRequirement, ...]]:
         self.coordinator.require_held()
-        state, source, record = await self.read(
+        state, source = await self.read(
             lambda rows: (
                 context_now(rows),
                 self._require_web_transfer_source(rows, admission),
-                rows.get(OPERATION, str(operation_id)),
             )
         )
         if (
-            record is None
-            or (
-                record.operation_id != self.operation_id
-                and (
-                    record.host_admission != admission
-                    or record.host_source_operation_id != self.operation_id
-                )
-            )
-            or not self._made(record)
-            or record.request.name
-            != SyscallName(
-                "web.download"
-                if admission.transfer_kind is WebTransferKind.DOWNLOAD
-                else "web.request"
-            )
-        ):
-            raise ContextAccessDenied(
-                "Web transfer requires its exact executing native Handle"
-            )
-        if (
-            record.phase is not OperationPhase.EXECUTING
+            source.phase is not OperationPhase.EXECUTING
             or state.record.lifecycle is not ContextLifecycle.OPEN
         ):
             raise PermissionUnavailableError(
@@ -2858,42 +2838,13 @@ class RunOwnedOperationExecutor(
         self, submission: HandleOperationSubmission
     ) -> None:
         self.coordinator.require_held()
-        admission = submission.host_admission
-        if admission is not None:
-            await self.live_held()
-            source = await self.read(
-                partial(self._require_web_transfer_source, admission=admission)
-            )
-            if submission.operation != "web.download" or not isinstance(
-                submission.identity, WebDownloadIdentity
-            ):
-                raise ContextAccessDenied(
-                    "Web transfer admission requires its actual Handle identity"
-                )
-            if source.phase is not OperationPhase.EXECUTING:
-                raise PermissionUnavailableError(
-                    web_transfer_requirements(admission),
-                    reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
-                )
-            if (
-                self._web_transfer_source_arguments(source).get("url")
-                != submission.identity.url
-            ):
-                raise ContextAccessDenied(
-                    "Web transfer Handle differs from its source URL"
-                )
-            await self._require_permissions_held(
-                web_transfer_requirements(admission),
-                ownership=self._web_transfer_ownership(admission, source),
-                reason="Submit this exact native Web transfer effect",
-                refusal_aliases=admission.refusal_aliases,
-            )
-        await self._submit_handle_held(submission, admission)
+        if submission.host_admission is not None:
+            raise ContextAccessDenied("A Web transfer runs as the call that made it")
+        await self._submit_handle_held(submission)
 
     async def _submit_handle_held(
         self,
         submission: HandleOperationSubmission,
-        admission: NativeOperationAdmission | None = None,
     ) -> None:
         self.coordinator.require_held()
         await self.access.now(self.caller)
@@ -2904,9 +2855,7 @@ class RunOwnedOperationExecutor(
             )
         )
         requested_at = self.clock() if existing is None else existing.requested_at
-        request = record_handle_request(
-            invoking, submission, admission=admission, requested_at=requested_at
-        )
+        request = record_handle_request(invoking, submission, requested_at=requested_at)
         if existing is not None:
             if (
                 existing.context_id != request.context_id
@@ -2914,10 +2863,8 @@ class RunOwnedOperationExecutor(
                 or existing.origin != request.origin
                 or existing.request != request.request
                 or existing.deadline_at != request.deadline_at
-                or existing.host_admission != request.host_admission
                 or existing.host_handle_source_operation_id
                 != request.host_handle_source_operation_id
-                or existing.host_source_operation_id != request.host_source_operation_id
             ):
                 raise ContextAccessDenied(
                     "Handle submission changed its recorded request"

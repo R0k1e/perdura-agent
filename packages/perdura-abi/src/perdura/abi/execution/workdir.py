@@ -19,6 +19,14 @@ PRIVATE_ATTACHMENTS_ROOT_RELATIVE = "attachments"
 # Files the Host fetched for the Agent (web downloads, email attachments), below
 # the Task-private root: the Agent-facing `me.agentdir/downloads/`.
 PRIVATE_DOWNLOADS_ROOT_RELATIVE = "downloads"
+
+
+def staged_download_name(filename: str, identifier: str) -> str:
+    """The hidden name a fetched file has until all of it is written."""
+
+    return f".{filename}.{identifier}.part"
+
+
 PRIVATE_PLUGINS_ROOT_RELATIVE = "plugins"
 # A Run's copy of each Skill's references, scripts and assets, below the
 # Agent directory at skills/<package>/<skill>/. It is not the draft root above,
@@ -136,4 +144,5 @@ __all__ = [
     "attachment_basename",
     "attachment_relative_path",
     "runtime_media_presentations_root",
+    "staged_download_name",
 ]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import posixpath
-import secrets
 from collections.abc import Sequence
 
 from perdura.abi.execution.context import StepKernelCtx
@@ -15,6 +14,7 @@ from perdura.abi.execution.context_operations import (
     parse_context_request,
     require_context_operations,
 )
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.workdir import (
     PRIVATE_DOWNLOADS_ROOT_RELATIVE,
@@ -171,22 +171,22 @@ class ContextExecutionProvider:
         authority = StepWriteAuthority(context)
         directory = await destination.acquire(context)
         try:
-            saved = await directory.reserve(filename, authority)
+            stage = await directory.stage(
+                filename,
+                handle_token(context.operation_id),
+                authority,
+            )
             try:
-                stage = await saved.stage(secrets.token_hex(8), authority)
-                try:
-                    async with authority.admit_filesystem_route(
-                        stage.target, required_access=FileAccess.READ_WRITE
-                    ):
-                        stage.stream.write(delivered.content)
-                    await stage.commit(authority)
-                finally:
-                    stage.close()
+                async with authority.admit_filesystem_route(
+                    stage.target, required_access=FileAccess.READ_WRITE
+                ):
+                    stage.stream.write(delivered.content)
+                saved = await stage.commit(authority)
             finally:
-                saved.close()
+                stage.close()
         finally:
             directory.close()
-        return str(saved.path)
+        return str(saved)
 
     async def shutdown(self) -> None:
         return None

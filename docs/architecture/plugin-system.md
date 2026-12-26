@@ -529,9 +529,9 @@ does not make private package modules ordinary import targets.
 Web operations register their class-owned operation declarations immediately.
 Their existing driver registry holds a deferred factory rather than a live driver;
 first operation acquisition opens every active Context scope before dispatch.
-Unused declarations allocate no web client or driver. Releases reach only an
-acquired driver, and retained download identities are restored through that
-same registered driver's Context-held object observation.
+Unused declarations allocate no web client or driver. A driver holds no running
+work: the runtime owns each search, request and download, so their Handles are
+read from the Operation and need no driver.
 
 Web configuration views use the shared pure ABI schema, including defaults and
 readiness projected from scoped secrets. Runtime credential names come from the

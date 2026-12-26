@@ -11,6 +11,7 @@ from typing import Protocol, runtime_checkable
 
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.operation_identity import OperationId
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import OperationOutcome, SyscallError
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.host_ports import PermissionTargetEvidence
@@ -27,10 +28,12 @@ from pydantic import BaseModel
 
 @dataclass(frozen=True)
 class HandleWorkResult:
-    """A result with the facts only a shell invocation records beside it."""
+    """A result with the facts recorded beside it."""
 
     value: JsonValue
     shell_execution: ShellExecutionInterval | None = None
+    # The pages and files this result was read from.
+    sources: tuple[SourceRead, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +157,10 @@ class EffectEntry(Protocol):
 
     def measured(self, interval: ShellExecutionInterval) -> None:
         """State when the shell command of this call ran, for its end."""
+        ...
+
+    def read_from(self, sources: tuple[SourceRead, ...]) -> None:
+        """State what the result of this call was read from, for its end."""
         ...
 
 

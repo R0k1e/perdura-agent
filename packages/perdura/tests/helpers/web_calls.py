@@ -72,17 +72,13 @@ from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import (
-    RECORD_OPERATION,
     OperationEnd,
-    RecordOperation,
-    RecordSyscallExecutionStarted,
 )
 from perdura.kernel.vfs.dispatcher import VFSDispatcher, finished_work
 from perdura.plugins.builtin.web.driver import WebDownloadDriver, WebRequestDriver
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
-    MessageId,
     OccurredAt,
     OperationId,
     RunId,
@@ -208,71 +204,17 @@ class WebRequestExecution:
         )
         return self.ctx
 
-    async def start(self):
-        if isinstance(self.prepared, PreparedHandleWork):
-            return await self._start_handle_work(self.prepared)
-        await self.ctx.require_permissions(
-            self.prepared.requirements,
-            ownership=self.prepared.ownership,
-            refusal_aliases=self.prepared.refusal_aliases,
-        )
-        source = self.ctx.operation_id
-        at = OccurredAt(self.context.held.time)
-        await self.context.held.happens(
-            RECORD_OPERATION,
-            RecordOperation(
-                operation_id=source,
-                occurred_at=at,
-                started=RecordSyscallExecutionStarted(
-                    operation_id=source,
-                    message_id=MessageId("web-fixture-source-executing"),
-                    occurred_at=at,
-                ),
-            ),
-        )
-        # The dispatcher resolves declared secret inputs once, before the
-        # provider runs; this fixture drives the same production port.
-        resolved = (
-            await self.ctx.run_owned_operations.resolve_secret_inputs(
-                self.tool_name, self.arguments
-            )
-            if self.arguments is not None
-            else None
-        )
-        with bound_secret_arguments(resolved):
-            receipt = await self.prepared.invoke(self.ctx)
-        if isinstance(receipt, SyscallResult):
-            receipt = receipt.value
-        if not isinstance(receipt, dict) or not isinstance(
-            receipt.get("operation_id"), str
-        ):
-            raise TypeError("Registered Web request did not return its Handle receipt")
-        self.operation_id = OperationId(receipt["operation_id"])
-        at = OccurredAt(self.context.held.time)
-        await self.context.held.happens(
-            RECORD_OPERATION,
-            RecordOperation(
-                operation_id=source,
-                occurred_at=at,
-                end=OperationEnd(
-                    outcome=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=receipt),
-                ),
-                end_message_id=MessageId("web-fixture-source-result"),
-            ),
-        )
-        return receipt
-
-    async def _start_handle_work(self, prepared: PreparedHandleWork) -> JsonObject:
+    async def start(self) -> JsonObject:
         """Run the call as the runtime does: its Operation becomes its Handle.
 
         A refusal before the Handle is raised here; the work's own end is
         recorded on the Operation and read with `result`.
         """
 
+        prepared = self.prepared
+        if not isinstance(prepared, PreparedHandleWork) or prepared.begin is None:
+            raise TypeError("A web transfer begins at once")
         begin = prepared.begin
-        if begin is None:
-            raise TypeError("A web request begins at once")
         operation_id, request = self.ctx.operation_id, self.ctx.request
 
         async def body(entry: EffectEntry) -> OperationEnd:
@@ -313,7 +255,7 @@ class WebRequestExecution:
         answer = await self.effects.run(EffectCall(row, body))
         self.operation_id = operation_id
         if not isinstance(answer, HandedOver):
-            raise TypeError("A web request ended without its Handle")
+            raise TypeError("A web transfer ended without its Handle")
         return answer.handle
 
     async def result(self):
@@ -406,9 +348,11 @@ async def web_request_execution(
         defaults=ExecutionSettings(),
         materializer=_WebBuiltinMaterializer(),
     )
+    effects = RunningEffects()
     executor = context.executor(
         source,
         services={
+            "cancel_handle_work": effects.cancel,
             "filesystem_projection": projection,
             "instance_state": lambda: instance,
             "configurations": configurations,
@@ -498,15 +442,11 @@ async def web_request_execution(
             if download
             else WebRequestDriver(implementations=builtin_implementations("tool-web"))
         )
-        if isinstance(driver, WebDownloadDriver):
-            await driver.open_context(context_id)
         prepared = None
-        effects = RunningEffects()
         try:
             registration = next(item for item in driver.ops() if item.name == operation)
             if registration.prepare is None:
                 raise ValueError("Registered Web request has no preparation")
-            # A download retains its directory while the calling CodeRun lives.
             with sources.held_for(context.claim.code_run_id):
                 prepared = await registration.prepare(arguments, ctx)
                 peer = WebRequestExecution(

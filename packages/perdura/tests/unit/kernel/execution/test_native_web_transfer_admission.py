@@ -38,6 +38,7 @@ from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
     WebDownloadIdentity,
 )
+from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -50,6 +51,7 @@ from perdura.kernel.operation.records import (
 from perdura.kernel.syscall.commands import (
     RECORD_OPERATION,
     RecordOperation,
+    RecordSyscallRequest,
     record_handle_request,
 )
 from perdura.primitive.identities import (
@@ -122,21 +124,8 @@ async def opened(tmp_path: Path):
         grant = await executor.prepare_web_transfer_admission(
             directory=directory, endpoint=endpoint, bindings=()
         )
-        # A request runs as the work of its own call; a download gets a Handle.
+        # A transfer runs as the work of its own call.
         operation_id = source.operation_id
-        if not request:
-            operation_id = OperationId("download-handle")
-            await executor.submit_handle_operation(
-                HandleOperationSubmission(
-                    operation_id=operation_id,
-                    identity=WebDownloadIdentity(
-                        download_id="download", url="https://download.test/file"
-                    ),
-                    operation=name,
-                    timeout_seconds=30,
-                    host_admission=grant.admission,
-                )
-            )
         return context, executor, grant, operation_id, security
 
     try:
@@ -152,20 +141,34 @@ async def _call(context: CodeCallContext, operation_id: OperationId):
     return held
 
 
-def _handle(source, operation_id: str, *, admission=None, operation="web.download"):
-    return record_handle_request(
-        source,
-        HandleOperationSubmission(
-            operation_id=OperationId(operation_id),
-            identity=WebDownloadIdentity(
-                download_id="download", url="https://download.test/file"
-            ),
-            operation=operation,
-            timeout_seconds=None if admission is None else 30,
-            host_admission=admission,
+def _submission(operation_id: str, *, admission=None, operation="web.download"):
+    return HandleOperationSubmission(
+        operation_id=OperationId(operation_id),
+        identity=WebDownloadIdentity(
+            download_id="download", url="https://download.test/file"
         ),
-        admission=admission,
+        operation=operation,
+        timeout_seconds=None if admission is None else 30,
+        host_admission=admission,
+    )
+
+
+def _handle(source, operation_id: str, *, admission=None, operation="web.download"):
+    """The request of a Handle, with the transfer v0.1.4 recorded beside it."""
+
+    request = record_handle_request(
+        source,
+        _submission(operation_id, operation=operation),
         requested_at=OccurredAt(10),
+    )
+    return RecordSyscallRequest.model_validate(
+        {
+            **dict(request),
+            "host_admission": admission,
+            "host_source_operation_id": None
+            if admission is None
+            else source.operation_id,
+        }
     )
 
 
@@ -203,7 +206,7 @@ async def _new_goal(context: CodeCallContext, source_id: OperationId) -> None:
 
 @pytest.mark.anyio
 async def test_download_admission_requires_the_exact_code_run_claim(opened) -> None:
-    context, _, grant, handle_id, _ = await opened()
+    context, _, grant, _, _ = await opened()
     admission = grant.admission
     claim = context.claim.claim_id
     assert admission.code_run_claim_id == claim
@@ -214,7 +217,7 @@ async def test_download_admission_requires_the_exact_code_run_claim(opened) -> N
             SyscallName("web.download"),
             admission,
             admission.source_operation_id,
-            handle_id,
+            OperationId("download-handle"),
             handle_source_operation_id=admission.source_operation_id,
             context_id=admission.context_id,
             run_id=None,
@@ -227,27 +230,17 @@ async def test_download_admission_requires_the_exact_code_run_claim(opened) -> N
 
 
 @pytest.mark.anyio
-async def test_native_download_registration_checks_the_recorded_source_phase(
-    opened,
-) -> None:
-    context, _, grant, handle_id, _ = await opened()
-    source = await _call(context, grant.admission.source_operation_id)
-    assert (await _call(context, handle_id)).origin == source.origin
-
-    waiting = await context.records_call(
-        "web.download", {"url": "https://download.test/file"}
-    )
-    with pytest.raises(ContextCommandRefused):
-        await _records(
-            context,
-            _handle(
-                waiting,
-                "from-a-call-not-started",
-                admission=grant.admission.model_copy(
-                    update={"source_operation_id": waiting.operation_id}
-                ),
-            ),
+async def test_a_transfer_gets_no_operation_beside_its_call(opened) -> None:
+    context, executor, grant, call_id, _ = await opened()
+    source = await _call(context, call_id)
+    with pytest.raises(ContextAccessDenied, match="as the call that made it"):
+        await executor.submit_handle_operation(
+            _submission("second", admission=grant.admission)
         )
+    with pytest.raises(ContextAccessDenied, match="as the call that made it"):
+        executor.web_transfer_operation(OperationId("second"), grant)
+    with pytest.raises(ContextCommandRefused):
+        await _records(context, _handle(source, "second", admission=grant.admission))
     other = source.model_copy(
         update={"origin": CodeRunOperationOrigin(claim_message_id=MessageId("other"))}
     )
@@ -329,14 +322,11 @@ async def test_a_handle_without_a_transfer_needs_its_executing_source(
 
 
 @pytest.mark.anyio
-async def test_settled_source_and_new_goal_do_not_erase_a_running_web_transfer_scope(
+async def test_new_code_and_a_new_goal_do_not_erase_a_running_web_transfer_scope(
     opened,
 ):
     context, executor, grant, operation_id, security = await opened()
-    await context.held.returns(
-        await _call(context, executor.operation_id),
-        {"operation_id": str(operation_id)},
-    )
+    await context.held.runs("later-code", context.inference, turn=1)
     await _new_goal(context, executor.operation_id)
     job = executor.web_transfer_operation(operation_id, grant)
     await job.require_permissions((grant.admission.endpoint,))
@@ -344,6 +334,16 @@ async def test_settled_source_and_new_goal_do_not_erase_a_running_web_transfer_s
     with pytest.raises(PermissionDeniedError) as failure:
         await job.require_permissions((grant.admission.endpoint,))
     assert grant.admission.endpoint in failure.value.requirements
+
+
+@pytest.mark.anyio
+async def test_an_ended_transfer_may_do_nothing_more(opened) -> None:
+    context, executor, grant, operation_id, _ = await opened()
+    job = executor.web_transfer_operation(operation_id, grant)
+    await context.held.returns(await _call(context, operation_id), "/a/file")
+    with pytest.raises(PermissionUnavailableError) as failure:
+        await job.require_permissions((grant.admission.endpoint,))
+    assert failure.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
 
 
 @pytest.mark.anyio
@@ -400,8 +400,22 @@ async def test_current_redirect_grant_cannot_change_the_transfer_route_or_varian
 async def test_native_roundtrip_retains_web_transfer_source_without_public_projection(
     opened,
 ):
-    context, _, grant, operation_id, _security = await opened()
-    native = await _call(context, operation_id)
+    """A download v0.1.4 recorded beside its call stays readable."""
+
+    context, _, grant, call_id, _security = await opened()
+    source = await _call(context, call_id)
+    operation_id = OperationId("download-handle")
+    request = _handle(source, operation_id, admission=grant.admission)
+    native = NativeOperationRecord.model_validate(
+        {
+            **dict(source),
+            "operation_id": operation_id,
+            "request": request.request,
+            "host_admission": request.host_admission,
+            "host_source_operation_id": request.host_source_operation_id,
+            "host_handle_source_operation_id": source.operation_id,
+        }
+    )
     restored = NativeOperationRecord.model_validate_json(native.model_dump_json())
     assert restored.host_admission == grant.admission
     assert restored.host_source_operation_id == grant.admission.source_operation_id

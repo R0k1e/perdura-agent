@@ -402,6 +402,8 @@ async def finished_work(
         if isinstance(value, HandleWorkResult):
             if value.shell_execution is not None:
                 entry.measured(value.shell_execution)
+            if value.sources:
+                entry.read_from(value.sources)
             value = value.value
         return _provider_result(value)
     raise HandleWorkTimedOut(limit, _timed_out(work))

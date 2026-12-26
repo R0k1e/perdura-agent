@@ -85,7 +85,7 @@ def _card(call: OperationRecord) -> MessageId:
 async def _transfers(
     host: LaneHost, context: str, call: OperationRecord
 ) -> tuple[OperationRecord, ...]:
-    """The ended transfers of one call. Ended code leaves them in history."""
+    """The ended transfer of one call. Ended code leaves it in history."""
 
     state = await view_context(
         host_server_state(host.app).services.runtime, ContextId(context)
@@ -93,9 +93,7 @@ async def _transfers(
     return tuple(
         operation
         for operation in state.operations
-        if getattr(operation, "host_handle_source_operation_id", None)
-        == call.operation_id
-        and operation.outcome is not None
+        if operation.operation_id == call.operation_id and operation.outcome is not None
     )
 
 

@@ -223,7 +223,7 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
             for handle in detail["handles"]
             if handle["handle_type"] == "WebDownloadHandle"
         )
-        assert download_handle["lifecycle_kind"] == "resource"
+        assert download_handle["lifecycle_kind"] == "durable_control"
         assert {protocol["kind"] for protocol in download_handle["protocols"]} >= {
             "async_result",
             "cancellable",

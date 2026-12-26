@@ -107,7 +107,6 @@ from perdura.infra.coderun.source_checks import (
     host_context_files,
 )
 from perdura.infra.inbox.scheduler import (
-    CodeRunHandleWork,
     ExecuteCodeRun,
     SettleCodeRunCallback,
 )
@@ -301,7 +300,6 @@ from perdura.kernel.run.runtime_projection import (
     with_run_security,
 )
 from perdura.kernel.syscall.operation_rows import calls_left_by_code, runs_now
-from perdura.kernel.vfs.port import IVFSDispatcher
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -614,7 +612,11 @@ class CodeCallOperations(Protocol):
 
 _DOWNLOAD = "web.download"
 _TOOL_MCP_PLUGIN = "tool-mcp"
-_DOWNLOAD_CANCEL = "web.download_cancel"
+
+# Work that goes on without its Plugin can also be cancelled without it.
+_CANCELS_OF_WORK = frozenset(
+    {"web.download_cancel", "web.request_cancel", "web.search_cancel"}
+)
 
 _AWAIT_COMPLETION = "work.await_completion"
 
@@ -708,7 +710,6 @@ class ContextCodeEffects:
     context_id: ContextId
     publications: PublicationFiles
     conversations: ContextConversationDispatcher
-    downloads: IVFSDispatcher
     running: RunningEffects
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
@@ -801,6 +802,17 @@ class ContextCodeEffects:
             return False
         return await self.running.cancel(operation_id)
 
+    async def _cancel_without_plugin(
+        self, request: SyscallRequest
+    ) -> RecordedSyscallOutcome:
+        named = request.arguments
+        cancelled = isinstance(named, dict) and await self._cancel_handle_work(
+            OperationId(str(named.get("operation_id")))
+        )
+        return RecordedSyscallSuccess(
+            result=SyscallResult(value={"ok": True, "cancelled": cancelled})
+        )
+
     async def _through_drivers(
         self,
         request: SyscallRequest,
@@ -824,6 +836,13 @@ class ContextCodeEffects:
                     refusal, type(self).__name__, operation_id=operation_id
                 )
             )
+        if (
+            entry is not None
+            and request.name in _CANCELS_OF_WORK
+            and not selected.registry.syscall_availabilities(str(request.name))
+        ):
+            await entry.start(None)
+            return await self._cancel_without_plugin(request)
         operations = replace(
             await self.operations(operation_id, origin),
             sources=None
@@ -876,7 +895,7 @@ class ContextCodeEffects:
                 deadline=LocalDeadline.idle_only(),
             )
             return await DriverCall(
-                await self._dispatcher(request, selected),
+                selected.dispatcher,
                 context,
                 selected.registry.resolve_callable_documentation,
             ).run(request, operation_id=operation_id, entry=entry)
@@ -896,8 +915,7 @@ class ContextCodeEffects:
             ),
             caller=self.context_id,
         )
-        # The Host's own driver serves a download, so the Plugins this Context
-        # disabled are read here and not from the drivers it has.
+        # Refused in these words, not as an operation this Context has no driver of.
         if request.name == _DOWNLOAD and not any(
             tool.qualified_name == _DOWNLOAD
             for tool in selected.registry.context_tool_docs(configuration).tool_specs
@@ -905,25 +923,6 @@ class ContextCodeEffects:
             raise PermissionError(
                 "Web download is outside the current tool availability"
             )
-
-    async def _dispatcher(
-        self, request: SyscallRequest, selected: ContextRuntimeView
-    ) -> IVFSDispatcher:
-        """The drivers of this call: a download of code belongs to the Host.
-
-        It outlives the process and the Run configuration that started it.
-        """
-
-        if request.name == _DOWNLOAD:
-            return self.downloads
-        if request.name == _DOWNLOAD_CANCEL and isinstance(request.arguments, dict):
-            named = str(request.arguments.get("operation_id"))
-            target = await self.runtime.contexts.read(
-                self.context_id, lambda rows: rows.get(OPERATION, named)
-            )
-            if target is not None and target.run_id is None:
-                return self.downloads
-        return selected.dispatcher
 
     async def _resting_on(
         self, request: SyscallRequest, operation_id: OperationId
@@ -1626,12 +1625,6 @@ def _has_open_call(rows: RowReader) -> bool:
     return bool(rows.page(OPERATION, RowPage(lookup=("open", "1"), limit=1)))
 
 
-class CodeRunDownloads(CodeRunHandleWork, Protocol):
-    """The Host's downloads for CodeRuns, which end with their Context."""
-
-    async def open_context(self, context_id: ContextId) -> IVFSDispatcher: ...
-
-
 class _ResidentCodeRuns:
     """The CodeRuns of one resident process, each committing at its settlement.
 
@@ -1832,7 +1825,6 @@ class ContextCodeRuntimeFactory:
     conversations: ContextConversationDispatcher
     capabilities: ContextCapabilitiesQuery
     creation: ContextAgentCreation
-    downloads: CodeRunDownloads
     running: RunningEffects = field(default_factory=RunningEffects)
 
     async def workspace_routes(
@@ -1872,7 +1864,6 @@ class ContextCodeRuntimeFactory:
         registry = runtime.configurations.runtime_for(
             await runtime.configurations.prepared_resident(context_id)
         ).registry
-        downloads = await self.downloads.open_context(context_id)
         for operation in waiting:
             await self._effects(
                 ContextCodeEffects(
@@ -1880,7 +1871,6 @@ class ContextCodeRuntimeFactory:
                     context_id,
                     files,
                     self.conversations,
-                    downloads,
                     self.running,
                     files.network,
                     self.capabilities,
@@ -1917,13 +1907,10 @@ class ContextCodeRuntimeFactory:
         )
 
     def owns(self, context_id: ContextId, operation_id: OperationId) -> bool:
-        return self.running.owns(context_id, operation_id) or self.downloads.owns(
-            context_id, operation_id
-        )
+        return self.running.owns(context_id, operation_id)
 
     async def release_context(self, context_id: ContextId) -> None:
         await self.running.release_context(context_id)
-        await self.downloads.release_context(context_id)
 
     def _call_operations(
         self,
@@ -2106,7 +2093,6 @@ class ContextCodeRuntimeFactory:
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
-        downloads = await self.downloads.open_context(owner)
         network = context_task_network(
             runtime,
             policy=file_policy,
@@ -2122,7 +2108,6 @@ class ContextCodeRuntimeFactory:
                     owner,
                     ManagedPublicationFileSource(process, filesystem),
                     self.conversations,
-                    downloads,
                     self.running,
                     network,
                     self.capabilities,

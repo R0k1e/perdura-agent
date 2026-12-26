@@ -7,7 +7,7 @@ goes on, when it waits for an approval its Context still allows, or ends.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -59,6 +59,13 @@ class OperationRecoveryRuntime(ContextReads, Protocol):
     ) -> AppendReceipt: ...
 
 
+type DiscardFile = Callable[[ContextId, OperationId], Awaitable[None]]
+
+
+async def _no_file(_context: ContextId, _operation: OperationId) -> None:
+    return None
+
+
 async def _no_setup_account(_context: ContextId, _platform: str, _name: str) -> bool:
     return False
 
@@ -68,6 +75,8 @@ class RecordedOperationRecovery:
     runtime: OperationRecoveryRuntime
     owns_live_operation: Callable[[OperationId], bool] = lambda _: False
     setup_account_exists: SetupAccountExists = _no_setup_account
+    # Removes the half written file a lost call left.
+    discard_file: DiscardFile = _no_file
 
     async def catch_up(self, context_id: ContextId) -> None:
         now = self.runtime.command_time()
@@ -93,6 +102,7 @@ class RecordedOperationRecovery:
                 end = await lost_setup_end(
                     operation, setup, account_exists=self.setup_account_exists
                 )
+            await self.discard_file(context_id, operation.operation_id)
             command_id = derive_syscall_command_id(
                 operation.operation_id, f"recovered-{end.outcome.value}"
             )
