@@ -12,7 +12,7 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.infra.persistence.message_log.context_row_reads import ContextRowReader
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.reads import ContextRows, StandingAnswers, StandingQuestion
-from perdura.kernel.context.rows import SETTINGS, SUBSCRIPTION
+from perdura.kernel.context.rows import INPUT, SETTINGS, SUBSCRIPTION
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowStore, StoredRow
 
@@ -74,6 +74,18 @@ async def test_a_question_rests_on_what_a_question_inside_it_read(
         assert answers.find(outer) is not None
         assert answers.after({written}, position).find(outer) is None
         assert answers.after({"another kind"}, position).find(outer) is not None
+
+
+async def test_a_number_from_a_lookup_ends_with_a_commit_to_its_kind(
+    reader: ContextRowReader,
+) -> None:
+    taken = StandingQuestion(lambda rows: rows.counts(INPUT, "untold").total())
+    position = reader.read(lambda rows: rows.position)
+    answers = StandingAnswers(position)
+
+    assert reader.read(taken, answers) == 0
+    assert answers.find(taken) is not None
+    assert answers.after({INPUT.name}, position).find(taken) is None
 
 
 class _WithoutSettings:

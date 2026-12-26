@@ -386,7 +386,7 @@ class RowReader:
         """How many rows each value of a lookup has. It reads no row."""
 
         self._require_lookup(kind, lookup)
-        return Counter(self._store.values(kind.name, lookup))
+        return Counter(self._asking(kind.name).values(kind.name, lookup))
 
     def keys[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str, value: str
