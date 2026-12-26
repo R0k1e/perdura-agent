@@ -899,6 +899,7 @@ class ScriptedSMTPServer:
         starttls: ssl.SSLContext | None = None,
         hold_greeting: bool = False,
         refuse_login: bool = False,
+        echo_auth_on_refusal: bool = False,
         response_delay: float = 0.0,
         hold_data: bool = False,
         reject_first_data: bool = False,
@@ -911,6 +912,7 @@ class ScriptedSMTPServer:
         self._implicit_tls = implicit_tls
         self._starttls = starttls
         self.refuse_login = refuse_login
+        self._echo_auth_on_refusal = echo_auth_on_refusal
         self._xoauth2 = xoauth2
         self._xoauth2_challenge = xoauth2_challenge
         self._xoauth2_refusal = xoauth2_refusal
@@ -1092,7 +1094,12 @@ class ScriptedSMTPServer:
                                 stream.flush()
                                 continue
                         if not accepted:
-                            stream.write(b"535 5.7.8 authentication failed\r\n")
+                            if self._echo_auth_on_refusal:
+                                stream.write(
+                                    f"535 5.7.8 Auth rejected payload={line}\r\n".encode()
+                                )
+                            else:
+                                stream.write(b"535 5.7.8 authentication failed\r\n")
                         else:
                             stream.write(b"235 authenticated\r\n")
                     elif upper == "MAIL":

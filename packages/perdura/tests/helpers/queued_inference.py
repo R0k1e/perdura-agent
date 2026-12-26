@@ -1807,6 +1807,7 @@ class ScriptedModel:
     model_name: str = SCRIPTED_MODEL_ID
     stream: bool | None = None
     context_window: int | None = None
+    api_key: str = SCRIPTED_PROVIDER_API_KEY
 
     def entry(self, inference_port: int) -> ModelEntryPatch:
         route = UNSTREAMED_ROUTE if self.stream is False else ""
@@ -1815,7 +1816,7 @@ class ScriptedModel:
             "protocol": self.protocol,
             "model_name": self.model_name,
             "api_base": f"http://127.0.0.1:{inference_port}{route}/v1",
-            "api_key": SCRIPTED_PROVIDER_API_KEY,
+            "api_key": self.api_key,
         }
         if self.stream is not None:
             model_entry["stream"] = self.stream
