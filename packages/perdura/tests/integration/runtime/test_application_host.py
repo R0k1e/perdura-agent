@@ -176,10 +176,12 @@ async def test_builtin_plugin_loading_does_not_starve_event_loop(
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(_load_plugins)
-        await loader_entered.wait()
-        assert loader_completed.is_set() is False
-        await anyio.sleep(0)
-        loader_release.set()
+        try:
+            await loader_entered.wait()
+            assert loader_completed.is_set() is False
+            await anyio.sleep(0)
+        finally:
+            loader_release.set()
         await loader_completed.wait()
         task_group.cancel_scope.cancel()
 

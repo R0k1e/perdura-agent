@@ -1015,12 +1015,14 @@ async def test_open_validates_existing_store_without_blocking_event_loop(
             )
 
         task_group.start_soon(open_existing_store)
-        validation_did_start = await anyio.to_thread.run_sync(
-            validation_started.wait,
-            1.0,
-        )
-        assert validation_did_start
-        release_validation.set()
+        try:
+            validation_did_start = await anyio.to_thread.run_sync(
+                validation_started.wait,
+                1.0,
+            )
+            assert validation_did_start
+        finally:
+            release_validation.set()
 
     assert len(opened) == 1
     await opened[0].close()

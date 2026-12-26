@@ -115,8 +115,10 @@ async def test_expired_queued_work_never_reaches_the_handler() -> None:
     async with anyio.create_task_group() as group:
         group.start_soon(_ask_length, mailbox.ref, "live")
         request = await mailbox.receive()
-        assert request.input == "live"
-        await request.reply(4)
+        try:
+            assert request.input == "live"
+        finally:
+            await request.reply(4)
 
     await mailbox.close()
 

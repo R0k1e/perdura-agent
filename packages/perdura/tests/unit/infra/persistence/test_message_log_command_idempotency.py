@@ -267,13 +267,15 @@ async def test_one_log_serializes_append_and_read_without_partial_batch(
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(append_batch)
-        entered = await run_sync_in_worker_thread(
-            first_insert_entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-        )
-        assert entered
-        task_group.start_soon(read_batch)
-        await reader_started.wait()
-        release_first_insert.set()
+        try:
+            entered = await run_sync_in_worker_thread(
+                first_insert_entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+            assert entered
+            task_group.start_soon(read_batch)
+            await reader_started.wait()
+        finally:
+            release_first_insert.set()
 
     assert tuple(message.meta.id for _, _, message in observed[0]) == (
         MessageId("message-concurrent-1"),
@@ -323,13 +325,15 @@ async def test_cancelled_append_rolls_back_before_connection_reuse(
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(append_then_cancel)
-        await cancel_scope_ready.wait()
-        entered = await run_sync_in_worker_thread(
-            insert_entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
-        )
-        assert entered
-        scopes[0].cancel()
-        release_insert.set()
+        try:
+            await cancel_scope_ready.wait()
+            entered = await run_sync_in_worker_thread(
+                insert_entered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+            assert entered
+            scopes[0].cancel()
+        finally:
+            release_insert.set()
 
     await connection.execute("DROP TRIGGER block_message_log_insert")
     assert await log.high_water() == LogPosition(0)

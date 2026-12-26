@@ -483,11 +483,13 @@ async def test_list_provider_models_cancellation_does_not_abandon_lister() -> No
 
     async with anyio.create_task_group() as task_group:
         task_group.start_soon(run_discovery)
-        await anyio.to_thread.run_sync(lister_started.wait)
-        cancel_scope.cancel()
-        await anyio.sleep(0)
-        assert not operation_finished.is_set()
-        release_lister.set()
+        try:
+            await anyio.to_thread.run_sync(lister_started.wait)
+            cancel_scope.cancel()
+            await anyio.sleep(0)
+            assert not operation_finished.is_set()
+        finally:
+            release_lister.set()
 
     assert operation_finished.is_set()
 
