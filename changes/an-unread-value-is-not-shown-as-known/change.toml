@@ -13,7 +13,7 @@ statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolid
 
 [change.contract]
 version = 1
-approved_base = "c01b21ea8e12b3c7446deccc3d5a9265c5a7d264" # pragma: allowlist secret
+approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
