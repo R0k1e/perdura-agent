@@ -16,7 +16,10 @@ from pathlib import Path
 import httpx
 import pytest
 import requests
-from helpers.subprocess_environment import host_subprocess_environment
+from helpers.subprocess_environment import (
+    host_subprocess_environment,
+    subprocess_environment,
+)
 from refuse_outside import ALLOWED_ENV, RECORD_ENV, OutsideReached, take_attempts
 
 _OUTSIDE = "192.0.2.1"
@@ -151,7 +154,7 @@ def test_a_handled_refusal_fails_its_test_and_a_marker_lifts_it(tmp_path: Path) 
         ),
         cwd=Path(__file__).parents[5],
         # A local run leaves the marked tests to CI; this one is about them.
-        env={**os.environ, "PERDURA_LOCAL_TEST_POLICY": "0"},
+        env=subprocess_environment(PERDURA_LOCAL_TEST_POLICY="0"),
         capture_output=True,
         text=True,
         check=False,
