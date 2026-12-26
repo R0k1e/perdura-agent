@@ -5538,13 +5538,12 @@
     "settled_at": "<time>",
     "phase": "succeeded",
     "reasons": [
-     "message"
+     "communication.message_posted"
     ],
     "inputs": [
      {
       "message_id": "<message 55>",
       "name": "communication.message_posted",
-      "kind": "message",
       "event": "user_message"
      }
     ],
@@ -5581,13 +5580,12 @@
     "settled_at": "<time>",
     "phase": "succeeded",
     "reasons": [
-     "message"
+     "communication.message_posted"
     ],
     "inputs": [
      {
       "message_id": "<message 56>",
       "name": "communication.message_posted",
-      "kind": "message",
       "event": "user_message"
      }
     ],
@@ -5624,13 +5622,12 @@
     "settled_at": "<time>",
     "phase": "failed",
     "reasons": [
-     "message"
+     "communication.message_posted"
     ],
     "inputs": [
      {
       "message_id": "<message 57>",
       "name": "communication.message_posted",
-      "kind": "message",
       "event": "user_message"
      }
     ],
@@ -5661,7 +5658,8 @@
     "total_cost": null
    }
   ],
-  "omitted_rows": 0
+  "omitted_rows": 0,
+  "unavailable_context_ids": []
  },
  "cli_observed_context": {
   "context_id": "<context 1>",
@@ -5764,7 +5762,8 @@
  },
  "cli_maintenance": {
   "rows": [],
-  "omitted_rows": 0
+  "omitted_rows": 0,
+  "unavailable_context_ids": []
  },
  "cli_export": {
   "cache_write_input_tokens": null,

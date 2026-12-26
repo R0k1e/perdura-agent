@@ -203,10 +203,9 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
                 retained = await wait_for_context_state(
                     server,
                     context_id=str(owner),
-                    predicate=lambda state: sum(
+                    predicate=lambda state: any(
                         item.source_context_id == child_id for item in state.inputs
-                    )
-                    >= 2,
+                    ),
                     what="the ordinary reply retained on the parent's owning Context",
                 )
                 if pause_before_reply:
@@ -310,28 +309,25 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             settled = await view_context(
                 host_server_state(host.app).services.runtime, owner
             )
-            received = [
+            # Each Agent reads what the other wrote as an input. What it wrote
+            # itself lies in the shared store of the child and is no input.
+            (received,) = (
                 item for item in settled.inputs if item.source_context_id == child_id
-            ]
-            assert {item.source_message_id for item in received} == {
-                request.message_id,
-                response.message_id,
-                ack.message_id,
+            )
+            assert received.source_message_id == response.message_id
+            assert received.message_id != received.source_message_id
+            assert (
+                str(settled.find_input(received.message_id).meta.name)
+                == "context.message_received"
+            )
+            assert {request.message_id, response.message_id, ack.message_id} <= {
+                item.message_id for item in settled.messages
             }
-            assert len(received) == 3
-            assert all(item.message_id != item.source_message_id for item in received)
-            for item in received:
+            assert child.find_input(response.message_id) is None
+            for sent in (request, ack):
+                assert settled.find_input(sent.message_id) is None
                 assert (
-                    str(settled.find_input(item.message_id).meta.name)
-                    == "context.message_received"
-                )
-                assert settled.find_input(item.source_message_id) is None
-                # The child's own post joins its tail without an Inbox frame.
-                if item.source_message_id == response.message_id:
-                    assert child.find_input(item.source_message_id) is None
-                    continue
-                assert (
-                    str(child.find_input(item.source_message_id).meta.name)
+                    str(child.find_input(sent.message_id).meta.name)
                     == "communication.message_posted"
                 )
             parent_runs = len(settled.inference_facts)
@@ -345,14 +341,9 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             )
             assert len(recovered_parent.inference_facts) == parent_runs
             assert len(recovered_child.inference_facts) == child_runs
-            assert (
-                len(
-                    [
-                        item
-                        for item in recovered_parent.inputs
-                        if item.source_context_id == child_id
-                    ]
-                )
-                == 3
-            )
+            assert [
+                item.source_message_id
+                for item in recovered_parent.inputs
+                if item.source_context_id == child_id
+            ] == [response.message_id]
             assert inference.request_count == 11
