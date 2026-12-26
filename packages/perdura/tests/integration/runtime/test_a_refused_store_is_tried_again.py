@@ -161,7 +161,8 @@ async def test_a_workspace_opens_again_when_descriptors_are_free(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ()):
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        inference.answer_when("instructions_revision", "Noted.")
         workspace = await _workspace(root)
         opens = _Opens(monkeypatch, context_store_path(root, ContextId(workspace)))
         opens.fault = _full_disk
@@ -187,7 +188,8 @@ async def test_a_workspace_opens_again_when_the_disk_has_space(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ()):
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        inference.answer_when("instructions_revision", "Noted.")
         workspace = await _workspace(root)
         opens = _Opens(monkeypatch, context_store_path(root, ContextId(workspace)))
         opens.fault = _full_disk
@@ -218,7 +220,8 @@ async def test_a_store_refused_without_a_reason_is_not_called_damaged(
     """SQLite says only that it cannot open the file, which is a directory here."""
 
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ()):
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        inference.answer_when("instructions_revision", "Noted.")
         workspace = await _workspace(root)
         store = context_store_path(root, ContextId(workspace))
         aside = store.with_name("aside")
@@ -302,7 +305,10 @@ async def test_a_commit_refused_by_a_full_disk_leaves_the_workspace_usable(
         connections.append(connect(*arguments, **options))
         return connections[-1]
 
-    async with scripted_inference(root, monkeypatch, ()):
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        # Each accepted change may be told in a request of its own.
+        for _ in range(2):
+            inference.answer_when("instructions_revision", "Noted.")
         workspace = await _workspace(root)
         store = context_store_path(root, ContextId(workspace))
         monkeypatch.setattr(aiosqlite, "connect", recorded)
