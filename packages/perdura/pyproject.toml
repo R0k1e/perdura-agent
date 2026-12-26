@@ -31,7 +31,7 @@ dependencies = [
     "uvicorn>=0.34.0",
     "uvloop>=0.22.1",
     "returns>=0.26.0",
-    "anyio>=4.12.1",
+    "anyio>=4.16.0",
     "apscheduler>=3.10,<4",
     "aiosqlite>=0.20",
     "icontract>=2.7.3",
@@ -150,7 +150,7 @@ dev = [
 # tests/unit/architecture/test_the_sealed_runtime_holds_what_the_sandbox_imports.py
 # imports every sandbox-reachable module with only this closure importable.
 sandbox-runtime = [
-    "anyio>=4.12.1",
+    "anyio>=4.16.0",
     "cel-python>=0.5.0",
     "click",
     "cloudpickle>=3.1.2",
