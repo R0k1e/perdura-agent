@@ -35,6 +35,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
     InferenceNote,
     InferencePhase,
+    ReleasedRunState,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
@@ -300,6 +301,25 @@ async def test_a_reminder_is_never_followed_by_another(tmp_path: Path) -> None:
         reminded,
     )
     assert await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS)) is None
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("found", "reminds"),
+    [
+        (ReleasedRunState.ENDED, False),
+        (ReleasedRunState.STOPPED, False),
+        (ReleasedRunState.GOES_ON, True),
+    ],
+)
+async def test_only_a_released_run_that_went_on_is_followed_by_a_reminder(
+    tmp_path: Path, found: ReleasedRunState, reminds: bool
+) -> None:
+    store = await _agent(
+        tmp_path, _ended("released", at_upgrade=found), work_item("task")
+    )
+    reminder = await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS))
+    assert (reminder is not None) is reminds
     await store.log.close()
 
 

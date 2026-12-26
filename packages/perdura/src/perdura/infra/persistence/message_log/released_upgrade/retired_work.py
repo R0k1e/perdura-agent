@@ -78,6 +78,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
     InferencePhase,
     InferenceTurnRecord,
+    ReleasedRunState,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.events.models import EventSubscriptionRecord
@@ -389,6 +390,14 @@ class _Ending:
     lifecycle: InferenceLifecycle
     settlement: tuple[Command, tuple[Message, ...]] | None = None
 
+    @property
+    def found(self) -> ReleasedRunState:
+        if self.settlement is not None:
+            return ReleasedRunState.STOPPED
+        if self.lifecycle.phase is InferencePhase.QUEUED:
+            return ReleasedRunState.GOES_ON
+        return ReleasedRunState.ENDED
+
 
 def _ending(
     run: _Run, *, control: str | None, at: float, recorded: int | None
@@ -545,12 +554,7 @@ def _admission(
             "execution_skills": run.execution_skills,
             "lifecycle": ending.lifecycle,
             "name": name,
-            # A Run told its creator what it delivered when it parked or
-            # ended; one the Host stopped while it ran had not, whether the
-            # upgrade ends it or it goes on.
-            "owes_results": ending.settlement is not None
-            or ending.lifecycle == InferenceLifecycle(),
-            "ended_before_upgrade": ending.lifecycle != InferenceLifecycle(),
+            "at_upgrade": ending.found,
             "released_started_at": run.started_at,
         }
     )

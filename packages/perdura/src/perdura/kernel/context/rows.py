@@ -60,6 +60,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
     NamespaceView,
     NamingFigures,
+    ReleasedRunState,
     TurnFigures,
     code_run_source,
 )
@@ -439,7 +440,7 @@ INFERENCE = EndingKind(
         "figures": _naming_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "owes_results": lambda row: _when(
-            row.owes_results and row.origin.run_id is not None
+            row.at_upgrade in {ReleasedRunState.STOPPED, ReleasedRunState.GOES_ON}
         ),
         "ended_by": lambda row: (
             None if row.lifecycle is None else _text(row.lifecycle.terminal_message_id)

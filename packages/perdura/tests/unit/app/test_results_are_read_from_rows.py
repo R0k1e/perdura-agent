@@ -20,7 +20,10 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_deliveries import ContextAgentDeliveries
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.kernel.context.code_run_state import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    ReleasedRunState,
+)
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.rows import RESULT_VERSION, ContextTransaction
 from perdura.kernel.context.work.commands import COMPLETE_WORK, START_WORK
@@ -257,7 +260,7 @@ async def test_only_a_marked_run_still_owes_its_results(tmp_path: Path) -> None:
     store = await open_context_store(
         tmp_path / "domain.db",
         file,
-        cast("Any", ran("stopped", owes_results=True)),
+        cast("Any", ran("stopped", at_upgrade=ReleasedRunState.STOPPED)),
         cast("Any", ran("told")),
         work_item("own"),
         work_item("asked", delegation=asked),

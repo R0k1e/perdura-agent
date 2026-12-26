@@ -54,7 +54,7 @@ class ContextResultDelivered(InputFact):
 
 # The creator's own input: a released child tells it once its store opens.
 # Only ReleasedResultDelivery submits this command, and only for an Inference
-# the upgrade marked `owes_results`, so a native child never sends it.
+# the upgrade found not ended, so a native child never sends it.
 class RecordContextResultDelivered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

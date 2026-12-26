@@ -7,7 +7,7 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "inference": PersistedStructure(
-        digest="27cdfce168c3703201f648f9dde60f57fa9b2cd725b98423b9604aaf2399d5c6"  # pragma: allowlist secret
+        digest="780ec345dbbb87887b652f37c23557cce46f8344870f6bf456bddbf0219a7833"  # pragma: allowlist secret
     ),
     "note": PersistedStructure(
         digest="3b6c403807007cd880971f0d27729349c86af9ebffa7833aba18b9f4805bbbc5"  # pragma: allowlist secret
@@ -19,7 +19,7 @@ ROWS: dict[str, PersistedStructure] = {
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("inference.admitted"): PersistedStructure(
-        digest="27cdfce168c3703201f648f9dde60f57fa9b2cd725b98423b9604aaf2399d5c6"  # pragma: allowlist secret
+        digest="780ec345dbbb87887b652f37c23557cce46f8344870f6bf456bddbf0219a7833"  # pragma: allowlist secret
     ),
     MessageName("inference.terminated"): PersistedStructure(
         digest="8db524e39daff8f087c74d015ef150c7bc0c01902cbe694fd4e86c3ebc02e9fc"  # pragma: allowlist secret
