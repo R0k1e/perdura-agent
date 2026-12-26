@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "operator-commands-say-what-does-not-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Verify that every perdura CLI command, subcommand, and option still behaves on the new storage core as v0.1.4 does, with Host running, Host stopped, upgraded from v0.1.4, and with a damaged row, repairing CLI faults and proving gaps with real CLI tests."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized verifying every perdura CLI command against v0.1.4 on the new storage core, repairing non-core CLI faults with red tests first, handing over upgrade, permission or storage core faults, and adding consolidated CLI integration tests."
+
+[change.contract]
+version = 1
+approved_base = "9f543ec01fb9776ab9898cf202ae7d18bdd7a47e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Every perdura CLI command and subcommand is inventoried with its reads, writes, and real-CLI test coverage."
+acceptance = ["Inventory table covers all 17 commands and their subcommands and options.", "Unproven subcommands are exercised against v0.1.4 and the current tip with Host running and stopped, on an upgraded v0.1.4 store, and with a damaged row."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Every unintended CLI difference from v0.1.4 outside upgrade, permission, or storage core is repaired at the cause with a red-first test, and coverage gaps are closed with consolidated real-CLI tests."
+acceptance = ["Each repaired fault has a failing test before the fix and passes after.", "Core upgrade, permission, or storage faults are documented with minimal reproducers instead of edited.", "Targeted tests and static checks pass."]
+
+[change.contract.autonomy]
+allowed = ["Repair CLI faults at their cause", "Add consolidated CLI tests to close coverage gaps"]
+requires_confirmation = ["Changes to upgrade, permission, or storage core", "Changes to kernel/communication, scheduler policy, HostApprovalGrants, interaction_use_cases, or task_permissions"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Inventory every CLI command, subcommand, option, and existing real-CLI test."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Compare tip against v0.1.4 on running and stopped Hosts, upgraded v0.1.4 stores, and damaged rows; repair non-core CLI faults one commit each and add consolidated tests."
