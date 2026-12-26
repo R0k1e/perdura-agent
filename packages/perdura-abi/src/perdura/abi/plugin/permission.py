@@ -342,6 +342,9 @@ class RuntimeResourcePermissionObject(_PermissionObject):
 
     @property
     def decided_by(self) -> PermissionDecider:
+        # A Plugin names its own running work in free text, so an unknown kind
+        # is valid. The Host builds what a person answers through
+        # person_answered_object, which refuses a kind that is not listed.
         if self.resource_kind in PERSON_ANSWERED_RESOURCES:
             return PermissionDecider.PERSON
         return PermissionDecider.NOBODY

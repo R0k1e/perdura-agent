@@ -6,21 +6,13 @@ from perdura.abi.plugin.permission import (
     PermissionConfiguration,
     PermissionDecider,
     PermissionLevel,
-    PermissionObjectKind,
     PermissionRuleLifetime,
     PermissionRuleProvenance,
     PermissionRulesDraft,
 )
+from perdura.abi.plugin.permission_presentation import permission_object_label
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import CommandId, ContextId
-
-# How a refusal calls an object and its always-allow entry.
-_SANDBOX_WORDS = {
-    PermissionObjectKind.FILESYSTEM: ("a file", "the path"),
-    PermissionObjectKind.NETWORK_ENDPOINT: ("a network address", "the address"),
-    PermissionObjectKind.PLUGIN_BINDING: ("a change to a Plugin", "the Plugin"),
-    PermissionObjectKind.EXECUTION_ENVIRONMENT: ("a command", "the command"),
-}
 
 
 def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
@@ -29,10 +21,10 @@ def rule_without_effect(draft: PermissionRulesDraft) -> str | None:
     for item in draft.rules:
         decider = item.object.decided_by
         if decider is PermissionDecider.SANDBOX_MODE:
-            named, entry = _SANDBOX_WORDS[item.object.kind]
             return (
-                f"A rule cannot block or allow {named}. "
-                f"Set the sandbox mode, or remove {entry} from always-allow."
+                "A rule cannot block or allow this: "
+                f"{permission_object_label(item.object)}. "
+                "Set the sandbox mode, or remove its entry from always-allow."
             )
         if item.level is PermissionLevel.NONE and decider is PermissionDecider.NOBODY:
             return (

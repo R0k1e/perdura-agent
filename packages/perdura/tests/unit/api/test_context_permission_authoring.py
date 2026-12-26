@@ -128,10 +128,18 @@ _EVERYTHING = AllPermissionObjects(instance_id=LOCAL_INSTANCE_ID)
 @pytest.mark.parametrize(
     ("target", "level", "refusal"),
     [
-        (_FILE, "none", "allow a file. Set the sandbox mode, or remove the path"),
-        (_ADDRESS, "none", "a network address. Set the sandbox mode, or remove the"),
-        (_binding_requirement().object, "read_write", "a change to a Plugin. Set"),
-        (_COMMAND, "read_write", "a command. Set the sandbox mode, or remove the"),
+        (_FILE, "none", "allow this: Host path '/srv/notes.txt'. Set the sandbox mode"),
+        (_ADDRESS, "none", "host endpoint api.example.com:443. Set the sandbox mode"),
+        (
+            _binding_requirement().object,
+            "read_write",
+            "Plugin 'email' in Context leaf. Set",
+        ),
+        (
+            _COMMAND,
+            "read_write",
+            "host execution as '501' in Context leaf. Set the sandbox",
+        ),
         (_EVERYTHING, "read_write", "A rule cannot allow everything."),
     ],
     ids=["file", "address", "plugin", "command", "everything"],
