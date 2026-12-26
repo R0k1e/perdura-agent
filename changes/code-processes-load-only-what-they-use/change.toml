@@ -1,0 +1,50 @@
+[change]
+schema_version = 2
+id = "code-processes-load-only-what-they-use"
+
+[change.source]
+kind = "human_direction"
+summary = "Every active Context keeps a resident code process (and macOS keeps a spare), and isolated_bootstrap plus bootstrap currently imports unused kernel, plugin-loader, and persistence modules, multiplying startup CPU and resident memory across active Contexts."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-26
+statement = "Authorized one member so the sandbox code process loads only what it uses by moving pure shared types and helpers out of heavy modules, keeping Agent-visible surfaces and released Plugin interfaces intact, adding a forbidden-module test, and measuring startup and multi-Context Host memory before and after. The change was written on an earlier base; on 2026-12-26 the coordinating Agent, not the owner, had it carried onto the line with one call path, with the split made again on the modules of that line, and on 2026-12-27 once more onto the last base before the release."
+
+[change.contract]
+version = 1
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Starting the sandbox code process loads only modules used by sandbox execution and excludes unused kernel, plugin-loader, persistence-layout, and Host application modules."
+acceptance = ["Measured modules, CPU, wall time to ready, and resident memory at ready and after a first small program decrease compared to base.", "A regression test fails if the sandbox code process imports forbidden Host-only modules again."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Agent-visible code execution surfaces, errors, reprs, traceback module names, stored CodeRun row forms, and released Plugin ABI import paths remain unchanged."
+acceptance = ["Sandbox, spare-process, confinement, foreign-plugin, cross-step variable, and restart integration tests pass.", "Real Host measurement with several Contexts shows reduced resident memory per code process, and prepare plus static checks pass.", "The packages of release 0.1.4 import every name where that release had it.", "A namespace that release 0.1.4 saved with an object of a moved class is restored."]
+
+[change.contract.autonomy]
+allowed = ["Move pure shared types and helpers into lightweight modules imported by both Host and sandbox", "Split code_run_state.py while keeping its rows and stored forms unchanged"]
+requires_confirmation = ["Editing kernel/context/current_state_rows.py, delegation, history, communication message shapes, scheduler policy, approval grants, or interaction/task permission use cases", "Changing Agent-visible names, reprs, traceback module names, or released Plugin ABI import paths"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Measure baseline sandbox code process startup, post-program RSS, and multi-Context Host code-process RSS, and audit unused loaded modules by size and import chain."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Move pure shared types and helpers into lightweight modules so bootstrap and its sandbox helpers stop importing unused heavy modules."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-001"]
+action = "Add a forbidden-module import regression test for the sandbox code process."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-001", "REQ-002"]
+action = "Run focused sandbox integration tests, measure after-change standalone and multi-Context Host metrics, and run prepare and static checks."
