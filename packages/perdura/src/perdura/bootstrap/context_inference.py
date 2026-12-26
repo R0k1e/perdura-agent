@@ -288,7 +288,7 @@ class ContextCodeInferenceExecutor:
                 ContextSections(head=sections_head(rows)).wants_budget_request(),
             ),
         )
-        if rendered.omitted and wants_maintenance:
+        if (rendered.omitted or rendered.shortened) and wants_maintenance:
             await request_maintenance(
                 self.writer,
                 context_id=context_id,
@@ -298,8 +298,10 @@ class ContextCodeInferenceExecutor:
                     )
                 ),
                 reason=(
-                    f"{BUDGET_REASON_PREFIX}: {len(rendered.omitted)} tail entries "
-                    "did not fit"
+                    f"{BUDGET_REASON_PREFIX}: {rendered.shortened} did not fit whole"
+                    if rendered.shortened
+                    else f"{BUDGET_REASON_PREFIX}: {len(rendered.omitted)} tail "
+                    "entries did not fit"
                 ),
                 occurred_at=self.clock(),
                 deadline=self.admission_deadline(),

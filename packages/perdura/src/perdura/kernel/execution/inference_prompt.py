@@ -61,6 +61,7 @@ from perdura.kernel.context.delegation import (
     DelegationSettled,
     WorkIdleReminded,
 )
+from perdura.kernel.context.entry_text import read_whole
 from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.inference_commands import (
     continued_inference,
@@ -109,6 +110,7 @@ from perdura.kernel.execution.current_state_rows import (
     excerpt_of,
     overridden,
 )
+from perdura.kernel.execution.entry_room import entries_within
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, is_opening_input
 from perdura.kernel.inbox.said_rows import (
@@ -119,6 +121,7 @@ from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
+from perdura.primitive.text import Keep, fold_text, whole_at
 from pydantic import BaseModel, ConfigDict
 
 EXECUTION_PROTOCOL = """\
@@ -187,6 +190,8 @@ _HELPER_PROTOCOL = (
     " Workspace, and await child.delegate(task, returns=...) gives it work."
 )
 _OMITTED_ID_LIMIT = 40
+# What the message to answer keeps in a prompt that has no room for it.
+_ANSWERED_LEAST_CHARS = 4_000
 
 
 @dataclass(frozen=True)
@@ -243,14 +248,20 @@ _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
 MEDIA_CHARS = 4_800
 # Room kept for naming what code showed that did not fit.
 _LEFT_OUT_RESERVE_CHARS = 2_000
+# Room kept for what stands between the parts of a prompt.
+_LAYOUT_CHARS = 400
 
 
 @dataclass(frozen=True)
 class RenderedInference:
-    """One inference's prompt, and the tail entries it had to leave out."""
+    """One inference's prompt, and what of its Context it had to leave out."""
 
     snapshot: AgentPromptSnapshot
+    # Tail entries.
     omitted: tuple[str, ...] = ()
+    # What Maintenance can make fit again is shown shortened: the standing
+    # context and work history, or the message to answer.
+    shortened: str | None = None
 
 
 def _render_entries(entries: tuple[ContextEntry, ...]) -> str:
@@ -379,6 +390,40 @@ def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
     )
 
 
+def _answered_within(entry: ContextEntry, room: int) -> ContextEntry:
+    """The answered message in this room, and some of it even without room."""
+
+    where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
+    overhead = len(entry.id) + len(entry.kind) + 200
+    text = fold_text(
+        entry.text,
+        limit=max(_ANSWERED_LEAST_CHARS, room - overhead),
+        keep=Keep.START,
+        where=where,
+    ).text
+    return (
+        entry.model_copy(update={"text": text})
+        if len(text) < len(entry.text)
+        else entry
+    )
+
+
+def _notes_within(
+    notes: tuple[ContextEntry, ...], *, whole: int, most: int
+) -> tuple[ContextEntry, ...]:
+    """The standing context and history as they are if they fit, else shortened.
+
+    Its own notes must not keep an Agent from the message it answers, nor from
+    the Maintenance that repairs them.
+    """
+
+    if len(_render_entries(notes)) <= whole:
+        return notes
+    return entries_within(
+        notes, max(0, most), place="me.context.standing + me.context.history"
+    )
+
+
 def _fit_tail(
     tail: tuple[ContextEntry, ...],
     *,
@@ -389,8 +434,9 @@ def _fit_tail(
 ) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
     """The tail entries that fit; Maintenance keeps the first page, else the newest.
 
-    The message an inference answers is kept first when it fits, however old:
-    its input names it and holds no text of its own.
+    The message an inference answers is kept first, however old: its input
+    names it and holds no text of its own. Too long for the room, it is
+    shortened.
     """
 
     if budget_chars is None:
@@ -400,10 +446,15 @@ def _fit_tail(
         return tail, ()
     room = budget_chars - fixed
     kept: list[int] = []
+    entries = list(tail)
     for index, entry in enumerate(tail):
-        if entry.id == answered_entry and sizes[index] <= room:
-            room -= sizes[index]
-            kept.append(index)
+        if entry.id != answered_entry:
+            continue
+        if sizes[index] > room:
+            entries[index] = _answered_within(entry, room)
+            sizes[index] += len(entries[index].text) - len(entry.text)
+        room -= sizes[index]
+        kept.append(index)
     order = range(len(tail)) if maintenance else range(len(tail) - 1, -1, -1)
     for index in order:
         if index in kept:
@@ -413,7 +464,7 @@ def _fit_tail(
         room -= sizes[index]
         kept.append(index)
     keep = set(kept)
-    shown = tuple(entry for index, entry in enumerate(tail) if index in keep)
+    shown = tuple(entry for index, entry in enumerate(entries) if index in keep)
     omitted = tuple(entry.id for index, entry in enumerate(tail) if index not in keep)
     return shown, omitted
 
@@ -452,8 +503,10 @@ def render_inference_prompt(
 ) -> RenderedInference:
     """Build the prompt one inference sends, and the Dashboard shows.
 
-    ``budget_chars`` bounds the whole request. Over it, the oldest tail
-    entries are left out and named; in Maintenance the first page of the tail
+    ``budget_chars`` bounds the whole request. The current state takes at most
+    half of it, and so do the standing context and work history once they do
+    not fit whole. Over it, the oldest tail entries are left out and named, but
+    never the message this inference answers, which is shortened if need be; in Maintenance the first page of the tail
     is kept instead, so Maintenance always runs. ``namespace`` is the
     observed namespace with its Handles as they are now.
     """
@@ -475,8 +528,10 @@ def render_inference_prompt(
             None if facts.plane is None else facts.plane.timezone_policy.user_timezone
         ),
     )
-    current_state = overridden(
-        current_state_entries(reading), view.head.state_overrides
+    current_state = entries_within(
+        overridden(current_state_entries(reading), view.head.state_overrides),
+        None if budget_chars is None else budget_chars // 2,
+        place="me.context.state",
     )
     staged = view.head.maintenance
     tail = staged.tail if maintenance and staged is not None else view.tail
@@ -487,24 +542,10 @@ def render_inference_prompt(
     changed_model = model_change_section(
         None if last_turn is None else last_turn.model_id, execution.admission.model_id
     )
-    standing = SEGMENT_SEPARATOR.join(
-        filter(
-            None,
-            (
-                render_data_plane_sections(
-                    tuple(item for item in contributed if _is_standing(item)),
-                    describe=False,
-                ),
-                _section(
-                    "Standing context",
-                    _render_entries(
-                        (instructions_entry(context_of(rows)), *view.standing)
-                    ),
-                ),
-            ),
-        )
+    contributed_standing = render_data_plane_sections(
+        tuple(item for item in contributed if _is_standing(item)), describe=False
     )
-    history = _section("Work history", _render_entries(view.history))
+    instructions = instructions_entry(context_of(rows))
     state_text = _section("Current state", _render_state(current_state))
     current = (
         _maintenance_input(rows, changed_sources)
@@ -540,9 +581,75 @@ def render_inference_prompt(
             ),
         )
     )
+    answered = (
+        None
+        if maintenance
+        else inference_reply_input(
+            rows,
+            origin.input_message_id
+            if conversation_anchor is None
+            else conversation_anchor,
+        )
+    )
+    answered_entry = (
+        None
+        if answered is None
+        else fact_entry_id(MESSAGE_KIND, str(answered.message_id))
+    )
     fixed = (
-        sum(len(part) for part in (system, agent, standing, history, *changing))
+        sum(
+            len(part)
+            for part in (
+                system,
+                agent,
+                contributed_standing,
+                _render_entries((instructions,)),
+                *changing,
+            )
+        )
         + len(facts.media) * MEDIA_CHARS
+    )
+    asked = sum(len(entry.text) for entry in tail if entry.id == answered_entry)
+    notes = (*view.standing, *view.history)
+    shown_notes = (
+        notes
+        if budget_chars is None
+        else _notes_within(
+            notes,
+            whole=budget_chars - fixed - _LAYOUT_CHARS - asked,
+            most=min(
+                budget_chars // 2,
+                budget_chars - fixed - _LAYOUT_CHARS - min(asked, budget_chars // 4),
+            ),
+        )
+    )
+    in_history = {entry.id for entry in view.history}
+    standing = SEGMENT_SEPARATOR.join(
+        filter(
+            None,
+            (
+                contributed_standing,
+                _section(
+                    "Standing context",
+                    _render_entries(
+                        (
+                            instructions,
+                            *(e for e in shown_notes if e.id not in in_history),
+                        )
+                    ),
+                ),
+            ),
+        )
+    )
+    history = _section(
+        "Work history",
+        _render_entries(tuple(e for e in shown_notes if e.id in in_history)),
+    )
+    fixed += (
+        len(standing)
+        + len(history)
+        - len(contributed_standing)
+        - len(_render_entries((instructions,)))
     )
     # What code showed that the input brings and no answered request carried
     # goes before the tail: as much as fits, in order, and the rest named so
@@ -555,30 +662,18 @@ def render_inference_prompt(
         media_chars=MEDIA_CHARS,
         room=None
         if budget_chars is None
-        else budget_chars - fixed - 400 - _LEFT_OUT_RESERVE_CHARS,
+        else budget_chars - fixed - asked - _LAYOUT_CHARS - _LEFT_OUT_RESERVE_CHARS,
     )
     if undelivered:
         shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
         changing = (*changing, shown_text)
         fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
-    answered = (
-        None
-        if maintenance
-        else inference_reply_input(
-            rows,
-            origin.input_message_id
-            if conversation_anchor is None
-            else conversation_anchor,
-        )
-    )
     shown, omitted = _fit_tail(
         tail,
-        fixed=fixed + 400,
+        fixed=fixed + _LAYOUT_CHARS,
         budget_chars=budget_chars,
         maintenance=maintenance,
-        answered_entry=None
-        if answered is None
-        else fact_entry_id(MESSAGE_KIND, str(answered.message_id)),
+        answered_entry=answered_entry,
     )
     tail_body = _render_entries(shown)
     if omitted:
@@ -616,7 +711,17 @@ def render_inference_prompt(
         dashboard_assembly=None,
         context_segments=segments,
     )
-    return RenderedInference(snapshot=snapshot, omitted=() if maintenance else omitted)
+    return RenderedInference(
+        snapshot=snapshot,
+        omitted=() if maintenance else omitted,
+        shortened=None
+        if maintenance
+        else "the standing context and work history"
+        if shown_notes != notes
+        else "the message to answer"
+        if any(e.id == answered_entry and e not in tail for e in shown)
+        else None,
+    )
 
 
 def _maintenance_input(rows: RowReader, sources: tuple[ChangedSource, ...]) -> str:

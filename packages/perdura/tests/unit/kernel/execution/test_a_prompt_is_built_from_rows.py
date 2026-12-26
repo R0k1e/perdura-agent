@@ -84,10 +84,12 @@ async def test_the_oldest_of_the_tail_is_left_out_over_the_budget(
 ) -> None:
     context = await open_lived_context(tmp_path / "context.db")
     try:
-        for number in range(20):
-            await context.hears(f"note {number} " + "x" * 90)
+        notes = [
+            await context.hears(f"note {number} " + "x" * 90) for number in range(20)
+        ]
         last = await context.hears("Which note came first?")
-        admission = await context.answers(last)
+        # Read together, so that the current state does not list them as unread.
+        admission = await context.answers(last, claims=tuple(notes))
         whole = await _rendered(context, admission)
         size = len(_volatile(whole))
         cut = await _rendered(context, admission, budget_chars=size)

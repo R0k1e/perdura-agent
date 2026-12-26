@@ -332,6 +332,16 @@ rendering omits the oldest tail entries, states how many it omitted and their
 ids, and requests Maintenance again. Every omitted entry stays readable through
 `me.history`.
 
+What stands beside the tail must not take the room of the message to answer,
+nor of the Maintenance that repairs it. The current state takes at most half
+of the budget. The standing context and history do too, but only once they do
+not fit whole, and such a render requests Maintenance as well. Over its room,
+an entry longer than one common size keeps its start and its end; that size is
+halved until all fit, so one more entry rarely changes the others. What does
+not fit even then is counted by kind, after what waits for the Agent and the
+newest entries. The message to answer is always shown, shortened if it is
+longer than the room. The lists of `me.context` hold every entry whole.
+
 T2 and T3 entries record their `sources` as the ids of the records they came
 from, and the Runtime stores beside them the version of each file, page and
 instructions revision those records rest on. Rewriting an entry keeps both the

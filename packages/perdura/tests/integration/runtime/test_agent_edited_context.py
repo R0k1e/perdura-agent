@@ -627,9 +627,10 @@ async def test_an_over_budget_context_completes_maintenance(
             )
             await converse(host, context, "Short question")
             payloads = inference.received_payloads
-            assert "earlier tail entries omitted to fit the context budget" in (
-                _volatile(payloads[0])
-            )
+            # The message is shown as far as it fits, and says where the rest is.
+            first = _volatile(payloads[0])
+            assert "Pasted log line." in first and pasted not in first
+            assert "characters omitted; next: await me.history(refs=[" in first
             maintenance = payloads[1]
             assert "This inference is Maintenance" in _volatile(maintenance)
             assert "context budget" in _volatile(maintenance)
