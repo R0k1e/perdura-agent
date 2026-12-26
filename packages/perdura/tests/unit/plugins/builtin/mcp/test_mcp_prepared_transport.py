@@ -6,12 +6,12 @@ from dataclasses import replace
 import pytest
 from helpers.builtin_plugins import builtin_implementations
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.mcp_sessions import unrecorded_departure
 from helpers.plugin_acquisition_context import context as acquisition_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import EffectDeparture
 from perdura.abi.plugin.configuration_value_source import PluginConfigValueSource
 from perdura.abi.plugin.mcp_endpoint import prepare_mcp_http_endpoint
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
@@ -128,6 +128,14 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
         contacts.append("blocked")
         return "must not contact"
 
+    departed: list[str] = []
+
+    def departure(tool: str) -> EffectDeparture:
+        async def depart() -> None:
+            departed.append(tool)
+
+        return depart
+
     enqueue = driver_module.enqueue_with_policy
 
     async def observed_enqueue(queue, item, **kwargs):
@@ -173,7 +181,7 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
             try:
                 first = await resource.start_tool_call(
                     driver_module.MCPToolCall(
-                        "hold", {}, ctx.private_root, unrecorded_departure
+                        "hold", {}, ctx.private_root, departure("hold")
                     ),
                     deadline=deadline,
                     authorize=authorize,
@@ -183,7 +191,7 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                 )
                 second = await resource.start_tool_call(
                     driver_module.MCPToolCall(
-                        "blocked", {}, ctx.private_root, unrecorded_departure
+                        "blocked", {}, ctx.private_root, departure("blocked")
                     ),
                     deadline=deadline,
                     authorize=authorize,
@@ -205,7 +213,8 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                         await asyncio.wait_for(
                             answered, RUNTIME_OBSERVATION_BUDGET_SECONDS
                         )
-                assert contacts == ["hold"]
+                # A restart reads a call that never departed as not started.
+                assert (contacts, departed) == (["hold"], ["hold"])
             finally:
                 release.set()
                 await resource.close()

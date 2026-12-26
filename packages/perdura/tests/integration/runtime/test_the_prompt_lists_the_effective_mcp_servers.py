@@ -281,6 +281,15 @@ async def test_effective_mcp_servers_are_listed_stable_and_updated_on_changes(
     assert "connector/local" in opening_lines, opening_lines
     assert "connector/cloud (waiting for authorization)" in opening_lines, opening_lines
 
+    # One place names them; nothing else in the request repeats it.
+    everything = json.dumps(turn1, ensure_ascii=False)
+    for named_once in (
+        "Local workspace notes.",
+        "Customer records.",
+        "connector/local",
+    ):
+        assert everything.count(named_once) == 1, named_once
+
     # Turn 1 lists tool-mcp and plugin package servers with descriptions and callable state.
     t1_lines = _section_lines(turn1, "MCP servers")
     assert "notes: Local workspace notes." in t1_lines
