@@ -99,6 +99,7 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.plugins.builtin.email.execution_provider import (
     EmailOperationContext,
@@ -908,3 +909,55 @@ async def test_a_failed_inbound_consumer_is_reported_and_reconnects(
     ] * failures
     assert delays.asked == list(range(1, failures + 1))
     assert replacement.calls[0] == "connect"
+
+
+@pytest.mark.anyio
+async def test_a_context_that_cannot_be_told_hears_later_while_mail_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=0.01)
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    heard: list[SourceHandling] = []
+    refusals = 0
+
+    async def submit(_context_id: ContextId, command: Command, **_kept: object) -> None:
+        nonlocal refusals
+        # Each notice is refused once before it can be told.
+        if refusals == len(heard):
+            refusals += 1
+            raise OSError("the Context cannot be read")
+        heard.append(command.data.handling)
+
+    async def retained(connection: EmailConnection) -> MaterializedEmailTransport:
+        del connection
+        if not heard:
+            raise OSError("provider still down")
+        return _transport(context)
+
+    port = StandardEmailOperationPort(
+        _SequenceFactory([_FailingStreamAdapter(), _QuietStreamAdapter()]),
+        inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+        retained_transport=retained,
+        source_failures=SimpleNamespace(
+            submit=submit,
+            command_time=lambda: OccurredAt(1.0),
+            new_deadline=lambda: create_local_deadline(5.0),
+        ),
+    )
+    await port.connect(
+        "main",
+        context,
+        acquisition_id=OperationId("email-acquire"),
+        transport=_transport(context),
+    )
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while len(heard) < 2:
+                await anyio.sleep(0.01)
+    finally:
+        await port.aclose()
+    assert heard == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]

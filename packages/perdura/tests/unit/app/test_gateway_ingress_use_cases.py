@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
@@ -868,13 +869,14 @@ async def test_a_dead_connection_is_stated_to_every_context_it_routes_to(
     assert await service.source_contexts(other) == ()
 
     for _attempt in range(2):
-        await service.state_source(
-            _profile(),
-            routed,
-            handling=SourceHandling.UNAVAILABLE,
-            occurrence="episode-1",
-            reason="provider websocket closed",
-        )
+        for context_id in routed:
+            await service.state_source(
+                _profile(),
+                context_id,
+                handling=SourceHandling.UNAVAILABLE,
+                occurrence="episode-1",
+                reason="provider websocket closed",
+            )
 
     stated = [
         (context_id, RecordSourceFailure.model_validate(command.data), command)
@@ -889,6 +891,30 @@ async def test_a_dead_connection_is_stated_to_every_context_it_routes_to(
     assert [c.command_id for _x, _f, c in first] == [
         c.command_id for _x, _f, c in second
     ]
+    await runtime.aclose()
+
+
+async def test_a_context_that_cannot_be_read_keeps_no_other_from_being_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = ContextId("context-2")
+    runtime = await _runtime(
+        tmp_path, (_CONTEXT, _CHANNEL), (other, ChannelId("channel-2"))
+    )
+    read = runtime.read
+
+    async def unreadable(
+        context_id: ContextId, question: Callable[[ContextRows], object]
+    ) -> object:
+        if context_id == _CONTEXT:
+            raise ContextRuntimeUnavailableError(context_id)
+        return await read(context_id, question)
+
+    monkeypatch.setattr(runtime, "read", unreadable)
+    service = CommunicationIngressService(
+        runtime, approval_grants=HostApprovalGrants(), always_allow=None
+    )
+    assert await service.source_contexts(_profile()) == (other,)
     await runtime.aclose()
 
 

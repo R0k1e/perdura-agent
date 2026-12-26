@@ -189,8 +189,22 @@ async def test_failed_scope_never_connects_and_failed_adoption_releases_connecti
 
 
 @pytest.mark.anyio
-async def test_unrestored_connection_is_retried_until_restored() -> None:
+@pytest.mark.parametrize(
+    "told",
+    # What each attempt to tell its Context comes to, in order.
+    [[None, None], [OSError(), None, OSError(), None]],
+    ids=["at once", "each on the second attempt"],
+)
+async def test_unrestored_connection_is_retried_until_restored(
+    monkeypatch: pytest.MonkeyPatch, told: list[Exception | None]
+) -> None:
     """A restore that failed at start is retried in the background and reported back."""
+
+    monkeypatch.setattr(
+        "perdura.app.email_connection_restore.SOURCE_RETRY_BACKOFF",
+        SimpleNamespace(delay=lambda _failures: 0.0),
+    )
+    first_failures = len(told) // 2
 
     connection = _connection()
     runtime = SimpleNamespace(
@@ -203,7 +217,12 @@ async def test_unrestored_connection_is_retried_until_restored() -> None:
         record=SimpleNamespace(lifecycle=ContextLifecycle.OPEN)
     )
     contexts = SimpleNamespace(
-        now=AsyncMock(side_effect=[RuntimeError("owner unavailable"), open_context])
+        now=AsyncMock(
+            side_effect=[
+                *[RuntimeError("owner unavailable")] * first_failures,
+                open_context,
+            ]
+        )
     )
     email = MagicMock(spec=EmailOperationPort)
     email.connect = AsyncMock(
@@ -224,10 +243,15 @@ async def test_unrestored_connection_is_retried_until_restored() -> None:
         "prepare_lease": AsyncMock(return_value=MagicMock()),
     }
     facts = _source_facts()
+    facts.submit.side_effect = told
 
     unrestored = await restore_email_connections(**arguments, source_failures=facts)
     await retry_email_restores(unrestored, **arguments, source_failures=facts)
 
     assert email.connect.await_count == 1
-    handlings = [call.args[1].data.handling for call in facts.submit.await_args_list]
+    handlings = [
+        call.args[1].data.handling
+        for call, failure in zip(facts.submit.await_args_list, told, strict=True)
+        if failure is None
+    ]
     assert handlings == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]

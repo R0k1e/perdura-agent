@@ -22,6 +22,7 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
 from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.primitive.identities import ContextId
@@ -254,6 +255,8 @@ class _SequenceBuilder:
 class _SourceFacts:
     routed: tuple[ContextId, ...]
     stated: list[tuple[ContextId, SourceHandling, str]] = field(default_factory=list)
+    # Contexts that cannot be told now.
+    unreadable: set[ContextId] = field(default_factory=set)
     changed: anyio.Event = field(default_factory=anyio.Event)
 
     async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
@@ -263,17 +266,20 @@ class _SourceFacts:
     async def state_source(
         self,
         profile: GatewayProfile,
-        context_ids: tuple[ContextId, ...],
+        context_id: ContextId,
         *,
         handling: SourceHandling,
         occurrence: str,
         reason: str = "",
     ) -> None:
-        self.stated.extend(
-            (context_id, handling, occurrence) for context_id in context_ids
-        )
+        if context_id in self.unreadable:
+            raise ContextRuntimeUnavailableError(context_id)
+        self.stated.append((context_id, handling, occurrence))
         self.changed.set()
         self.changed = anyio.Event()
+
+    def heard(self, context_id: ContextId) -> list[SourceHandling]:
+        return [handling for told, handling, _ in self.stated if told == context_id]
 
     def handlings(self) -> list[SourceHandling]:
         return [handling for _context, handling, _occurrence in self.stated]
@@ -321,6 +327,53 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
             is GatewayProfileRuntimeStatus.READY
         )
         assert dying.closed.is_set()
+
+
+_AWAY, _BACK = SourceHandling.UNAVAILABLE, SourceHandling.RESTORED
+_FIRST, _SECOND = ContextId("routed-a"), ContextId("routed-b")
+
+
+@pytest.mark.anyio
+async def test_a_context_that_cannot_be_told_hears_of_the_outage_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=0.01)
+    builder = _SequenceBuilder([_DyingAdapter(), OSError("provider still down")])
+    facts = _SourceFacts(routed=(_FIRST, _SECOND), unreadable={_FIRST})
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await _until(facts, 1)
+        assert (facts.heard(_FIRST), facts.heard(_SECOND)) == ([], [_AWAY])
+        facts.unreadable = set()
+        await _until(facts, 2)
+        assert facts.heard(_FIRST) == [_AWAY]
+        # One that cannot be told keeps the other from hearing of the end no more.
+        facts.unreadable = {_FIRST}
+        builder.adapters.append(_Adapter())
+        await _until(facts, 3)
+        assert (facts.heard(_FIRST), facts.heard(_SECOND)) == ([_AWAY], [_AWAY, _BACK])
+        facts.unreadable = set()
+        await _until(facts, 4)
+        assert facts.heard(_FIRST) == [_AWAY, _BACK]
+
+
+@pytest.mark.anyio
+async def test_a_person_who_connects_again_ends_the_outage_the_contexts_know(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch, seconds=3600)
+    builder = _SequenceBuilder([_DyingAdapter(), _Adapter()])
+    facts = _SourceFacts(routed=(_FIRST,))
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await _until(facts, 1)
+        await runtime.connect(_PROFILE)
+        await _until(facts, 2)
+        assert facts.heard(_FIRST) == [_AWAY, _BACK]
 
 
 @pytest.mark.anyio

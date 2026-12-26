@@ -43,11 +43,11 @@ from perdura.abi.plugin.email import (
     EmailOutboundMessage,
     EmailSecurity,
     EmailSendConfirmation,
+    RefusedEmail,
+    WatchedEmail,
 )
 from perdura.abi.plugin.email_credentials import EmailRefreshGrant
 from perdura.abi.plugin.gateway import (
-    InboundEventRefusalKind,
-    InboundEventRefused,
     IngressQueueConfig,
     ResolvedMessageAttachment,
 )
@@ -169,6 +169,25 @@ def _header_facts(message: Message) -> _HeaderFacts:
         to=_parse_addresses(str(message.get("To") or "")),
         cc=_parse_addresses(str(message.get("Cc") or "")),
         received_at=_parse_received_at(str(message.get("Date") or "")),
+    )
+
+
+def _refused_email(
+    folder: str, uid: str, uidvalidity: str, header: bytes, reason: str
+) -> RefusedEmail:
+    # The legacy policy hands a header over as it is written.
+    message = email.message_from_bytes(header)
+    sender, subject = (
+        _decode_header_value(str(message.get(name) or ""))
+        for name in ("From", "Subject")
+    )
+    return RefusedEmail(
+        folder=folder,
+        imap_uid=uid,
+        uidvalidity=uidvalidity,
+        sender=sender,
+        subject=subject,
+        reason=reason,
     )
 
 
@@ -462,7 +481,7 @@ class StandardEmailAdapter:
         self._imap_client: imaplib.IMAP4 | None = None
         self._imap_watch_clients: dict[str, imaplib.IMAP4] = {}
         self._folder_high_water: dict[str, tuple[str, int]] = {}
-        self._acceptance = IngressAcceptance[EmailEvent]()
+        self._acceptance = IngressAcceptance[WatchedEmail]()
         self._send_lock = asyncio.Lock()
         self._imap_lock = asyncio.Lock()
         self._closed = True
@@ -1189,11 +1208,11 @@ class StandardEmailAdapter:
                 f"StandardEmailAdapter: failed to select folder {folder!r}"
             )
 
-    async def acknowledge(self, event: EmailEvent) -> None:
+    async def acknowledge(self, event: WatchedEmail) -> None:
         await self._acceptance.acknowledge(event)
 
-    async def events(self) -> AsyncGenerator[EmailEvent]:
-        queue: asyncio.Queue[EmailEvent] = asyncio.Queue(
+    async def events(self) -> AsyncGenerator[WatchedEmail]:
+        queue: asyncio.Queue[WatchedEmail] = asyncio.Queue(
             maxsize=self._queue_config.maxsize
         )
         workers = [
@@ -1203,7 +1222,7 @@ class StandardEmailAdapter:
             )
             for folder, client in self._imap_watch_clients.items()
         ]
-        pending: asyncio.Task[EmailEvent] | None = None
+        pending: asyncio.Task[WatchedEmail] | None = None
         try:
             while not self._closed and workers:
                 pending = asyncio.create_task(queue.get())
@@ -1231,7 +1250,7 @@ class StandardEmailAdapter:
         self,
         folder: str,
         imap_client: imaplib.IMAP4,
-        queue: asyncio.Queue[EmailEvent],
+        queue: asyncio.Queue[WatchedEmail],
     ) -> None:
         failures = 0
         streak = PollFailureStreak("email", secret=self._password, source=folder)
@@ -1347,7 +1366,7 @@ class StandardEmailAdapter:
 
     def _next_event_blocking(
         self, folder: str, imap_client: imaplib.IMAP4
-    ) -> EmailEvent | None:
+    ) -> WatchedEmail | None:
         self._select_folder(imap_client, folder)
         _kind, generations = imap_client.response("UIDVALIDITY")
         if not generations or not isinstance(generations[0], bytes):
@@ -1369,17 +1388,7 @@ class StandardEmailAdapter:
         for uid in unseen:
             if _imap_uid_int(uid) <= high_water:
                 continue
-            try:
-                return self._fetch_email_event(folder, imap_client, uid, generation)
-            except InboundEventRefused as refusal:
-                logger.bind(
-                    kind=refusal.kind.value,
-                    folder=folder,
-                    imap_uid=uid,
-                    uidvalidity=generation,
-                ).warning("[email] inbound event refused: {}", refusal.detail)
-                high_water = _imap_uid_int(uid)
-                self._folder_high_water[folder] = (generation, high_water)
+            return self._fetch_email_event(folder, imap_client, uid, generation)
         return None
 
     def _fetch_email_event(
@@ -1388,7 +1397,7 @@ class StandardEmailAdapter:
         imap_client: imaplib.IMAP4,
         uid: str,
         uidvalidity: str,
-    ) -> EmailEvent:
+    ) -> WatchedEmail:
         """Fetch one unit's header and structure, separating failures from refusal.
 
         The event carries what deciding whether to read needs; the bodies and
@@ -1401,19 +1410,35 @@ class StandardEmailAdapter:
             raise _TransientFetchFailure(f"IMAP refused FETCH; status={status!r}")
         try:
             records = fetch_records(_imap_items(fetch_data))
-        except FetchReplyError as error:
-            raise InboundEventRefused(
-                InboundEventRefusalKind.MALFORMED_RESPONSE, str(error)
-            ) from error
+        except FetchReplyError:
+            return _refused_email(
+                folder,
+                uid,
+                uidvalidity,
+                self._fetch_header(imap_client, uid),
+                "the mail server described its structure in a way that cannot be read",
+            )
         record = records.get(str(int(uid)))
         if record is None:
             raise _TransientFetchFailure("FETCH carried no message")
         parsed = email.message_from_bytes(record.header, policy=default)
-        facts = _header_facts(parsed)
+        try:
+            facts = _header_facts(parsed)
+        except ValueError:
+            return _refused_email(
+                folder,
+                uid,
+                uidvalidity,
+                record.header,
+                "its header names an address that is no mailbox",
+            )
         if facts.sender is None:
-            raise InboundEventRefused(
-                InboundEventRefusalKind.INGRESS_POLICY,
-                "message has no parsable From header",
+            return _refused_email(
+                folder,
+                uid,
+                uidvalidity,
+                record.header,
+                "its From header names no sender that can be read",
             )
         return EmailEvent(
             uidvalidity=uidvalidity,
@@ -1433,3 +1458,17 @@ class StandardEmailAdapter:
                 key: _decode_header_value(value) for key, value in parsed.items()
             },
         )
+
+    @staticmethod
+    def _fetch_header(imap_client: imaplib.IMAP4, uid: str) -> bytes:
+        """The header alone, of a mail whose whole description cannot be read."""
+
+        status, fetch_data = imap_client.uid("FETCH", uid, "(UID BODY.PEEK[HEADER])")
+        if status != "OK":
+            raise _TransientFetchFailure(f"IMAP refused FETCH; status={status!r}")
+        try:
+            return fetched_sections(_imap_items(fetch_data), str(int(uid))).get(
+                "HEADER", b""
+            )
+        except FetchReplyError:
+            return b""

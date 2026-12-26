@@ -6,18 +6,30 @@ from typing import Protocol
 
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.plugin.email import EmailBinding, EmailEvent
+from perdura.abi.plugin.email import (
+    EmailBinding,
+    RefusedEmail,
+    WatchedEmail,
+)
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
+    InboundEventRefused,
     gateway_profile_id,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.gateway_ingress_use_cases import (
     CommunicationIngressRuntime,
     CommunicationIngressService,
     normalize_email_event,
 )
 from perdura.app.refused_inputs import RefusedInputs
+from perdura.app.source_supervision import state_source_failure
 from perdura.kernel.communication.channel_rows import operator_channel
+from perdura.kernel.context.events.source_failure import (
+    SourceHandling,
+    SourceIdentity,
+    SourceKind,
+)
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.primitive.identities import ChannelId, ContextId
@@ -53,9 +65,9 @@ class EmailInboundService:
         *,
         connection_id: str,
         connection_name: str,
-        event: EmailEvent,
+        event: WatchedEmail,
     ) -> bool:
-        """Commit one watched message, or record why it went nowhere."""
+        """Commit one watched message, or tell its Context why it cannot."""
 
         connections = tuple(
             connection
@@ -75,29 +87,74 @@ class EmailInboundService:
         if destination is None:
             return False
         context_id, channel_id = destination
+        profile = GatewayProfile(
+            profile_id=gateway_profile_id(connection.owner, "email", connection_name),
+            owner=connection.owner,
+            platform="email",
+            connection_name=connection_name,
+        )
+        if isinstance(event, RefusedEmail):
+            await self._state_refusal(
+                profile, context_id, event, sender=event.sender, reason=event.reason
+            )
+            return True
         envelope = normalize_email_event(
-            GatewayProfile(
-                profile_id=gateway_profile_id(
-                    connection.owner, "email", connection_name
-                ),
-                owner=connection.owner,
-                platform="email",
-                connection_name=connection_name,
-            ),
+            profile,
             event,
             occurred_at=self._runtime.command_time(),
         )
-        await CommunicationIngressService(
-            self._runtime,
-            approval_grants=None,
-            always_allow=None,
-            refused_inputs=self._refused_inputs,
-        ).ingest_bound(
-            envelope,
-            context_id=context_id,
-            channel_id=channel_id,
-        )
+        try:
+            await CommunicationIngressService(
+                self._runtime,
+                approval_grants=None,
+                always_allow=None,
+                refused_inputs=self._refused_inputs,
+            ).ingest_bound(
+                envelope,
+                context_id=context_id,
+                channel_id=channel_id,
+            )
+        except InboundEventRefused as refusal:
+            logger.warning("[email-ingress] mail refused: {}", refusal.detail)
+            # A Context whose records do not read hears nothing; the refused
+            # input was stated for it instead.
+            if not isinstance(refusal.__cause__, ContextRuntimeUnavailableError):
+                await self._state_refusal(
+                    profile,
+                    context_id,
+                    event,
+                    sender=event.sender.address,
+                    reason=str(refusal.__cause__ or refusal.detail),
+                )
         return True
+
+    async def _state_refusal(
+        self,
+        profile: GatewayProfile,
+        context_id: ContextId,
+        event: WatchedEmail,
+        *,
+        sender: str,
+        reason: str,
+    ) -> None:
+        titled = f", subject {event.subject!r}" if event.subject else ""
+        await state_source_failure(
+            self._runtime,
+            context_id=context_id,
+            source=SourceIdentity(kind=SourceKind.EMAIL, name=profile.connection_name),
+            handling=SourceHandling.ITEM_REFUSED,
+            occurrence="\0".join(
+                (
+                    str(profile.profile_id),
+                    event.folder,
+                    event.uidvalidity,
+                    event.imap_uid,
+                )
+            ),
+            item=f"imap_uid {event.imap_uid} in {event.folder}, from "
+            f"{sender or 'a sender that cannot be read'}{titled}",
+            reason=f"It was not taken in and stays in the mailbox: {reason}",
+        )
 
     def _binding(self, connection_id: str, folder: str) -> EmailBinding | None:
         matches = tuple(

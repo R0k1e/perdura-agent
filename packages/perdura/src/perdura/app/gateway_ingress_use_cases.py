@@ -991,7 +991,7 @@ class CommunicationIngressService:
         )
 
     async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
-        """Every Context an IM connection routes to.
+        """Every Context an IM connection routes to that can be read now.
 
         That is each Context with a channel membership on one of the
         connection's endpoints, and the owning Context of a Context-scoped
@@ -1004,41 +1004,48 @@ class CommunicationIngressService:
         for context_id in self._candidate_context_ids():
             if context_id in found:
                 continue
-            if await self._runtime.read(
-                context_id,
-                lambda rows: any(
-                    _endpoint_of(membership.endpoint_id, profile)
-                    for membership in rows.all(MEMBERSHIP)
-                ),
-            ):
+            try:
+                routed = await self._runtime.read(
+                    context_id,
+                    lambda rows: any(
+                        _endpoint_of(membership.endpoint_id, profile)
+                        for membership in rows.all(MEMBERSHIP)
+                    ),
+                )
+            except Exception as error:
+                logger.opt(exception=error).warning(
+                    "[gateway-ingress] the routes of a Context could not be read "
+                    "context_id={}",
+                    context_id,
+                )
+                continue
+            if routed:
                 found.append(context_id)
         return tuple(found)
 
     async def state_source(
         self,
         profile: GatewayProfile,
-        context_ids: tuple[ContextId, ...],
+        context_id: ContextId,
         *,
         handling: SourceHandling,
         occurrence: str,
         reason: str = "",
     ) -> None:
-        """Commit one supervision fact about an IM connection to each Context."""
+        """Commit one supervision fact about an IM connection to one Context."""
 
-        source = SourceIdentity(
-            kind=SourceKind.IM,
-            platform=profile.platform,
-            name=profile.connection_name,
+        await state_source_failure(
+            self._runtime,
+            context_id=context_id,
+            source=SourceIdentity(
+                kind=SourceKind.IM,
+                platform=profile.platform,
+                name=profile.connection_name,
+            ),
+            handling=handling,
+            occurrence=f"{profile.profile_id}:{occurrence}",
+            reason=reason,
         )
-        for context_id in context_ids:
-            await state_source_failure(
-                self._runtime,
-                context_id=context_id,
-                source=source,
-                handling=handling,
-                occurrence=f"{profile.profile_id}:{occurrence}",
-                reason=reason,
-            )
 
     async def _ingress_routes(
         self,

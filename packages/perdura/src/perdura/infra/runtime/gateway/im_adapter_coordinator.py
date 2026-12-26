@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from types import TracebackType
 from typing import NamedTuple, Protocol, Self, runtime_checkable
 from uuid import uuid4
@@ -91,7 +92,7 @@ from perdura.infra.runtime.gateway.im_connection_retry import (
     transient_connection_failure,
 )
 from perdura.infra.runtime.gateway.im_operation_port import IMTransportControlPort
-from perdura.infra.runtime.source_retries import SourceRetries
+from perdura.infra.runtime.source_retries import SourceNotices
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.kernel.instance.im_discovery_models import IMDiscoveryRecord
 from perdura.primitive.backoff import SOURCE_RETRY_BACKOFF
@@ -209,14 +210,14 @@ class IMSourceFailurePort(Protocol):
     reconnect, that it is restored.
     """
 
-    async def source_contexts(
-        self, profile: GatewayProfile
-    ) -> tuple[ContextId, ...]: ...
+    async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
+        """Every Context it routes to that can be read now."""
+        ...
 
     async def state_source(
         self,
         profile: GatewayProfile,
-        context_ids: tuple[ContextId, ...],
+        context_id: ContextId,
         *,
         handling: SourceHandling,
         occurrence: str,
@@ -398,8 +399,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         self._told_untaken: dict[_UntakenNotice, None] = {}
         self._reconnects: dict[GatewayProfileId, _Reconnect] = {}
         # Kept from one reconnect of a connection to the next. A person who
-        # connects or disconnects one starts it afresh.
-        self._retries: dict[GatewayProfileId, SourceRetries] = {}
+        # connects or disconnects one starts its retries afresh.
+        self._source_notices: dict[GatewayProfileId, SourceNotices] = {}
         # The accounts a person disconnected, with the settings each had.
         self._disconnected: dict[GatewayProfileId, object] = {}
         # Accounts whose optional SDK was absent in this Host process; only a
@@ -481,13 +482,16 @@ class IMAdapterRuntime(IMTransportControlPort):
         """Connect a profile now; an explicit connect replaces a background one."""
 
         self._stop_reconnect(profile.profile_id)
-        self._retries.pop(profile.profile_id, None)
+        notices = self._notices(profile)
+        notices.start_afresh()
         self._missing_dependency.discard(profile.profile_id)
         async with self._profile_lock(profile.platform, profile.connection_name):
             self._disconnected.pop(profile.profile_id, None)
             await self._connect_serialized(profile, attempts=INITIAL_CONNECT_ATTEMPTS)
             if (refused := self._refused.get(profile.profile_id)) is not None:
                 raise IMAccountCannotConnect(refused[1])
+        if notices.end_is_owed and profile.profile_id in self._live:
+            self._start_reconnect(profile, "")
 
     async def restore(self, profile: GatewayProfile) -> None:
         """Start a saved account that the Host or its Context opens with.
@@ -736,8 +740,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         for profile_id in reconnecting:
             # A person's disconnect ends the background reconnect.
             self._disconnected[profile_id] = self._reconnects[profile_id].settings
+            self._notices(self._reconnects[profile_id].profile).start_afresh()
             self._stop_reconnect(profile_id)
-            self._retries.pop(profile_id, None)
             if profile_id not in self._live:
                 self._statuses.pop(profile_id, None)
         if reconnecting and self._single_live(platform=platform, name=name) is None:
@@ -755,7 +759,7 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
         live = matches[0]
         self._disconnected[live.profile.profile_id] = self._saved_settings(live.profile)
-        self._retries.pop(live.profile.profile_id, None)
+        self._notices(live.profile).start_afresh()
         await self._close_live(live)
         return {"platform": platform, "name": name, "status": "disconnected"}
 
@@ -1242,19 +1246,9 @@ class IMAdapterRuntime(IMTransportControlPort):
         profile = pending.profile
         try:
             with pending.cancel_scope:
-                contexts = await self._source_contexts(profile)
-                retries = self._retries.setdefault(profile.profile_id, SourceRetries())
+                notices = self._notices(profile)
                 while profile.profile_id not in self._live:
-                    delay = retries.failed()
-                    episode = retries.episode_to_tell()
-                    if episode is not None:
-                        await self._state_source(
-                            profile,
-                            contexts,
-                            SourceHandling.UNAVAILABLE,
-                            episode.episode_id,
-                            episode.reason(reason),
-                        )
+                    delay = await notices.failed(reason)
                     await anyio.sleep(delay)
                     try:
                         async with self._profile_lock(
@@ -1267,7 +1261,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                             "platform={!r} profile={!r} attempt={} exception_type={!r}",
                             profile.platform,
                             profile.connection_name,
-                            retries.failures,
+                            notices.retries.failures,
                             type(error).__qualname__,
                         )
                         continue
@@ -1275,56 +1269,42 @@ class IMAdapterRuntime(IMTransportControlPort):
                         # Its configuration was disabled, or the new connection
                         # failed too and has a reconnect of its own.
                         return
-                episode = retries.started()
-                if episode is not None:
-                    await self._state_source(
-                        profile, contexts, SourceHandling.RESTORED, episode
-                    )
-                    retries.told_restored()
+                await notices.restored()
         finally:
             if self._reconnects.get(profile.profile_id) is pending:
                 del self._reconnects[profile.profile_id]
 
+    def _notices(self, profile: GatewayProfile) -> SourceNotices:
+        notices = self._source_notices.get(profile.profile_id)
+        if notices is None:
+            notices = SourceNotices(
+                partial(self._source_contexts, profile),
+                partial(self._state_source, profile),
+            )
+            self._source_notices[profile.profile_id] = notices
+        return notices
+
     async def _source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
         port = self._source_failures
-        if port is None:
-            return ()
-        try:
-            return await port.source_contexts(profile)
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[gateway-runtime] routed Contexts unreadable platform={!r} profile={!r}",
-                profile.platform,
-                profile.connection_name,
-            )
-            return ()
+        return () if port is None else await port.source_contexts(profile)
 
     async def _state_source(
         self,
         profile: GatewayProfile,
-        contexts: tuple[ContextId, ...],
+        context_id: ContextId,
+        *,
         handling: SourceHandling,
-        episode: str,
+        occurrence: str,
         reason: str = "",
     ) -> None:
         port = self._source_failures
-        if port is None or not contexts:
-            return
-        try:
+        if port is not None:
             await port.state_source(
                 profile,
-                contexts,
+                context_id,
                 handling=handling,
-                occurrence=episode,
+                occurrence=occurrence,
                 reason=reason,
-            )
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[gateway-runtime] source fact not committed platform={!r} "
-                "profile={!r} handling={}",
-                profile.platform,
-                profile.connection_name,
-                handling.value,
             )
 
     async def _close_live(self, live: _LiveAdapter) -> None:

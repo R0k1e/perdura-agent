@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol, runtime_checkable
 
 import anyio
@@ -16,7 +17,6 @@ from perdura.abi.plugin.email import (
     EmailConnection,
     EmailConnectResult,
     EmailDeliveryRoute,
-    EmailEvent,
     EmailMessageDetail,
     EmailMessageSummary,
     EmailOperationContext,
@@ -26,6 +26,7 @@ from perdura.abi.plugin.email import (
     EmailSendConfirmation,
     MaterializedEmailTransport,
     PreparedEmailTransport,
+    WatchedEmail,
     email_connection_identity,
     parse_email_security,
 )
@@ -37,7 +38,6 @@ from perdura.abi.plugin.email_credentials import (
     resolve_email_credentials,
 )
 from perdura.abi.plugin.gateway import (
-    InboundEventRefused,
     IngressQueueConfig,
     ResolvedMessageAttachment,
 )
@@ -54,13 +54,13 @@ from perdura.app.source_supervision import (
     SourceFailureRuntime,
     state_source_failure,
 )
-from perdura.infra.runtime.source_retries import SourceRetries
+from perdura.infra.runtime.source_retries import SourceNotices
 from perdura.kernel.context.events.source_failure import (
     SourceHandling,
     SourceIdentity,
     SourceKind,
 )
-from perdura.primitive.identities import OperationId
+from perdura.primitive.identities import ContextId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
 
@@ -150,7 +150,7 @@ class EmailInboundPort(Protocol):
         *,
         connection_id: str,
         connection_name: str,
-        event: EmailEvent,
+        event: WatchedEmail,
     ) -> bool: ...
 
 
@@ -159,9 +159,9 @@ class EmailAdapterPort(Protocol):
 
     async def disconnect(self) -> None: ...
 
-    def events(self) -> AsyncGenerator[EmailEvent]: ...
+    def events(self) -> AsyncGenerator[WatchedEmail]: ...
 
-    async def acknowledge(self, event: EmailEvent) -> None: ...
+    async def acknowledge(self, event: WatchedEmail) -> None: ...
 
     async def list_folders(self) -> list[str]: ...
 
@@ -267,50 +267,50 @@ class StandardEmailOperationPort(EmailOperationPort):
         A stream that fails, or ends while the connection is still held, makes
         the connection unavailable as a whole: its Context is told once, the
         connection is not reported held, and a replacement adapter is acquired
-        with `SourceRetries` until one connects, which tells the Context
+        with `SourceNotices` until one connects, which tells the Context
         it is restored. A release or `aclose` cancels this task and ends it.
         """
 
         inbound = self._inbound
         if inbound is None or connection_id not in self._adapters:
             return
-        retries = SourceRetries()
+        connection = self._adapters[connection_id].connection
+        notices = SourceNotices(
+            partial(self._source_contexts, connection),
+            partial(self._state_source, connection),
+        )
         while True:
             live = self._adapters.get(connection_id)
             if live is None:
                 return
-            try:
-                await self._drain(connection_id, name, live.adapter, inbound)
-                reason = "the inbound mail stream ended"
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                logger.opt(exception=error).critical(
-                    "[email-runtime] inbound stream ended name={!r} exception_type={!r}",
-                    name,
-                    type(error).__qualname__,
-                )
-                reason = upstream_error_text(
-                    body=None,
-                    text=str(error),
-                    error_type=type(error).__name__,
-                    credentials=live.mask.forms,
-                ).message
+            async with anyio.create_task_group() as telling:
+                if notices.end_is_owed:
+                    # Mail is read while a Context still has to hear of the end.
+                    telling.start_soon(notices.restored)
+                try:
+                    await self._drain(connection_id, name, live.adapter, inbound)
+                    reason = "the inbound mail stream ended"
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    logger.opt(exception=error).critical(
+                        "[email-runtime] inbound stream ended name={!r} exception_type={!r}",
+                        name,
+                        type(error).__qualname__,
+                    )
+                    reason = upstream_error_text(
+                        body=None,
+                        text=str(error),
+                        error_type=type(error).__name__,
+                        credentials=live.mask.forms,
+                    ).message
+                telling.cancel_scope.cancel()
             with anyio.CancelScope(shield=True):
                 with contextlib.suppress(Exception):
                     await live.adapter.disconnect()
             self._unavailable.add(connection_id)
             while True:
-                delay = retries.failed()
-                episode = retries.episode_to_tell()
-                if episode is not None:
-                    await self._state_source(
-                        live.connection,
-                        SourceHandling.UNAVAILABLE,
-                        episode.episode_id,
-                        episode.reason(reason),
-                    )
-                await anyio.sleep(delay)
+                await anyio.sleep(await notices.failed(reason))
                 try:
                     replaced = await self._replace_adapter(connection_id, live)
                 except asyncio.CancelledError:
@@ -326,12 +326,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             if not replaced:
                 return
             self._unavailable.discard(connection_id)
-            episode = retries.started()
-            if episode is not None:
-                await self._state_source(
-                    live.connection, SourceHandling.RESTORED, episode
-                )
-                retries.told_restored()
 
     async def _drain(
         self,
@@ -353,15 +347,6 @@ class StandardEmailOperationPort(EmailOperationPort):
                             connection_name=name,
                             event=event,
                         )
-                    except InboundEventRefused as error:
-                        logger.bind(
-                            kind=error.kind.value,
-                            connection_id=connection_id,
-                            folder=event.folder,
-                            imap_uid=event.imap_uid,
-                            uidvalidity=event.uidvalidity,
-                        ).warning("[email-runtime] inbound event refused")
-                        accepted = True
                     except Exception:
                         if attempt == 2:
                             raise
@@ -404,30 +389,30 @@ class StandardEmailOperationPort(EmailOperationPort):
         )
         return True
 
+    async def _source_contexts(
+        self, connection: EmailConnection
+    ) -> tuple[ContextId, ...]:
+        if self._source_failures is None:
+            return ()
+        return (connection.execution.context_id,)
+
     async def _state_source(
         self,
         connection: EmailConnection,
+        context_id: ContextId,
+        *,
         handling: SourceHandling,
-        episode: str,
+        occurrence: str,
         reason: str = "",
     ) -> None:
-        runtime = self._source_failures
-        if runtime is None:
-            return
-        try:
+        if self._source_failures is not None:
             await state_source_failure(
-                runtime,
-                context_id=connection.execution.context_id,
+                self._source_failures,
+                context_id=context_id,
                 source=SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
                 handling=handling,
-                occurrence=f"{connection.connection_id}:{episode}",
+                occurrence=f"{connection.connection_id}:{occurrence}",
                 reason=reason,
-            )
-        except Exception as error:
-            logger.opt(exception=error).warning(
-                "[email-runtime] source fact not committed name={!r} handling={}",
-                connection.name,
-                handling.value,
             )
 
     async def binding_changed(self, connection: EmailConnection) -> None:

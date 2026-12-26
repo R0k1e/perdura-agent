@@ -176,9 +176,11 @@ processes; readers see either complete published version.
 Providers, gateways, shell capabilities, model inference, Web, and Plugin
 operations receive only the secret material their typed capability requires;
 each accepts both plaintext and opaque arguments where the operation is secret-
-capable. Diagnostics compose exact Instance API token, local-backend and
-environment replacements before heuristic redaction, including unlabelled
-occurrences in retained logs. Diagnostic exports do not include the API token
+capable. Diagnostics compose exact Instance API token, local-backend, keyring
+and environment replacements before heuristic redaction, including unlabelled
+occurrences in retained logs. When the token or a stored secret is there and
+cannot be read, no archive is written and the person is told why; a failure
+text of the Dashboard is withheld with that reason. Diagnostic exports do not include the API token
 file. The token never belongs in URLs, logs, traces, exports, or Git. Secret
 resolution does not become a general configuration fallback.
 

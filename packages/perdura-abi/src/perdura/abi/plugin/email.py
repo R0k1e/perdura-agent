@@ -651,3 +651,23 @@ class EmailEvent(BaseModel):
         if not self.subject:
             raise ValueError("EmailEvent.subject must be non-empty")
         return self
+
+
+class RefusedEmail(BaseModel):
+    """One watched arrival that cannot be taken in; it stays on the server.
+
+    ``sender`` and ``subject`` are the header's own words, empty when they
+    cannot be read either.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    imap_uid: str
+    uidvalidity: str
+    folder: str
+    sender: str = ""
+    subject: str = ""
+    reason: str
+
+
+type WatchedEmail = EmailEvent | RefusedEmail

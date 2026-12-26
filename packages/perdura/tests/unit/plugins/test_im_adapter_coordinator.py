@@ -866,13 +866,13 @@ class _ToldContexts:
     async def state_source(
         self,
         profile: GatewayProfile,
-        context_ids: tuple[ContextId, ...],
+        context_id: ContextId,
         *,
         handling: SourceHandling,
         occurrence: str,
         reason: str = "",
     ) -> None:
-        del profile, context_ids, occurrence
+        del profile, context_id, occurrence
         self.told.append((handling, reason))
 
 

@@ -65,6 +65,8 @@ from perdura.abi.plugin.email import (
     EmailSecurity,
     MaterializedEmailTransport,
     PreparedEmailTransport,
+    RefusedEmail,
+    WatchedEmail,
 )
 from perdura.abi.plugin.email_credentials import prepare_email_credentials
 from perdura.abi.plugin.gateway import IngressQueuesConfig
@@ -622,6 +624,50 @@ async def test_a_watched_literal_over_the_ingress_budget_is_an_explicit_failure(
             await adapter.disconnect()
 
 
+async def test_a_mail_that_cannot_be_taken_in_is_handed_on_as_refused() -> None:
+    mails = {
+        "7": b"Subject: No sender\r\n\r\nbody\r\n",
+        "8": b"From: MAILER-DAEMON\r\nSubject: Undelivered\r\n\r\nbody\r\n",
+        "9": b"From: person@example.test\r\nSubject: Odd parts\r\n\r\nbody\r\n",
+        "10": b"From: person@example.test\r\nSubject: Good\r\n\r\nbody\r\n",
+    }
+    with (
+        ScriptedSMTPServer() as smtp,
+        ScriptedIMAPServer(
+            unseen_uids=tuple(mails),
+            message_for=mails,
+            unreadable_structure_uids=frozenset({9}),
+        ) as server,
+    ):
+        adapter = loopback_adapter_for(
+            server.port, smtp_port=smtp.port, watch_folders=("INBOX",)
+        )
+        await adapter.connect()
+        stream = adapter.events()
+        read: list[WatchedEmail] = []
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                for _mail in mails:
+                    read.append(await anext(stream))
+                    await adapter.acknowledge(read[-1])
+        finally:
+            await stream.aclose()
+            await adapter.disconnect()
+        assert not server.commands_named("STORE")
+    *refused, good = read
+    assert isinstance(good, EmailEvent)
+    assert good.subject == "Good"
+    assert [
+        (mail.imap_uid, mail.sender, mail.subject)
+        for mail in refused
+        if isinstance(mail, RefusedEmail)
+    ] == [
+        ("7", "", "No sender"),
+        ("8", "MAILER-DAEMON", "Undelivered"),
+        ("9", "person@example.test", "Odd parts"),
+    ]
+
+
 async def test_a_new_mailbox_generation_restarts_the_uid_watermark() -> None:
     with ScriptedSMTPServer() as smtp, ScriptedIMAPServer() as server:
         adapter = loopback_adapter_for(
@@ -819,7 +865,7 @@ async def test_an_idle_wait_the_policy_bounds_keeps_its_connection() -> None:
     assert server.accepted_connections == connections_after_connect
 
 
-async def test_a_message_with_no_sender_is_skipped_once_and_left_behind() -> None:
+async def test_a_message_with_no_sender_is_handed_on_once_and_left_behind() -> None:
     """Retrying an unrepresentable message forever would wedge the folder."""
 
     with (
@@ -835,11 +881,14 @@ async def test_a_message_with_no_sender_is_skipped_once_and_left_behind() -> Non
         await adapter.connect()
         try:
             async with _watching(adapter) as watched:
-                events = await watched.at_least(1)
+                events = await watched.at_least(2)
         finally:
             await adapter.disconnect()
 
-    assert [event.imap_uid for event in events] == ["8"]
+    assert [(event.imap_uid, type(event)) for event in events] == [
+        ("7", RefusedEmail),
+        ("8", EmailEvent),
+    ]
     assert server.fetched_uids.count("7") == 1
 
 

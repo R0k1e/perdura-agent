@@ -90,11 +90,11 @@ async def restore_email_connections(
                 type(error).__qualname__,
                 reason,
             )
-            failed = UnrestoredEmailConnection(connection, uuid4().hex)
-            unrestored.append(failed)
-            await _state_email_source(
-                source_failures, failed, SourceHandling.UNAVAILABLE, reason
+            failed = UnrestoredEmailConnection(connection, uuid4().hex, reason)
+            failed.told = await _state_email_source(
+                source_failures, failed, SourceHandling.UNAVAILABLE
             )
+            unrestored.append(failed)
     return tuple(unrestored)
 
 
@@ -111,7 +111,10 @@ async def retry_email_restores(
     ],
     source_failures: SourceFailureRuntime,
 ) -> None:
-    """Retry each unrestored connection with backoff until it is restored or gone."""
+    """Retry each unrestored connection with backoff until it is restored or gone.
+
+    Its Context is told what it could not be told before, on the same retries.
+    """
 
     pending = list(unrestored)
     failures = 0
@@ -124,39 +127,52 @@ async def retry_email_restores(
             if failed.connection not in retained:
                 continue
             try:
-                await _restore_email_connection(
-                    failed.connection,
-                    runtime=runtime,
-                    email=email,
-                    configuration=configuration,
-                    contexts=contexts,
-                    connections=connections,
-                    prepare_lease=prepare_lease,
-                )
+                if not failed.restored:
+                    await _restore_email_connection(
+                        failed.connection,
+                        runtime=runtime,
+                        email=email,
+                        configuration=configuration,
+                        contexts=contexts,
+                        connections=connections,
+                        prepare_lease=prepare_lease,
+                    )
             except Exception as error:
                 logger.warning(
                     "[email-restore] retry failed; connection_id={} exception_type={}",
                     failed.connection.connection_id,
                     type(error).__qualname__,
                 )
+                failed.told = failed.told or await _state_email_source(
+                    source_failures, failed, SourceHandling.UNAVAILABLE
+                )
                 still.append(failed)
                 continue
-            await _state_email_source(source_failures, failed, SourceHandling.RESTORED)
+            failed.restored = True
+            if failed.told and not await _state_email_source(
+                source_failures, failed, SourceHandling.RESTORED
+            ):
+                still.append(failed)
         pending = still
 
 
-@dataclass(frozen=True)
+@dataclass
 class UnrestoredEmailConnection:
     connection: EmailConnection
     episode: str
+    reason: str
+    # Whether its Context was told that it is unavailable.
+    told: bool = False
+    restored: bool = False
 
 
 async def _state_email_source(
     source_failures: SourceFailureRuntime,
     failed: UnrestoredEmailConnection,
     handling: SourceHandling,
-    reason: str = "",
-) -> None:
+) -> bool:
+    """Whether the Context was told."""
+
     connection = failed.connection
     try:
         await state_source_failure(
@@ -165,13 +181,15 @@ async def _state_email_source(
             source=SourceIdentity(kind=SourceKind.EMAIL, name=connection.name),
             handling=handling,
             occurrence=f"{connection.connection_id}:{failed.episode}",
-            reason=reason,
+            reason=failed.reason,
         )
     except Exception:
         logger.exception(
             "[email-restore] source fact not committed; connection_id={}",
             connection.connection_id,
         )
+        return False
+    return True
 
 
 async def _restore_email_connection(

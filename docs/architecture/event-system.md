@@ -521,7 +521,9 @@ exactly one of three ways:
    one the provider will not serve, one that names no content -- is skipped
    alone: the rest of its event is delivered, the source's cursor advances past
    it, and the Context it was routed to receives `event.source_item_refused`
-   naming the item and why.
+   naming the item and why. A mail that cannot be taken in is one item, named
+   by its UID with the sender and subject its header gives; it stays in the
+   mailbox and is stated once, also after a restart.
 2. A transient failure -- the network, a rate limit, a provider server error --
    retries the same work with backoff and reaches no Agent.
 3. A source unavailable as a whole -- a watch quota spent, a watcher that
@@ -538,6 +540,9 @@ exactly one of three ways:
    stated once that wait is over. The next notice that is told names how many
    outages were kept back and since when, so the Agent can check what it may
    have missed; a restart counts afresh (`infra/runtime/source_retries.py`).
+   A Context that cannot be told is told on a later retry, without keeping the
+   others from being told, and each one told of an outage is told of its end,
+   also when a person ended it by connecting again (`SourceNotices`).
 
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
