@@ -12,7 +12,7 @@ recorded_at = 2026-12-26
 statement = "The coordinating Agent ordered this under the direction recorded in the change one-subscription-is-stored-once. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -25,6 +25,11 @@ id = "REQ-002"
 outcome = "What the joined changes add follows the line's rules."
 acceptance = ["Every read they add names its kinds.", "Every reader of unfinished rows uses the statement of the kind.", "A notice that a watch cannot be read wakes the Agent through the one wake decision."]
 
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Two recorded expectations state what the line decided about inputs."
+acceptance = ["A parent reads the answer of its child as an input and answers it, also when it was paused; what it wrote itself in the store of the child is no input.", "The recorded wake report names the Messages that woke an Agent and lists the Contexts it could not read."]
+
 [change.contract.autonomy]
 allowed = ["Resolve conflicts with the line so that both sides stay", "Adapt a joined change to a name or shape the line replaced"]
 requires_confirmation = ["A joined change would lose or change what it promises", "Any relaxed expectation"]
@@ -32,4 +37,14 @@ requires_confirmation = ["A joined change would lose or change what it promises"
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001", "REQ-002"]
-action = "Bring the commits over in the order of the summary, one stack, and adapt each where it meets the line."
+action = "Bring the commits over in the order of the summary, one stack, and adapt each where it meets the line. In each joined record only the approved base changed. Joined and adapted: the notice of a source is recorded with the fact the line makes of it and names the one watch that cannot be read; the row of an unavailable source is a record kind with the watch in its key; an account that a person connects starts its notices afresh and is no longer held for a missing package; a restart for new packages finds running turns by what their kind states. Left out: the last commit of the upgraded Instance, which only brought in a sentence the line already has."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-003"]
+action = "Correct the test of the message round trip and record the wake report anew. The report and its word for the kind of an input were added after v0.1.4. The test counted the messages of the parent itself, which v0.1.4 also kept as inputs that woke nobody."
+
+[[change.execution.steps]]
+id = "STEP-003"
+requirements = ["REQ-002"]
+action = "Not closed here: an account whose Plugin packages are missing is not reconnected in the same process, so no Context that uses it is told that it is away. Its end comes only in the next Host, so it is decided from what is stored, together with the end of any outage after a restart, in a change of its own."
