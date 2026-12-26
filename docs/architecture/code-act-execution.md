@@ -1235,13 +1235,15 @@ Ordinary HTTP(S) requests retain their existing proxy route without a new
 Python interception hop. Playwright's existing Plugin UI route already uses
 its Node driver's browser interception; scheme filtering adds no new HTTP hop.
 
-`web.search` is an asynchronous Handle operation: the call submits
-`web.search_start` and returns a `WebSearchHandle` at once, while the search runs
-under the Host driver against its own `timeout` deadline (the default is
-declared by `plugins/builtin/web/driver.py`, covering the one selected route
-including same-provider retries)
-and commits its result
-under the durable operation name `web.search`.
+`web.search` is one Operation, recorded as `web.search_start`: the call returns
+a `WebSearchHandle` at once, while the runtime runs the search against the
+Agent's `timeout` (the default is declared by `plugins/builtin/web/driver.py`,
+covering the one selected route including same-provider retries) and commits
+the results as the end of that same Operation. The service is chosen and granted
+before the call has its Handle. Each time the search asks for its key, the Host
+chooses the service again and gives the key only when it is the same service and
+secret, still permitted, for a running search of an open Context. The search
+goes on when its code ends or its Context is paused.
 
 `web.request` is one Operation: the call returns a `WebRequestHandle` at once,
 while the runtime runs the HTTP work against the Agent's `timeout` (whose

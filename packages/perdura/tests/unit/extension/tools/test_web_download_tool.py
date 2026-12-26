@@ -26,30 +26,23 @@ from helpers.web_calls import WebRequestExecution, web_request_execution
 from helpers.web_search import (
     PreparedProviderSearchFixture,
     PreparedSearchFixture,
-    RecordingSearchPermissions,
+    SearchEnd,
     SearchHandleFailure,
+    begun_search,
+    end_of,
     search_envelope,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.sandbox import ISandboxCtx
-from perdura.abi.execution.search_admission import (
-    ConfiguredSearchAdmission,
-    SearchAdmission,
-)
 from perdura.abi.execution.syscall import (
     OperationCancelled,
     OperationFailed,
     OperationOutcome,
-    OperationPhase,
-    OperationRecord,
     OperationTimedOut,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
 )
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_egress import (
     HostConfiguredEgressFactory,
@@ -60,33 +53,24 @@ from perdura.abi.plugin.module_reference import (
     PluginModulePackage,
 )
 from perdura.abi.plugin.provider_search import (
-    PreparedProviderSearchPort,
     ProviderSearchError,
     ProviderSearchExecutor,
     ProviderSearchRequest,
     ProviderSearchRow,
     WebSearchProvider,
 )
-from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
 from perdura.abi.plugin.security import (
     CREDENTIAL_MASK,
     OpaqueSecretRef,
     SecretMaskedError,
-    SecretResolverPort,
     secret_mask,
 )
-from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
 from perdura.abi.plugin.upstream_error import UpstreamErrorText
 from perdura.abi.plugin.web_search_configuration import (
     WebSearchSettingsView,
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import SessionHandle
-from perdura.abi.tool.handle_ready import (
-    HandleCompletion,
-    HandleCompletionWithError,
-    HandleOperationSubmission,
-)
 from perdura.app.plugin_host.deferred_bindings import DeferredRegistrar, DeferredRuntime
 from perdura.infra.runtime.execution.operation_executor import (
     RunOwnedOperationExecutor,
@@ -111,13 +95,10 @@ from perdura.plugins.builtin.web.driver import (
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
-    MessageId,
-    OccurredAt,
     OperationId,
     PluginContentDigest,
     PluginName,
     RunId,
-    StepId,
 )
 
 if TYPE_CHECKING:
@@ -149,7 +130,7 @@ class _FakeSandboxCtx(ISandboxCtx):
 
     def __init__(self) -> None:
         self._result: dict[str, object] = {
-            "operation_id": "handle:web-search:context-web-1:abc123",
+            "operation_id": "op-web-search",
             "search_id": "abc123",
             "query": "query",
         }
@@ -197,130 +178,6 @@ class _FakeSandboxCtx(ISandboxCtx):
         del path, sha256
 
 
-class _FakeHandleOperations:
-    def __init__(
-        self,
-        search_fixture: PreparedSearchFixture | None = None,
-        provider_fixture: PreparedProviderSearchFixture | None = None,
-    ) -> None:
-        self.provider_fixture = provider_fixture
-        self.search_fixture = search_fixture
-        self.submissions: dict[OperationId, HandleOperationSubmission] = {}
-        self.records: dict[OperationId, OperationRecord] = {}
-        self.completions: list[HandleCompletion] = []
-        self.completed = asyncio.Event()
-        self.secret_resolver: SecretResolverPort | None = None
-        self.materializations: list[SecretMaterializationRequest] = []
-
-    async def prepare_provider_search(
-        self,
-        selected: SelectedProviderModelMetadata,
-        host_egress: HostConfiguredEgressFactory,
-    ) -> PreparedProviderSearchPort:
-        assert self.provider_fixture is not None
-        return await self.provider_fixture.prepare_provider_search(
-            selected, host_egress
-        )
-
-    async def prepare_search_service(
-        self, provider: WebSearchProvider
-    ) -> ConfiguredSearchAdmission:
-        assert self.search_fixture is not None
-        return await self.search_fixture.prepare_search_service(provider)
-
-    async def submit_search_handle(
-        self, submission: HandleOperationSubmission, admission: SearchAdmission
-    ) -> None:
-        if isinstance(admission, ConfiguredSearchAdmission):
-            assert self.search_fixture is not None
-            await self.search_fixture.submit_search_handle(submission, admission)
-        else:
-            assert self.provider_fixture is not None
-            await self.provider_fixture.submit_search_handle(submission, admission)
-        await self.submit_handle_operation(submission)
-
-    async def materialize_search_handle(
-        self, operation_id: OperationId
-    ) -> SecretResolverPort:
-        assert operation_id in self.submissions
-        assert self.search_fixture is not None
-        return await self.search_fixture.materialize_search_handle(operation_id)
-
-    async def materialize_secrets(
-        self, request: SecretMaterializationRequest
-    ) -> SecretResolverPort:
-        self.materializations.append(request)
-        assert request.account is None
-        if self.secret_resolver is None:
-            raise AssertionError("No private resolver supplied to this unit effect")
-        assert request.bindings == tuple(
-            self.secret_resolver.binding_metadata(str(binding.name))
-            for binding in request.bindings
-        )
-        return self.secret_resolver
-
-    async def submit_handle_operation(
-        self,
-        submission: HandleOperationSubmission,
-    ) -> None:
-        self.submissions[submission.operation_id] = submission
-
-    async def complete_handle_operation(self, completion: HandleCompletion) -> None:
-        self.completions.append(completion)
-        submission = self.submissions[completion.operation_id]
-        failed = isinstance(completion, HandleCompletionWithError)
-        self.records[completion.operation_id] = OperationRecord(
-            operation_id=completion.operation_id,
-            context_id=ContextId("context-web-1"),
-            run_id=RunId("run-web-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-web-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-web-1"),
-            deadline_at=OccurredAt(60.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.SETTLED,
-            outcome=(OperationOutcome.FAILED if failed else OperationOutcome.SUCCEEDED),
-            terminal_message_id=MessageId("terminal-web-1"),
-            terminal_at=OccurredAt(2.0),
-            result=None if failed else completion.result,
-            error=completion.error if failed else None,
-        )
-        self.completed.set()
-
-    def handle_operation_record(
-        self,
-        operation_id: OperationId,
-    ) -> OperationRecord | None:
-        record = self.records.get(operation_id)
-        if record is not None:
-            return record
-        submission = self.submissions.get(operation_id)
-        if submission is None:
-            return None
-        return OperationRecord(
-            operation_id=operation_id,
-            context_id=ContextId("context-web-1"),
-            run_id=RunId("run-web-1"),
-            origin=StepOperationOrigin(step_id=StepId("step-web-1")),
-            request=SyscallRequest(
-                name=SyscallName(submission.operation),
-                result_authority=MessageAuthority.RUNTIME,
-                arguments={"identity": submission.identity.model_dump(mode="json")},
-            ),
-            request_message_id=MessageId("request-web-1"),
-            deadline_at=OccurredAt(60.0),
-            requested_at=OccurredAt(1.0),
-            phase=OperationPhase.EXECUTING,
-        )
-
-    def handle_operation_records(self) -> tuple[OperationRecord, ...]:
-        return tuple(self.records.values())
-
-
 def _ctx(
     tmp_path: Path,
     *,
@@ -356,17 +213,17 @@ def _ctx(
         model_publication=model_publication,
         active_model_metadata=selected,
         run_id=RunId(run_id),
+        operation_id=OperationId("op-web-1"),
         context_id=ContextId(context_id),
         workdir=tmp_path,
         private_root=tmp_path / ".perdura",
         step_id="step-web-1",
         network_egress=effective_egress,
-        run_owned_operations=_FakeHandleOperations(search_fixture, provider_fixture),
+        run_owned_operations=search_fixture or provider_fixture,
     )
 
     if search_fixture is not None or provider_fixture is not None:
         context.instance_id = InstanceId("web-search-lifecycle-instance")
-        context.require_permissions = RecordingSearchPermissions().require_permissions
     return context
 
 
@@ -692,7 +549,7 @@ async def test_web_search_tool_returns_a_handle_for_the_started_search() -> None
     handle = await tool("query")
 
     assert isinstance(handle, WebSearchHandle)
-    assert handle.operation_id == OperationId("handle:web-search:context-web-1:abc123")
+    assert handle.operation_id == OperationId("op-web-search")
     assert handle.search_id == "abc123"
     assert handle.query == "query"
 
@@ -1006,10 +863,7 @@ async def test_web_search_selected_tavily_quota_does_not_call_brave() -> None:
         )
 
     assert all("api.search.brave.com" not in url for url in requests)
-    assert (
-        exc_info.value.completion.error.details["provider"]
-        == WebSearchProvider.TAVILY.value
-    )
+    assert exc_info.value.error.details["provider"] == WebSearchProvider.TAVILY.value
 
 
 @pytest.mark.asyncio
@@ -1035,7 +889,7 @@ async def test_a_refused_keyed_search_states_its_route_status_and_body() -> None
             ),
         )
 
-    failure = exc_info.value.completion.error
+    failure = exc_info.value.error
     assert str(failure.code) == "web_search_failed"
     details = failure.details
     assert isinstance(details, dict)
@@ -1161,11 +1015,13 @@ def _search_driver() -> WebSearchDriver:
     )
 
 
-async def _start_search(
+async def _search(
     driver: WebSearchDriver, context: SimpleNamespace, *, timeout: float = 60.0
-) -> JsonObject:
-    return await driver.web_search_start(
-        {"query": "docs", "num_results": 2, "timeout": timeout}, context
+) -> SearchEnd:
+    return await end_of(
+        *await begun_search(
+            driver, {"query": "docs", "num_results": 2, "timeout": timeout}, context
+        )
     )
 
 
@@ -1183,23 +1039,25 @@ async def test_web_search_start_returns_before_the_backend_answers(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=held_executor)
-    operations = context.run_owned_operations
 
-    started = await _start_search(driver, context, timeout=45.0)
+    prepared, work = await begun_search(
+        driver, {"query": "docs", "num_results": 2, "timeout": 45.0}, context
+    )
 
-    (submission,) = operations.submissions.values()
-    assert str(submission.operation_id) == started["operation_id"]
-    assert submission.operation == "web.search"
-    assert submission.timeout_seconds == 45.0
-    assert submission.identity.query == "docs"
-    assert operations.completions == []
+    assert prepared.timeout_seconds == 45.0
+    assert work.handle == {
+        "search_id": handle_token(context.operation_id),
+        "query": "docs",
+    }
+    ending = asyncio.create_task(end_of(prepared, work))
+    await asyncio.sleep(0)
+    assert not ending.done()
 
     release.set()
-    await operations.completed.wait()
+    end = await ending
 
-    (completion,) = operations.completions
-    assert completion.status.value == "succeeded"
-    assert completion.result.value == {
+    assert end.outcome is OperationOutcome.SUCCEEDED
+    assert end.value == {
         "results": [
             {"rank": 1, "title": "Docs", "url": "https://docs.example", "snippet": None}
         ],
@@ -1221,44 +1079,13 @@ async def test_web_search_past_its_deadline_commits_timed_out(tmp_path: Path) ->
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=stalled_executor)
 
-    await _start_search(driver, context, timeout=0.05)
-    await context.run_owned_operations.completed.wait()
-
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "timed_out"
-    details = completion.error.details
+    end = await _search(driver, context, timeout=0.05)
+    assert end.outcome is OperationOutcome.TIMED_OUT
+    details = end.error.details
     assert isinstance(details, dict)
     assert details["timeout_seconds"] == 0.05
     # The provider transport is bounded by the search's own deadline.
     assert requests[0].deadline is not None
-
-
-@pytest.mark.asyncio
-async def test_web_search_cancel_commits_cancelled_and_is_idempotent(
-    tmp_path: Path,
-) -> None:
-    async def stalled_executor(
-        _request: ProviderSearchRequest,
-    ) -> tuple[ProviderSearchRow, ...]:
-        await asyncio.Event().wait()
-        return ()
-
-    driver = _search_driver()
-    context = _ctx(tmp_path, provider_executor=stalled_executor)
-    started = await _start_search(driver, context)
-    arguments = {
-        "operation_id": started["operation_id"],
-        "search_id": started["search_id"],
-    }
-
-    first = await driver.web_search_cancel(arguments, context)
-    await context.run_owned_operations.completed.wait()
-    second = await driver.web_search_cancel(arguments, context)
-
-    assert first["cancelled"] is True
-    assert second["cancelled"] is False
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -1273,12 +1100,9 @@ async def test_a_failed_search_route_commits_failed_naming_its_route(
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=failing_executor)
 
-    await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "failed"
-    details = completion.error.details
+    end = await _search(driver, context)
+    assert end.outcome is OperationOutcome.FAILED
+    details = end.error.details
     assert isinstance(details, dict)
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["attempts"] == 1
@@ -1308,18 +1132,15 @@ async def test_prepared_search_masks_provider_content_and_preserves_failure_iden
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=refused)
-    started = await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "failed"
-    assert str(completion.operation_id) == started["operation_id"]
-    assert str(completion.error.code) == "web_search_failed"
-    assert completion.error.category.value == "external"
-    assert used_key not in completion.error.developer.summary
-    assert CREDENTIAL_MASK in completion.error.developer.summary
-    details = completion.error.details
+    end = await _search(driver, context)
+    assert end.outcome is OperationOutcome.FAILED
+    assert str(end.error.code) == "web_search_failed"
+    assert end.error.category.value == "external"
+    assert used_key not in end.error.developer.summary
+    assert CREDENTIAL_MASK in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["status_code"] == 403
     assert details["attempts"] == 1
@@ -1361,27 +1182,24 @@ async def test_prepared_search_retries_masked_transport_on_its_same_route(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=transport)
-    started = await _start_search(driver, context)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert str(completion.operation_id) == started["operation_id"]
+    end = await _search(driver, context)
     assert all(request.deadline is not None for request in requests)
     assert all(request.deadline == requests[0].deadline for request in requests)
     assert all(request.model == "web-unit-model" for request in requests)
     if recovers:
         assert len(requests) == 2
-        assert completion.status.value == "succeeded"
-        assert completion.result.value["results"][0]["url"] == "https://docs.example"
+        assert end.outcome is OperationOutcome.SUCCEEDED
+        assert end.value["results"][0]["url"] == "https://docs.example"
         return
     assert len(requests) == 3
-    assert completion.status.value == "failed"
-    assert str(completion.error.code) == "web_search_failed"
-    assert completion.error.category.value == "external"
-    assert used_key not in completion.error.developer.summary
-    assert CREDENTIAL_MASK in completion.error.developer.summary
-    details = completion.error.details
+    assert end.outcome is OperationOutcome.FAILED
+    assert str(end.error.code) == "web_search_failed"
+    assert end.error.category.value == "external"
+    assert used_key not in end.error.developer.summary
+    assert CREDENTIAL_MASK in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["provider"] == WebSearchProvider.PROVIDER.value
     assert details["attempts"] == 3
     upstream = details["upstream_error"]
@@ -1408,17 +1226,14 @@ async def test_prepared_search_masked_builtin_timeout_commits_timed_out(
 
     driver = _search_driver()
     context = _ctx(tmp_path, provider_executor=expired)
-    started = await _start_search(driver, context, timeout=45.0)
-    await context.run_owned_operations.completed.wait()
-    (completion,) = context.run_owned_operations.completions
-    assert completion.status.value == "timed_out"
-    assert str(completion.operation_id) == started["operation_id"]
-    assert str(completion.error.code) == "web_search_timed_out"
-    assert completion.error.category.value == "timeout"
-    assert used_key not in completion.error.developer.summary
-    details = completion.error.details
+    end = await _search(driver, context, timeout=45.0)
+    assert end.outcome is OperationOutcome.TIMED_OUT
+    assert str(end.error.code) == "web_search_timed_out"
+    assert end.error.category.value == "timeout"
+    assert used_key not in end.error.developer.summary
+    details = end.error.details
     assert isinstance(details, dict)
-    assert details["search_id"] == started["search_id"]
+    assert details["search_id"] == end.handle["search_id"]
     assert details["timeout_seconds"] == 45.0
     assert len(requests) == 1
     assert requests[0].deadline is not None
@@ -1437,9 +1252,7 @@ async def test_web_search_start_refuses_an_invalid_deadline_before_any_operation
     context = _ctx(tmp_path, provider_executor=never_asked)
 
     with pytest.raises(ValueError, match="timeout"):
-        await _start_search(driver, context, timeout=0.0)
-
-    assert context.run_owned_operations.submissions == {}
+        await _search(driver, context, timeout=0.0)
 
 
 # What the row of a web read says (GIST-FAMILIES).

@@ -520,9 +520,9 @@ inference. A cap there needs a recorded live acceptance first.
   empty `providers` uses the active model's `search_executor` only, and a
   single configured API-key backend is that backend only. A keyed failure
   does not fall through to the model API. Missing key or a model that does
-  not declare search is refused at prepare, before any handle operation
-  exists.
-  `WebSearchHandle.get()` returns the query and its ranked `WebSearchItem`
+  not declare search is refused at prepare, before the call has its
+  Handle.
+  Awaiting the `WebSearchHandle` returns the query and its ranked `WebSearchItem`
   rows on every route, and nothing about the route. A row's `snippet` is
   `None` when the route gave none.
 

@@ -42,9 +42,13 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.search_admission import ModelSearchAdmission
+from perdura.abi.execution.search_admission import (
+    WEB_SEARCH_START,
+    ModelSearchAdmission,
+)
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.declaration_document import PluginProviderMetadata
+from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
     PermissionRuleLifetime,
@@ -52,15 +56,21 @@ from perdura.abi.plugin.permission import (
     PermissionUnavailableReason,
     ServicePermissionObject,
 )
+from perdura.abi.plugin.provider_search import PreparedProviderSearchPort
 from perdura.abi.plugin.security import secret_mask
-from perdura.abi.plugin.selected_model import selected_model_service_object
+from perdura.abi.plugin.selected_model import (
+    SelectedProviderModelMetadata,
+    selected_model_service_object,
+)
 from perdura.abi.plugin.upstream_error import CREDENTIAL_MASK
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.runtime.execution.operation_executor import (
+    RunOwnedOperationExecutor,
+)
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.primitive.identities import ContextId, ModelId
 from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -271,6 +281,21 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
         return resolve(auth_file)
 
     monkeypatch.setattr(module, "resolve_codex_credentials", resolve_selected)
+    admissions: list[ModelSearchAdmission] = []
+    prepare = RunOwnedOperationExecutor.prepare_provider_search
+
+    async def prepare_and_note(
+        self: RunOwnedOperationExecutor,
+        selected: SelectedProviderModelMetadata,
+        host_egress: HostConfiguredEgressFactory,
+    ) -> PreparedProviderSearchPort:
+        port = await prepare(self, selected, host_egress)
+        admissions.append(port.host_admission)
+        return port
+
+    monkeypatch.setattr(
+        RunOwnedOperationExecutor, "prepare_provider_search", prepare_and_note
+    )
     first_attempt = anyio.Event()
     release_first = anyio.Event()
     carried: list[tuple[str, str]] = []
@@ -378,13 +403,11 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 handles = tuple(
                     record
                     for record in snapshot.operations
-                    if isinstance(record, NativeOperationRecord)
-                    and isinstance(record.host_admission, ModelSearchAdmission)
+                    if record.request.name == WEB_SEARCH_START
                 )
                 assert len(handles) == 1
                 admitted = handles[0]
-                admission = admitted.host_admission
-                assert isinstance(admission, ModelSearchAdmission)
+                (admission,) = admissions
                 assert admission.definition_message_id == selected.definition_message_id
                 assert admission.service == selected_model_service_object(
                     LOCAL_INSTANCE_ID, selected
@@ -482,10 +505,11 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                             record.error.details["unavailable_reason"]
                             == PermissionUnavailableReason.SOURCE_NOT_LIVE.value
                         )
-                assert (
-                    settled.operation(admitted.operation_id).host_source_operation_id
-                    == admitted.host_source_operation_id
-                )
+                assert [
+                    item.operation_id
+                    for item in settled.operations
+                    if "search" in str(item.request.name)
+                ] == [admitted.operation_id]
         # Verify the selected model IDs really name durable native settings Messages.
         with sqlite3.connect(
             f"file:{instance_message_log_path(root)}?mode=ro", uri=True

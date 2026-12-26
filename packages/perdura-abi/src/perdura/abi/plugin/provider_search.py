@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.plugin.host_egress import HostConfiguredEgressFactory
 from perdura.abi.plugin.permission import ServicePermissionObject
 from perdura.abi.plugin.security import SecretMask
@@ -145,8 +144,6 @@ class PreparedProviderSearchPort(Protocol):
 
     @property
     def host_admission(self) -> ModelSearchAdmission: ...
-
-    def bind(self, operation_id: OperationId) -> PreparedProviderSearchPort: ...
 
     async def invoke(
         self,

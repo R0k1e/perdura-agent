@@ -48,6 +48,7 @@ pytestmark = pytest.mark.anyio
 _QUERY = "perdura search authority pin"
 _SEARCH_NAMES = frozenset({"web.search", "web.search_start"})
 _TAVILY_FIXTURE = "fixture-tavily-key"  # pragma: allowlist secret
+_BRAVE_FIXTURE = "fixture-brave-key"  # pragma: allowlist secret
 _TAVILY_REPLACEMENT = "replacement-tavily-key"  # pragma: allowlist secret
 
 
@@ -207,8 +208,11 @@ _START_SEARCH_CODE = (
 )
 
 
+@pytest.mark.parametrize("replacement", (None, WebSearchProvider.BRAVE))
 async def test_search_refuses_when_service_changes_before_key_is_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: WebSearchProvider | None,
 ) -> None:
     root = tmp_path / "search-service-changed"
     backend = _HeldSearchBackend()
@@ -233,6 +237,23 @@ async def test_search_refuses_when_service_changes_before_key_is_read(
         search_op_id = _executing_search_id(state)
 
         personal_id = await _personal_context_id(host)
+        if replacement is not None:
+            # Usable, so a new search would run: the admitted one still must not.
+            settings = await host.http.get(
+                f"/ui-api/v1/contexts/{personal_id}/settings"
+            )
+            assert settings.status_code == 200, settings.text
+            bound = await host.http.patch(
+                f"/ui-api/v1/contexts/{personal_id}/secrets/"
+                f"{web_search_api_key_env(replacement)}",
+                json={
+                    "expected_revision": settings.json()["revision"],
+                    "decision": SecretLocalDecision.BIND.value,
+                    "value": _BRAVE_FIXTURE,
+                },
+                headers={"Idempotency-Key": "bind-replacement-service"},
+            )
+            assert bound.status_code == 200, bound.text
         config_path = f"/ui-api/v1/contexts/{personal_id}/plugins/tool-web/config"
         current = await host.http.get(config_path)
         assert current.status_code == 200, current.text
@@ -240,7 +261,9 @@ async def test_search_refuses_when_service_changes_before_key_is_read(
             config_path,
             json={
                 "expected_revision": current.json()["revision"],
-                "values": {"providers": []},
+                "values": {
+                    "providers": [] if replacement is None else [replacement.value]
+                },
                 "removals": [],
             },
             headers={"Idempotency-Key": "change-search-service"},

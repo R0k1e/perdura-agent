@@ -83,7 +83,6 @@ from perdura.abi.plugin.security import (
     SecretNotBoundError,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchIdentity
 from perdura.app.config.scoped_settings import (
     ScopedSettingsPatch,
 )
@@ -156,7 +155,6 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
-    OperationId,
     PluginName,
     PluginVersion,
     RuntimeComponentId,
@@ -2108,35 +2106,18 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             admission = port.host_admission
         assert (len(reads), len(writes), len(batches)) == before_prepare
-        operation_id = OperationId("native-admitted-search")
-        identity = WebSearchIdentity(
-            search_id=str(operation_id), query="actual native admission"
-        )
-        await operations.submit_search_handle(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation="web.search",
-                timeout_seconds=None,
-            ),
-            admission,
-        )
+        operation_id = source_id
         recorded = _operation(runtime, caller.context_id, operation_id)
         assert recorded is not None
         assert recorded.phase is OperationPhase.EXECUTING
         assert recorded.context_id == caller.context_id
         assert recorded.run_id == caller.run_id
-        assert recorded.request.arguments == {
-            "identity": identity.model_dump(mode="json")
-        }
-        assert recorded.host_admission == admission
-        assert recorded.host_source_operation_id == source_id
         public = recorded.public_record().model_dump_json()
         assert str(binding.name) not in public
         assert str(binding.binding_identity) not in public
         if route == "model":
             assert str(model.definition_message_id) not in public
-        resolver = await operations.materialize_search_handle(operation_id)
+        resolver = await operations.running_search_secrets(admission)
         expected = (
             "isolated-instance-search-TAVILY_API_KEY"
             if route == "keyed"
@@ -2162,7 +2143,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
-            retained = await operations.materialize_search_handle(operation_id)
+            retained = await operations.running_search_secrets(admission)
             assert retained.resolve(str(binding.name)) == expected
             expected_reads = before_retained[0] + 1
             assert (
@@ -2205,7 +2186,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
-            retained_none = await operations.materialize_search_handle(operation_id)
+            retained_none = await operations.running_search_secrets(admission)
             assert retained_none.resolve(str(binding.name)) == expected
             assert (
                 len(reads),
@@ -2231,7 +2212,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             )
             assert current.binding_identity == binding.binding_identity
             before_read = len(reads)
-            rotated = await operations.materialize_search_handle(operation_id)
+            rotated = await operations.running_search_secrets(admission)
             assert (
                 rotated.resolve(str(binding.name))
                 == "isolated-native-search-rotated-key"
@@ -2261,7 +2242,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     else PermissionLevel.READ,
                 )
             before_open = len(reads)
-            opened = await operations.materialize_search_handle(operation_id)
+            opened = await operations.running_search_secrets(admission)
             assert opened.resolve(str(binding.name)) == expected
             assert len(reads) == before_open + 1
             return
@@ -2319,8 +2300,10 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 SecretMaterializationRequest(bindings=())
             )
             assert (len(reads), len(writes), len(batches)) == before_empty
+            # But it cannot act for a search of this Context.
+            operations = replace(operations, operation_id=source_id)
         else:
-            operation_id = caller.operation_id
+            operations = replace(operations, operation_id=caller.operation_id)
         before_refusal = (
             len(reads),
             len(writes),
@@ -2329,7 +2312,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             _messages(runtime, caller.context_id),
         )
         with pytest.raises(expected_error) as refused:
-            await operations.materialize_search_handle(operation_id)
+            await operations.running_search_secrets(admission)
         if change in {"service-revoked", "secret-revoked"}:
             assert refused.value.reason is PermissionUnavailableReason.SOURCE_NOT_LIVE
             assert tuple(item.object for item in refused.value.requirements) == (

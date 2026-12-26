@@ -32,7 +32,6 @@ from perdura.abi.execution.network import NetworkEgressPort
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
-    RunOwnedOperationPort,
     WebTransferHandlePort,
     require_run_owned_operations,
 )
@@ -40,7 +39,6 @@ from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.search_admission import (
     WEB_SEARCH_START,
     ConfiguredSearchAdmission,
-    ModelSearchAdmission,
     SearchAdmission,
 )
 from perdura.abi.execution.source_version import (
@@ -80,12 +78,8 @@ from perdura.abi.plugin.network_permission import (
     network_endpoint_requirement,
 )
 from perdura.abi.plugin.permission import (
-    PUBLIC_PERMISSION_DISCLOSURE,
-    ContextPermissionObject,
     NetworkNamespace,
     PermissionDeniedError,
-    PermissionDisclosure,
-    PermissionDisclosureContext,
     PermissionLevel,
     PermissionRequiredError,
     PermissionRequirement,
@@ -105,9 +99,6 @@ from perdura.abi.plugin.provider_search import (
 from perdura.abi.plugin.resource_driver import (
     FDResource,
     ResourceDriver,
-)
-from perdura.abi.plugin.secret_binding_permission import (
-    secret_binding_object,
 )
 from perdura.abi.plugin.secret_boundary import (
     boundary_bindings,
@@ -246,10 +237,6 @@ class WebSearchResultsView(BaseModel):
 
 
 WEB_SEARCH_CANCEL = "web.search_cancel"
-# The durable handle operation keeps the Handle's own name; only the submission
-# takes another one, so a launch value is never read as a receipt.
-_WEB_SEARCH_OPERATION = "web.search"
-_SEARCH_ID_BYTES = 6
 DEFAULT_WEB_SEARCH_TIMEOUT_S = 120.0
 
 
@@ -2365,12 +2352,11 @@ class _PreparedSearchCancelInput(BaseModel):
 
 
 class WebSearchDriver:
-    """Runs each ``web.search`` as a background task on the shared Handle path.
+    """Runs each ``web.search`` as Handle work of its own call.
 
-    Settings and the provider capability are resolved in the submitting Step.
-    Each attempt acquires credentials through its admitted native Operation; submission,
-    completion, cancellation and Job release are the shared async Handle
-    mechanisms. The search's one deadline bounds the selected route.
+    Its service is chosen before the call has its Handle, so a refusal fails the
+    call. Each attempt asks the Host for the key again, which it gives only while
+    that service is still the one in use.
     """
 
     def __init__(
@@ -2387,8 +2373,6 @@ class WebSearchDriver:
             settings if settings is not None else default_web_search_settings()
         )
         self._settings_resolver = settings_resolver
-        self._completions = HandleCompletionTasks()
-        self._searches: dict[OperationId, asyncio.Task[WebSearchResultsView]] = {}
 
     @classmethod
     def operation_declarations(cls) -> tuple[KernelOperationRegistration, ...]:
@@ -2414,14 +2398,8 @@ class WebSearchDriver:
             operation.bind_to(self) for operation in self.operation_declarations()
         )
 
-    async def open_context(self, context_id: ContextId) -> None:
-        await self._completions.open_context(context_id)
-
-    async def release_context(self, context_id: ContextId) -> None:
-        await self._completions.release_context(context_id)
-
     async def shutdown(self) -> None:
-        await self._completions.shutdown()
+        """The driver holds nothing: the runtime owns each running search."""
 
     async def prepare(
         self, search_args: WebSearchArgs, ctx: StepKernelCtx
@@ -2461,16 +2439,16 @@ class WebSearchDriver:
     async def run(
         self, prepared: PreparedWebSearch, *, deadline: LocalDeadline
     ) -> WebSearchResultsView:
-        """Search under one absolute deadline; expiry raises ``TimeoutError``."""
-        async with asyncio.timeout_at(deadline.monotonic_at):
-            results = await _search_selected_route(
-                self._clients,
-                prepared.query,
-                prepared.num_results,
-                prepared.provider,
-                self._host_egress,
-                operation_deadline=deadline,
-            )
+        """Ask the selected route; `deadline` bounds each request it makes."""
+
+        results = await _search_selected_route(
+            self._clients,
+            prepared.query,
+            prepared.num_results,
+            prepared.provider,
+            self._host_egress,
+            operation_deadline=deadline,
+        )
         return WebSearchResultsView(query=prepared.query, results=list(results))
 
     async def _prepare_start(
@@ -2482,352 +2460,143 @@ class WebSearchDriver:
         )
         prepared = await self.prepare(search_args, ctx)
         admission = prepared.host_admission
-        provider_input = _PreparedSearchStartInput(
-            query=prepared.query,
-            num_results=prepared.num_results,
-            timeout_seconds=timeout_seconds,
-            provider=prepared.provider.provider,
-            host_admission=admission,
-        )
-        requirements = (
-            PermissionRequirement(object=admission.service, level=PermissionLevel.READ),
-            *(
-                PermissionRequirement(
-                    object=secret_binding_object(
-                        admission.service.instance_id, binding
-                    ),
-                    level=PermissionLevel.READ,
-                )
-                for binding in admission.bindings
+        return PreparedHandleWork(
+            provider_input=_PreparedSearchStartInput(
+                query=prepared.query,
+                num_results=prepared.num_results,
+                timeout_seconds=timeout_seconds,
+                provider=prepared.provider.provider,
+                host_admission=admission,
             ),
-        )
-        disclosure = (
-            PermissionDisclosureContext(
-                kind=PermissionDisclosure.MODEL_CONFIGURATION,
-                model_id=admission.model_id,
-            )
-            if isinstance(admission, ModelSearchAdmission)
-            else PUBLIC_PERMISSION_DISCLOSURE
-        )
-
-        async def execute(
-            value: _PreparedSearchStartInput, current: StepKernelCtx
-        ) -> JsonObject:
-            selected = replace(
-                prepared,
-                query=value.query,
-                num_results=value.num_results,
-                host_admission=value.host_admission,
-            )
-            return await self._start_prepared(selected, value.timeout_seconds, current)
-
-        return PreparedEffect(
-            provider_input=provider_input,
-            _execute=execute,
-            requirements=requirements,
-            disclosure=disclosure,
+            begin=partial(self._begin, prepared, timeout_seconds),
+            requirements=admission.requirements,
+            disclosure=admission.disclosure,
+            timeout_seconds=timeout_seconds,
         )
 
     async def web_search_start(
         self, arguments: dict[str, object], ctx: StepKernelCtx
     ) -> JsonObject:
-        prepared = await self._prepare_start(_json_arguments(arguments), ctx)
-        try:
-            await ctx.require_permissions(
-                prepared.requirements,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                reason="Start the exact prepared search service",
-            )
-            result = await prepared.invoke(ctx)
-            if not isinstance(result, dict):
-                raise TypeError("Prepared search start must return a JSON object")
-            return result
-        finally:
-            prepared.close()
+        raise RuntimeError("Searches execute only a prepared effect")
 
-    async def _start_prepared(
-        self,
-        prepared: PreparedWebSearch,
-        timeout_seconds: float,
-        ctx: StepKernelCtx,
-    ) -> JsonObject:
-        context_id = ContextId(str(ctx.context_id))
-        search_id = secrets.token_hex(_SEARCH_ID_BYTES)
-        operation_id = OperationId(f"handle:web-search:{context_id}:{search_id}")
-        identity = WebSearchIdentity(search_id=search_id, query=prepared.query)
-        operations = require_run_owned_operations(ctx)
-        if (
-            not isinstance(prepared.host_admission, ConfiguredSearchAdmission)
-            and prepared.provider.prepared_port is None
-        ):
-            raise ValueError("Model search requires its prepared provider port")
-        await operations.submit_search_handle(
-            HandleOperationSubmission(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-                timeout_seconds=timeout_seconds,
-            ),
-            prepared.host_admission,
+    async def _begin(
+        self, prepared: PreparedWebSearch, timeout_seconds: float, ctx: StepKernelCtx
+    ) -> HandleWork:
+        operation_id = ctx.operation_id
+        identity = WebSearchIdentity(
+            search_id=handle_token(operation_id), query=prepared.query
         )
-        if isinstance(prepared.host_admission, ConfiguredSearchAdmission):
-            admission = prepared.host_admission
+        admission = prepared.host_admission
+        if isinstance(admission, ConfiguredSearchAdmission):
+            operations = require_run_owned_operations(ctx)
 
             async def resolve_api_key() -> str:
-                resolver = await operations.materialize_search_handle(operation_id)
-                value = resolver.resolve(str(admission.bindings[0].name))
+                secrets = await operations.running_search_secrets(admission)
+                value = secrets.resolve(str(admission.bindings[0].name))
                 if not value:
                     raise ValueError("The admitted search credential is unavailable")
                 return value
 
-            bound_provider = replace(prepared.provider, resolve_api_key=resolve_api_key)
-        else:
-            port = prepared.provider.prepared_port
-            if port is None:
-                raise ValueError("Model search requires its prepared provider port")
-            bound_provider = replace(
-                prepared.provider, prepared_port=port.bind(operation_id)
+            prepared = replace(
+                prepared,
+                provider=replace(prepared.provider, resolve_api_key=resolve_api_key),
             )
-        bound_search = replace(prepared, provider=bound_provider)
-        deadline = LocalDeadline(asyncio.get_running_loop().time() + timeout_seconds)
-        task = asyncio.create_task(
-            self.run(bound_search, deadline=deadline), name=f"web-search-{search_id}"
-        )
-        self._searches[operation_id] = task
 
-        async def close() -> None:
-            await self._stop(operation_id)
-
-        # The Handle's own `cancel()` and a Job release stop the search the
-        # same way, so releasing a Job reuses the one closer.
-        self._completions.register_context_work(
-            operation_id, run_id=ctx.run_id, context_id=context_id, close=close
-        )
-        task.add_done_callback(
-            lambda finished: self._on_search_finished(
-                finished,
-                run_id=ctx.run_id,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                context_id=context_id,
-                timeout_seconds=timeout_seconds,
+        async def run() -> JsonValue:
+            deadline = LocalDeadline(
+                asyncio.get_running_loop().time() + timeout_seconds
             )
-        )
-        return {
-            "operation_id": str(operation_id),
-            "search_id": search_id,
-            "query": prepared.query,
-        }
+            try:
+                results = await self.run(prepared, deadline=deadline)
+            except TimeoutError:
+                raise
+            except Exception as failure:
+                raise HandleWorkFailed(
+                    permission_failure(failure, operation_id=operation_id)
+                    or _failed_search(failure, identity)
+                ) from failure
+            return results.model_dump(mode="json")
 
-    def _search_record(
-        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
-    ) -> OperationRecord:
-        record = require_run_owned_operations(ctx).handle_operation_record(
-            value.operation_id
-        )
-        if (
-            record is None
-            or str(record.context_id) != str(ctx.context_id)
-            or str(record.run_id) != str(ctx.run_id)
-            or str(record.request.name) != _WEB_SEARCH_OPERATION
-        ):
-            raise RuntimeError(
-                "Search cancellation requires its exact owning operation"
-            )
-        arguments = record.request.arguments
-        if not isinstance(arguments, dict):
-            raise ValueError("Search operation must retain its canonical identity")
-        identity = WebSearchIdentity.model_validate(arguments.get("identity"))
-        if identity.search_id != value.search_id:
-            raise RuntimeError(
-                "Search cancellation identity differs from its operation"
-            )
-        return record
-
-    async def _prepare_cancel(
-        self, arguments: JsonObject, ctx: StepKernelCtx
-    ) -> PreparedEffectPort:
-        value = _PreparedSearchCancelInput.model_validate(arguments)
-        context_read = PermissionRequirement(
-            object=ContextPermissionObject(
-                instance_id=ctx.instance_id, context_id=ContextId(str(ctx.context_id))
-            ),
-            level=PermissionLevel.READ,
-        )
-        await ctx.require_permissions(
-            (context_read,),
-            ownership=(context_read,),
-            reason="Read the current Context's canonical search operation",
-        )
-        record = self._search_record(value, ctx)
-        operation = PermissionRequirement(
-            object=RuntimeResourcePermissionObject(
-                instance_id=ctx.instance_id,
-                context_id=record.context_id,
-                resource_kind="operation",
-                resource_identity=str(record.operation_id),
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        requirements = (context_read, operation)
-        return PreparedEffect(
-            provider_input=value,
-            _execute=self._cancel_prepared,
-            requirements=requirements,
-            ownership=requirements,
-        )
-
-    async def _cancel_prepared(
-        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
-    ) -> JsonObject:
-        record = self._search_record(value, ctx)
-        if record.result is not None or record.error is not None:
-            return {"ok": True, "cancelled": False, "search_id": value.search_id}
-        cancelled = await self._stop(value.operation_id)
-        return {"ok": True, "cancelled": cancelled, "search_id": value.search_id}
-
-    async def web_search_cancel(
-        self, data: dict[str, object], ctx: StepKernelCtx
-    ) -> JsonObject:
-        prepared = await self._prepare_cancel(_json_arguments(data), ctx)
-        try:
-            await ctx.require_permissions(
-                prepared.requirements,
-                ownership=prepared.ownership,
-                disclosure=prepared.disclosure,
-                reason="Cancel the exact owned search operation",
-            )
-            result = await prepared.invoke(ctx)
-            if not isinstance(result, dict):
-                raise TypeError(
-                    "Prepared search cancellation must return a JSON object"
+        def stopped(outcome: OperationOutcome) -> SyscallError:
+            if outcome is OperationOutcome.CANCELLED:
+                return _search_error(
+                    SyscallErrorCategory.EXTERNAL,
+                    "web_search_cancelled",
+                    "web.search was cancelled",
+                    identity,
                 )
-            return result
-        finally:
-            prepared.close()
-
-    async def _stop(self, operation_id: OperationId) -> bool:
-        task = self._searches.get(operation_id)
-        if task is None or task.done():
-            return False
-        task.cancel()
-        await asyncio.wait({task})
-        return task.cancelled()
-
-    def _on_search_finished(
-        self,
-        finished: asyncio.Task[WebSearchResultsView],
-        *,
-        run_id: RunId | None,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebSearchIdentity,
-        context_id: ContextId,
-        timeout_seconds: float,
-    ) -> None:
-        self._searches.pop(operation_id, None)
-        # A search that failed after its Job was released has nobody to commit
-        # to; retrieving the error keeps it from surfacing as an unretrieved
-        # task exception long after the run that made it.
-        if not finished.cancelled():
-            finished.exception()
-        self._completions.schedule(
-            operation_id,
-            lambda: self._complete(
-                finished,
-                operations=operations,
-                operation_id=operation_id,
-                identity=identity,
-                timeout_seconds=timeout_seconds,
-            ),
-            run_id=run_id,
-            context_id=context_id,
-            settlement=CompletionSettlement(
-                operations=operations,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-            ),
-        )
-
-    @staticmethod
-    async def _complete(
-        finished: asyncio.Task[WebSearchResultsView],
-        *,
-        operations: RunOwnedOperationPort,
-        operation_id: OperationId,
-        identity: WebSearchIdentity,
-        timeout_seconds: float,
-    ) -> None:
-        try:
-            results = await await_operation_outcome(finished)
-        except HandleOperationCancelled:
-            status = OperationOutcome.CANCELLED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_cancelled",
-                "web.search was cancelled",
-                identity,
-            )
-        except TimeoutError:
-            status = OperationOutcome.TIMED_OUT
-            error = _search_error(
+            return _search_error(
                 SyscallErrorCategory.TIMEOUT,
                 "web_search_timed_out",
                 f"web.search ran out of time after {timeout_seconds:g} seconds",
                 identity,
                 {"timeout_seconds": timeout_seconds},
             )
-        except WebSearchProviderError as failure:
-            status = OperationOutcome.FAILED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_failed",
-                str(failure),
-                identity,
-                failure.details(),
-            )
-        except (
-            PermissionDeniedError,
-            PermissionRequiredError,
-            PermissionUnavailableError,
-        ) as failure:
-            status = OperationOutcome.FAILED
-            policy_error = permission_failure(failure, operation_id=operation_id)
-            if policy_error is None:
-                raise RuntimeError(
-                    "A permission refusal has no policy projection"
-                ) from failure
-            error = policy_error
-        except Exception as failure:
-            status = OperationOutcome.FAILED
-            error = _search_error(
-                SyscallErrorCategory.EXTERNAL,
-                "web_search_failed",
-                f"web.search failed: {exception_text(failure, named=True)}",
-                identity,
-            )
-        else:
-            await operations.complete_handle_operation(
-                HandleCompletionWithResult(
-                    operation_id=operation_id,
-                    identity=identity,
-                    operation=_WEB_SEARCH_OPERATION,
-                    status=OperationOutcome.SUCCEEDED,
-                    result=SyscallResult(value=results.model_dump(mode="json")),
-                )
-            )
-            return
-        await operations.complete_handle_operation(
-            HandleCompletionWithError(
-                operation_id=operation_id,
-                identity=identity,
-                operation=_WEB_SEARCH_OPERATION,
-                status=status,
-                error=error,
-            )
+
+        return HandleWork(
+            handle={"search_id": identity.search_id, "query": prepared.query},
+            run=run,
+            stopped=stopped,
         )
+
+    async def _prepare_cancel(
+        self, arguments: JsonObject, ctx: StepKernelCtx
+    ) -> PreparedEffectPort:
+        value = _PreparedSearchCancelInput.model_validate(arguments)
+        record = require_run_owned_operations(ctx).handle_operation_record(
+            value.operation_id
+        )
+        if (
+            record is None
+            or record.request.name != WEB_SEARCH_START
+            or (record.context_id, record.run_id) != (ctx.context_id, ctx.run_id)
+        ):
+            raise PermissionError("Web search operation belongs to another source")
+        requirement = PermissionRequirement(
+            object=RuntimeResourcePermissionObject(
+                instance_id=ctx.instance_id,
+                context_id=ctx.context_id,
+                resource_kind="operation",
+                resource_identity=str(value.operation_id),
+            ),
+            level=PermissionLevel.READ_WRITE,
+        )
+        return PreparedEffect(
+            provider_input=value,
+            _execute=self._cancel_prepared,
+            requirements=(requirement,),
+            ownership=(requirement,),
+        )
+
+    async def _cancel_prepared(
+        self, value: _PreparedSearchCancelInput, ctx: StepKernelCtx
+    ) -> JsonObject:
+        operations = require_run_owned_operations(ctx)
+        if not isinstance(operations, HandleWorkCancellation):
+            raise TypeError("Cancelling a search requires its running effects")
+        return {
+            "ok": True,
+            "cancelled": await operations.cancel_handle_work(value.operation_id),
+            "search_id": value.search_id,
+        }
+
+    async def web_search_cancel(
+        self, data: dict[str, object], ctx: StepKernelCtx
+    ) -> JsonObject:
+        raise RuntimeError("Searches execute only a prepared effect")
+
+
+def _failed_search(failure: Exception, identity: WebSearchIdentity) -> SyscallError:
+    known = isinstance(failure, WebSearchProviderError)
+    return _search_error(
+        SyscallErrorCategory.EXTERNAL,
+        "web_search_failed",
+        str(failure)
+        if known
+        else f"web.search failed: {exception_text(failure, named=True)}",
+        identity,
+        failure.details() if known else None,
+    )
 
 
 def _search_error(

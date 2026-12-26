@@ -21,7 +21,6 @@ from helpers.network_egress import (
 from helpers.web_search import (
     PreparedProviderSearchFixture,
     PreparedSearchFixture,
-    RecordingSearchPermissions,
     SearchHandleFailure,
     search_envelope,
 )
@@ -52,7 +51,6 @@ from perdura.abi.plugin.web_search_configuration import (
     WebSearchSettingsPatch,
     WebSearchSettingsView,
 )
-from perdura.abi.tool.handle_ready import HandleOperationSubmission, WebSearchIdentity
 from perdura.plugins.builtin.web.arg_types import WebSearchArgs
 from perdura.plugins.builtin.web.defaults import default_web_search_settings
 from perdura.plugins.builtin.web.driver import (
@@ -83,7 +81,6 @@ _TAVILY_ROW = WebSearchItem(
 def _ctx(egress: TransportBackedEgress | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         active_model_metadata=None,
         run_owned_operations=PreparedSearchFixture(
             WebSearchProvider.TAVILY, "test-tavily-key"
@@ -91,6 +88,7 @@ def _ctx(egress: TransportBackedEgress | None = None) -> SimpleNamespace:
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         network_egress=egress
         or TransportBackedEgress(
@@ -432,10 +430,10 @@ async def test_web_search_preserves_metadata_route_and_private_host_model_execut
     )
     ctx = SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         network_egress=TransportBackedEgress(
             httpx.MockTransport(lambda request: httpx.Response(500, request=request))
@@ -515,16 +513,6 @@ async def test_prepared_route_retains_masked_failure_retry_classification(
         httpx.MockTransport(lambda request: httpx.Response(500, request=request))
     )
     port = await fixture.prepare_provider_search(selected, egress)
-    operation_id = OperationId("fixture-direct-route-search")
-    await fixture.submit_search_handle(
-        HandleOperationSubmission(
-            operation_id=operation_id,
-            identity=WebSearchIdentity(search_id="fixture-route", query="docs"),
-            operation="web.search",
-            timeout_seconds=30,
-        ),
-        port.host_admission,
-    )
     with pytest.raises(WebSearchProviderError) as caught:
         await _run_route(
             MagicMock(),
@@ -532,7 +520,7 @@ async def test_prepared_route_retains_masked_failure_retry_classification(
             2,
             SearchProviderConfig(
                 provider=WebSearchProvider.PROVIDER,
-                prepared_port=port.bind(operation_id),
+                prepared_port=port,
             ),
             egress,
             operation_deadline=LocalDeadline(asyncio.get_running_loop().time() + 30),
@@ -586,13 +574,13 @@ async def test_configured_backend_is_asked_and_the_provider_route_is_not() -> No
     )
     ctx = SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         run_owned_operations=PreparedSearchFixture(
             WebSearchProvider.BRAVE, "configured-key"
         ),
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         network_egress=TransportBackedEgress(httpx.MockTransport(handler)),
         active_model_metadata=_selected_model(
@@ -676,13 +664,13 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_the_provider_rout
     )
     ctx = SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         run_owned_operations=PreparedSearchFixture(
             WebSearchProvider.BRAVE, "configured-key"
         ),
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         network_egress=TransportBackedEgress(rate_limited),
         active_model_metadata=_selected_model(
@@ -720,11 +708,11 @@ async def test_prepare_refuses_a_selected_backend_whose_key_is_empty() -> None:
     )
     ctx = SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         run_owned_operations=PreparedSearchFixture(WebSearchProvider.TAVILY, ""),
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         active_model_metadata=_selected_model(
             model_name="gpt-5.4",
@@ -734,7 +722,7 @@ async def test_prepare_refuses_a_selected_backend_whose_key_is_empty() -> None:
 
     with pytest.raises(SearchHandleFailure) as caught:
         await search_envelope(driver, {"query": "docs"}, ctx)
-    assert str(caught.value.completion.error.code) == "web_search_failed"
+    assert str(caught.value.error.code) == "web_search_failed"
 
 
 @pytest.mark.asyncio
@@ -752,10 +740,10 @@ async def test_a_citation_free_declared_route_fails_as_that_route() -> None:
     )
     ctx = SimpleNamespace(
         instance_id=InstanceId("web-search-lifecycle-instance"),
-        require_permissions=RecordingSearchPermissions().require_permissions,
         task_id="task-web-1",
         context_id=ContextId("context-web-1"),
         run_id=RunId("run-web-1"),
+        operation_id=OperationId("op-web-1"),
         step_id="step-web-1",
         network_egress=TransportBackedEgress(
             httpx.MockTransport(lambda request: httpx.Response(500, request=request))
@@ -772,7 +760,7 @@ async def test_a_citation_free_declared_route_fails_as_that_route() -> None:
     with pytest.raises(SearchHandleFailure) as prepared_failure:
         await search_envelope(driver, {"query": "docs"}, ctx)
     assert (
-        prepared_failure.value.completion.error.details["provider"]
+        prepared_failure.value.error.details["provider"]
         == WebSearchProvider.PROVIDER.value
     )
     with pytest.raises(WebSearchProviderError) as exc_info:

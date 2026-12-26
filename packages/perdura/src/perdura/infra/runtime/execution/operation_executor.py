@@ -119,7 +119,6 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     NetworkNamespace,
     PermissionDeniedError,
-    PermissionDisclosure,
     PermissionDisclosureContext,
     PermissionLevel,
     PermissionRequiredError,
@@ -142,7 +141,6 @@ from perdura.abi.plugin.provider_search import (
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.plugin.secret_binding_permission import (
     owned_secret_requirements,
-    secret_binding_object,
 )
 from perdura.abi.plugin.secret_boundary import (
     ResolvedSecretArguments,
@@ -176,7 +174,6 @@ from perdura.abi.tool.handle_ready import (
     HandlePublicIdentity,
     IMActivationDelivery,
     WebDownloadIdentity,
-    WebSearchIdentity,
 )
 from perdura.abi.tool.specification import HandleSpec
 from perdura.app.authorization_review import complete_recorded_ancestor_reviews
@@ -471,28 +468,31 @@ class _ProviderSearchSelection:
     target: ServicePermissionObject
 
 
+type _SecretUse = Callable[
+    [
+        ContextLineage,
+        tuple[PermissionRequirement, ...],
+        tuple[PermissionRequirement, ...],
+        PermissionDisclosureContext,
+    ],
+    Awaitable[None],
+]
+"""Permits the use of secrets: what is required, and what of it is owned."""
+
+
 @dataclass(frozen=True)
 class _PreparedProviderSearch:
     target: ServicePermissionObject
     host_admission: ModelSearchAdmission
     _invoke: Callable[
-        [OperationId, str, int, LocalDeadline | None],
+        [str, int, LocalDeadline | None],
         Awaitable[tuple[ProviderSearchRow, ...]],
     ] = field(repr=False)
-
-    operation_id: OperationId | None = None
-
-    def bind(self, operation_id: OperationId) -> PreparedProviderSearchPort:
-        if self.operation_id is not None and self.operation_id != operation_id:
-            raise ContextAccessDenied("Prepared search is already bound")
-        return replace(self, operation_id=operation_id)
 
     async def invoke(
         self, query: str, num_results: int, deadline: LocalDeadline | None
     ) -> tuple[ProviderSearchRow, ...]:
-        if self.operation_id is None:
-            raise ContextAccessDenied("Provider search requires its native Handle")
-        return await self._invoke(self.operation_id, query, num_results, deadline)
+        return await self._invoke(query, num_results, deadline)
 
 
 @dataclass(frozen=True)
@@ -1821,32 +1821,6 @@ class RunOwnedOperationExecutor(
             ),
         )
 
-    @staticmethod
-    def _search_requirements(
-        admission: SearchAdmission,
-    ) -> tuple[PermissionRequirement, ...]:
-        return (
-            PermissionRequirement(object=admission.service, level=PermissionLevel.READ),
-            *(
-                PermissionRequirement(
-                    object=secret_binding_object(LOCAL_INSTANCE_ID, binding),
-                    level=PermissionLevel.READ,
-                )
-                for binding in admission.bindings
-            ),
-        )
-
-    @staticmethod
-    def _search_disclosure(admission: SearchAdmission) -> PermissionDisclosureContext:
-        return (
-            PermissionDisclosureContext(
-                kind=PermissionDisclosure.MODEL_CONFIGURATION,
-                model_id=admission.model_id,
-            )
-            if isinstance(admission, ModelSearchAdmission)
-            else PUBLIC_PERMISSION_DISCLOSURE
-        )
-
     async def prepare_search_service(
         self, provider: WebSearchProvider
     ) -> ConfiguredSearchAdmission:
@@ -1872,72 +1846,29 @@ class RunOwnedOperationExecutor(
         ):
             raise ContextAccessDenied("Configured search selection changed")
         await self._require_permissions_held(
-            self._search_requirements(admission),
+            admission.requirements,
             ownership=(),
             reason="Use the actual configured search service",
         )
         return admission
 
-    async def submit_search_handle(
+    def _require_search_permitted(
         self,
-        submission: HandleOperationSubmission,
         admission: SearchAdmission,
-    ) -> None:
-        async with self.coordinator.hold():
-            state = await self.live_held()
-            if submission.operation != "web.search":
-                raise ContextAccessDenied("Search admission requires a search Handle")
-            source, held = await self.read(
-                lambda rows: (
-                    self._source(rows),
-                    rows.get(OPERATION, str(submission.operation_id)),
-                )
-            )
-            if source.request.name != SyscallName(WEB_SEARCH_START):
-                raise ContextAccessDenied(
-                    "Search admission requires an actual search source"
-                )
-            queries = self.services.configurations
-            if queries is None:
-                raise RuntimeError("Search requires current configuration")
-            lineage = await queries.lineage_for_held(state)
-            actual = self._search_admission_held(
-                await queries.prepared_lineage(lineage), lineage
-            )
-            if actual != admission:
-                raise ContextAccessDenied(
-                    "Search source changed before native submission"
-                )
-            if held is not None:
-                raise ContextAccessDenied("Search Handle identity is already recorded")
-            await self._require_permissions_held(
-                self._search_requirements(actual),
-                ownership=(),
-                reason="Admit this exact native search operation",
-                disclosure=self._search_disclosure(actual),
-            )
-            await self._submit_handle_held(submission, actual)
-
-    def _require_native_search_current(
-        self,
-        record: NativeOperationRecord,
         lineage: ContextLineage,
         requirements: tuple[PermissionRequirement, ...],
         disclosure: PermissionDisclosureContext,
     ) -> None:
-        admission = record.host_admission
-        if not isinstance(
-            admission, (ConfiguredSearchAdmission, ModelSearchAdmission)
-        ) or not set(requirements).issubset(set(self._search_requirements(admission))):
-            raise ContextAccessDenied(
-                "Native search admission does not cover these exact objects"
-            )
+        """Ask the rules in force now, without a card: nobody waits for one."""
+
+        if not set(requirements).issubset(admission.requirements):
+            raise ContextAccessDenied("The search was not admitted for these objects")
         context_read = self._context_read_requirement()
         decision = resolve_context_permissions(
             lineage,
             (context_read, *requirements),
             goal_epoch=lineage.nodes[-1].permission_goal_epoch,
-            # Historical source admission never grants service or secret use.
+            # That the search was admitted grants no use of a service or secret.
             ownership=(context_read,),
         )
         if decision.denied:
@@ -1954,39 +1885,29 @@ class RunOwnedOperationExecutor(
                 disclosure=disclosure,
             )
 
-    async def _search_handle_held(
-        self, operation_id: OperationId
-    ) -> NativeOperationRecord:
+    async def _running_search_held(self, admission: SearchAdmission) -> ContextNow:
+        """Refuse to go on with a search whose service is not the admitted one now.
+
+        A search goes on after its code, while its Context is paused and under
+        changed instructions, so this is not `live_held`.
+        """
+
         self.coordinator.require_held()
-        state, record = await self.read(
-            lambda rows: (context_now(rows), rows.get(OPERATION, str(operation_id)))
+        state, source = await self.read(
+            lambda rows: (context_now(rows), self._source(rows))
+        )
+        if source.request.name != SyscallName(WEB_SEARCH_START):
+            raise ContextAccessDenied("Only a search uses the admission of a search")
+        not_live = PermissionUnavailableError(
+            admission.requirements,
+            reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
+            disclosure=admission.disclosure,
         )
         if (
-            record is None
-            or not isinstance(
-                record.host_admission, (ConfiguredSearchAdmission, ModelSearchAdmission)
-            )
-            or record.host_source_operation_id != self.operation_id
-            or not self._made(record)
-            or record.request.name != SyscallName("web.search")
-        ):
-            raise ContextAccessDenied(
-                "Search requires its exact executing native Handle"
-            )
-        admission = record.host_admission
-        if not isinstance(admission, (ConfiguredSearchAdmission, ModelSearchAdmission)):
-            raise ContextAccessDenied("Native search admission is absent")
-        requirements = self._search_requirements(admission)
-        disclosure = self._search_disclosure(admission)
-        if (
-            record.phase is not OperationPhase.EXECUTING
+            source.phase is not OperationPhase.EXECUTING
             or state.record.lifecycle is not ContextLifecycle.OPEN
         ):
-            raise PermissionUnavailableError(
-                requirements,
-                reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
-                disclosure=disclosure,
-            )
+            raise not_live
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError("Search requires current configuration")
@@ -1996,40 +1917,37 @@ class RunOwnedOperationExecutor(
                 await queries.prepared_lineage(lineage), lineage
             )
         except (PermissionError, SecretNotBoundError, WebSearchNotConfigured):
-            raise PermissionUnavailableError(
-                requirements,
-                reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
-                disclosure=disclosure,
-            ) from None
+            raise not_live from None
         if actual != admission:
-            raise PermissionUnavailableError(
-                requirements,
-                reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
-                disclosure=disclosure,
-            )
-        self._require_native_search_current(
-            record,
-            lineage,
-            self._search_requirements(actual),
-            self._search_disclosure(actual),
+            raise not_live
+        self._require_search_permitted(
+            admission, lineage, admission.requirements, admission.disclosure
         )
-        return record
+        return state
 
-    async def materialize_search_handle(
-        self, operation_id: OperationId
+    async def running_search_secrets(
+        self, admission: SearchAdmission
     ) -> SecretResolverPort:
         async with self.coordinator.hold():
-            record = await self._search_handle_held(operation_id)
-            admission = record.host_admission
-            if not isinstance(
-                admission, (ConfiguredSearchAdmission, ModelSearchAdmission)
-            ):
-                raise ContextAccessDenied("Search admission is absent")
+            state = await self._running_search_held(admission)
+
+            async def authorize(
+                lineage: ContextLineage,
+                requirements: tuple[PermissionRequirement, ...],
+                ownership: tuple[PermissionRequirement, ...],
+                disclosure: PermissionDisclosureContext,
+            ) -> None:
+                del ownership
+                self._require_search_permitted(
+                    admission, lineage, requirements, disclosure
+                )
+
             return await self._materialize_secrets_held(
                 SecretMaterializationRequest(
                     bindings=admission.bindings, service=admission.service
                 ),
-                admitted=record,
+                state,
+                authorize,
             )
 
     async def prepare_provider_search(
@@ -2062,95 +1980,38 @@ class RunOwnedOperationExecutor(
             raise PermissionError(
                 "The selected model changed before search preparation"
             )
-        credentials = self._service_credentials_held(
-            actual.target, configuration, lineage
-        )
-        requirements = (
-            PermissionRequirement(object=actual.target, level=PermissionLevel.READ),
-            *(
-                PermissionRequirement(
-                    object=secret_binding_object(LOCAL_INSTANCE_ID, binding),
-                    level=PermissionLevel.READ,
-                )
-                for binding in credentials.bindings
-            ),
-        )
-        await self._require_permissions_held(
-            requirements,
-            ownership=(),
-            reason="Use the actual model's declared search service",
-            disclosure=PermissionDisclosureContext(
-                kind=PermissionDisclosure.MODEL_CONFIGURATION,
-                model_id=actual.model.model_id,
-            ),
-        )
-        if (
-            self._provider_search_selection_held(
-                await queries.prepared_lineage(lineage), lineage
-            )
-            != actual
-        ):
-            raise PermissionError("Provider search changed during admission")
-
         admission = self._search_admission_held(configuration, lineage)
         if not isinstance(admission, ModelSearchAdmission):
             raise ContextAccessDenied("Provider search selection changed")
+        await self._require_permissions_held(
+            admission.requirements,
+            ownership=(),
+            reason="Use the actual model's declared search service",
+            disclosure=admission.disclosure,
+        )
         private_presentation = (
             actual.route.api_base,
             actual.route.endpoint_identity,
-            *(str(binding.name) for binding in credentials.bindings),
-            *(str(binding.binding_identity) for binding in credentials.bindings),
+            *(str(binding.name) for binding in admission.bindings),
+            *(str(binding.binding_identity) for binding in admission.bindings),
         )
         used_credentials: list[str] = []
 
         async def invoke(
-            operation_id: OperationId,
             query: str,
             num_results: int,
             deadline: LocalDeadline | None,
         ) -> tuple[ProviderSearchRow, ...]:
-            async def require_source_held() -> NativeOperationRecord:
-                record = await self._search_handle_held(operation_id)
-                if record.host_admission != admission:
-                    raise ContextAccessDenied(
-                        "Provider port does not match this native Handle"
-                    )
-                arguments = record.request.arguments
-                if not isinstance(arguments, dict):
-                    raise ContextAccessDenied("Native search identity is absent")
-                identity = WebSearchIdentity.model_validate(arguments.get("identity"))
-                if identity.query != query:
-                    raise ContextAccessDenied(
-                        "Provider query differs from its native Handle"
-                    )
-                current_lineage = await queries.lineage_for_held(
-                    await self.contexts.now(self.context_id)
-                )
-                current = await queries.prepared_lineage(current_lineage)
-                if (
-                    self._provider_search_selection_held(current, current_lineage)
-                    != actual
-                ):
-                    raise PermissionError("Prepared provider search source changed")
-                return record
-
             async def admit_credential_resend() -> None:
                 async with self.coordinator.hold():
-                    await require_source_held()
+                    await self._running_search_held(admission)
 
-            async with self.coordinator.hold():
-                record = await require_source_held()
-                resolver = await self._materialize_secrets_held(
-                    SecretMaterializationRequest(
-                        bindings=credentials.bindings, service=actual.target
-                    ),
-                    admitted=record,
-                )
-                value = (
-                    None
-                    if not credentials.bindings
-                    else resolver.resolve(str(credentials.bindings[0].name))
-                )
+            resolver = await self.running_search_secrets(admission)
+            value = (
+                None
+                if not admission.bindings
+                else resolver.resolve(str(admission.bindings[0].name))
+            )
             if value is not None and value not in used_credentials:
                 used_credentials.append(value)
             executor = actual.capability.search_executor
@@ -2166,8 +2027,8 @@ class RunOwnedOperationExecutor(
                         raise RuntimeError(
                             "The admitted login credential producer is absent"
                         )
-                    # The provider binds this read to the admitted request.
-                    # Its credential resend must recheck the same native source.
+                    # Before it sends a login it read again, the provider asks
+                    # whether this search may still go on.
                     materialized = await preparer(actual.model.configuration)
                     executor = materialized.executor
                     for form in materialized.mask.forms:
@@ -2360,21 +2221,33 @@ class RunOwnedOperationExecutor(
     ) -> SecretResolverPort:
         if not request.bindings and request.account is None and request.service is None:
             return materialized_secret_resolver(MaterializedSecretBindings(()))
+
+        async def authorize(
+            lineage: ContextLineage,
+            requirements: tuple[PermissionRequirement, ...],
+            ownership: tuple[PermissionRequirement, ...],
+            disclosure: PermissionDisclosureContext,
+        ) -> None:
+            del lineage
+            await self._require_permissions_held(
+                requirements,
+                reason="Use the exact opaque bindings inside this Host effect without exporting values",
+                ownership=ownership,
+                disclosure=disclosure,
+            )
+
         async with self.coordinator.held():
-            return await self._materialize_secrets_held(request)
+            return await self._materialize_secrets_held(
+                request, await self.live_held(), authorize
+            )
 
     async def _materialize_secrets_held(
         self,
         request: SecretMaterializationRequest,
-        *,
-        admitted: NativeOperationRecord | None = None,
+        state: ContextNow,
+        authorize: _SecretUse,
     ) -> SecretResolverPort:
         self.coordinator.require_held()
-        state = (
-            await self.live_held()
-            if admitted is None
-            else await self.contexts.now(self.context_id)
-        )
         queries = self.services.configurations
         if queries is None:
             raise RuntimeError(
@@ -2389,23 +2262,6 @@ class RunOwnedOperationExecutor(
                 configuration
             ).registry.plugin_config_inheritance_units(request.account.platform)
         )
-
-        async def authorize(
-            requirements: tuple[PermissionRequirement, ...],
-            ownership: tuple[PermissionRequirement, ...],
-            disclosure: PermissionDisclosureContext,
-        ) -> None:
-            if admitted is not None:
-                self._require_native_search_current(
-                    admitted, lineage, requirements, disclosure
-                )
-            else:
-                await self._require_permissions_held(
-                    requirements,
-                    reason="Use the exact opaque bindings inside this Host effect without exporting values",
-                    ownership=ownership,
-                    disclosure=disclosure,
-                )
 
         def built(current: ResolvedContext) -> BuiltContext:
             # The same lineage selects the view that was built above.
@@ -2447,7 +2303,7 @@ class RunOwnedOperationExecutor(
             binding_configuration=binding_configuration,
             instance_state=self.services.instance_state,
             inheritance_units=inheritance_units,
-            authorize=authorize,
+            authorize=partial(authorize, lineage),
             backend=self.secret_backend,
             configured_service=service_selection,
         )

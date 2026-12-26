@@ -47,12 +47,12 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
-    OperationRecord,
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.provider_search import WebSearchProvider
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.plugins.builtin.web.driver import WebClients
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -183,7 +183,7 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
 
         (operation,) = _handle_operations(await _snapshot(state, started))
         assert operation.phase is OperationPhase.EXECUTING
-        assert operation.request.arguments["identity"]["query"] == _QUERY
+        assert operation.request.arguments["query"] == _QUERY
         assert operation.context_id == ContextId(started.context_id)
         assert isinstance(operation.origin, CodeRunOperationOrigin)
         assert operation.origin.claim_message_id == first.claim.claim_id
@@ -456,15 +456,13 @@ async def _a_started_run(
                 yield inference, state, started, observe
 
 
-def _handle_operations(snapshot: ContextView) -> tuple[OperationRecord, ...]:
-    """The durable web.search Handle operations, told apart by identity."""
+def _handle_operations(snapshot: ContextView) -> tuple[NativeOperationRecord, ...]:
+    """The searches that gave a Handle; a refused one is not among them."""
 
     return tuple(
         operation
         for operation in snapshot.operations
-        if isinstance(operation.request.arguments, dict)
-        and isinstance(operation.request.arguments.get("identity"), dict)
-        and operation.request.arguments["identity"].get("kind") == "web_search"
+        if operation.request.name == "web.search_start" and operation.returned_handle
     )
 
 

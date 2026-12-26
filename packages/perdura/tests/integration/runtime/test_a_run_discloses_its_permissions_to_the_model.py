@@ -22,6 +22,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.search_configuration import configure_search
+from perdura.abi.execution.handle_work import handle_token
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.syscall import OperationPhase
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
@@ -300,22 +301,12 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
                 handles = [
                     operation
                     for operation in native.operations
-                    if isinstance(operation.request.arguments, dict)
-                    and isinstance(operation.request.arguments.get("identity"), dict)
-                    and operation.request.arguments["identity"].get("kind")
-                    == "web_search"
+                    if operation.request.name == "web.search_start"
                 ]
                 assert len(handles) == 1
                 operation = handles[0]
                 assert operation.phase is OperationPhase.SETTLED
-                assert (
-                    details["search_id"]
-                    == operation.request.arguments["identity"]["search_id"]
-                )
-                assert (
-                    str(operation.operation_id)
-                    == f"handle:web-search:{owner}:{details['search_id']}"
-                )
+                assert details["search_id"] == handle_token(operation.operation_id)
                 assert (
                     operation.error is not None and operation.error.code == wire["code"]
                 )

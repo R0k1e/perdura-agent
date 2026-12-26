@@ -240,16 +240,10 @@ class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
         """Authorize and freeze the actual configured keyed service without values."""
         ...
 
-    async def submit_search_handle(
-        self, submission: HandleOperationSubmission, admission: SearchAdmission
-    ) -> None:
-        """Stamp the reconstructed private source on the exact native Handle."""
-        ...
-
-    async def materialize_search_handle(
-        self, operation_id: OperationId
+    async def running_search_secrets(
+        self, admission: SearchAdmission
     ) -> SecretResolverPort:
-        """Use exact native admission and current NONE, never an expired Run hint."""
+        """The key of this call's search, while the admitted service is still in use."""
         ...
 
     async def read_messaging_secret_bindings(
