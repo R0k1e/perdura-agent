@@ -20,16 +20,8 @@ from perdura.kernel.execution.observation_deltas import (
     handle_deltas_between,
     namespace_category_diff,
     step_namespace_change_counts,
-    text_size,
     variable_deltas_between,
 )
-
-
-def test_text_size_keeps_characters_and_utf8_bytes_distinct() -> None:
-    measured = text_size("内容")
-
-    assert measured.characters == 2
-    assert measured.utf8_bytes == 6
 
 
 @dataclass(frozen=True)

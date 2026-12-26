@@ -1,4 +1,4 @@
-"""Pure text-size and namespace delta primitives.
+"""Pure namespace delta primitives.
 
 Shared by the native namespace writer projection, observability plugin
 (``perdura.infra.diagnostics``), Dashboard Step projection and committing
@@ -25,18 +25,6 @@ from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCo
 _HEAD_CALL_MAX_CHARS = 80
 _HEAD_CALL_MAX_SOURCE_CHARS = 32_768
 _HEAD_CALL_MAX_WALK_NODES = 4_096
-
-
-class TextSizeMeasurement(NamedTuple):
-    characters: int
-    utf8_bytes: int
-
-
-def text_size(value: str) -> TextSizeMeasurement:
-    return TextSizeMeasurement(
-        characters=len(value),
-        utf8_bytes=len(value.encode("utf-8")),
-    )
 
 
 @unique
@@ -332,11 +320,9 @@ __all__ = [
     "HandleDelta",
     "NamespaceDiffKind",
     "NamespaceItemDelta",
-    "TextSizeMeasurement",
     "code_head_call",
     "handle_deltas_between",
     "namespace_category_diff",
     "step_namespace_change_counts",
-    "text_size",
     "variable_deltas_between",
 ]
