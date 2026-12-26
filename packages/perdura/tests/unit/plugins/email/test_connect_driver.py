@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.handle_work import HandleWorkHost
+from helpers.handle_work import HandleWorkRow as _Row
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -61,6 +62,7 @@ from perdura.abi.plugin.security import (
     SecretResolverPort,
 )
 from perdura.app.secret_materialization import materialized_secret_resolver
+from perdura.kernel.syscall.commands import OperationEnd
 from perdura.plugins.builtin.email.connect_driver import EmailConnectDriver
 from perdura.primitive.identities import (
     ContextId,
@@ -505,6 +507,36 @@ async def test_two_connects_of_one_name_make_one_attempt(
     # A refused login is not tried a second time for the second call.
     assert port.connects == ["main"]
     assert connections.registered == (["main"] if failure is None else [])
+    await driver.release_context(_CONTEXT_ID)
+
+
+@pytest.mark.asyncio
+async def test_a_connected_account_whose_result_is_lost_is_not_told_as_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    driver = EmailConnectDriver()
+    port = _Port()
+    port.allow_connection.set()
+    connections = _Connections()
+    operations = _ConnectOperations()
+    end = _Row.end
+
+    async def refuse_the_result(self: _Row, ended: OperationEnd) -> None:
+        if ended.outcome is OperationOutcome.SUCCEEDED:
+            raise RuntimeError("the store is full")
+        await end(self, ended)
+
+    monkeypatch.setattr(_Row, "end", refuse_the_result)
+    started = await _connect(
+        driver, {"name": "main"}, _ctx(port, connections, operations)
+    )
+    ended = await operations.ended(started["operation_id"])
+
+    assert connections.registered == ["main"]
+    assert ended.outcome is OperationOutcome.OUTCOME_UNKNOWN
+    assert ended.error is not None
+    assert "may or may not have taken effect" in ended.error.agent_sentence
+    assert "did not complete" not in ended.error.agent_sentence
     await driver.release_context(_CONTEXT_ID)
 
 

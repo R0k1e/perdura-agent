@@ -722,11 +722,18 @@ def work_timed_out_error(
 def end_not_recorded_error(
     error: Exception, *, operation_id: OperationId
 ) -> SyscallError:
-    return _work_error(
-        SyscallErrorCategory.INTERNAL,
-        "end_not_recorded",
-        f"The result could not be recorded: {type(error).__name__}: {error}",
-        operation_id,
+    return SyscallError(
+        category=SyscallErrorCategory.INTERNAL,
+        code=SyscallErrorCode("end_not_recorded"),
+        developer=DeveloperDiagnostic(
+            summary=(
+                f"The result could not be recorded: {type(error).__name__}: {error}"
+            )
+        ),
+        agent_sentence=outcome_unknown_sentence(
+            None, cause="its result could not be recorded", subject="This call"
+        ),
+        details={"operation_id": str(operation_id)},
     )
 
 

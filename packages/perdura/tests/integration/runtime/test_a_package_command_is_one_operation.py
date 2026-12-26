@@ -26,8 +26,10 @@ from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.package_runtime import PreparedPackageExecution
 from perdura.abi.tool.results import ShellResult
 from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
+from perdura.infra.runtime.effects.running import EffectRow
 from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageCommands
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.syscall.commands import OperationEnd
 
 pytestmark = pytest.mark.anyio
 
@@ -80,6 +82,48 @@ True  # perdura-test: report returned
     assert [(item.request.name, item.outcome) for item in commands] == [
         (_LIST, OperationOutcome.SUCCEEDED)
     ]
+    assert counter.read_text() == "x"
+
+
+async def test_a_command_that_ended_is_not_told_as_failed_when_its_result_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counter = tmp_path / "entered"
+    _count_commands(monkeypatch, counter)
+    end = EffectRow.end
+
+    async def refuse_the_result(self: EffectRow, ended: OperationEnd) -> None:
+        call = self.unrecorded
+        if (
+            ended.outcome is OperationOutcome.SUCCEEDED
+            and call is not None
+            and call.request.request.name == _LIST
+        ):
+            raise RuntimeError("the store is full")
+        await end(self, ended)
+
+    monkeypatch.setattr(EffectRow, "end", refuse_the_result)
+    code = """
+try:
+    await me.packages.list()
+    raise AssertionError('no result was recorded')
+except OperationOutcomeUnknown as error:
+    assert 'may or may not have taken effect' in str(error), str(error)
+    assert 'did not complete' not in str(error), str(error)
+True  # perdura-test: report returned
+"""
+    run = await run_and_record(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("List the packages.", code),),
+        task="list packages",
+    )
+    (command,) = (
+        operation
+        for operation in run.state.operations
+        if operation.request.name == _LIST
+    )
+    assert command.outcome is OperationOutcome.OUTCOME_UNKNOWN
     assert counter.read_text() == "x"
 
 

@@ -16,7 +16,7 @@ from helpers.builtin_plugins import builtin_implementations
 from perdura.abi.execution.long_text import (
     parse_long_text_marker,
 )
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -180,9 +180,13 @@ async def test_a_long_completion_cause_is_recorded_whole() -> None:
     )
     cause = RuntimeError("c" * 5_000)
 
-    settled = await settlement.settle_failed(OperationId("completion-1"), cause)
+    settled = await settlement.settle_unrecorded(OperationId("completion-1"), cause)
 
     assert settled is True
     assert operations.completion is not None
     summary = operations.completion.error.developer.summary
     assert "c" * 5_000 in summary
+    # The work had ended when its result was lost, so nobody may call it failed.
+    assert operations.completion.status is OperationOutcome.OUTCOME_UNKNOWN
+    sentence = operations.completion.error.agent_sentence
+    assert "may or may not have taken effect" in sentence

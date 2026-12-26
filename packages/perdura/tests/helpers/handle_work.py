@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from helpers.code_call_operations import CodeCallContext
 
 
-class _Row:
+class HandleWorkRow:
     """The row of one call, with the runner's writes applied in memory."""
 
     unrecorded = None
@@ -195,7 +195,7 @@ class HandleWorkHost(UnexpectedRunOwnedOperations):
         return answer.handle
 
     def _row(self, record: OperationRecord):
-        return _Row(self, record)
+        return HandleWorkRow(self, record)
 
     @staticmethod
     async def _ended(

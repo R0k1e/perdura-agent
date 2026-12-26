@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 
 from loguru import logger
-from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.agent_failure import outcome_unknown_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_owned_operations import HandleCompletionPort
 from perdura.abi.execution.syscall import (
@@ -27,7 +27,6 @@ from perdura.abi.tool.handle_ready import (
 from perdura.primitive.identities import ContextId, OperationId, RunId
 
 __all__ = [
-    "HANDLE_COMPLETION_FAILED",
     "CompletionSettlement",
     "ContextScopedWorkCloser",
     "HandleCompletionTasks",
@@ -47,12 +46,9 @@ introducing a second one.
 """
 
 
-HANDLE_COMPLETION_FAILED = SyscallErrorCode("handle_completion_failed")
-
-
 @dataclass(frozen=True)
 class CompletionSettlement:
-    """What settles one operation as failed when its completion raises.
+    """What settles one operation as unknown when its completion raises.
 
     The scheduling call site is the only place that holds the operation's own
     port and the identity its ``handle.ready`` names, so it states them here.
@@ -62,10 +58,12 @@ class CompletionSettlement:
     identity: HandlePublicIdentity
     operation: str
 
-    async def settle_failed(
+    async def settle_unrecorded(
         self, operation_id: OperationId, cause: BaseException
     ) -> bool:
-        """Commit the failed terminal, unless the operation is already settled.
+        """Commit an unknown outcome, unless the operation is already settled.
+
+        The work was over when its result was lost, so its effect may exist.
 
         A completion can raise after its own terminal was committed, and a
         second terminal for a settled operation is refused by the Command
@@ -75,27 +73,24 @@ class CompletionSettlement:
         record = self.operations.handle_operation_record(operation_id)
         if record is None or record.phase is OperationPhase.SETTLED:
             return False
-        stated = f"{type(cause).__name__}: {cause}"
         await self.operations.complete_handle_operation(
             HandleCompletionWithError(
                 operation_id=operation_id,
                 identity=self.identity,
                 operation=self.operation,
-                status=OperationOutcome.FAILED,
+                status=OperationOutcome.OUTCOME_UNKNOWN,
                 error=SyscallError(
                     category=SyscallErrorCategory.INTERNAL,
-                    code=HANDLE_COMPLETION_FAILED,
+                    code=SyscallErrorCode("end_not_recorded"),
                     developer=DeveloperDiagnostic(
                         summary=(
                             f"The result of {self.operation} could not be recorded: "
-                            f"{stated}"
+                            f"{type(cause).__name__}: {cause}"
                         )
                     ),
-                    agent_sentence=stated_text_sentence(
+                    agent_sentence=outcome_unknown_sentence(
                         None,
-                        f"The result of {self.operation} could not be recorded: "
-                        f"{stated}",
-                        FailureClause.DID_NOT_COMPLETE,
+                        cause="its result could not be recorded",
                         subject="This call",
                     ),
                     details={"exception_type": type(cause).__name__},
@@ -251,10 +246,10 @@ class HandleCompletionTasks:
         except Exception as error:
             if settlement is None or context_id in self._released_contexts:
                 raise
-            if not await settlement.settle_failed(operation_id, error):
+            if not await settlement.settle_unrecorded(operation_id, error):
                 raise
             logger.warning(
-                "[handle-completion] completion failed and operation settled; context_id={} run_id={} operation_id={} exception_type={} reason={!r}",
+                "[handle-completion] completion failed and operation settled as unknown; context_id={} run_id={} operation_id={} exception_type={} reason={!r}",
                 context_id,
                 run_id,
                 operation_id,
