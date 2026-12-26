@@ -4,7 +4,8 @@ Two kinds of failure reach an Agent without a domain sentence. A refused
 argument -- a Host provider's argument model or the sandbox's binding to the
 callable rejected what the Agent passed -- is stated in the tool's own terms:
 the tool by the name `man()` resolves, the public parameter, the type its
-signature declares and the type that was given, never the value. Anything else
+signature declares and the type that was given, or the limit it passed and by
+what length, never the value. Anything else
 is stated as `<tool> failed: <clause>. See man('<tool>').`, where the clause
 follows the exception's kind. Each sentence is assigned where its error is
 built; the developer text stays on the error's `developer` diagnostic and
@@ -25,6 +26,7 @@ from typing import Protocol
 
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic_core import ErrorDetails
 
 TOOL_ARGUMENT_INVALID = "tool_argument_invalid"
 """The `SyscallError.code` of a refused tool argument."""
@@ -35,6 +37,8 @@ class ArgumentProblem(StrEnum):
     """What was wrong with one argument, in the caller's terms."""
 
     WRONG_TYPE = "wrong_type"
+    OUT_OF_BOUNDS = "out_of_bounds"
+    WRONG_VALUE = "wrong_value"
     MISSING = "missing"
     UNEXPECTED = "unexpected"
     TOO_MANY_POSITIONAL = "too_many_positional"
@@ -49,6 +53,8 @@ class ArgumentIssue:
     parameter: str | None = None
     expected: str | None = None
     given: str | None = None
+    # Whether a value inside the argument was refused, not the argument itself.
+    inside: bool = False
 
     def as_json(self) -> dict[str, JsonValue]:
         return {
@@ -56,6 +62,7 @@ class ArgumentIssue:
             "parameter": self.parameter,
             "expected": self.expected,
             "given": self.given,
+            "inside": self.inside,
         }
 
 
@@ -187,6 +194,79 @@ def _given_type(value: object) -> str:
     return type(value).__name__
 
 
+def _counted(count: object, unit: str) -> str:
+    return f"{count} {unit}" if count == 1 else f"{count} {unit}s"
+
+
+def _limit_passed(detail: ErrorDetails) -> tuple[str, str | None] | None:
+    """The limit a value of the right type passed, and its length if it has one."""
+
+    limits, value = detail.get("ctx", {}), detail.get("input")
+    match detail["type"]:
+        case "string_too_long" | "bytes_too_long":
+            unit = "character" if detail["type"] == "string_too_long" else "byte"
+            return (
+                f"at most {_counted(limits['max_length'], unit)}",
+                str(len(value)) if isinstance(value, str | bytes) else None,
+            )
+        case "string_too_short" | "bytes_too_short":
+            # Its length may be counted without the spaces around it.
+            unit = "character" if detail["type"] == "string_too_short" else "byte"
+            return f"at least {_counted(limits['min_length'], unit)}", None
+        case "too_long":
+            given = limits.get("actual_length")
+            return (
+                f"at most {_counted(limits['max_length'], 'item')}",
+                None if given is None else str(given),
+            )
+        case "too_short":
+            return f"at least {_counted(limits['min_length'], 'item')}", None
+        case "greater_than":
+            return f"more than {limits['gt']}", None
+        case "greater_than_equal":
+            return f"at least {limits['ge']}", None
+        case "less_than":
+            return f"less than {limits['lt']}", None
+        case "less_than_equal":
+            return f"at most {limits['le']}", None
+        case _:
+            return None
+
+
+def _refused_value(
+    detail: ErrorDetails, parameter: SignatureParameter
+) -> ArgumentIssue:
+    # Beside the places inside a value, a location names the types of a union.
+    inside = any(isinstance(part, int) for part in detail["loc"][1:])
+    if (limit := _limit_passed(detail)) is not None:
+        expected, length = limit
+        return ArgumentIssue(
+            problem=ArgumentProblem.OUT_OF_BOUNDS,
+            parameter=parameter.name,
+            expected=expected,
+            given=length,
+            inside=inside,
+        )
+    given = _given_type(detail.get("input"))
+    declared = parameter.annotation or ""
+    if not inside:
+        # Only the outermost types: the str in list[str] is not one it takes.
+        declared = re.sub(r"\[.*?\](?=\s*(\||$))", "", declared)
+    if given in re.findall(r"\w+", declared):
+        # "must be str, got str" would name nothing to change.
+        return ArgumentIssue(
+            problem=ArgumentProblem.WRONG_VALUE,
+            parameter=parameter.name,
+            inside=inside,
+        )
+    return ArgumentIssue(
+        problem=ArgumentProblem.WRONG_TYPE,
+        parameter=parameter.name,
+        expected=parameter.annotation,
+        given=given,
+    )
+
+
 def validation_issues(
     error: ValidationError, signature: str | None
 ) -> tuple[ArgumentIssue, ...]:
@@ -210,15 +290,21 @@ def validation_issues(
         elif parameter is None:
             issue = ArgumentIssue(problem=ArgumentProblem.NOT_ACCEPTED)
         else:
-            issue = ArgumentIssue(
-                problem=ArgumentProblem.WRONG_TYPE,
-                parameter=parameter.name,
-                expected=parameter.annotation,
-                given=_given_type(detail.get("input")),
-            )
+            issue = _refused_value(detail, parameter)
         if issue not in issues:
             issues.append(issue)
-    return tuple(issues)
+    # The other types of a union refuse a value that only passed a limit.
+    bounded = {
+        issue.parameter
+        for issue in issues
+        if issue.problem is ArgumentProblem.OUT_OF_BOUNDS
+    }
+    return tuple(
+        issue
+        for issue in issues
+        if issue.problem is ArgumentProblem.OUT_OF_BOUNDS
+        or issue.parameter not in bounded
+    )
 
 
 def binding_issues(
@@ -268,15 +354,19 @@ def binding_issues(
 
 
 def _issue_clause(issue: ArgumentIssue) -> str:
+    named = f"a value in {issue.parameter}" if issue.inside else issue.parameter
     match issue.problem:
-        case ArgumentProblem.WRONG_TYPE:
+        case ArgumentProblem.WRONG_VALUE:
+            refused = "a value in it" if issue.inside else "this value"
+            return f"{issue.parameter} does not accept {refused}"
+        case ArgumentProblem.WRONG_TYPE | ArgumentProblem.OUT_OF_BOUNDS:
             expected = (
                 f" must be {issue.expected}"
                 if issue.expected
                 else " has the wrong type"
             )
             given = f", got {issue.given}" if issue.given else ""
-            return f"{issue.parameter}{expected}{given}"
+            return f"{named}{expected}{given}"
         case ArgumentProblem.MISSING:
             if issue.parameter is None:
                 return "a required argument is missing"
