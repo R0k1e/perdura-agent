@@ -38,7 +38,7 @@ from perdura.kernel.context.events.subscription_reads import (
     sound_subscriptions,
     stopped_by_damage,
 )
-from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.reads import ContextReads, ContextRows, StandingQuestion
 from perdura.kernel.context.rows import CODE_RUN_RECORD
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -133,9 +133,14 @@ class DurableScheduleExecutor:
         fired: CommandId | None = None
         told: set[CommandId] = set()
         while True:
-            nearest, untold = await self._runtime.read(
-                context_id,
-                partial(_timers, at=self._runtime.command_time(), told=told),
+            nearest, damaged = await self._runtime.read(context_id, _timers)
+            untold = (
+                await self._runtime.read(
+                    context_id,
+                    partial(_untold_damage, at=self._runtime.command_time(), told=told),
+                )
+                if damaged
+                else None
             )
             if untold is not None:
                 told.add(untold.command_id)
@@ -249,10 +254,11 @@ def _span_trace_id(span: Span) -> str | None:
     return format(trace_id, "032x") if trace_id else None
 
 
+@StandingQuestion
 def _timers(
-    rows: ContextRows, *, at: OccurredAt, told: Set[CommandId]
-) -> tuple[tuple[OccurredAt, EventSubscriptionRecord] | None, Command | None]:
-    """The timer that fires next, and what tells of a damaged subscription.
+    rows: ContextRows,
+) -> tuple[tuple[OccurredAt, EventSubscriptionRecord] | None, bool]:
+    """The timer that fires next, and whether damage stopped a subscription.
 
     Of two timers at one time it is always the same one. A subscription that is
     stored damaged is told of here, where every live one is read.
@@ -266,11 +272,11 @@ def _timers(
     nearest = min(
         waiting, key=lambda timer: (timer[0], timer[1].schedule_id), default=None
     )
-    return nearest, _untold_damage(rows, at, told)
+    return nearest, bool(stopped_by_damage(rows))
 
 
 def _untold_damage(
-    rows: ContextRows, at: OccurredAt, told: Set[CommandId]
+    rows: ContextRows, *, at: OccurredAt, told: Set[CommandId]
 ) -> Command | None:
     """What tells of the next damaged subscription its Agent has not heard of.
 

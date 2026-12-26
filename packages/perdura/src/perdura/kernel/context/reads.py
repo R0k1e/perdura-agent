@@ -3,16 +3,25 @@
 A question is a plain function of the rows. It is answered from the store at one
 committed position, on a thread, whether or not the Context has an owner. It
 returns values and keeps nothing: a caller that needs a later answer asks again.
+Whoever answers may keep the answer to a `StandingQuestion` while it holds.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import NamedTuple, Protocol
+from collections.abc import Callable, Collection, Iterable
+from dataclasses import dataclass
+from typing import NamedTuple, Protocol, TypeGuard
 
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import context_of
-from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader, RowStore
+from perdura.kernel.messaging.rows import (
+    CONTEXT_ROW_KIND,
+    EVERY_COMMIT,
+    RowKind,
+    RowPage,
+    RowReader,
+    RowStore,
+)
 from perdura.primitive.identities import ContextId, LogPosition
 from pydantic import BaseModel
 
@@ -23,21 +32,139 @@ _SCAN_PAGES = 8
 class ContextRows(RowReader):
     """The rows of one Context at one committed position."""
 
-    def __init__(self, store: RowStore, position: LogPosition) -> None:
+    def __init__(
+        self,
+        store: RowStore,
+        position: LogPosition,
+        *,
+        asked: set[str] | None = None,
+        answers: StandingAnswers | None = None,
+        besides: str | None = None,
+    ) -> None:
         super().__init__(store)
-        self.position = position
+        self._position = position
+        # The kinds of row that were asked for, found or not.
+        self._asked: set[str] = set() if asked is None else asked
+        # Only answers of this very position are of these rows.
+        self._answers = (
+            answers if answers is not None and answers.position == position else None
+        )
+        # The kind that a view shows otherwise than the store.
+        self._besides = besides
         self._context: ContextMetadata | None = None
 
-    def seen_through(self, view: Callable[[RowStore], RowStore]) -> ContextRows:
-        """The same position, as `view` shows its rows."""
+    def _asking(self, *kinds: str) -> RowStore:
+        self._asked.update(kinds)
+        return super()._asking(*kinds)
 
-        return ContextRows(view(self._store), self.position)
+    @property
+    def position(self) -> LogPosition:
+        self._asked.add(EVERY_COMMIT)
+        return self._position
+
+    def seen_through(
+        self, view: Callable[[RowStore], RowStore], kind: str | None = None
+    ) -> ContextRows:
+        """The same position, as `view` shows its rows, or those of one `kind`."""
+
+        return ContextRows(
+            view(self._store),
+            self._position,
+            asked=self._asked,
+            answers=None if kind is None else self._answers,
+            besides=kind,
+        )
 
     @property
     def context(self) -> ContextMetadata:
+        self._asked.add(CONTEXT_ROW_KIND)
         if self._context is None:
             self._context = context_of(self)
         return self._context
+
+    def standing[AnswerT](self, question: StandingQuestion[AnswerT]) -> AnswerT:
+        """The kept answer, or the one these rows give, which is kept."""
+
+        if self._answers is None:
+            return question.ask(self)
+        kept = self._answers.find(question, besides=self._besides)
+        if kept is not None:
+            self._asked |= kept.asked
+            return kept.answer
+        before = frozenset(self._asked)
+        self._asked.clear()
+        try:
+            answer = question.ask(self)
+            if self._besides not in self._asked:
+                self._answers.keep(KeptAnswer(question, answer, frozenset(self._asked)))
+        finally:
+            # A question around this one rests on what both of them read.
+            self._asked |= before
+        return answer
+
+
+@dataclass(frozen=True, slots=True)
+class StandingQuestion[AnswerT]:
+    """A question that is asked again after every commit.
+
+    Its answer is an immutable value that rests on the rows alone, not on the
+    time or on who asks. It holds until a commit writes a kind of row that it
+    read, so whoever answers may keep it that long.
+    """
+
+    ask: Callable[[ContextRows], AnswerT]
+
+    def __call__(self, rows: ContextRows) -> AnswerT:
+        return rows.standing(self)
+
+
+@dataclass(frozen=True, slots=True)
+class KeptAnswer[AnswerT]:
+    question: Callable[[ContextRows], AnswerT]
+    answer: AnswerT
+    # The kinds of row it rests on.
+    asked: frozenset[str]
+
+
+class StandingAnswers:
+    """What the standing questions to a Context are answered at one position."""
+
+    def __init__(
+        self, position: LogPosition, kept: Iterable[KeptAnswer[object]] = ()
+    ) -> None:
+        self.position = position
+        self._kept: dict[object, KeptAnswer[object]] = {
+            item.question: item for item in kept
+        }
+
+    def find[AnswerT](
+        self, question: Callable[[ContextRows], AnswerT], *, besides: str | None = None
+    ) -> KeptAnswer[AnswerT] | None:
+        """The answer, unless it rests on the rows of the kind `besides`."""
+
+        kept = self._kept.get(question)
+        return kept if _answers(kept, question) and besides not in kept.asked else None
+
+    def keep(self, kept: KeptAnswer[object]) -> None:
+        self._kept[kept.question] = kept
+
+    def after(self, written: Collection[str], position: LogPosition) -> StandingAnswers:
+        """Those that still hold after a commit wrote these kinds of row."""
+
+        return StandingAnswers(
+            position,
+            (
+                item
+                for item in tuple(self._kept.values())
+                if item.asked.isdisjoint(written) and EVERY_COMMIT not in item.asked
+            ),
+        )
+
+
+def _answers[AnswerT](
+    kept: KeptAnswer[object] | None, question: Callable[[ContextRows], AnswerT]
+) -> TypeGuard[KeptAnswer[AnswerT]]:
+    return kept is not None and kept.question is question
 
 
 class ContextReads(Protocol):
@@ -97,4 +224,12 @@ def newest_page[RowT: BaseModel](
     return Page(tuple(found), before)
 
 
-__all__ = ["ContextReads", "ContextRows", "Page", "newest_page"]
+__all__ = [
+    "ContextReads",
+    "ContextRows",
+    "KeptAnswer",
+    "Page",
+    "StandingAnswers",
+    "StandingQuestion",
+    "newest_page",
+]

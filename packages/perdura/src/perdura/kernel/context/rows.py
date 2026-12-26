@@ -711,7 +711,7 @@ CONTEXT_DECLARATION_KINDS = (
 )
 
 
-def _singleton[RowT: BaseModel](
+def singleton[RowT: BaseModel](
     kind: RowKind[RowT], rows: Sequence[StoredRow]
 ) -> RowT | None:
     for stored in rows:
@@ -736,7 +736,7 @@ def context_record_from_rows(
     """Build a ContextRecord from already-read metadata and declaration rows."""
 
     declarations = ContextDeclarations(
-        settings=_singleton(SETTINGS, by_kind[SETTINGS.name]) or ExecutionSettings(),
+        settings=singleton(SETTINGS, by_kind[SETTINGS.name]) or ExecutionSettings(),
         plugin_bindings=tuple(
             decode_stored(PLUGIN_BINDING, row) for row in by_kind[PLUGIN_BINDING.name]
         ),
@@ -1058,4 +1058,5 @@ __all__ = [
     "context_record",
     "context_record_from_rows",
     "latest",
+    "singleton",
 ]

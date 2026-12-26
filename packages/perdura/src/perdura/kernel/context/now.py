@@ -6,14 +6,14 @@ from dataclasses import dataclass
 
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import (
     CONTEXT_DECLARATION_KINDS,
     RECLAIM_ARCHIVE,
     WORKSPACE_GRANTS,
     context_record_from_rows,
+    singleton,
 )
-from perdura.kernel.messaging.rows import decode_stored
 from perdura.primitive.identities import LogPosition
 
 _CONTEXT_NOW_KINDS = (*CONTEXT_DECLARATION_KINDS, WORKSPACE_GRANTS, RECLAIM_ARCHIVE)
@@ -35,31 +35,30 @@ class ContextNow:
     reclaim_archived: bool = False
 
 
-def context_now(rows: ContextRows) -> ContextNow:
+@StandingQuestion
+def _declared(
+    rows: ContextRows,
+) -> tuple[ContextRecord, tuple[AlwaysAllowEntry, ...], bool]:
+    """All of it but the position, so that it outlives most commits."""
+
     metadata = rows.context
     by_kind = rows.stored_by_kind(*_CONTEXT_NOW_KINDS)
-    grants_stored = next(
-        (row for row in by_kind[WORKSPACE_GRANTS.name] if row.key == "singleton"),
-        None,
+    grants = singleton(WORKSPACE_GRANTS, by_kind[WORKSPACE_GRANTS.name])
+    archive = singleton(RECLAIM_ARCHIVE, by_kind[RECLAIM_ARCHIVE.name])
+    return (
+        context_record_from_rows(metadata, by_kind),
+        () if grants is None else grants.entries,
+        archive is not None,
     )
-    grants = (
-        None
-        if grants_stored is None
-        else decode_stored(WORKSPACE_GRANTS, grants_stored)
-    )
-    reclaim_stored = next(
-        (row for row in by_kind[RECLAIM_ARCHIVE.name] if row.key == "singleton"),
-        None,
-    )
-    reclaim_archived = (
-        False
-        if reclaim_stored is None
-        else decode_stored(RECLAIM_ARCHIVE, reclaim_stored) is not None
-    )
+
+
+@StandingQuestion
+def context_now(rows: ContextRows) -> ContextNow:
+    record, workspace_grants, reclaim_archived = _declared(rows)
     return ContextNow(
         position=rows.position,
-        record=context_record_from_rows(metadata, by_kind),
-        workspace_grants=() if grants is None else grants.entries,
+        record=record,
+        workspace_grants=workspace_grants,
         reclaim_archived=reclaim_archived,
     )
 

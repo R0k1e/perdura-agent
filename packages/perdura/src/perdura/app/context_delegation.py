@@ -103,7 +103,7 @@ from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.lifecycle_commands import close_open_revision
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.routing import (
     CLAIM_MESSAGE_FOR_SUBSCRIPTION,
     ROUTE_INPUT,
@@ -319,6 +319,25 @@ class _Reply:
     record: Delegation
 
 
+def _asked_for(item: WorkItemRecord) -> bool:
+    """Whether another Context delegated this work."""
+
+    return (
+        item.delegation is not None and item.delegation.delegator_context_id is not None
+    )
+
+
+@StandingQuestion
+def _takes_part(rows: ContextRows) -> bool:
+    """Whether it delegated or was asked, also where a row of that is damaged."""
+
+    return bool(rows.readable(DELEGATION, RowPage(limit=1))) or any(
+        isinstance(item, StoredRowInvalid) or _asked_for(item)
+        for _number, item in rows.readable(WORK_ITEM, RowPage())
+    )
+
+
+@StandingQuestion
 def _replies_to_route(rows: ContextRows) -> tuple[_Reply, ...]:
     context_id = rows.context.context_id
     if rows.context.layer is not AgentRole.PERSONAL:
@@ -368,6 +387,7 @@ def _route_of(
     return None
 
 
+@StandingQuestion
 def _messages_for_subscriptions(
     rows: ContextRows,
 ) -> tuple[tuple[InboxEntry, MessageEventValue, SubscriptionId], ...]:
@@ -626,6 +646,8 @@ class ContextDelegations:
     async def reconcile_held(self, context_id: ContextId) -> None:
         """Bring every delegation this Context takes part in up to date."""
 
+        if not await self._contexts.read(context_id, _takes_part):
+            return
         definitions = self._definitions(context_id)
         state = (await self._contexts.now(context_id)).record
         catching_up = self._caught_up.get(context_id) != state.revision
@@ -654,12 +676,7 @@ class ContextDelegations:
             partial(_readable, kind=WORK_ITEM, lookups=("live", "ended_again")),
         )
         self.name_damage(context_id, damage)
-        item_ids = awaited | {
-            item.work_item_id
-            for item in held
-            if item.delegation is not None
-            and item.delegation.delegator_context_id is not None
-        }
+        item_ids = awaited | {item.work_item_id for item in held if _asked_for(item)}
         if not item_ids:
             return
         received = await self._contexts.read(

@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import ClassVar, NamedTuple, Protocol
+from typing import ClassVar, Final, NamedTuple, Protocol
 
 from perdura.abi.notice.message import INTERNAL_REVALIDATION_CONTEXT, Message
 from perdura.kernel.messaging.command_refusal import CommandRefusal
@@ -24,6 +24,8 @@ from pydantic import BaseModel, TypeAdapter
 
 # The one row of this kind says that a store is a Context's, and its key says whose.
 CONTEXT_ROW_KIND = "context"
+# Stands among the kinds of row for what each commit moves, such as the position.
+EVERY_COMMIT: Final = ""
 _ESCAPED = re.compile(r"\\(.)", re.DOTALL)
 
 
@@ -227,8 +229,13 @@ class RowReader:
     def __init__(self, store: RowStore) -> None:
         self._store = store
 
+    def _asking(self, *kinds: str) -> RowStore:
+        """The store, asked for rows of these kinds. Every read passes here."""
+
+        return self._store
+
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
-        stored = self._store.get(kind.name, row_key(*key))
+        stored = self._asking(kind.name).get(kind.name, row_key(*key))
         return None if stored is None else decode_stored(kind, stored)
 
     def named[RowT: BaseModel](
@@ -239,14 +246,14 @@ class RowReader:
         keys = {row_key(name): name for name in names}
         if not keys:
             return {}
-        found = self._store.named(kind.name, tuple(keys))
+        found = self._asking(kind.name).named(kind.name, tuple(keys))
         return {keys[stored.key]: decode_stored(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put, also when it is damaged."""
 
         try:
-            stored = self._store.get(kind.name, row_key(*key))
+            stored = self._asking(kind.name).get(kind.name, row_key(*key))
         except StoredRowInvalid as damage:
             if damage.number is None:
                 raise
@@ -274,7 +281,7 @@ class RowReader:
 
         return tuple(
             model.model_validate_json(value)
-            for value in self._store.values(kind.name, "figures")
+            for value in self._asking(kind.name).values(kind.name, "figures")
         )
 
     def greatest[RowT: BaseModel](
@@ -286,7 +293,9 @@ class RowReader:
         """
 
         self._require_lookup(kind, lookup)
-        for value in sorted(set(self._store.values(kind.name, lookup)), reverse=True):
+        for value in sorted(
+            set(self._asking(kind.name).values(kind.name, lookup)), reverse=True
+        ):
             if held := self.sound(kind, RowPage(lookup=(lookup, value))):
                 return held[-1][1]
         return None
@@ -302,7 +311,7 @@ class RowReader:
         """How many rows have this lookup value. It reads no row."""
 
         self._require_lookup(kind, lookup)
-        return self._store.count(kind.name, (lookup, value), after or 0)
+        return self._asking(kind.name).count(kind.name, (lookup, value), after or 0)
 
     def keys[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str, value: str
@@ -312,7 +321,7 @@ class RowReader:
         self._require_lookup(kind, lookup)
         return tuple(
             (number, key_parts(key))
-            for number, key in self._store.keys(kind.name, (lookup, value))
+            for number, key in self._asking(kind.name).keys(kind.name, (lookup, value))
         )
 
     def found_by[RowT: BaseModel](
@@ -321,7 +330,7 @@ class RowReader:
         """The value one row has for a lookup, also when it does not read."""
 
         self._require_lookup(kind, lookup)
-        return dict(self._store.lookups(kind.name, number)).get(lookup)
+        return dict(self._asking(kind.name).lookups(kind.name, number)).get(lookup)
 
     @staticmethod
     def _require_lookup[RowT: BaseModel](kind: StoredKind[RowT], lookup: str) -> None:
@@ -335,8 +344,20 @@ class RowReader:
 
         return tuple(
             (stored.number, decode_stored(kind, stored))
-            for stored in self._store.select(kind.name, page)
+            for stored in self._asking(kind.name).select(kind.name, page)
         )
+
+    def stored_by_kind(
+        self, *kinds: StoredKind[BaseModel]
+    ) -> dict[str, list[StoredRow]]:
+        """Every stored row of these kinds, grouped by kind in put order."""
+
+        by_kind: dict[str, list[StoredRow]] = {kind.name: [] for kind in kinds}
+        for stored in self._asking(*by_kind).select_kinds(tuple(by_kind)):
+            by_kind[stored.kind].append(stored)
+        for grouped in by_kind.values():
+            grouped.sort(key=lambda row: row.number)
+        return by_kind
 
     def readable[RowT: BaseModel](
         self, kind: StoredKind[RowT], page: RowPage
@@ -411,18 +432,6 @@ class RowReader:
         except StoredRowInvalid:
             return None
 
-    def stored_by_kind(
-        self, *kinds: StoredKind[BaseModel]
-    ) -> dict[str, list[StoredRow]]:
-        """Every stored row of these kinds, grouped by kind in put order."""
-
-        by_kind: dict[str, list[StoredRow]] = {kind.name: [] for kind in kinds}
-        for stored in self._store.select_kinds(tuple(by_kind)):
-            by_kind[stored.kind].append(stored)
-        for grouped in by_kind.values():
-            grouped.sort(key=lambda row: row.number)
-        return by_kind
-
 
 class Transaction(RowReader):
     """What one Command reads and writes. A subclass names its store's kinds.
@@ -486,6 +495,7 @@ class Transaction(RowReader):
 
 __all__ = [
     "CONTEXT_ROW_KIND",
+    "EVERY_COMMIT",
     "KindTable",
     "RowKind",
     "RowPage",

@@ -17,7 +17,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_code import cancel_reasons, open_code_runs
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
     INFERENCE,
@@ -51,6 +51,7 @@ class LaneWork:
         return tuple(item for item in self.submitted if item.code_run_id not in claimed)
 
 
+@StandingQuestion
 def lane_work(rows: ContextRows) -> LaneWork:
     return LaneWork(
         now=context_now(rows),

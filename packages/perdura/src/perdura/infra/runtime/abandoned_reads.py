@@ -1,7 +1,7 @@
 """Reads whose caller may stop waiting while their thread goes on.
 
-Each read opens and closes its own connection inside its own thread, so a
-thread left behind releases everything itself once its store answers.
+Each read has a connection to itself while it runs, so a thread left behind
+keeps nobody else waiting and releases everything once its store answers.
 """
 
 from __future__ import annotations

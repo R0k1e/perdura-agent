@@ -26,7 +26,7 @@ from perdura.kernel.context.events.subscription_reads import (
     sound_subscriptions,
 )
 from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import (
     CODE_RUN_SETTLEMENT,
     EVENT_OCCURRENCE,
@@ -132,6 +132,7 @@ def active_watches(
     return now, tuple(active)
 
 
+@StandingQuestion
 def webhook_subscriptions(rows: RowReader) -> frozenset[tuple[str, SubscriptionId]]:
     """Each active webhook subscription, beside the endpoint it listens to."""
 

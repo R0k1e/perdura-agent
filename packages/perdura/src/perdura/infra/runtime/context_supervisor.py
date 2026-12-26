@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
@@ -52,7 +52,10 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_snapshot_root,
 )
-from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
+from perdura.infra.persistence.message_log.context_row_reads import (
+    ContextRowReader,
+    read_context_rows,
+)
 from perdura.infra.persistence.message_log.schema import (
     remove_unwritten_earlier_store,
 )
@@ -78,7 +81,7 @@ from perdura.kernel.actor.log_advance import (
     LogAdvanceSubscription,
 )
 from perdura.kernel.actor.ref import ActorClosedError, ActorFaultedError
-from perdura.kernel.context.actor import ContextActor
+from perdura.kernel.context.actor import Committed, ContextActor
 from perdura.kernel.context.command_table import ContextCommands
 from perdura.kernel.context.commands import OPEN_CONTEXT, OpenContext
 from perdura.kernel.context.first_rows import write_first_rows
@@ -91,8 +94,8 @@ from perdura.kernel.context.models import (
 )
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
-from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import ContextTransaction, context_of
+from perdura.kernel.context.reads import ContextRows, KeptAnswer, StandingAnswers
+from perdura.kernel.context.rows import OPERATION, ContextTransaction, context_of
 from perdura.kernel.context.value_rows import committed_digests
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -158,12 +161,42 @@ class _OwnerClosure:
     failure: BaseException | None = None
 
 
+@dataclass(slots=True)
+class _KeptAnswers:
+    """What the standing questions to an open Context were answered.
+
+    `current` serves until the next commit, which takes it away before it
+    begins. Only a commit that ended well brings the next one: after a refused,
+    cancelled or failed one every reader asks the store. A reader takes it
+    before it reads and leaves its answer there if the rows are of the same
+    position, so an answer that a commit overtook is left where nobody looks.
+    Each step is one operation on one dictionary or one attribute, so readers on
+    other threads need no lock.
+    """
+
+    current: StandingAnswers | None = None
+
+    @contextmanager
+    def committing(self) -> Iterator[Committed]:
+        before, self.current = self.current, None
+        after = before
+
+        def committed(written: Collection[str], position: LogPosition) -> None:
+            nonlocal after
+            after = (before or StandingAnswers(position)).after(written, position)
+
+        yield committed
+        self.current = after
+
+
 @dataclass
 class _Owner:
     """The open writer of one Context and the log it holds."""
 
     actor: ContextActor
     log: SQLiteMessageLog
+    rows: ContextRowReader
+    kept: _KeptAnswers
     # Who reads the log now. A release waits for none of them; it is refused.
     readers: int = 0
 
@@ -652,7 +685,8 @@ class ContextSupervisor:
         entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
-        return await self._answer(entry, question)
+        kept = self._kept_answer(context_id, question)
+        return await self._answer(entry, question) if kept is None else kept.answer
 
     async def _answer[AnswerT](
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
@@ -682,14 +716,16 @@ class ContextSupervisor:
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         context_id = entry.intent.context_id
-
+        store = context_store_path(self._instance_root, context_id)
+        owner = self._owners.get(context_id)
+        answers = None if owner is None else owner.kept.current
         call = unrecorded_call()
 
         def asked(stored: ContextRows) -> AnswerT:
             rows = (
                 stored
                 if call is None
-                else stored.seen_through(partial(call.view, context_id))
+                else stored.seen_through(partial(call.view, context_id), OPERATION.name)
             )
             try:
                 require_context_metadata_owner(rows.context, entry)
@@ -700,9 +736,9 @@ class ContextSupervisor:
             return question(rows)
 
         try:
-            return read_context_rows(
-                context_store_path(self._instance_root, context_id), context_id, asked
-            )
+            if owner is None:
+                return read_context_rows(store, context_id, asked)
+            return owner.rows.read(asked, answers)
         except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
             raise self._unread(context_id, error) from error
         except (OSError, MemoryError) as error:
@@ -711,6 +747,9 @@ class ContextSupervisor:
                 raise
             raise self._unread(context_id, error) from error
         except (StoredRowInvalid, StoreRefused) as error:
+            if owner is not None:
+                # What was read before the damage must not hide it.
+                owner.kept.current = None
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID, error
             ) from error
@@ -726,12 +765,23 @@ class ContextSupervisor:
         )
 
     async def now(self, context_id: ContextId) -> ContextNow:
-        """Who the Context is and what it declares, read when it is asked."""
-
         return await self.read(context_id, context_now)
 
     def now_at_once(self, context_id: ContextId) -> ContextNow:
         return self.read_at_once(context_id, context_now)
+
+    def _kept_answer[AnswerT](
+        self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
+    ) -> KeptAnswer[AnswerT] | None:
+        """The answer to a standing question that no commit has touched since."""
+
+        owner = self._owners.get(context_id)
+        answers = None if owner is None else owner.kept.current
+        if answers is None:
+            return None
+        # A call that no commit carries yet sees itself among the operations.
+        besides = None if unrecorded_call() is None else OPERATION.name
+        return answers.find(question, besides=besides)
 
     def read_at_once[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
@@ -744,6 +794,9 @@ class ContextSupervisor:
         entry = self._entry(context_id)
         if context_id in self._quiescing:
             raise ContextRuntimeUnavailableError(context_id)
+        kept = self._kept_answer(context_id, question)
+        if kept is not None:
+            return kept.answer
         with outside_the_syscall_ceiling():
             return self._answer_here(entry, question)
 
@@ -1109,6 +1162,8 @@ class ContextSupervisor:
             self._artifacts.require_packages(held)
             return position
 
+        store = context_store_path(self._instance_root, context_id)
+        kept = _KeptAnswers()
         self._opening_steps[context_id] = _OpeningStep.STORE
         log = await self._open_log(entry)
         stop = anyio.Event()
@@ -1140,6 +1195,7 @@ class ContextSupervisor:
                 shutdown_timeout_seconds=self._shutdown_timeout_seconds,
                 stop_clock=self._stop_clock,
                 open_request=self._artifacts.open_request,
+                committing=kept.committing,
             )
             async with actor.running():
                 try:
@@ -1149,7 +1205,7 @@ class ContextSupervisor:
                         actor,
                         log,
                         context_id,
-                        context_store_path(self._instance_root, context_id).parent,
+                        store.parent,
                         clock=self._clock,
                         command_timeout_seconds=self._command_timeout_seconds,
                         keep_directory=instance_upgrade_snapshot_root(
@@ -1161,23 +1217,26 @@ class ContextSupervisor:
                     # opening repeats. It is no failure of this owner.
                     await checkpoint_if_cancelled()
                     raise
-                owner = _Owner(actor, log)
-                self._owners[context_id] = owner
-                self._stops[context_id] = stop
-                if self._task_group is None:
-                    # The lifetime ended while this owner opened, and told only
-                    # the owners it knew to stop.
-                    stop.set()
-                self._opening_steps.pop(context_id, None)
-                if self._unavailable.pop(context_id, None) is not None:
-                    logger.info(
-                        "Context opens again: context_id={} after={}",
-                        context_id,
-                        self._failures.pop(context_id),
-                    )
-                started = True
-                task_status.started(owner)
-                await stop.wait()
+                # Closed before the log, which removes its files when it is last.
+                kept.current = StandingAnswers(actor.position)
+                with closing(ContextRowReader(store, context_id)) as rows:
+                    owner = _Owner(actor, log, rows, kept)
+                    self._owners[context_id] = owner
+                    self._stops[context_id] = stop
+                    if self._task_group is None:
+                        # The lifetime ended while this owner opened, and told
+                        # only the owners it knew to stop.
+                        stop.set()
+                    self._opening_steps.pop(context_id, None)
+                    if self._unavailable.pop(context_id, None) is not None:
+                        logger.info(
+                            "Context opens again: context_id={} after={}",
+                            context_id,
+                            self._failures.pop(context_id),
+                        )
+                    started = True
+                    task_status.started(owner)
+                    await stop.wait()
             log_closed = True
         except anyio.get_cancelled_exc_class() as error:
             if anyio.current_effective_deadline() == float("-inf"):
@@ -1206,6 +1265,7 @@ class ContextSupervisor:
                 "Context owner stopped: context_id={} error={}", context_id, error
             )
         finally:
+            kept.current = None
             with anyio.CancelScope(shield=True):
                 if not log_closed:
                     try:

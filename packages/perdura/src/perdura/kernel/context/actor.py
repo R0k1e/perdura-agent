@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
 from typing import Protocol
 
 import anyio
@@ -44,6 +48,15 @@ class ContextStore(CommandStore, Protocol):
     async def close(self) -> None: ...
 
 
+# Told which kinds of row a commit wrote and the position it reached.
+type Committed = Callable[[Collection[str], LogPosition], None]
+
+
+@contextmanager
+def _unwatched() -> Iterator[Committed]:
+    yield lambda written, position: None
+
+
 class ContextActor:
     """The one writer of a Context's store.
 
@@ -64,6 +77,7 @@ class ContextActor:
         shutdown_timeout_seconds: float,
         stop_clock: SharedStopClock | None = None,
         open_request: OpenRequestReader = no_open_request,
+        committing: Callable[[], AbstractContextManager[Committed]] = _unwatched,
     ) -> None:
         self._context_id = context_id
         self._message_log = message_log
@@ -74,6 +88,7 @@ class ContextActor:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._stop_clock = stop_clock
         self._open_request = open_request
+        self._committing = committing
         self._mailbox = ActorMailbox[Command, AppendReceipt](
             actor_name="ContextActor", capacity=mailbox_capacity
         )
@@ -101,12 +116,16 @@ class ContextActor:
         return self._mailbox.fault_cause
 
     async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
-        committed = await execute_command(
-            self._message_log, self._commands, request.input, self._begin
-        )
-        receipt, transaction = committed
-        if transaction is not None:
-            self._position = receipt.last_position
+        with self._committing() as committed_at:
+            committed = await execute_command(
+                self._message_log, self._commands, request.input, self._begin
+            )
+            receipt, transaction = committed
+            if transaction is not None:
+                self._position = receipt.last_position
+                committed_at(
+                    {kind for kind, _key in transaction.changes}, self._position
+                )
         await request.reply(receipt)
         if transaction is not None:
             self._publish(transaction)

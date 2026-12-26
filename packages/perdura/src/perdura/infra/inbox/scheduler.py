@@ -148,7 +148,7 @@ from perdura.kernel.context.lost_inferences import inference_to_release
 from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.open_code import open_code_run
-from perdura.kernel.context.reads import ContextReads, ContextRows
+from perdura.kernel.context.reads import ContextReads, ContextRows, StandingQuestion
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -300,6 +300,9 @@ _CONTEXT_STOPPED_FIRST = "The Agent stopped before this code started"
 # What an interrupted action says of its event: a webhook may carry a long body.
 _EVENT_CHARS = 2_000
 _REVOCATION_PAGE = 64
+_GOAL_AND_FIRINGS = StandingQuestion(
+    lambda rows: (goal_revision(rows), startable_firings(rows, limit=64))
+)
 
 
 @dataclass(frozen=True)
@@ -1208,13 +1211,10 @@ class ContextLanes:
         if (await self._contexts.now(self.context_id)).record.paused:
             return False
         await self._name_cancelled_commands()
-        position, goal, firings = await self._read(
-            lambda rows: (
-                rows.position,
-                goal_revision(rows),
-                startable_firings(rows, limit=64),
-            )
-        )
+        goal, firings = await self._read(_GOAL_AND_FIRINGS)
+        if not firings:
+            return False
+        position = await self._read(lambda rows: rows.position)
         head_calls: dict[EventActionId | None, str | None] = {}
         for fire, record in firings:
             subscription = record.subscription
@@ -1278,7 +1278,7 @@ class ContextLanes:
                 ),
                 required_message_id=message_id,
             )
-        return bool(firings)
+        return True
 
     async def _pause_unreadable(
         self,

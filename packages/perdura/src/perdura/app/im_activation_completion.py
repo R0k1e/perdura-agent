@@ -40,7 +40,7 @@ from perdura.kernel.communication.messages import (
     ImDeliveryTarget,
     PreparedAccountDeliveryBinding,
 )
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import OPERATION
 from perdura.kernel.delivery.send_rows import (
     message_delivery,
@@ -162,6 +162,7 @@ async def im_activation_completion(
     return None
 
 
+@StandingQuestion
 def _greeted_activations(rows: ContextRows) -> tuple[_Greeted, ...]:
     """Each open activation whose greeting is sent or refused by now."""
 

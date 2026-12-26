@@ -103,7 +103,7 @@ from perdura.kernel.context.lost_inferences import (
 from perdura.kernel.context.maintenance_rows import maintenance_to_start
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.open_code import open_code_run
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.rows import (
     DELEGATION,
@@ -166,6 +166,10 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     WorkItemId,
 )
+
+_MAY_START_INFERENCE = StandingQuestion(may_start_inference)
+_SHARED_CHANNELS = StandingQuestion(shared_channels)
+_INFERENCE_TO_RELEASE = StandingQuestion(inference_to_release)
 
 
 @dataclass(frozen=True)
@@ -311,6 +315,13 @@ class ContextConversationDispatcher:
         self._coordinator = coordinator
         self._deadline = deadline
         self._execution = execution_config
+        self._maintenance_due = StandingQuestion(
+            partial(
+                maintenance_to_start,
+                idle_seconds=execution_config.maintenance_idle_seconds,
+                min_tail_chars=execution_config.maintenance_idle_min_tail_chars,
+            )
+        )
         self._resources = resources
         self._delegations = ContextDelegations(
             contexts=contexts,
@@ -349,7 +360,7 @@ class ContextConversationDispatcher:
                 # interrupted CodeRuns to settle.
                 return
             await self._release_lost_held(context_id)
-            if not await self._contexts.read(context_id, may_start_inference):
+            if not await self._contexts.read(context_id, _MAY_START_INFERENCE):
                 return
             try:
                 await self._configurations.require_context_access_held(context_id)
@@ -384,12 +395,10 @@ class ContextConversationDispatcher:
     async def _release_lost_held(self, context_id: ContextId) -> None:
         """Give back what each lost Inference took and did not answer."""
 
-        while True:
-            lost, position = await self._contexts.read(
-                context_id, lambda rows: (inference_to_release(rows), rows.position)
-            )
-            if lost is None:
-                return
+        while (
+            lost := await self._contexts.read(context_id, _INFERENCE_TO_RELEASE)
+        ) is not None:
+            position = await self._contexts.read(context_id, lambda rows: rows.position)
             # A row that reads again can be damaged again after it took more.
             command_id = CommandId(
                 derive_intent_digest("inference.lost", str(lost), str(position))
@@ -887,7 +896,7 @@ class ContextConversationDispatcher:
         code may name the Message, as what its work waits for.
         """
 
-        for shared in await self._contexts.read(source_id, shared_channels):
+        for shared in await self._contexts.read(source_id, _SHARED_CHANNELS):
             for receiver_id in shared.receivers:
                 if only not in (None, receiver_id):
                     continue
@@ -981,14 +990,7 @@ class ContextConversationDispatcher:
         """Start Maintenance when it is due; otherwise say when to ask again."""
 
         async with self._coordinator.hold():
-            due = await self._contexts.read(
-                context_id,
-                lambda rows: maintenance_to_start(
-                    rows,
-                    idle_seconds=self._execution.maintenance_idle_seconds,
-                    min_tail_chars=self._execution.maintenance_idle_min_tail_chars,
-                ),
-            )
+            due = await self._contexts.read(context_id, self._maintenance_due)
             if due is None or now < due.due_at:
                 return None if due is None else due.due_at
             try:
