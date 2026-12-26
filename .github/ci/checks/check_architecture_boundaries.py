@@ -498,7 +498,7 @@ ANY_BOUNDARY_INVENTORY = {
         "third-party",
     ),
     "packages/perdura/src/perdura/plugins/builtin/mcp/driver.py": (
-        12,
+        11,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/plugins/builtin/mcp/handles.py": (
