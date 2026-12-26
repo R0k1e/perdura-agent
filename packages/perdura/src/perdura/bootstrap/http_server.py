@@ -46,6 +46,9 @@ from perdura.infra.diagnostics.loop_watchdog import (
     install_task_dump_signal,
 )
 from perdura.infra.diagnostics.net_port import port_owner
+from perdura.infra.persistence.instance.store_layout import (
+    instance_remote_access_path,
+)
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
 from perdura.infra.resource.dashboard_assets import (
@@ -174,6 +177,12 @@ async def open_host_server_state(
                     async with login_state_receiver:
                         login_state = await login_state_receiver.receive()
                     log_remote_access_prerequisite(login_state)
+                    # Only the Host that holds the Instance takes this over.
+                    await remote_listener.take_over(
+                        instance_remote_access_path(paths.instance_dir),
+                        opened.process_registry,
+                    )
+                    task_group.start_soon(remote_listener.finish_closing)
                     http_ready.stop()
                     settle_process_startup()
                     active_startup().emit_host_spans()

@@ -23881,7 +23881,8 @@
           "funnel-status-malformed",
           "funnel-command-failed",
           "funnel-origin-not-ready",
-          "funnel-origin-timeout"
+          "funnel-origin-timeout",
+          "funnel-closing-unconfirmed"
         ],
         "title": "RemoteAccessReasonKind",
         "type": "string"

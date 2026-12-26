@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import subprocess
+from collections.abc import Callable
 from typing import Protocol
 
 import anyio
 from anyio.abc import ByteReceiveStream, Process
+from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.process.process_broker import ProcessBrokerError
+from perdura.infra.process.process_liveness import ProcessIdentity
+from perdura.infra.process.protocol import ManagedProcessKind
 
 TAILSCALE_COMMAND_TIMEOUT_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 2.0
@@ -75,6 +81,52 @@ async def run_tailscale_command(
     return await run_limited_command(
         argv, timeout_seconds=timeout_seconds, name="tailscale command"
     )
+
+
+async def run_owned_tailscale_command(
+    argv: tuple[str, ...],
+    *,
+    registry: ProcessRegistry,
+    running: Callable[[ProcessIdentity | None], None],
+    timeout_seconds: float = TAILSCALE_COMMAND_TIMEOUT_SECONDS,
+) -> tuple[int, str, str]:
+    """Run one command that must not outlive its Host.
+
+    ``running`` hears which process it is, and None once that process is gone.
+    """
+
+    try:
+        process = await registry.spawn(
+            argv,
+            kind=ManagedProcessKind.TAILSCALE,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            new_session=True,
+        )
+    except ProcessBrokerError as error:
+        return 127, "", str(error)
+    stdout: list[bytes] = []
+    stderr: list[bytes] = []
+    timed_out = False
+    try:
+        running(process.identity)
+        await process.communicate(
+            timeout=timeout_seconds, on_stdout=stdout.append, on_stderr=stderr.append
+        )
+    except TimeoutError:
+        timed_out = True
+    finally:
+        with anyio.CancelScope(shield=True):
+            await process.terminate(grace_s=_STOP_GRACE_SECONDS)
+        if not process.is_alive:
+            running(None)
+    out = b"".join(stdout).decode("utf-8", errors="replace")
+    err = b"".join(stderr).decode("utf-8", errors="replace")
+    if timed_out:
+        limit = f"tailscale command timed out after {timeout_seconds}s"
+        return 124, out, f"{err.strip()}\n{limit}".strip()
+    return process.returncode if process.returncode is not None else 1, out, err
 
 
 async def run_limited_command(
@@ -151,5 +203,6 @@ __all__ = [
     "end_process",
     "extract_tailscale_authorization_url",
     "run_limited_command",
+    "run_owned_tailscale_command",
     "run_tailscale_command",
 ]

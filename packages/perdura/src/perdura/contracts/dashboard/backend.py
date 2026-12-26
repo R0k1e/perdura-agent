@@ -59,6 +59,7 @@ class RemoteAccessReasonKind(StrEnum):
     FUNNEL_COMMAND_FAILED = "funnel-command-failed"
     FUNNEL_ORIGIN_NOT_READY = "funnel-origin-not-ready"
     FUNNEL_ORIGIN_TIMEOUT = "funnel-origin-timeout"
+    FUNNEL_CLOSING_UNCONFIRMED = "funnel-closing-unconfirmed"
 
 
 class RemoteAccessReason(BaseModel):
@@ -97,6 +98,7 @@ _REMOTE_ACCESS_GUIDES: Mapping[RemoteAccessReasonKind, tuple[str, ...]] = {
     RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED: (),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY: (),
     RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT: (),
+    RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED: (),
 }
 
 

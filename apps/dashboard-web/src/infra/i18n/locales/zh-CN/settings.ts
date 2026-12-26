@@ -222,7 +222,8 @@ export const zhCNSettings = {
         "funnelStatusMalformed": "随处访问状态不是可解析的 JSON。",
         "funnelCommandFailed": "开启随处访问失败。",
         "funnelOriginNotReady": "正在开启公网入口，首次可能需要 1 分钟…",
-        "funnelOriginTimeout": "公网入口仍未就绪，请检查网络后重试。"
+        "funnelOriginTimeout": "公网入口仍未就绪，请检查网络后重试。",
+        "funnelClosingUnconfirmed": "尚未确认公网访问已关闭，这台电脑可能仍可从公网访问。Perdura 会继续尝试关闭。"
       },
       "connectAnotherDevice": "连接新设备",
       "openDashboardQr": "打开 Perdura Dashboard",

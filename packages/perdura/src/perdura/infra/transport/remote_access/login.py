@@ -291,7 +291,7 @@ def build_remote_access_runtime(
         target=TailscaleFunnelTarget(port=port),
     )
     remote_login = RemoteLoginController(
-        task_group=task_group, on_signed_in=remote_listener.enable
+        task_group=task_group, on_signed_in=remote_listener.open_if_wanted
     )
     return remote_listener, remote_login
 
@@ -329,12 +329,14 @@ class RemoteLoginController:
         return self._state
 
     async def withdraw_open_wish(self) -> None:
-        """Cancel any wish to open access after sign-in and clear prior enable errors."""
+        """Forget a wish to open access after sign-in, and an earlier failure to.
 
-        async with self._lock:
-            self._open_on_ready_generation = None
-            if self._state.enable_failure is not None:
-                self._state = self._state.model_copy(update={"enable_failure": None})
+        It waits for nothing: whoever holds the lock may be about to open access.
+        """
+
+        self._open_on_ready_generation = None
+        if self._state.enable_failure is not None:
+            self._state = self._state.model_copy(update={"enable_failure": None})
 
     async def _open_if_wanted(self, generation: int) -> RemoteAccessReason | None:
         if self._on_signed_in is None or self._open_on_ready_generation != generation:
@@ -355,7 +357,10 @@ class RemoteLoginController:
             isinstance(result, TailscaleFunnelState)
             and result.failure is not None
             and result.failure.kind
-            is not RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY
+            not in {
+                RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY,
+                RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED,
+            }
         ):
             return result.failure
         return None
@@ -383,8 +388,9 @@ class RemoteLoginController:
     async def start_login(self, *, open_on_ready: bool = False) -> RemoteLoginState:
         async with self._lock:
             if self._state.phase == RemoteLoginPhase.WAITING:
-                if not open_on_ready:
-                    self._open_on_ready_generation = None
+                self._open_on_ready_generation = (
+                    self._login_generation if open_on_ready else None
+                )
                 return self._state
             self._completion_event = anyio.Event()
             self._login_generation += 1

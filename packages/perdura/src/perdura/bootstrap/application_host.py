@@ -475,6 +475,7 @@ class OpenedHttpApplication:
     webhook_authenticator: ConfiguredWebhookIngressAuthenticator
     public_base_url: str
     root_lease: InstanceRootLease
+    process_registry: ProcessRegistry
     runtime_diagnostic_sink: RuntimeDiagnosticSink
 
 
@@ -1042,6 +1043,7 @@ async def _open_host(
                             ),
                             public_base_url=bootstrap.public_base_url,
                             root_lease=root_lease,
+                            process_registry=processes.registry,
                             runtime_diagnostic_sink=runtime_diagnostic_sink,
                         )
                     finally:

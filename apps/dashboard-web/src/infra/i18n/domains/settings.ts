@@ -237,6 +237,7 @@ export const settings = {
         funnelOriginNotReady:
           "Opening public access. First use may take one minute…",
         funnelOriginTimeout: "The public address did not become ready. Check your connection and try again.",
+        funnelClosingUnconfirmed: "Turning off public access is not confirmed. This computer may still be public. Perdura keeps trying.",
       },
       connectAnotherDevice: "Connect a new device",
       openDashboardQr: "Open Perdura Dashboard",

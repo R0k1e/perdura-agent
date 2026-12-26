@@ -23,6 +23,7 @@ _COMMANDLESS_KINDS = frozenset(
         RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT,
         RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY,
         RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT,
+        RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED,
         RemoteAccessReasonKind.LOGIN_START_FAILED,
         RemoteAccessReasonKind.LOGIN_FAILED,
         RemoteAccessReasonKind.DAEMON_READY,

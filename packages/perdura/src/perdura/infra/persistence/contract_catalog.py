@@ -791,6 +791,10 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # Reconciles transient process, socket and home ownership after
                 # Host loss; extracted from the process-home resource owner.
                 "packages/perdura/src/perdura/infra/runtime/shutdown_debt.py",
+                # What a Host has not ended of its remote access; the next one
+                # ends it at its start and removes the record.
+                "packages/perdura/src/perdura/infra/transport/remote_access/"
+                "tailscale_funnel.py",
                 # Where each running CodeRun last was, and the stacks faulthandler
                 # dumps before a kill. A Host reads them only to say where an
                 # interrupted CodeRun stopped; a missing or torn record just

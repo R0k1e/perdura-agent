@@ -137,6 +137,12 @@ def instance_dashboard_devices_path(instance_root: Path) -> Path:
     return instance_private_root(instance_root) / "dashboard-devices.json"
 
 
+def instance_remote_access_path(instance_root: Path) -> Path:
+    """Return what a Host leaves to the next of its remote access."""
+
+    return instance_private_root(instance_root) / "remote-access.json"
+
+
 def instance_message_log_path(instance_root: Path) -> Path:
     """Return the sole canonical instance-scope MessageLog path."""
 
@@ -261,6 +267,7 @@ __all__ = [
     "instance_message_log_path",
     "instance_plugin_python_root",
     "instance_private_root",
+    "instance_remote_access_path",
     "instance_resources_root",
     "instance_shared_blob_owners_root",
     "instance_superseded_root",
