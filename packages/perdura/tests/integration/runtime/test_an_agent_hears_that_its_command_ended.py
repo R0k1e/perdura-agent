@@ -146,7 +146,7 @@ async def test_a_command_its_limit_ended_after_its_code_is_told_once_as_one_that
                 host_server_state(host.app).services.runtime, ContextId(agent)
             )
             [settled] = view.code_run_ends
-            assert "shell.session.spawn: still running under its Handle" in (
+            assert "shell.spawn: still running under its Handle" in (
                 settlement_text(settled)
             )
         async with open_lane_host(tmp_path) as host:
