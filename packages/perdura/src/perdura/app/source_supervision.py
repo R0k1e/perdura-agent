@@ -30,6 +30,7 @@ from typing import Protocol
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.email import EmailConnection
+from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.kernel.context.events.source_failure import (
     EVENT_SOURCE_RESTORED,
     EVENT_SOURCE_UNAVAILABLE,
@@ -147,9 +148,13 @@ async def tell_unavailable(
     occurrence: str,
     reason: str,
 ) -> None:
-    """Tell a Context of an outage, unless it knows the source to be away."""
+    """Tell a Context of an outage, unless it knows the source to be away.
 
-    if await _outage_told(runtime, context_id, source) is None:
+    What a stopping Host loses is no outage: the next one tells what stays away.
+    """
+
+    told = await _outage_told(runtime, context_id, source)
+    if told is None and not provider_stop_marked():
         await state_source_failure(
             runtime,
             context_id=context_id,

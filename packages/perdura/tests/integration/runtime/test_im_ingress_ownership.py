@@ -9,7 +9,7 @@ import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
-from helpers.source_notices import NotedContexts
+from helpers.source_notices import NotedContexts, StoppedWhileRead
 from perdura.abi.plugin.gateway import (
     GatewayProfile,
     GatewayProfileId,
@@ -23,7 +23,11 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
+from perdura.abi.plugin.provider_stream_liveness import bind_provider_stop
+from perdura.infra.runtime.gateway.im_adapter_coordinator import (
+    IMAccountLacksDependencies,
+    IMAdapterRuntime,
+)
 from perdura.kernel.context.events.source_failure import SourceHandling
 from perdura.primitive.identities import ContextId
 
@@ -405,6 +409,61 @@ async def test_the_next_host_tells_the_end_of_an_outage_and_not_its_begin_again(
     async with host(_Adapter()) as fourth:
         await fourth.restore(_PROFILE)
     assert facts.heard(_FIRST) == facts.heard(_SECOND) == [_AWAY, _BACK]
+
+
+@pytest.mark.anyio
+async def test_an_account_without_its_packages_is_away_until_a_later_host_connects_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = record_source_delays(monkeypatch, seconds=0.01)
+    facts = NotedContexts(routed=(_FIRST, _SECOND), unreadable={_FIRST})
+    lacks = IMAccountLacksDependencies("no module named vendor_sdk")
+    for _host in range(2):
+        builder = _SequenceBuilder([lacks])
+        async with IMAdapterRuntime(
+            builder=builder, ingress=_Ingress(), source_failures=facts
+        ) as runtime:
+            await runtime.restore(_PROFILE)
+            await _until(facts, 1)
+            facts.unreadable = set()
+            await _until(facts, 2)
+            rounds = len(delays.asked)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while len(delays.asked) < rounds + 3:
+                    # Every visit of an open Context asks for its accounts again.
+                    await runtime.restore(_PROFILE)
+                    await anyio.sleep(0.01)
+            assert builder.builds == 1
+    assert facts.heard(_FIRST) == facts.heard(_SECOND) == [_AWAY]
+    assert "packages" in facts.facts[0][1].reason
+
+    async with IMAdapterRuntime(
+        builder=_SequenceBuilder([_Adapter()]),
+        ingress=_Ingress(),
+        source_failures=facts,
+    ) as runtime:
+        await runtime.restore(_PROFILE)
+        await _until(facts, 4)
+    assert facts.heard(_FIRST) == facts.heard(_SECOND) == [_AWAY, _BACK]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [OSError("provider down"), IMAccountLacksDependencies("no module")],
+    ids=["down", "no-packages"],
+)
+async def test_no_outage_is_told_once_the_stop_has_begun(error: Exception) -> None:
+    facts = StoppedWhileRead(routed=(_FIRST,))
+    with bind_provider_stop(facts.stop):
+        async with IMAdapterRuntime(
+            builder=_SequenceBuilder([error]), ingress=_Ingress(), source_failures=facts
+        ) as runtime:
+            await runtime.restore(_PROFILE)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not facts.stop.is_set() or runtime.presence(lambda _p: False):
+                    await anyio.sleep(0.01)
+    assert facts.commands == []
 
 
 @pytest.mark.anyio

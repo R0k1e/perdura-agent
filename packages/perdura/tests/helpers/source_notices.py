@@ -7,15 +7,23 @@ from functools import partial
 
 import anyio
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.notice.message import (
+    Message,
+    MessageAuthority,
+    MessageMeta,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.gateway import GatewayProfile
+from perdura.abi.plugin.provider_stream_liveness import ProviderStop
 from perdura.app.source_supervision import SupervisedSource
 from perdura.kernel.context.events.source_failure import (
     RecordSourceFailure,
     SourceHandling,
     SourceIdentity,
     SourceKind,
-    decide_record_source_failure,
+    source_failure_fact,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import MessageLogPage, PositionedMessage
@@ -23,6 +31,7 @@ from perdura.primitive.identities import (
     ContextId,
     LogPosition,
     OccurredAt,
+    RuntimeComponentId,
     SchemaVersion,
 )
 
@@ -87,10 +96,23 @@ class NotedContexts:
             return
         self.commands.append((context_id, command))
         log = self._messages.setdefault(context_id, [])
-        log.extend(
-            (LogPosition(len(log) + 1), SchemaVersion(1), message)
-            for message in decide_record_source_failure(
-                RecordSourceFailure.model_validate(command.data)
+        record = RecordSourceFailure.model_validate(command.data)
+        name, fact = source_failure_fact(record)
+        meta = MessageMeta(
+            id=record.message_id,
+            name=name,
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                component_id=RuntimeComponentId("test-source"),
+                content_authority=MessageAuthority.RUNTIME,
+            ),
+            at=record.occurred_at,
+        )
+        log.append(
+            (
+                LogPosition(len(log) + 1),
+                SchemaVersion(1),
+                Message(meta=meta, data=fact),
             )
         )
         self.changed.set()
@@ -116,4 +138,27 @@ class NotedContexts:
             raise OSError("the Context cannot be read")
 
 
-__all__ = ["NotedContexts"]
+@dataclass
+class StoppedWhileRead(NotedContexts):
+    """The Host is asked to stop while it looks up what a Context was told."""
+
+    stop: ProviderStop = field(default_factory=ProviderStop)
+    # How many lookups come before the one that the stop meets.
+    lookups_before: int = 0
+
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage:
+        if self.lookups_before == 0:
+            self.stop.set()
+        else:
+            self.lookups_before -= 1
+        return await super().read_by_name(context_id, name, after=after, limit=limit)
+
+
+__all__ = ["NotedContexts", "StoppedWhileRead"]

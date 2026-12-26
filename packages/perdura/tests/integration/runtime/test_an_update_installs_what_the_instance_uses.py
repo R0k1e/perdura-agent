@@ -13,6 +13,7 @@ import os
 import shutil
 import signal
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from subprocess import DEVNULL
 
@@ -20,6 +21,7 @@ import anyio
 import httpx
 import pytest
 from helpers.attached_im_chat import attach_chat, chat_activation_turns
+from helpers.context_store import reopen_context_store
 from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.held_loop_clock import held_loop_clock
@@ -54,6 +56,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
+from helpers.stored_context import StoredContext
 from loguru import logger
 from perdura.abi.execution.syscall import (
     HostOperationOrigin,
@@ -64,6 +67,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.gateway import GatewayProfile, gateway_profile_id
 from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileFailureKind,
@@ -73,6 +77,7 @@ from perdura.abi.plugin.gateway_profile_generation import (
 )
 from perdura.abi.plugin.implementation import PluginImplementationLoadError
 from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.app.im_session_attachment import attach_im_session
 from perdura.app.plugin.gateway import gateway_connection_view
 from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.bootstrap.application_host import ShutdownClock
@@ -88,7 +93,9 @@ from perdura.infra.plugin.dependency_installation import (
     PLUGIN_DEPENDENCIES_INSTALL,
 )
 from perdura.infra.runtime.host_restart import HostRestartReason
+from perdura.kernel.communication.channel_rows import CHANNEL_COMMANDS
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import ImEndpointDescriptor
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.instance.gateway_profile_generations import (
     MARK_GATEWAY_PROFILE_RUNTIME_FAILED,
@@ -196,6 +203,114 @@ async def test_v014_feishu_store_auto_installs_restarts_and_receives_redelivered
             ).state is PluginDependencyState.READY
             await second_host.stop()
         assert len(stored_install_operations(instance_dir)) == 1
+    finally:
+        await fake_feishu.close()
+
+
+def _told_of_the_account(instance_dir: Path) -> list[str]:
+    """What the one Context the account serves was told of it."""
+
+    told = []
+    for path in sorted(instance_dir.glob("contexts/*/domain.db")):
+        with closing(sqlite3.connect(path)) as log:
+            told += [
+                name
+                for (name,) in log.execute(
+                    "SELECT name FROM message_log "
+                    "WHERE name LIKE 'event.source_%' ORDER BY seq"
+                )
+            ]
+    return told
+
+
+class _PersonalAtRest(StoredContext):
+    """Personal between two Hosts, as an attachment of a chat takes it."""
+
+    @property
+    def context_id(self) -> ContextId:
+        return self.store.context_id
+
+    def command_id(self, operation: str) -> CommandId:
+        return CommandId(operation)
+
+    def clock(self) -> OccurredAt:
+        return self.command_time()
+
+
+async def _attach_the_chat(instance_dir: Path) -> None:
+    path = personal_context_db(instance_dir)
+    with closing(sqlite3.connect(path)) as db:
+        ((body,),) = db.execute("SELECT body FROM object WHERE kind = 'context'")
+    personal = ContextId(json.loads(unpack_record_payload(body))["context_id"])
+    store = await reopen_context_store(path, context_id=personal)
+    owner = IMProfileOwner.instance()
+    await attach_im_session(
+        _PersonalAtRest(store, commands=CHANNEL_COMMANDS, time=1798090300.0),
+        descriptor=ImEndpointDescriptor(
+            kind=EndpointKind.IM,
+            platform="feishu",
+            connection="main",
+            session="oc_test_chat",
+            name="Release room",
+            owner_context_id=personal,
+            profile_id=gateway_profile_id(owner, "feishu", "main"),
+            profile_owner=owner,
+        ),
+        member_endpoint_id=context_endpoint_id(personal),
+    )
+    await store.log.close()
+
+
+async def test_a_context_hears_that_its_account_lost_its_packages_and_is_back(
+    tmp_path: Path, no_extras_runtime: tuple[Path, Path]
+) -> None:
+    python_path, wheelhouse = no_extras_runtime
+    instance_dir, browsers_dir = tmp_path / "feishu-v014", tmp_path / "browsers"
+    browsers_dir.mkdir()
+    seed_v014_feishu_store(instance_dir, enabled=True)
+    packages = instance_plugin_python_root(instance_dir)
+    fake_feishu = LocalFakeFeishuServer()
+    await fake_feishu.start()
+    fake_feishu.enqueue_text_message("om_first", "hello")
+
+    async def a_host(*told: str, ready: bool) -> None:
+        async with (
+            run_real_host(
+                python_path,
+                instance_dir,
+                find_links=wheelhouse,
+                browsers_path=browsers_dir,
+                extra_env={"PERDURA_TEST_FEISHU_ADDR": f"127.0.0.1:{fake_feishu.port}"},
+            ) as host,
+            httpx.AsyncClient() as client,
+        ):
+            await host.wait_healthy(client)
+            await host.wait_dependency_state(
+                client,
+                "feishu",
+                {
+                    PluginDependencyState.READY
+                    if ready
+                    else PluginDependencyState.MISSING
+                },
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await fake_feishu.acked_event.wait()
+                while _told_of_the_account(instance_dir) != list(told):
+                    await anyio.sleep(0.05)
+            await host.stop()
+
+    away, back = "event.source_unavailable", "event.source_restored"
+    try:
+        await a_host(ready=True)
+        await _attach_the_chat(instance_dir)
+        # An installation that succeeded is not repeated, so they stay away.
+        packages.rename(tmp_path / "packages")
+        for _host in range(2):
+            await a_host(away, ready=False)
+        (tmp_path / "packages").rename(packages)
+        for _host in range(2):
+            await a_host(away, back, ready=True)
     finally:
         await fake_feishu.close()
 

@@ -14,7 +14,7 @@ from helpers.context_plugin_services import _call, _harness
 from helpers.instance_rows import instance_receipt, run_command
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
-from helpers.source_notices import NotedContexts
+from helpers.source_notices import NotedContexts, StoppedWhileRead
 from loguru import logger
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.deadline import LocalDeadline
@@ -58,6 +58,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.abi.plugin.provider_stream_liveness import bind_provider_stop
 from perdura.abi.plugin.secret_materialization import (
     MaterializedSecretBinding,
     MaterializedSecretBindings,
@@ -1033,3 +1034,33 @@ async def test_the_next_host_tells_the_end_of_an_outage(
         finally:
             await port.aclose()
     assert facts.handlings() == [SourceHandling.UNAVAILABLE, SourceHandling.RESTORED]
+
+
+@pytest.mark.anyio
+async def test_no_outage_is_told_once_the_stop_has_begun() -> None:
+    context = EmailOperationContext(
+        execution=_EMAIL_EXECUTION_OWNER,
+        config=_Config(),
+        owner=IMProfileOwner.context(ContextId("owner")),
+    )
+    # The first lookup is that of the connection, whether an outage has ended.
+    facts = StoppedWhileRead(lookups_before=1)
+    with bind_provider_stop(facts.stop):
+        port = StandardEmailOperationPort(
+            _SequenceFactory([_FailingStreamAdapter()]),
+            inbound=SimpleNamespace(deliver=AsyncMock(return_value=True)),
+            source_failures=facts,
+        )
+        await port.connect(
+            "main",
+            context,
+            acquisition_id=OperationId("email-acquire"),
+            transport=_transport(context),
+        )
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await facts.stop.wait()
+                await anyio.sleep(0.1)
+        finally:
+            await port.aclose()
+    assert facts.commands == []

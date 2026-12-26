@@ -539,17 +539,17 @@ class IMAdapterRuntime(IMTransportControlPort):
                     type(error).__qualname__,
                     error,
                 )
-                return
-            logger.warning(
-                "[gateway-runtime] account not restored; reconnecting in the "
-                "background platform={!r} profile={!r} exception_type={!r}",
-                profile.platform,
-                profile.connection_name,
-                type(error).__qualname__,
-            )
-            self._start_reconnect(
-                profile, f"connecting it failed ({type(error).__name__})"
-            )
+                reason = "packages that its Plugin needs are not installed"
+            else:
+                logger.warning(
+                    "[gateway-runtime] account not restored; reconnecting in the "
+                    "background platform={!r} profile={!r} exception_type={!r}",
+                    profile.platform,
+                    profile.connection_name,
+                    type(error).__qualname__,
+                )
+                reason = f"connecting it failed ({type(error).__name__})"
+            self._start_reconnect(profile, reason)
 
     def _saved_settings(self, profile: GatewayProfile) -> object:
         return (
@@ -1257,7 +1257,8 @@ class IMAdapterRuntime(IMTransportControlPort):
         The routed Contexts are told once that the connection is unavailable,
         and once that it is restored when a reconnect becomes ready; one that
         comes and goes is told as `SourceRetries` states. An explicit connect or
-        disconnect, a disabled profile, `aclose` or the Host's stop ends it.
+        disconnect, a disabled profile, `aclose` or the Host's stop ends it. One
+        whose Plugin lacks packages is only told of: the next Host connects it.
         """
 
         profile = pending.profile
@@ -1267,6 +1268,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                 while profile.profile_id not in self._live:
                     delay = await notices.failed(reason)
                     await anyio.sleep(delay)
+                    if profile.profile_id in self._missing_dependency:
+                        continue
                     try:
                         async with self._profile_lock(
                             profile.platform, profile.connection_name

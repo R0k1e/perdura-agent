@@ -368,8 +368,9 @@ runtime then reconnects in the background with `SOURCE_RETRY_BACKOFF`,
 building each attempt from the profile's retained configuration; while it does,
 the Dashboard guide says so. A reconnect that becomes ready commits
 `event.source_restored` to every Context that still knows it as unavailable.
-An explicit connect replaces the background reconnect, and an explicit disconnect, a profile disabled in its
-configuration, the release of its owning Context or a Host stop ends it. A
+An explicit connect replaces the background reconnect, and an explicit
+disconnect, a profile disabled in its configuration, the release of its owning
+Context or a Host stop ends it. Once that stop has begun, no outage is told. A
 visit that restores the saved accounts of a Context leaves an explicitly
 disconnected one alone until its saved settings change or its setup runs
 again, which connects it; the next Host start restores it. A
@@ -387,6 +388,10 @@ included, the profile is marked failed with its cause and the background
 reconnect takes it over, so the Host, the Context and the other accounts go on.
 A later restoration leaves an account to its running reconnect, unless its
 credentials or saved settings changed: those are tried at once.
+
+An account whose Plugin packages are missing is not tried again in this Host,
+because only a restart takes up installed packages. Its Contexts are told of it as
+of any other outage, and of its end by the Host that connects it.
 
 Every account, a mailbox included, connects through `open_account`
 (`infra/runtime/gateway/account_connection.py`), which either returns a
