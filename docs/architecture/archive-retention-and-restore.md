@@ -120,6 +120,8 @@ Creation recovery, the list of Contexts that share memory and a delegator whose
 helper's end is already recorded also read committed records only. The first
 read, restore or message that needs the Context opens it. Restore leaves the record in
 place, and the next residency reinstalls it before the first sandbox starts.
+The record lists packages only, so the first code is told that files code put
+into the environment itself may be missing.
 
 Public and Dashboard list, read, archive, restore and delete use
 `/api/v1/workspaces` and `/ui-api/v1/workspaces`, with `:archive`, `:restore`,

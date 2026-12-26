@@ -663,8 +663,8 @@ again from the same record.
 A distribution that came from a local file which is gone cannot come back; the
 others still do. What uv could not install again stays listed in the new birth
 receipt: a later record includes it, and the next residency start installs it
-into the venv there is. The first code on an environment that may lack packages,
-or that replaced one in use, is told that packages and files code put there may
+into the venv there is. The first code on an environment that was built anew,
+or that still lacks packages, is told that packages and files code put there may
 be missing. A receipt, record or venv that is there and cannot be read replaces
 nothing: the code does not start, its Agent reads why, and the next start tries
 again.

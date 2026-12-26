@@ -130,7 +130,7 @@ async def _open() -> bool:
 
 
 @pytest.mark.anyio
-async def test_an_evicted_empty_environment_comes_back_without_a_replacement(
+async def test_an_evicted_empty_environment_comes_back(
     tmp_path: Path,
 ) -> None:
     manager = _manager(tmp_path)
@@ -150,7 +150,7 @@ async def test_an_evicted_empty_environment_comes_back_without_a_replacement(
 
     assert (
         await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
-        is TaskEnvironmentProvision.REBUILT
+        is TaskEnvironmentProvision.REPLACED
     )
     assert find_venv_python(manager.runtime_root) is not None
     assert (
@@ -182,7 +182,7 @@ async def test_an_evicted_environment_is_rebuilt_with_what_it_held(
 
     assert (
         await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
-        is TaskEnvironmentProvision.REBUILT
+        is TaskEnvironmentProvision.REPLACED
     )
     probe = await anyio.run_process(
         (str(interpreter), "-c", "import evicted_probe; print(evicted_probe.VALUE)"),
@@ -441,7 +441,7 @@ async def test_a_rebuild_a_killed_host_left_is_done_again(tmp_path: Path) -> Non
     next_host, installer = _host(tmp_path)
     assert (
         await next_host.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
-        is TaskEnvironmentProvision.REBUILT
+        is TaskEnvironmentProvision.REPLACED
     )
     assert installer.requested == ["evicted-probe==1.0\n"]
     assert (site / "evicted_probe.py").read_text() == "VALUE = 7\n"
@@ -479,7 +479,7 @@ def _beside(manager: TaskEnvironmentManager, name: str) -> Path:
     [
         ("receipt", TaskEnvironmentProvision.REUSED),
         ("interpreter version", TaskEnvironmentProvision.REUSED),
-        ("record", TaskEnvironmentProvision.REBUILT),
+        ("record", TaskEnvironmentProvision.REPLACED),
     ],
 )
 async def test_an_environment_that_cannot_be_read_now_is_kept(
@@ -508,7 +508,7 @@ async def test_an_environment_that_cannot_be_read_now_is_kept(
     aside.rename(path)
     assert await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared) is provision
     assert (site / "evicted_probe.py").exists()
-    rebuilt = provision is TaskEnvironmentProvision.REBUILT
+    rebuilt = provision is TaskEnvironmentProvision.REPLACED
     assert installer.requested == (["evicted-probe==1.0\n"] if rebuilt else [])
 
 
@@ -536,16 +536,22 @@ async def test_packages_that_could_not_be_installed_stay_listed(
     ensured.append(await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared))
     assert ensured == [TaskEnvironmentProvision.REPLACED] * 2
     assert (_site(manager) / "own.py").exists()
-    assert await manager.evict(_closed) is True
-
     installer.exit_code = 0
     assert (
         await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
         is TaskEnvironmentProvision.REBUILT
     )
+    assert (_site(manager) / "own.py").exists()
+    installer.frozen += "evicted-probe==1.0\n"
+    assert await manager.evict(_closed) is True
+
+    assert (
+        await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)
+        is TaskEnvironmentProvision.REPLACED
+    )
     assert installer.requested == [
         "evicted-probe==1.0\nother==1.0\n",
-        *["other==2.0\nown==1.0\nevicted-probe==1.0\n"] * 2,
+        *["other==2.0\nown==1.0\nevicted-probe==1.0\n"] * 3,
     ]
     assert (
         await manager.ensure(context_id=_CONTEXT_ID, shared_dir=shared)

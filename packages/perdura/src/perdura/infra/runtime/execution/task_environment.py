@@ -1140,10 +1140,10 @@ def _environment_directory_identity(path: Path) -> tuple[int, int]:
 class TaskEnvironmentProvision(StrEnum):
     """What `ensure` found: the environment kept, made, or made anew over one.
 
-    REBUILT is an environment that holds again all its install record lists: the
-    Agent finds what it installed, so it is not told of a replacement. REPLACED
-    is one that lacks packages, or stands for one that was in use and lost the
-    files code put there itself; the first code on it is told.
+    REBUILT is a kept environment that now holds what an earlier install could
+    not bring back. REPLACED is one built anew, whatever the cause, or one that
+    still lacks packages: files code put there itself are in no record, so the
+    first code on it is told.
     """
 
     REUSED = "reused"
@@ -1853,8 +1853,6 @@ class TaskEnvironmentManager:
         )
         if usable and birth is not None and not birth.missing:
             return TaskEnvironmentProvision.REUSED
-        # What code put into a venv itself is in no record.
-        lost_files = birth is not None and not usable
         existed = venv.exists() or venv.is_symlink()
         if usable:
             recorded = (await self._installed()).encode()
@@ -1896,7 +1894,7 @@ class TaskEnvironmentManager:
         # eviction writes a fresh one. An install that was cut off leaves it.
         if exit_code is not None:
             self.withdraw_record()
-        if recorded is not None and installed and wanted == listed and not lost_files:
+        if usable and installed and wanted == listed:
             return TaskEnvironmentProvision.REBUILT
         return (
             TaskEnvironmentProvision.REPLACED
