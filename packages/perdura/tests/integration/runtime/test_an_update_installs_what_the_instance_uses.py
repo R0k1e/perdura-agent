@@ -75,7 +75,6 @@ from perdura.abi.plugin.gateway_profile_generation import (
     GatewayProfileRuntimeFailure,
     RuntimeGenerationId,
 )
-from perdura.abi.plugin.implementation import PluginImplementationLoadError
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.app.im_session_attachment import attach_im_session
 from perdura.app.plugin.gateway import gateway_connection_view
@@ -114,7 +113,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    PluginName,
 )
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -780,18 +778,7 @@ async def test_restart_breaks_deadlock_when_code_waits_on_missing_feishu_channel
             finally:
                 transport.close()
 
-    def _missing_sdk(*_args: object, **_kwargs: object) -> object:
-        raise PluginImplementationLoadError(
-            plugin=PluginName("feishu"),
-            module="live_adapter",
-            cause="lark-oapi missing",
-        )
-
     tools = offline_uv_installer(instance_dir, monkeypatch)
-    monkeypatch.setattr(
-        "perdura.infra.runtime.gateway.im_adapter_coordinator.build_restored_im_adapter",
-        _missing_sdk,
-    )
     (tools / "held").touch()
     stop = ShutdownClock()
     logs: list[str] = []

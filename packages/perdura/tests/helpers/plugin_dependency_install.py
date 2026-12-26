@@ -34,6 +34,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.gateway import GatewayProfile, gateway_profile_id
 from perdura.abi.plugin.im_profile import IMPluginConfig, IMPluginProfileConfig
+from perdura.abi.plugin.implementation import PluginImplementationLoadError
 from perdura.abi.plugin.manifest import PluginManifest
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -264,6 +265,12 @@ def write_offline_uv(tools: Path) -> Path:
 
 
 def offline_uv_installer(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """This process runs without the optional SDKs, and `uv` installs offline.
+
+    The SDKs are installed beside the tests, so an account would load its own
+    and connect to its vendor.
+    """
+
     tools = write_offline_uv(root.parent / "tools")
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PYTHONPATH", os.environ.get("PYTHONPATH", ""))
@@ -278,8 +285,19 @@ def offline_uv_installer(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             return found.version
         raise PackageNotFoundError(package)
 
+    def missing_sdk(*_args: object, **_kwargs: object) -> object:
+        raise PluginImplementationLoadError(
+            plugin=PluginName("feishu"),
+            module="live_adapter",
+            cause="lark-oapi missing",
+        )
+
     monkeypatch.setattr(
         "perdura.infra.plugin.validation_rules.distribution_version", installed
+    )
+    monkeypatch.setattr(
+        "perdura.infra.runtime.gateway.im_adapter_coordinator.build_restored_im_adapter",
+        missing_sdk,
     )
     return tools
 

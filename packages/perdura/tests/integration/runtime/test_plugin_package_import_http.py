@@ -727,8 +727,9 @@ def test_a_preview_of_an_importable_package_runs_none_of_its_code(
 
 
 def test_the_candidate_route_reports_exactly_the_installed_and_marketplace_sources(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _put_fake_codex_cli_on_path(tmp_path, monkeypatch)
     app = create_test_http_app(tmp_path / "instance")
 
     with open_test_http_sync_client(app) as client:
