@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "only-a-lasting-outage-is-told"
+
+[change.source]
+kind = "human_direction"
+summary = "A source that goes away for a second is told to its Contexts at its first failure, before the first retry, and its return is told as well. A short outage is nothing an Agent needs to know."
+
+[change.approval]
+actor = "repository owner, relayed by the coordinating Agent"
+recorded_at = 2026-12-27
+statement = "The repository owner decided on 2026-12-27, as relayed by the coordinating Agent, that an Agent is not told of a short outage. The one minute and the other terms of this record are the coordinating Agent's; the owner has not confirmed them separately."
+
+[change.contract]
+approved_base = "40d1f38916f26f806a747566dab4e3a9555b0180" # pragma: allowlist secret
+version = 1
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "File watches, IM connections and email connections tell an outage once it has lasted a minute. One that ends before is told to nobody, neither its start nor its end."
+acceptance = ["A source that is back after seconds tells nothing, also when that happens again and again for an hour.", "One that stays away is told once by the first failure after the minute, and its end once.", "Retries keep their times.", "No notice counts outages that were not told."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A connection that cannot be restored at Host start follows the same rule through the same code. An outage that an earlier Host told is not told again, and its end is told."
+acceptance = ["An email connection that is restored within the minute tells nothing.", "An outage told by one Host and ended in the next is told once and ended once."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "What a person sees stays immediate: the log, the state of a connection, and the state of a file subscription's source."
+acceptance = ["A file subscription whose watch failed reads as unavailable before its Agent is told, and as ready once the watch is back."]
+
+[change.contract.autonomy]
+allowed = ["Choose names, the place of the code and the wording"]
+requires_confirmation = ["Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Decide by how long the source has been away, remove the spacing and the count of notices, and let the restore of email use the same notices."
