@@ -9,7 +9,6 @@ from zipfile import ZipFile
 import anyio
 import pytest
 from helpers.lived_context import open_lived_context
-from loguru import logger
 from perdura import __main__ as cli_entrypoint
 from perdura.abi.notice.message import (
     Message,
@@ -220,12 +219,9 @@ def test_public_cli_exports_context_and_refuses_execution_selector(
         "--output",
         str(output),
     ]
-    try:
-        assert cli_entrypoint.main(command) == 0
-        assert json.loads(capsys.readouterr().out) == {"output": str(output)}
-        assert cli_entrypoint.main([*command, "--run-id", "opaque-run"]) == 2
-    finally:
-        logger.remove()
+    assert cli_entrypoint.main(command) == 0
+    assert json.loads(capsys.readouterr().out) == {"output": str(output)}
+    assert cli_entrypoint.main([*command, "--run-id", "opaque-run"]) == 2
     with ZipFile(output) as archive:
         assert json.loads(archive.read("manifest.json"))["context_id"] == str(CTX)
 

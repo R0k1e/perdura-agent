@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 import socket
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from hypothesis import settings as hypothesis_settings
+from loguru import logger
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
 from perdura.infra.plugin.builtin_declaration_documents import (
@@ -359,6 +361,42 @@ def _isolate_perdura_instance_dir(
     ):
         return
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / ".perdura"))
+
+
+@pytest.fixture(autouse=True)
+def _process_logging_ends_with_its_test() -> Iterator[None]:
+    """Give the next test the logging that stood before this one.
+
+    A CLI call inside the test process sets up the logging of a whole process:
+    it binds Loguru to this test's stderr, which is closed afterwards, changes
+    the shape of every record, and sends the libraries' records to Loguru. The
+    handlers pytest keeps on the root logger are its own and stay.
+    """
+
+    root = logging.getLogger()
+    level = root.level
+    libraries = [
+        (named, list(named.handlers), named.level, named.propagate)
+        for named in tuple(root.manager.loggerDict.values())
+        if isinstance(named, logging.Logger)
+    ]
+    yield
+    installed = [
+        handler
+        for handler in root.handlers
+        if type(handler).__module__.startswith("perdura.")
+    ]
+    if not installed:
+        return
+    # Loguru starts with one plain handler on stderr and an unchanged record.
+    logger.configure(handlers=[{"sink": sys.stderr}], patcher=lambda _record: None)
+    for handler in installed:
+        root.removeHandler(handler)
+    root.setLevel(level)
+    for named, handlers, named_level, propagate in libraries:
+        named.handlers[:] = handlers
+        named.setLevel(named_level)
+        named.propagate = propagate
 
 
 _SHIPPED_SPARES = SpareSandboxProcesses.__init__

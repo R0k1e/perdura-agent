@@ -7,16 +7,14 @@ the Host stopped, so a test compares the figures an operator actually sees.
 from __future__ import annotations
 
 import json
-import logging
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 from anyio import to_thread
-from loguru import logger
 from perdura import __main__ as cli_entrypoint
 from perdura.contracts.config.models import ModelEntryPatch
 from perdura.infra.telemetry.usage_file import resolve_usage_file_path
@@ -92,38 +90,13 @@ async def host_usage_outputs(
     return outputs
 
 
-@contextmanager
-def preserve_process_logging() -> Iterator[None]:
-    """Leave standard logging and Loguru free of CLI sinks after in-process CLI runs."""
-
-    root_logger = logging.getLogger()
-    root_handlers = list(root_logger.handlers)
-    root_level = root_logger.level
-    saved_loggers = [
-        (named, list(named.handlers), named.level, named.propagate)
-        for named in logging.root.manager.loggerDict.values()
-        if isinstance(named, logging.Logger)
-    ]
-    try:
-        yield
-    finally:
-        logger.configure(handlers=[], patcher=lambda _record: None)
-        root_logger.handlers[:] = root_handlers
-        root_logger.setLevel(root_level)
-        for named, handlers_before, level_before, propagate_before in saved_loggers:
-            named.handlers[:] = handlers_before
-            named.setLevel(level_before)
-            named.propagate = propagate_before
-
-
 async def _cli(
     root: Path, capsys: pytest.CaptureFixture[str], *arguments: str
 ) -> Output:
     capsys.readouterr()
-    with preserve_process_logging():
-        exit_code = await to_thread.run_sync(
-            cli_entrypoint.main, ["--instance", str(root), *arguments]
-        )
+    exit_code = await to_thread.run_sync(
+        cli_entrypoint.main, ["--instance", str(root), *arguments]
+    )
     printed = capsys.readouterr()
     assert exit_code == 0, printed.err
     return json.loads(printed.out)
@@ -174,6 +147,5 @@ __all__ = [
     "PricedModel",
     "cli_usage_outputs",
     "host_usage_outputs",
-    "preserve_process_logging",
     "priced_inference",
 ]

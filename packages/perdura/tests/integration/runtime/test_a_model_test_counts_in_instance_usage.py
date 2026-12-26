@@ -15,7 +15,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     write_scripted_models,
 )
-from helpers.usage_outputs import PricedModel, preserve_process_logging
+from helpers.usage_outputs import PricedModel
 from perdura import __main__ as cli_entrypoint
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
@@ -106,14 +106,13 @@ async def test_model_tests_are_counted_once_and_apart_from_the_contexts(
 
             # Beside the running Host, in the same Instance: one loses its answer
             # after the provider measured it, one is answered.
-            with preserve_process_logging():
-                for exit_code, ok in ((2, False), (0, True)):
-                    capsys.readouterr()
-                    assert exit_code == await to_thread.run_sync(
-                        cli_entrypoint.main,
-                        ["--instance", str(root), "provider", "test"],
-                    )
-                    assert json.loads(capsys.readouterr().out)["ok"] is ok
+            for exit_code, ok in ((2, False), (0, True)):
+                capsys.readouterr()
+                assert exit_code == await to_thread.run_sync(
+                    cli_entrypoint.main,
+                    ["--instance", str(root), "provider", "test"],
+                )
+                assert json.loads(capsys.readouterr().out)["ok"] is ok
             assert inference.request_count == len(script)
 
             whole, window = await _instance(host)
