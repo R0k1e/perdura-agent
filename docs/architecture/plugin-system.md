@@ -453,8 +453,9 @@ recorded policy failure and the effect never runs, while `tool.post_use`
 observes an outcome it cannot change. A refusal from `tool.post_use` is a
 contract violation: the sandbox still receives the operation's recorded
 terminal outcome, and the CodeRun then fails naming the offending plugin and
-hook, while other code of the Agent runs on. The hook input of a call of native code names its `code_run_id`; a retained
-Step call named its Run and Step. A syscall that no Tool made is a Kernel operation and consults no hook.
+hook, while other code of the Agent runs on. The hook input names the code that makes the call: `run_id` is the Inference that submitted
+it, or the CodeRun itself where no Inference did, `step_id` the CodeRun, and
+`step_seq` its number in the Context. A syscall that no Tool made is a Kernel operation and consults no hook.
 
 The names and arguments a hook reads belong to the Plugin interface of a release.
 A Tool, or a method of a Handle, that took over the work of a released call states
@@ -463,10 +464,11 @@ Handle that joined several the identity fields that tell them apart, and what
 became of its arguments. A hook that selects the released name acts on the present
 call and is given the released name and arguments beside the present ones. A hook
 that selects no name is given the released name where the call has one, and one
-that selects the present name is given that. Awaiting a Handle is known as
+that selects the present name is given that, unless the release had other calls
+under that name: then it keeps to those. Awaiting a Handle is known as
 `<prefix>.get`, the method that read its result. A selected name that no Tool has
 is a warning of admission, and the package is accepted. The Plugin detail page
-shows the warnings the present Host has for a catalogued package, also for one an
+shows the same for a catalogued package, also for one an
 earlier version admitted.
 
 A repeated matching settled operation short-circuits before any hook.

@@ -65,7 +65,7 @@ from perdura.app.plugin.package import (
     PortablePluginPackage,
 )
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
-from perdura.app.plugin_host.validation.model import RuleSeverity
+from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity
 from perdura.app.plugin_scaffold import (
     PluginScaffoldCapability,
     PluginScaffoldRequest,
@@ -125,6 +125,10 @@ from returns.result import Failure, Result, Success
 
 if TYPE_CHECKING:
     from perdura.app.plugin.use_cases import PluginUseCases
+
+
+def _admission_warning_messages(package: PortablePluginPackage) -> tuple[str, ...]:
+    return tuple(warning.remediation.problem for warning in package.admission_warnings)
 
 
 def _admission_refusal_message(error: BoundaryError) -> str:
@@ -591,7 +595,7 @@ async def agent_install_captured(
     }
 
 
-async def admission_warnings(
+async def hooks_that_never_run(
     self: PluginUseCases,
     runtime: PluginCatalogRuntime,
     package: PortablePluginPackage,
@@ -600,7 +604,7 @@ async def admission_warnings(
     workspace_authored: bool = False,
     run_package_code: bool = True,
 ) -> Result[tuple[str, ...], BoundaryError]:
-    """What admission warns of, or why the Catalog refuses this package.
+    """The hooks that never run here, or why the Catalog refuses this package.
 
     A preview passes `run_package_code=False`: only admission runs the code of
     a package, so a failing `register()` is still first seen there.
@@ -675,7 +679,7 @@ async def _admit_canonical_package(
     """
     name = package.manifest.name
     version = package.manifest.version
-    checked = await admission_warnings(
+    checked = await hooks_that_never_run(
         self,
         runtime,
         package,
@@ -684,7 +688,7 @@ async def _admit_canonical_package(
     )
     if isinstance(checked, Failure):
         return Failure(checked.failure())
-    warnings = checked.unwrap()
+    warnings = (*_admission_warning_messages(package), *checked.unwrap())
     existing = runtime.state.plugins.package(name, version)
     if existing is not None:
         return Success(
@@ -1063,7 +1067,7 @@ async def present_warnings(
     runtime: PluginCatalogRuntime,
     package: PluginPackageRegistration | ResolvedCatalogPackage,
 ) -> tuple[str, ...]:
-    """What this Host would say of a catalogued package if it were installed now.
+    """The hooks of a catalogued package that never run on this Host.
 
     A package admitted by an earlier version is judged here by the present one.
     A package of the Host itself carries no warnings.
@@ -1079,9 +1083,7 @@ async def present_warnings(
         workspace_authored=False,
         run_package_code=True,
     )
-    if isinstance(judged, Failure):
-        return (_admission_refusal_message(judged.failure()),)
-    return judged.unwrap()
+    return judged.value_or(())
 
 
 async def _source_warnings(
@@ -1124,7 +1126,9 @@ async def _source_warnings(
     if not blocking:
         return Success(
             tuple(
-                dict.fromkeys(violation.remediation.problem for violation in violations)
+                violation.remediation.problem
+                for violation in violations
+                if violation.rule_id is RuleId.SURFACE_HOOK_SELECTS_NO_CALL
             )
         )
     problems = tuple(violation.remediation.problem for violation in blocking)

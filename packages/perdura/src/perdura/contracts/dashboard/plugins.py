@@ -736,7 +736,7 @@ class DashboardPluginDetailView(BaseModel):
     memory: DashboardPluginMemoryView | None = None
     mcp_servers: tuple[DashboardPluginMcpServerView, ...] = ()
     warnings: tuple[str, ...] = ()
-    """What admission says of this package on the present Host, one sentence each."""
+    """The hooks of this package that never run on the present Host, a sentence each."""
 
 
 class DashboardIMConnectionView(BaseModel):

@@ -96,6 +96,7 @@ from perdura.infra.runtime.execution.pre_effect_authorization import (
 from perdura.infra.runtime.sandbox.send_places import bound_send_place
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.communication.card_queries import approval_answer, approval_card
+from perdura.kernel.context.code_run_state import CodeRunRecord
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.permissions import (
     HostApprovalGrants,
@@ -103,7 +104,12 @@ from perdura.kernel.context.permissions import (
     note_allow_once,
 )
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import CODE_RUN_CLAIM, MESSAGE, OPERATION
+from perdura.kernel.context.rows import (
+    CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
+    MESSAGE,
+    OPERATION,
+)
 from perdura.kernel.execution.captured_file_operations import source_reads_request
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -227,7 +233,7 @@ class ContextEffects:
             self.registry.hook_registry,
             request,
             context_id=self.context_id,
-            code_run_id=lambda: self._running_code(origin),
+            running_code=lambda: self._running_code(origin),
             released_call=self.registry.released_call,
         )
         row = self._row(
@@ -702,14 +708,17 @@ class ContextEffects:
             self.context_id, lambda rows: rows.get(OPERATION, str(operation_id))
         )
 
-    async def _running_code(self, origin: CodeRunOperationOrigin) -> str:
-        claim = await self.contexts.read(
-            self.context_id,
-            lambda rows: rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id)),
-        )
-        if claim is None:
+    async def _running_code(self, origin: CodeRunOperationOrigin) -> CodeRunRecord:
+        def read(rows: ContextRows) -> CodeRunRecord | None:
+            claim = rows.get(CODE_RUN_CLAIM, str(origin.claim_message_id))
+            if claim is None:
+                return None
+            return rows.get(CODE_RUN_RECORD, str(claim.code_run_id))
+
+        code = await self.contexts.read(self.context_id, read)
+        if code is None:
             raise ValueError("This call's code has ended")
-        return str(claim.code_run_id)
+        return code
 
     def _row(
         self,

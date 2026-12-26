@@ -613,7 +613,7 @@ async def test_pre_use_refusal_refuses_the_call(tmp_path: Path) -> None:
     entry = hook.entries[0]
     assert isinstance(entry, ToolPreUseHookInput)
     assert entry.context_id == str(_CONTEXT_ID)
-    assert entry.code_run_id == str(access.claim.code_run_id)
+    assert entry.step_id == str(access.claim.code_run_id)
     assert entry.tool_name == _WRITE_TOOL
     assert entry.args == {"path": "target.txt", "text": "alpha"}
 
@@ -1109,7 +1109,7 @@ async def test_post_use_refusal_raises_after_the_terminal_fact(tmp_path: Path) -
     assert isinstance(observed, ToolPostUseHookInput)
     assert observed.ok is True
     assert observed.tool_name == _WRITE_TOOL
-    assert observed.code_run_id == str(access.claim.code_run_id)
+    assert observed.step_id == str(access.claim.code_run_id)
     assert observed.result == {
         "value": {"written": 5},
         "committed_message_ids": [],

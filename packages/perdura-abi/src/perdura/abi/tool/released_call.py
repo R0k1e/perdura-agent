@@ -25,6 +25,9 @@ class ReleasedCall(BaseModel):
     """The Handle's identity fields that must be set, or empty, for this name."""
     renamed: Mapping[str, str] = Field(default_factory=dict)
     """Each released argument that has another name now, and that name."""
+    present_name_was_another_call: bool = False
+    """Whether the release had other calls under the name this one has now. A hook
+    on that name keeps to those."""
     without: Mapping[str, JsonValue] = Field(default_factory=dict)
     """Each released argument this call has no counterpart of, and the value it
     had in a call that did not use it."""

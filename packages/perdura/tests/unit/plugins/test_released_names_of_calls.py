@@ -38,6 +38,21 @@ def test_every_released_name_is_known_to_hooks_or_has_no_successor() -> None:
     assert released - builtin_registry().names_known_to_hooks() == _WITHOUT_A_SUCCESSOR
 
 
+def test_a_hook_keeps_to_the_calls_its_name_had_in_the_release() -> None:
+    released = set(json.loads((_FIXTURES / "released_call_names.json").read_text()))
+    surfaces = builtin_registry()
+    for present in released & surfaces.names_known_to_hooks():
+        others = [
+            call
+            for name in released
+            if name != present
+            and (call := surfaces.released_call(present, name)) is not None
+        ]
+        kept = surfaces.released_call(present, present) is not None
+        for call in others:
+            assert call.present_name_was_another_call is not kept, (present, call)
+
+
 @pytest.mark.parametrize(
     ("person", "reply", "method", "names"),
     [

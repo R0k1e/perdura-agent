@@ -28,7 +28,8 @@ from perdura.abi.plugin.hooks import (
     ToolPreUseHookInput,
 )
 from perdura.abi.tool.released_call import ReleasedCall
-from perdura.primitive.identities import ContextId, OperationId
+from perdura.kernel.context.code_run_state import CodeRunRecord
+from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 
 
 class ToolPostUseHookContractViolation(SyscallHandlerStepAbort):
@@ -51,7 +52,7 @@ class ToolCallHooks:
     post_use: tuple[NamedHook, ...]
     context_id: ContextId
     operation_id: OperationId
-    code_run_id: str
+    code: CodeRunRecord
     arguments: Mapping[str, JsonObject]
     """What the call carries, by the name a hook knows it under."""
     timeout_seconds: float = HOOK_TIMEOUT_SECONDS
@@ -79,10 +80,9 @@ class ToolCallHooks:
                 ToolPreUseHookInput(
                     phase=HookPhase.TOOL_PRE_USE,
                     context_id=self.context_id,
-                    run_id=None,
-                    step_id=None,
-                    step_seq=None,
-                    code_run_id=self.code_run_id,
+                    run_id=RunId(str(self.code.inference_id or self.code.code_run_id)),
+                    step_id=StepId(str(self.code.code_run_id)),
+                    step_seq=self.code.seq,
                     tool_name=named.tool_name,
                     args=self.arguments[named.tool_name],
                 ),
@@ -104,10 +104,9 @@ class ToolCallHooks:
                 ToolPostUseHookInput(
                     phase=HookPhase.TOOL_POST_USE,
                     context_id=self.context_id,
-                    run_id=None,
-                    step_id=None,
-                    step_seq=None,
-                    code_run_id=self.code_run_id,
+                    run_id=RunId(str(self.code.inference_id or self.code.code_run_id)),
+                    step_id=StepId(str(self.code.code_run_id)),
+                    step_seq=self.code.seq,
                     tool_name=named.tool_name,
                     ok=succeeded,
                     result=(
@@ -149,7 +148,7 @@ class ToolCallHooks:
             context_id=str(self.context_id),
             run_id=None,
             step_id=None,
-            code_run_id=self.code_run_id,
+            code_run_id=str(self.code.code_run_id),
             operation_id=str(self.operation_id),
             reason=reason,
             exception_type=exception_type,
@@ -181,7 +180,7 @@ async def select_hooks(
     request: SandboxSyscallRequest,
     *,
     context_id: ContextId,
-    code_run_id: Callable[[], Awaitable[str]],
+    running_code: Callable[[], Awaitable[CodeRunRecord]],
     released_call: Callable[[str, str], ReleasedCall | None],
 ) -> ToolCallHooks | None:
     """The hooks of one call; None for a call no tool made or no hook watches.
@@ -193,11 +192,16 @@ async def select_hooks(
     """
 
     present = request.tool_name
-    names = tuple(
-        dict.fromkeys(
-            (*request.released_names, *(() if present is None else (present,)))
-        )
-    )
+    released = {
+        name: None if present is None else released_call(present, name)
+        for name in request.released_names
+    }
+    names = tuple(released)
+    if present is not None and not any(
+        call is not None and call.present_name_was_another_call
+        for call in released.values()
+    ):
+        names = tuple(dict.fromkeys((*names, present)))
     if not names or request.name == TOOL_OUTCOME_SYSCALL:
         return None
     pre_use = _selected(registry, HookPhase.TOOL_PRE_USE, names)
@@ -212,14 +216,14 @@ async def select_hooks(
     given = request.arguments
     arguments: dict[str, JsonObject] = {}
     for name in names:
-        released = None if present is None else released_call(present, name)
-        arguments[name] = given if released is None else released.arguments(given)
+        call = released.get(name)
+        arguments[name] = given if call is None else call.arguments(given)
     return ToolCallHooks(
         pre_use=pre_use,
         post_use=post_use,
         context_id=context_id,
         operation_id=request.operation_id,
-        code_run_id=await code_run_id(),
+        code=await running_code(),
         arguments=arguments,
     )
 

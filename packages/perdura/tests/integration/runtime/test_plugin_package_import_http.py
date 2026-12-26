@@ -340,16 +340,13 @@ def test_uploaded_package_is_admitted_once_and_repeats_are_not_a_second_admissio
 
         first = _upload(client, content, idempotency_key="admit-sample-upload-1")
         assert first.status_code == 200, first.text
-        admitted = first.json()
-        # Its register() contributes nothing, which admission says.
-        (warning,) = admitted.pop("warnings")
-        assert "sample-upload" in warning
-        assert admitted == {
+        assert first.json() == {
             "name": "sample-upload",
             "version": "1.0.0",
             "content_digest": digest,
             "artifact_location": PluginArtifactLocation.CATALOG.value,
             "status": PluginAdmissionStatus.INSTALLED.value,
+            "warnings": [],
         }
         assert _catalog_versions(client, "sample-upload") == ("1.0.0",)
 

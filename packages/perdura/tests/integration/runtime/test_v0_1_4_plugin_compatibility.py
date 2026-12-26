@@ -68,6 +68,8 @@ from perdura.primitive.identities import (
     MessageId,
     PluginName,
     PluginVersion,
+    RunId,
+    StepId,
 )
 from perdura.sdk import (
     ContextCreateRequest,
@@ -227,10 +229,12 @@ for name, call in {
 held = await refusal(session.spawn(["echo", "only-the-gate"]))
 assert "held-by-the-gate shell.session.spawn" in str(held), held
 await me.dashboard.send("hello person")
-told = [
-    (item["phase"], item["tool"], item.get("args"))
-    for item in await watch_report()
-]
+report = await watch_report()
+assert all(
+    item["has_run"] and item["has_step"] and item["step_seq_is_int"]
+    for item in report
+), report
+told = [(item["phase"], item["tool"], item.get("args")) for item in report]
 spawn = ["command", "env", "input", "session_id", "timeout", "workdir"]
 send = ["alert", "channel_id", "files", "reply_to_message_id", "text"]
 assert told[0] == ("tool.pre_use", "shell.session.spawn", spawn), told
@@ -599,6 +603,9 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
             ToolPreUseHookInput(
                 phase=HookPhase.TOOL_PRE_USE,
                 context_id=ContextId("ctx-v014"),
+                run_id=RunId("run-v014"),
+                step_id=StepId("step-v014"),
+                step_seq=0,
                 tool_name="shell.run",
                 args={"cmd": "rm -rf /tmp/x"},
             )
@@ -609,6 +616,9 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
             ToolPreUseHookInput(
                 phase=HookPhase.TOOL_PRE_USE,
                 context_id=ContextId("ctx-v014"),
+                run_id=RunId("run-v014"),
+                step_id=StepId("step-v014"),
+                step_seq=0,
                 tool_name="shell.run",
                 args={"cmd": "echo safe"},
             )

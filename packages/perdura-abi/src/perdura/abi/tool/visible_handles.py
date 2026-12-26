@@ -934,7 +934,11 @@ def _released_channel_calls() -> dict[str, tuple[ReleasedCall, ...]]:
     """
 
     def call(prefix: str, method: str, **when: bool) -> ReleasedCall:
-        return ReleasedCall(name=f"{prefix}.{method}", when=when)
+        return ReleasedCall(
+            name=f"{prefix}.{method}",
+            when=when,
+            present_name_was_another_call=method in {"send", "messages", "thread"},
+        )
 
     calls: dict[str, tuple[ReleasedCall, ...]] = {
         method: (

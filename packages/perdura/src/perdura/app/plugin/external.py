@@ -25,7 +25,7 @@ from perdura.app.plugin.command_keys import _derived_key
 from perdura.app.plugin.library import (
     _admission_refusal_message,
     _admit_canonical_package,
-    admission_warnings,
+    hooks_that_never_run,
 )
 from perdura.app.plugin.package import (
     CanonicalPluginPackage,
@@ -473,7 +473,7 @@ async def dashboard_inspect_external_plugin(
         package = await to_thread.run_sync(
             _candidate_package, self._package_archive, candidate
         )
-        checked = await admission_warnings(
+        checked = await hooks_that_never_run(
             self,
             runtime,
             package,

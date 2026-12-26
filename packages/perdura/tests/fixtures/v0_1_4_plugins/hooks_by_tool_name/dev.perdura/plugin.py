@@ -97,6 +97,8 @@ class GateHook:
         if not isinstance(hook_input, ToolPreUseHookInput):
             return HookResult()
         args = hook_input.args
+        place = f"{hook_input.run_id[:8]}/{hook_input.step_id[:8]}"
+        position = hook_input.step_seq + 1
         if hook_input.tool_name == "shell.session.spawn":
             carried = [args["command"], args["session_id"], args["workdir"]]
         elif hook_input.tool_name == "user_channel.send":
@@ -108,7 +110,9 @@ class GateHook:
         return HookResult(
             refusal=HookRefusal(
                 code=SyscallErrorCode("gate_refused"),
-                summary=f"held-by-the-gate {hook_input.tool_name}",
+                summary=(
+                    f"held-by-the-gate {hook_input.tool_name} {place} {position}"
+                ),
             )
         )
 
@@ -116,6 +120,27 @@ class GateHook:
 def gate(ctx: PluginRuntimeContext) -> GateHook:
     del ctx
     return GateHook()
+
+
+class OtherChannelsHook:
+    """Refuses every message to a Channel that is not a person's."""
+
+    @property
+    def name(self) -> str:
+        return "watch-other-channels"
+
+    async def run(self, hook_input: HookInput, /) -> HookResult:
+        return HookResult(
+            refusal=HookRefusal(
+                code=SyscallErrorCode("channel_refused"),
+                summary=f"closed-channel {hook_input.tool_name}",
+            )
+        )
+
+
+def other_channels(ctx: PluginRuntimeContext) -> OtherChannelsHook:
+    del ctx
+    return OtherChannelsHook()
 
 
 class WatchReportTool(Tool):
@@ -209,6 +234,14 @@ def register(ctx: PluginContext) -> None:
                     tool_names=frozenset(
                         {"shell.session.spawn", "user_channel.send", "agents.create"}
                     ),
+                ),
+                PluginHookDocument(
+                    name="watch-other-channels",
+                    phase=HookPhase.TOOL_PRE_USE,
+                    factory=PluginCallableReference(
+                        module="dev.perdura/plugin.py", attribute="other_channels"
+                    ),
+                    tool_names=frozenset({"channel.send"}),
                 ),
                 *(
                     PluginHookDocument(

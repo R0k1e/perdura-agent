@@ -163,11 +163,13 @@ refused""",
     assert observed.ok
     for item in (*before.seen, observed):
         assert isinstance(item, ToolPreUseHookInput | ToolPostUseHookInput)
-        assert (str(item.context_id), item.code_run_id) == (
+        assert (str(item.context_id), str(item.step_id)) == (
             context_id,
             str(ended.claim.code_run_id),
         )
-        assert (item.run_id, item.step_id, item.step_seq) == (None, None, None)
+        assert item.run_id
+        assert item.run_id != item.step_id
+        assert item.step_seq >= 0
 
 
 @local_launch_effect(
