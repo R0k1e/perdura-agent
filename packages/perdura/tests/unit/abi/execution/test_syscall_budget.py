@@ -22,6 +22,7 @@ from perdura.abi.execution.syscall_budget import (
     operation_limit_seconds,
     outside_the_syscall_ceiling,
     outside_the_syscall_ceiling_for_a_person,
+    starting_under_the_syscall_ceiling,
     syscall_ceiling,
 )
 
@@ -200,6 +201,35 @@ async def test_a_persons_wait_bounds_nothing_and_is_given_back_whole(
                 now += _RECORD_SECONDS
         waited = now - entered_at
         assert scope.deadline == ceiling_deadline + waited
+
+
+@pytest.mark.anyio
+async def test_a_call_has_its_ceiling_whole_from_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = entered_at = _NOW
+    monkeypatch.setattr(anyio, "current_time", lambda: now)
+    scope = anyio.CancelScope(deadline=entered_at + _CEILING_SECONDS)
+    with syscall_ceiling(scope, _guarded_budget(), entered_at=entered_at):
+        now += 0.9 * _CEILING_SECONDS
+        with starting_under_the_syscall_ceiling():
+            assert scope.deadline == entered_at + _AVAILABLE_SECONDS
+            now += _CEILING_SECONDS
+        assert scope.deadline == now + _CEILING_SECONDS
+
+
+@pytest.mark.anyio
+async def test_a_refused_start_gives_no_time_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = _NOW
+    monkeypatch.setattr(anyio, "current_time", lambda: now)
+    scope = anyio.CancelScope(deadline=now + _CEILING_SECONDS)
+    with syscall_ceiling(scope, _guarded_budget(), entered_at=now):
+        ceiling_deadline = scope.deadline
+        with pytest.raises(LookupError), starting_under_the_syscall_ceiling():
+            raise LookupError
+        assert scope.deadline == ceiling_deadline
 
 
 @pytest.mark.anyio

@@ -224,15 +224,18 @@ class SyscallCeilingScope:
     resumes with the time the waits took added back. A wait for a person's
     decision is not bounded at all: neither the ceiling nor what the Step has
     available counts it, so a call approved late still has its whole limit.
+    A scope that also covers the admission counts again, whole, from the start.
     """
 
     def __init__(
         self,
         scope: anyio.CancelScope,
         *,
+        allowed_seconds: float,
         available_deadline: float,
     ) -> None:
         self._scope = scope
+        self._allowed_seconds = allowed_seconds
         self._thread = threading.get_ident()
         self._ceiling_deadline = scope.deadline
         self._available_deadline = available_deadline
@@ -263,6 +266,13 @@ class SyscallCeilingScope:
     def person_decision(self) -> Iterator[None]:
         with self._excluded(person=True):
             yield
+
+    @contextmanager
+    def start(self) -> Iterator[None]:
+        with self._excluded(person=False):
+            yield
+            # The end of this wait adds its time back.
+            self._ceiling_deadline = self._wait_started_at + self._allowed_seconds
 
     @contextmanager
     def _excluded(self, *, person: bool) -> Iterator[None]:
@@ -321,7 +331,9 @@ def syscall_ceiling(
     """
 
     ceiling = SyscallCeilingScope(
-        scope, available_deadline=entered_at + budget.available_seconds
+        scope,
+        allowed_seconds=budget.allowed_seconds,
+        available_deadline=entered_at + budget.available_seconds,
     )
     token = _ACTIVE_CEILING.set(ceiling)
     try:
@@ -340,6 +352,18 @@ def outside_the_syscall_ceiling_for_a_person() -> Iterator[None]:
         yield
         return
     with ceiling.person_decision():
+        yield
+
+
+@contextmanager
+def starting_under_the_syscall_ceiling() -> Iterator[None]:
+    """Commit the start of a call, from which its ceiling counts."""
+
+    ceiling = _ACTIVE_CEILING.get()
+    if ceiling is None:
+        yield
+        return
+    with ceiling.start():
         yield
 
 
@@ -369,5 +393,6 @@ __all__ = [
     "operation_limit_seconds",
     "outside_the_syscall_ceiling",
     "outside_the_syscall_ceiling_for_a_person",
+    "starting_under_the_syscall_ceiling",
     "syscall_ceiling",
 ]

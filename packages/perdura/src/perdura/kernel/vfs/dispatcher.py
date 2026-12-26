@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 
 import anyio
+from anyio.lowlevel import checkpoint_if_cancelled
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.effect_admission import PreparedEffectAdmission
 from perdura.abi.execution.file_io import FileIORequest
@@ -29,6 +30,7 @@ from perdura.abi.execution.syscall_budget import (
     SyscallBudget,
     SyscallCeiling,
     SyscallEnforcement,
+    starting_under_the_syscall_ceiling,
     syscall_ceiling,
 )
 from perdura.abi.execution.verified_route import GrantedObject, admitted_scope
@@ -271,9 +273,10 @@ class VFSDispatcher:
 
         The one permission check of the call and the commit of its start share
         one admission hold, which ends before the provider. The limit is the
-        Agent's `operation_timeout`, which covers the admission too, else the
-        default its class declares, which bounds the provider alone: a loaded
-        Host that admits a call late has not made that call slow. Work that
+        Agent's `operation_timeout`, which bounds the admission too and counts
+        again from the start, else the default its class declares, which bounds
+        the provider alone: a loaded Host that admits a call late has not made
+        that call slow. Work that
         states its own limit waits for its admission no longer than that, and
         has it whole once it started. A call cut after its start was committed
         may have acted; one cut before has not.
@@ -326,8 +329,11 @@ class VFSDispatcher:
 
         async def start(work: PreparedHandleWork | None) -> None:
             nonlocal started
-            if entry is not None:
-                await entry.start(work)
+            # A call whose time is up is cut here, before its start is written.
+            await checkpoint_if_cancelled()
+            with starting_under_the_syscall_ceiling():
+                if entry is not None:
+                    await entry.start(work)
             started = True
 
         async def claim() -> None:

@@ -25,6 +25,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.effect_admission import EffectClaim
+from perdura.abi.execution.handle_work import PreparedHandleWork
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOutcome,
@@ -44,6 +45,7 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
+from perdura.infra.runtime.effects.running import EffectRow
 from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -208,6 +210,20 @@ def _hold_its_admission(
     monkeypatch.setattr(LiveStepKernelContext, "admit_prepared_effect", held)
 
 
+def _start_slowly(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Commit each start late, as a loaded Host does."""
+
+    original = EffectRow.start
+
+    async def slow(self: EffectRow, work: PreparedHandleWork | None) -> None:
+        # Nothing cuts the commit of a start.
+        with anyio.CancelScope(shield=True):
+            await anyio.sleep(seconds)
+        await original(self, work)
+
+    monkeypatch.setattr(EffectRow, "start", slow)
+
+
 async def _run_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
 ) -> tuple[ContextView, dict[str, object]]:
@@ -296,10 +312,13 @@ async def test_a_call_cut_between_its_start_and_its_provider_is_unknown(
     assert _call(state, _STORE).outcome is OperationOutcome.OUTCOME_UNKNOWN
 
 
+@pytest.mark.parametrize("starts_slowly", [False, True])
 async def test_a_wait_for_a_person_does_not_count_against_the_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, starts_slowly: bool
 ) -> None:
     limit = 2.0
+    if starts_slowly:
+        _start_slowly(monkeypatch, 1.2 * limit)
     code = _program(
         "(await instance.settings.write('temperature', 0.5))['value']",
         operation_timeout=limit,
