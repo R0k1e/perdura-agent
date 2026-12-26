@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import os
 import shutil
 import sqlite3
 import stat
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 from hashlib import sha256
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -24,8 +25,17 @@ from time import time
 import perdura.infra.persistence.instance.upgrade_backup as upgrade_backup
 import perdura.infra.persistence.message_log.store_publication as publication
 import pytest
+from helpers.context_view import view_context
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import (
+    execute_python_turn,
+    return_expression,
+    scripted_inference,
+)
 from perdura.infra.persistence.instance.generation_gate import (
     InstanceStoreInspection,
     inspect_instance_store_generation_sync,
@@ -41,6 +51,8 @@ from perdura.infra.persistence.instance.upgrade_backup import (
     UpgradeBackupFailed,
     UpgradeRestoreUnfinished,
     back_up_before_conversion,
+    backup_announcement,
+    described_gaps,
     finish_upgrade_restore,
     read_upgrade_backup,
     read_upgrade_restore,
@@ -62,6 +74,7 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockUnavailable,
     instance_lock_path,
 )
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -163,7 +176,8 @@ async def test_a_direct_start_backs_up_and_the_backup_restores_all(
     backup = read_upgrade_backup(root)
     assert backup is not None
     assert backup.product_version == "0.1.0"
-    assert (backup.damaged, backup.missing) == ((), ())
+    assert (backup.damaged, backup.missing, backup.left_out) == ((), (), ())
+    assert described_gaps(root, backup) is None
     assert {
         stat.S_IMODE(path.stat().st_mode) for path in _stores(_backed_up(root))
     } == {0o600}
@@ -368,9 +382,10 @@ async def test_damage_does_not_prevent_the_backup(tmp_path: Path) -> None:
 
     assert backup is not None
     assert backup.damaged == (damaged.relative_to(root),)
-    assert [sha256(name.encode()).hexdigest() for name in backup.missing] == [
-        gone.parent.name
-    ]
+    assert backup.missing is not None
+    assert [
+        sha256(context.context_id.encode()).hexdigest() for context in backup.missing
+    ] == [gone.parent.name]
     await _start(root)
     restore_upgrade_backup(root)
     finish_upgrade_restore(root)
@@ -378,6 +393,174 @@ async def test_damage_does_not_prevent_the_backup(tmp_path: Path) -> None:
     assert lying.read_bytes() == b"nor a journal"
     assert _revision(root / _INSTANCE_STORE) == _RELEASED_REVISION
     assert not gone.parent.exists()
+
+
+@contextmanager
+def _closed(path: Path) -> Iterator[None]:
+    """Nobody may read this file or list this folder."""
+
+    mode = stat.S_IMODE(path.stat().st_mode)
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
+
+
+async def test_a_file_that_cannot_be_backed_up_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _released(tmp_path / "instance")
+    values = _stores(root)[1].parent / "python-values"
+    closed = next(path for path in sorted(values.rglob("*")) if path.is_file())
+    content = closed.read_bytes()
+    link = os.link
+
+    def no_second_name(source: Path, target: Path, **options: object) -> None:
+        if Path(source) == closed:
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+        link(source, target, **options)
+
+    inspection = inspect_instance_store_generation_sync(root)
+    with monkeypatch.context() as patch, _closed(closed):
+        patch.setattr(os, "link", no_second_name)
+        backup = back_up_before_conversion(inspection, product_version=None)
+
+    assert backup is not None
+    assert backup.left_out == (closed.relative_to(root),)
+    said = backup_announcement(root, backup)
+    assert "1 file or folder" in said
+    assert str(instance_upgrade_backup_root(root) / "manifest.json") in said
+    held = instance_upgrade_backup_root(root) / "files" / closed.relative_to(root)
+    assert held.parent.is_dir()
+    assert not held.exists()
+    restore_upgrade_backup(root)
+    finish_upgrade_restore(root)
+    assert closed.read_bytes() == content
+
+
+async def test_an_unreadable_folder_is_named_and_does_not_stop_the_start(
+    tmp_path: Path,
+) -> None:
+    root = _released(tmp_path / "instance")
+    closed = _stores(root)[1].parent / "python-values"
+    assert any(closed.iterdir())
+    with _closed(closed):
+        await _start(root)
+
+    backup = read_upgrade_backup(root)
+    assert backup is not None
+    assert backup.left_out == (closed.relative_to(root),)
+    assert backup.missing == ()
+    gaps = described_gaps(root, backup)
+    assert gaps is not None
+    assert "1 file or folder" in gaps
+
+
+async def test_an_unreadable_workspace_is_named_to_the_person(tmp_path: Path) -> None:
+    root = _released(tmp_path / "instance")
+    store = _stores(root)[1]
+    with _closed(store):
+        await _start(root)
+
+    backup = read_upgrade_backup(root)
+    assert backup is not None
+    assert backup.missing is not None
+    (missing,) = backup.missing
+    assert sha256(missing.context_id.encode()).hexdigest() == store.parent.name
+    said = backup_announcement(root, backup)
+    assert missing.context_id in said
+    assert missing.title is None or missing.title in said
+
+
+async def test_an_unreadable_list_of_workspaces_is_not_an_empty_one(
+    tmp_path: Path,
+) -> None:
+    root = _released(tmp_path / "instance")
+    complete = root / _INSTANCE_STORE
+    with closing(sqlite3.connect(complete)) as connection, connection:
+        changed = connection.execute(
+            "UPDATE actor_state_record SET payload_json = 'unreadable' "
+            "WHERE partition = 'instance.context_directory_entry'"
+        )
+        assert changed.rowcount
+    backup = back_up_before_conversion(
+        inspect_instance_store_generation_sync(root), product_version=None
+    )
+
+    assert backup is not None
+    assert backup.missing is None
+    assert described_gaps(root, backup) is not None
+
+
+_WORKS_ON = execute_python_turn(
+    "Keep more in the namespace.",
+    "kept_since = {'rows': list(range(400))}\n"
+    "class Later:\n    value = 7\n"
+    "later = Later()\n"
+    "await me.dashboard.send('kept')\n" + return_expression("kept_since"),
+)
+
+
+async def test_work_after_the_conversion_does_not_reach_the_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    fixture = _PERSISTED / "released_step_work_1/namespace_kinds"
+    shutil.copytree(fixture / "instance", root)
+    shutil.copytree(
+        _PERSISTED / "released_secrets_1/instance/secrets", root / "secrets"
+    )
+    personal = ContextId(
+        json.loads((fixture / "identities.json").read_text())["personal_id"]
+    )
+    await _start(root)
+    held = _bytes_below(instance_upgrade_backup_root(root))
+    assert {"secrets", "namespace", "python-values", "resources"} <= {
+        part for name in held for part in Path(name).parts
+    }
+    before = _bytes_below(root)
+
+    async with scripted_inference(root, monkeypatch, (_WORKS_ON,) * 2):
+        async with open_lane_host(root) as host:
+            bound = await host.http.patch(
+                "/ui-api/v1/settings/instance/secrets/LEDGER_TOKEN",
+                json={"decision": "bind", "value": "changed-since"},
+                headers=headers("change-secret", "change-secret"),
+            )
+            assert bound.status_code == 200, bound.text
+            for asks in ("Keep more.", "Keep it again."):
+                view = await view_context(
+                    host_server_state(host.app).services.runtime, personal
+                )
+                asked = len(view.inferences)
+                await post_directed_message(host, personal, asks)
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=personal,
+                    predicate=lambda state, asked=asked: len(state.inferences) > asked
+                    and parked(state),
+                    what="the Agent to keep more names",
+                )
+
+    after = _bytes_below(root)
+    changed = {
+        part
+        for name in before.keys() | after.keys()
+        if "superseded" not in name and before.get(name) != after.get(name)
+        for part in Path(name).parts
+    }
+    assert {"secrets.json", "namespace"} <= changed
+    now = _bytes_below(instance_upgrade_backup_root(root))
+    assert {name: now.get(name) for name in held} == held
+
+
+def _bytes_below(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
 
 
 @pytest.mark.parametrize("by_update", [False, True])

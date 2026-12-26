@@ -8,8 +8,10 @@ began takes no backup, and the one it began with stays.
 
 The backup holds a copy of every store, and links to the files a converted
 Instance may remove or replace while the older version still reads them: stored
-content, values, namespaces and secrets. None of them is ever written in place.
-Files in workspaces are not part of it. While `perdura update` switches the
+content, values, namespaces and secrets. Each of these files is published whole
+and replaced, never written in place, so work on the converted Instance does not
+reach the backup. Files in workspaces are not part of it, and the manifest names
+what could not be read. While `perdura update` switches the
 version, its snapshot already holds the same stores; the backup links to those
 instead of copying them again.
 
@@ -29,7 +31,7 @@ import os
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from time import localtime, strftime, time
@@ -86,7 +88,7 @@ from perdura.primitive.durable_io import (
     sync_path,
     write_bytes,
 )
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import ContextId, LogPosition
 from pydantic import BaseModel, ConfigDict
 
 UPGRADE_BACKUP_FORMAT_REVISION = 1
@@ -105,6 +107,15 @@ _CONTEXT_DIRECTORIES = ("resources", "python-values", "namespace")
 _RELEASED_DIRECTORY_PARTITION = "instance.context_directory_entry"
 
 
+class MissingContext(BaseModel):
+    """A Context the Instance records whose store the backup does not hold."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: str
+    title: str | None
+
+
 class UpgradeBackupManifest(BaseModel):
     """What one backup holds, and what was not there to be copied."""
 
@@ -119,8 +130,11 @@ class UpgradeBackupManifest(BaseModel):
     taken_at: float
     stores: tuple[Path, ...]
     damaged: tuple[Path, ...]
-    # Contexts the Instance records whose store was not there or not readable.
-    missing: tuple[str, ...]
+    # Contexts whose store was not there or not readable; None when the list of
+    # Contexts itself could not be read.
+    missing: tuple[MissingContext, ...] | None
+    # Files and folders that could not be read or linked, below the Instance.
+    left_out: tuple[Path, ...]
     context_directories: tuple[str, ...]
 
 
@@ -178,6 +192,47 @@ def described_version(manifest: UpgradeBackupManifest) -> str:
 
 def described_time(manifest: UpgradeBackupManifest) -> str:
     return strftime("%Y-%m-%d %H:%M", localtime(manifest.taken_at))
+
+
+def described_contents(instance_root: Path, manifest: UpgradeBackupManifest) -> str:
+    """What the backup holds, and in one sentence what it does not."""
+
+    held = (
+        "It holds the stored conversations, settings, values and secrets of the "
+        "Instance, so keep it as safe. Files in workspaces are not in it; they "
+        "stay where they are."
+    )
+    lacking = described_gaps(instance_root, manifest)
+    return held if lacking is None else f"{held} {lacking}"
+
+
+def described_gaps(instance_root: Path, manifest: UpgradeBackupManifest) -> str | None:
+    """What the backup should hold and does not, or None when it is complete."""
+
+    gaps: list[str] = []
+    if manifest.left_out:
+        count = len(manifest.left_out)
+        gaps.append(
+            f"{count} {'file or folder' if count == 1 else 'files or folders'} that "
+            "could not be read, listed in "
+            f"{instance_upgrade_backup_root(instance_root) / _MANIFEST_NAME}"
+        )
+    if manifest.missing:
+        names = ", ".join(
+            context.context_id
+            if context.title is None
+            else f"{' '.join(context.title.split())} ({context.context_id})"
+            for context in manifest.missing
+        )
+        gaps.append(f"workspaces whose store was missing or could not be read: {names}")
+    if manifest.missing is None:
+        gaps.append(
+            "possibly some workspaces: the list of workspaces could not be read, so "
+            "nobody can tell which are missing"
+        )
+    return (
+        f"The backup is incomplete. It lacks {'; and '.join(gaps)}." if gaps else None
+    )
 
 
 def described_size(size_bytes: int) -> str:
@@ -238,8 +293,15 @@ def back_up_before_conversion(
         "stores={} damaged={!r} missing={!r}",
         len(manifest.stores),
         tuple(store.as_posix() for store in manifest.damaged),
-        manifest.missing,
+        None
+        if manifest.missing is None
+        else tuple(context.context_id for context in manifest.missing),
     )
+    if manifest.left_out:
+        logger.warning(
+            "upgrade_backup: could not be read and is not backed up; paths={!r}",
+            tuple(path.as_posix() for path in manifest.left_out),
+        )
     return manifest
 
 
@@ -278,6 +340,12 @@ def _publish_backup(
     unread = {store for store in stores if not _is_readable(root / store)}
     if not inspection.instance_log_exists or stores[0] not in unread:
         stores = tuple(store for store in stores if store not in unread)
+    missing = _missing_contexts(root, stores)
+    named = {
+        context_store_path(root, ContextId(context.context_id)).relative_to(root)
+        for context in missing or ()
+    }
+    left_out = unread.difference(stores, named)
     held = {
         store for store in stores if _snapshot_holds(root, snapshot, store, damaged)
     }
@@ -291,19 +359,17 @@ def _publish_backup(
             _link(upgrade_snapshot_store(root, store), target)
         elif not copy_store(root / store, target):
             damaged |= {store}
-    for path in _removable_files(root):
+    removable, unlisted = _removable_files(root)
+    left_out |= unlisted
+    for path in removable:
         target = staging / _FILES / path.relative_to(root)
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             _link(path, target)
             sync_path(target)
-        except (FileNotFoundError, PermissionError) as error:
-            logger.warning(
-                "upgrade_backup: a file could not be read and is not backed up; "
-                "file={!r} error={}",
-                path.relative_to(root).as_posix(),
-                error,
-            )
+        except (FileNotFoundError, PermissionError):
+            target.unlink(missing_ok=True)
+            left_out.add(path.relative_to(root))
     manifest = UpgradeBackupManifest(
         return_revision=None if snapshot is None else snapshot.return_revision,
         product_version=product_version,
@@ -311,7 +377,8 @@ def _publish_backup(
         taken_at=time(),
         stores=stores,
         damaged=tuple(sorted(damaged.intersection(stores))),
-        missing=_missing_contexts(root, stores),
+        missing=missing,
+        left_out=tuple(sorted(left_out)),
         context_directories=tuple(
             sorted(path.name for path in _context_directories(root))
         ),
@@ -445,8 +512,19 @@ def _context_directories(root: Path) -> tuple[Path, ...]:
     )
 
 
-def _removable_files(root: Path) -> Iterator[Path]:
-    """The published files a converted Instance may remove or replace."""
+def _removable_files(root: Path) -> tuple[tuple[Path, ...], set[Path]]:
+    """The published files a converted Instance may remove or replace.
+
+    Beside them, relative to the Instance, whatever stands there and cannot be
+    listed or is no plain file.
+    """
+
+    published: list[Path] = []
+    unlisted: set[Path] = set()
+
+    def unread(error: OSError) -> None:
+        if not isinstance(error, FileNotFoundError):
+            unlisted.add(Path(error.filename).relative_to(root))
 
     for directory in (
         instance_resources_root(root),
@@ -457,40 +535,50 @@ def _removable_files(root: Path) -> Iterator[Path]:
             for name in _CONTEXT_DIRECTORIES
         ),
     ):
-        if directory.is_symlink():
+        if os.path.islink(directory):
+            unlisted.add(directory.relative_to(root))
             continue
-        for current, names, files in os.walk(directory):
+        for current, names, files in os.walk(directory, onerror=unread):
+            # What a writer has not published yet, and locks, belong to no version.
             names[:] = [name for name in names if not name.startswith(".")]
-            for name in files:
+            for name in (*names, *files):
                 path = Path(current) / name
-                if (
-                    not name.startswith(".")
-                    and not name.endswith(".lock")
-                    and stat.S_ISREG(path.lstat().st_mode)
-                ):
-                    yield path
+                if name.startswith(".") or name.endswith(".lock"):
+                    continue
+                try:
+                    kind = path.lstat().st_mode
+                except PermissionError as error:
+                    unread(error)
+                    continue
+                if stat.S_ISREG(kind):
+                    published.append(path)
+                elif not stat.S_ISDIR(kind):
+                    unlisted.add(path.relative_to(root))
+    return tuple(published), unlisted
 
 
-def _missing_contexts(root: Path, stores: tuple[Path, ...]) -> tuple[str, ...]:
+def _missing_contexts(
+    root: Path, stores: tuple[Path, ...]
+) -> tuple[MissingContext, ...] | None:
     """The Contexts the Instance records as present whose store is not copied."""
 
     own = instance_message_log_path(root)
     if not own.is_file():
-        return ()
+        return None
     try:
         entries = _recorded_contexts(own)
     except (ValueError, sqlite3.DatabaseError) as error:
         logger.warning("upgrade_backup: the Context directory is unread; {}", error)
-        return ()
+        return None
     present = {ContextProvisioningPhase.INTENT, ContextProvisioningPhase.READY}
     return tuple(
-        sorted(
-            str(entry.intent.context_id)
-            for entry in entries
-            if entry.phase in present
-            and context_store_path(root, entry.intent.context_id).relative_to(root)
-            not in stores
+        MissingContext(
+            context_id=str(entry.intent.context_id), title=entry.intent.title
         )
+        for entry in sorted(entries, key=lambda entry: str(entry.intent.context_id))
+        if entry.phase in present
+        and context_store_path(root, entry.intent.context_id).relative_to(root)
+        not in stores
     )
 
 
@@ -562,9 +650,9 @@ def backup_announcement(instance_root: Path, manifest: UpgradeBackupManifest) ->
     return (
         "Before this version converted your Instance it was backed up, as "
         f"{described_version(manifest)} left it, in "
-        f"{instance_upgrade_backup_root(instance_root)}. It holds everything the "
-        "Instance holds, secrets included. To go back: perdura update --rollback. "
-        "To remove it: perdura update --remove-backup."
+        f"{instance_upgrade_backup_root(instance_root)}. "
+        f"{described_contents(instance_root, manifest)} To go back: perdura update "
+        "--rollback. To remove it: perdura update --remove-backup."
     )
 
 
@@ -803,6 +891,7 @@ def remove_upgrade_data(instance_root: Path) -> None:
 
 
 __all__ = [
+    "MissingContext",
     "RetainedUpgradeData",
     "UpgradeBackupFailed",
     "UpgradeBackupManifest",
@@ -812,6 +901,8 @@ __all__ = [
     "back_up_before_conversion",
     "backup_announcement",
     "conversion_is_due",
+    "described_contents",
+    "described_gaps",
     "described_size",
     "described_time",
     "described_version",

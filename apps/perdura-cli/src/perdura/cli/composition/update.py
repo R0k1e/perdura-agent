@@ -24,6 +24,7 @@ from perdura.contracts.update_surface import ProductSurfaceKind, ProductUpdateSt
 from perdura.infra.persistence.instance.store_layout import instance_superseded_root
 from perdura.infra.persistence.instance.upgrade_backup import (
     conversion_is_due,
+    described_gaps,
     described_size,
     described_time,
     described_version,
@@ -245,12 +246,14 @@ def _run_return_to_backup(
             or later_switch_noted(instance_root)
         ):
             return None
+        gaps = described_gaps(instance_root, backup)
         print(
             f"This returns the Instance to what {described_version(backup)} left on "
             f"{described_time(backup)}: everything done since then is lost from it. "
             "The present stores and every workspace created since are set aside in "
             f"{instance_superseded_root(instance_root)}. Files in the other "
-            "workspaces stay as they are."
+            "workspaces are not in the backup and stay as they are."
+            + ("" if gaps is None else f" {gaps} What it lacks does not come back.")
         )
         if not yes and not _confirmed("Go back to the backup now?"):
             return 1

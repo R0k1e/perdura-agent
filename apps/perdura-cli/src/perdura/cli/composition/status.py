@@ -21,6 +21,7 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.persistence.instance.upgrade_backup import (
     RetainedUpgradeData,
+    described_gaps,
     described_size,
     described_time,
     described_version,
@@ -245,8 +246,16 @@ def _upgrade_backup(
         ),
         "from": None if retained.backup is None else described_version(retained.backup),
         "taken_at": None if retained.backup is None else retained.backup.taken_at,
+        # None: the list of Contexts could not be read.
         "missing_contexts": (
-            [] if retained.backup is None else list(retained.backup.missing)
+            None
+            if retained.backup is None or retained.backup.missing is None
+            else [context.model_dump() for context in retained.backup.missing]
+        ),
+        "left_out": (
+            []
+            if retained.backup is None
+            else [path.as_posix() for path in retained.backup.left_out]
         ),
         "set_aside": [str(path) for path in retained.set_aside],
         "size_bytes": retained.size_bytes,
@@ -254,7 +263,9 @@ def _upgrade_backup(
     }
 
 
-def _upgrade_backup_lines(retained: RetainedUpgradeData) -> tuple[str, ...]:
+def _upgrade_backup_lines(
+    instance_dir: Path, retained: RetainedUpgradeData
+) -> tuple[str, ...]:
     if retained.backup is None and not retained.set_aside:
         return ()
     kept = (
@@ -265,9 +276,14 @@ def _upgrade_backup_lines(retained: RetainedUpgradeData) -> tuple[str, ...]:
             f"{described_time(retained.backup)}",
         )
     ) + tuple(f"what was set aside in {path}" for path in retained.set_aside)
+    gaps = (
+        None
+        if retained.backup is None
+        else described_gaps(instance_dir, retained.backup)
+    )
     return (
         f"Backup: {' and '.join(kept)}, {described_size(retained.size_bytes)}; "
-        f"remove with: {_REMOVE_BACKUP}",
+        f"remove with: {_REMOVE_BACKUP}" + ("" if gaps is None else f". {gaps}"),
     )
 
 
@@ -302,6 +318,6 @@ def _summary_lines(
         f"Instance: {snapshot.paths.instance_dir}",
         f"Sandbox: {sandbox_line}",
         f"Instance store: {store_line}",
-        *_upgrade_backup_lines(retained),
+        *_upgrade_backup_lines(snapshot.paths.instance_dir, retained),
         f"Remote access: {remote}",
     )

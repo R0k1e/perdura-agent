@@ -535,15 +535,19 @@ way the version was installed:
 - **What.** Every store, a damaged one as its bytes lie; and links to the files a
   converted Instance may remove or replace while the older version reads them:
   stored content, `python-values`, namespaces and the secrets directory. The
-  manifest names the version, the commit if a switch knows it, the damaged stores
-  and the Contexts whose store was missing. Files in workspaces, `config.yml`,
+  manifest names the version, the commit if a switch knows it, the damaged stores,
+  the Contexts whose store was missing, and every file or folder that could not be
+  read; it says so when the list of Contexts itself did not read. The announcement,
+  `perdura status` and the question before a return state these gaps. An incomplete
+  backup does not stop the start. Files in workspaces, `config.yml`,
   the API token, MCP sign-ins and `remote-access.json` are not part of it: the
   conversion does not change them, and the older version reads or ignores them.
   With the Linux keyring as secret backend the values are in the keyring, and one
   replaced since has to be entered again.
 - **Where.** `_instance/superseded/upgrade-backup`, readable by the owner only and
-  closed to Task code like the rest of `_instance`. It holds what the Instance
-  held, secrets and deleted workspaces included, and deserves the same care.
+  closed to Task code like the rest of `_instance`. It holds the stored
+  conversations, settings, values and secrets of the Instance, also of workspaces
+  deleted since, and deserves the same care.
 - **Failure.** A backup that cannot be completed, also for want of disk space,
   ends the start with one sentence and leaves every store as it was.
 - **How long.** Until the next conversion has completed its own, or

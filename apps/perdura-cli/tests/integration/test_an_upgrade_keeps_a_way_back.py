@@ -1044,3 +1044,33 @@ def test_a_direct_start_tells_once_of_its_backup_and_a_person_removes_it(
     assert _update(source_fixture, "--remove-backup") == 0
     assert _retained(source_fixture) is None
     assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}
+
+
+def test_a_person_reads_what_the_backup_lacks(
+    source_fixture: SourceFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _previous_format(source_fixture.instance)
+    context = next((source_fixture.instance / "contexts").glob("*/domain.db")).parent
+    closed = context / "python-values/closed"
+    closed.mkdir(parents=True)
+    closed.chmod(0)
+    try:
+        said = _start_and_stop(source_fixture)
+        manifest = str(_backup(source_fixture) / "manifest.json")
+        assert manifest in said
+        retained = _retained(source_fixture)
+        assert retained is not None
+        assert retained["left_out"] == [
+            closed.relative_to(source_fixture.instance).as_posix()
+        ]
+        assert retained["missing_contexts"] == []
+        returncode, shown, stderr = _run_perdura(source_fixture.instance, "status")
+        assert returncode == 0, stderr
+        assert manifest in shown
+
+        capsys.readouterr()
+        assert _update(source_fixture, "--rollback") == 0
+        assert manifest in capsys.readouterr().out
+    finally:
+        closed.chmod(0o700)
+    assert _revisions(source_fixture.instance) == {1}
