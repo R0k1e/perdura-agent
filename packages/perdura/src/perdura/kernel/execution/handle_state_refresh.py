@@ -42,6 +42,7 @@ from perdura.kernel.execution.handle_registry import (
     handle_spec_for_class,
 )
 from perdura.kernel.execution.namespace_generation import HandleStateAssignment
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.handle_state import operation_handle_state
 from perdura.kernel.operation.result_read import operation_result_was_read
@@ -97,7 +98,13 @@ def observe_operation_record_handle(
     raw_id = identity.get("operation_id")
     if not isinstance(raw_id, str) or not raw_id:
         return None
-    record = rows.get(OPERATION, raw_id)
+    try:
+        record = rows.get(OPERATION, raw_id)
+    except StoredRowInvalid as damage:
+        return HandleStateAnswer(
+            states=reported.model_copy(update={"reference": ReferenceState.UNKNOWN}),
+            details={"unreadable": damage.reason},
+        )
     if record is None:
         return HandleStateAnswer(
             states=reported.model_copy(update={"reference": ReferenceState.GONE})

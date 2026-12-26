@@ -43,3 +43,13 @@ async def test_pages_hold_every_kept_row_once(tmp_path, count: int, step: int) -
             lambda rows, limit=limit: _walk(rows, limit=limit, step=step)
         ) == [str(number) for number in range(count, 0, -1) if number % step == 0]
     await store.log.close()
+
+
+async def test_a_page_older_than_every_row_is_empty(tmp_path) -> None:
+    store = await open_context_store(
+        tmp_path / "domain.db",
+        inbox_entry(MessageId("one"), source_context_id=CONTEXT),
+    )
+    page = await store.read(lambda rows: newest_page(rows, INPUT, limit=5, before=1))
+    assert (page.rows, page.before) == ((), None)
+    await store.log.close()

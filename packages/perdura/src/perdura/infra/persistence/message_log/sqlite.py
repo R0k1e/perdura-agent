@@ -14,7 +14,7 @@ from collections.abc import (
     Iterable,
     Mapping,
 )
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from enum import StrEnum, unique
 from functools import partial
 from itertools import batched
@@ -138,7 +138,7 @@ from .codec import (
     stored_row,
 )
 from .history_check import record_typed_checked_on, typed_checked_through_on
-from .object_rows import CommandRows, SQLiteRows
+from .object_rows import CommandRows, SQLiteRows, lookup_damage_on
 from .operation import (
     run_on_connection_thread,
     shielded_close_after_failure,
@@ -331,6 +331,55 @@ def _positioned_idle(
     return _positioned_view(tail, idle)
 
 
+async def _configure(connection: aiosqlite.Connection) -> None:
+    """Let the drive itself hold every commit before it is answered.
+
+    No kind of commit is excepted: a sync takes a few milliseconds, and a kind
+    left out by mistake shows only after a power loss.
+    """
+
+    await connection.execute("PRAGMA busy_timeout = 5000")
+    await connection.execute("PRAGMA foreign_keys = ON")
+    await connection.execute("PRAGMA journal_mode=WAL")
+    await connection.execute("PRAGMA synchronous=FULL")
+    # On macOS a plain sync only reaches the cache of the drive.
+    await connection.execute("PRAGMA fullfsync=ON")
+
+
+def _wal_of(path: Path) -> Path:
+    return path.with_name(f"{path.name}-wal")
+
+
+def _was_left_open(path: Path) -> bool:
+    """Whether the last writer of this store stopped without closing it."""
+
+    try:
+        return _wal_of(path).stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def require_whole_lookups(path: Path) -> None:
+    """Refuse a store left open whose two copies of the lookups differ.
+
+    SQLite holds each lookup in its table and in the index by row. A lookup
+    missing from one of them would hide its row from every question, also from
+    the one whether the store has work that waits.
+    """
+
+    if not _was_left_open(path):
+        return
+    with (
+        translate_sqlite_errors(location="require_whole_lookups", path=path),
+        closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection,
+    ):
+        found = lookup_damage_on(connection)
+    if found is not None:
+        raise _validation_failed(
+            reason="lookups_damaged", context=f"path={path} found={found!r}"
+        )
+
+
 class SQLiteMessageLog:
     """One serialized async connection to an exact current-generation scoped log."""
 
@@ -357,6 +406,8 @@ class SQLiteMessageLog:
         self._closing = False
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
+        # Whether the write-ahead log still holds the text of a replaced Message.
+        self._wal_holds_replaced = False
 
     def _require_open(self, location: str) -> None:
         if self._closing or self._closed:
@@ -439,6 +490,7 @@ class SQLiteMessageLog:
                 ) from error
         require_free_descriptors()
         await anyio.to_thread.run_sync(validate_existing_store, resolved_path)
+        await anyio.to_thread.run_sync(require_whole_lookups, resolved_path)
 
         connection: aiosqlite.Connection | None = None
         try:
@@ -453,10 +505,7 @@ class SQLiteMessageLog:
                     if existing_only
                     else await aiosqlite.connect(resolved_path)
                 )
-                await connection.execute("PRAGMA busy_timeout = 5000")
-                await connection.execute("PRAGMA foreign_keys = ON")
-                await connection.execute("PRAGMA journal_mode=WAL")
-                await connection.execute("PRAGMA synchronous=NORMAL")
+                await _configure(connection)
         except BaseException as failure:
             if connection is not None:
                 await shielded_close_after_failure(connection, failure)
@@ -525,10 +574,7 @@ class SQLiteMessageLog:
                 path=resolved_path,
             ):
                 connection = await aiosqlite.connect(reservation_path)
-                await connection.execute("PRAGMA busy_timeout = 5000")
-                await connection.execute("PRAGMA foreign_keys = ON")
-                await connection.execute("PRAGMA journal_mode=WAL")
-                await connection.execute("PRAGMA synchronous=NORMAL")
+                await _configure(connection)
                 await initialize_store(
                     connection,
                     first_rows=first_rows,
@@ -544,10 +590,7 @@ class SQLiteMessageLog:
                     reservation_identity,
                 )
                 connection = await aiosqlite.connect(resolved_path)
-                await connection.execute("PRAGMA busy_timeout = 5000")
-                await connection.execute("PRAGMA foreign_keys = ON")
-                await connection.execute("PRAGMA journal_mode=WAL")
-                await connection.execute("PRAGMA synchronous=NORMAL")
+                await _configure(connection)
                 await anyio.to_thread.run_sync(
                     require_owned_reservation,
                     resolved_path,
@@ -717,7 +760,7 @@ class SQLiteMessageLog:
 
         async with self._locked("SQLiteMessageLog.execute"):
             receipt = await self._commit_with_retry_locked(command.command_id, attempt)
-            if ran and ran[0].tombstones:
+            if self._wal_holds_replaced or (ran and ran[0].tombstones):
                 await self._truncate_wal_locked()
         return CommittedCommand(receipt, ran[0] if ran else None)
 
@@ -1433,7 +1476,11 @@ class SQLiteMessageLog:
                 )
 
     async def _truncate_wal_locked(self) -> None:
-        """Copy every WAL frame into the database and truncate the WAL to zero."""
+        """Copy every WAL frame into the database and truncate the WAL to zero.
+
+        The Command has committed, so a reader that holds the log back does not
+        fail it: the old bytes stay in the log until the next commit.
+        """
 
         with translate_sqlite_errors(
             location="SQLiteMessageLog.execute.wal_checkpoint", path=self._path
@@ -1442,11 +1489,13 @@ class SQLiteMessageLog:
             row = await cursor.fetchone()
             await cursor.close()
             await self._connection.execute("PRAGMA secure_delete=OFF")
-        if row is None or row[0] != 0:
-            raise MessageLogOperationFailed(
-                location="SQLiteMessageLog.execute.wal_checkpoint",
-                path=self._path,
-                reason=f"the WAL checkpoint did not complete; result={row!r}",
+        self._wal_holds_replaced = row is None or row[0] != 0
+        if self._wal_holds_replaced:
+            logger.warning(
+                "[MessageLog] a reader held back the truncation of the log; "
+                "path={!r} result={!r}",
+                str(self._path),
+                row,
             )
 
     def _committed_messages_on(
@@ -2167,4 +2216,5 @@ __all__ = [
     "CURRENT_MESSAGE_LOG_GENERATION",
     "MessageLogStoreAlreadyExists",
     "SQLiteMessageLog",
+    "require_whole_lookups",
 ]

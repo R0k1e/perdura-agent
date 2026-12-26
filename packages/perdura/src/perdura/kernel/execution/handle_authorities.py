@@ -22,6 +22,7 @@ from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.abi.tool.async_result import result_state_for_operation_outcome
 from perdura.abi.tool.handle_status import (
     HandleStates,
+    ReferenceState,
     ResultState,
     SessionState,
 )
@@ -51,6 +52,7 @@ from perdura.kernel.delivery.send_rows import (
     unreached_author,
 )
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import (
     ContextId,
@@ -272,11 +274,18 @@ def observe_operation_handle(
 ) -> DurableControlObservation | None:
     """Read one operation-backed Handle's current state from Context rows."""
 
-    operation = rows.get(OPERATION, operation_id)
+    data = {str(key): value for key, value in identity.items()}
+    try:
+        operation = rows.get(OPERATION, operation_id)
+    except StoredRowInvalid:
+        # Whoever awaits this Handle reads what is wrong with its record.
+        return DurableControlObservation(
+            data=data, states=HandleStates(reference=ReferenceState.UNKNOWN)
+        )
     if operation is None:
         return None
     return DurableControlObservation(
-        data={str(key): value for key, value in identity.items()},
+        data=data,
         states=HandleStates(
             result=result_state_for_operation_outcome(operation.outcome)
         ),

@@ -159,6 +159,10 @@ class ContentAddressedResourceStore:
         try:
             with target.open("rb") as body:
                 data = body.read(size + 1)
+        except FileNotFoundError as error:
+            raise ResourceCorrupt(
+                f"The saved content is lost: its file is gone; locator={locator!r}"
+            ) from error
         except OSError as error:
             raise ResourceCorrupt(
                 f"Cannot read historical Resource content; locator={locator!r}"

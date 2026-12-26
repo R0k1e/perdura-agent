@@ -15,6 +15,7 @@ from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.power_loss import Drive
 from helpers.queued_inference import (
     code_tool_turn,
     execute_python_turn,
@@ -98,15 +99,7 @@ async def test_deletion_workers_preserve_observed_instance_root_loss(
         async with scripted_inference(store_root, monkeypatch, ()):
             async with open_lane_host(store_root) as host:
                 if phase == "ordinary_removal":
-                    owner = await _create(host, "Root-loss closed deletion")
-                    detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
-                    archived = await host.http.post(
-                        f"/api/v1/workspaces/{owner}:archive?wait_for_archived=true",
-                        json={"expected_revision": detail.json()["revision"]},
-                        headers={"Idempotency-Key": "root-loss-archive"},
-                    )
-                    assert archived.status_code == 200, archived.text
-                    assert archived.json()["lifecycle"] == "closed"
+                    owner = await _create_closed(host, "Root-loss closed deletion")
                 else:
                     owner = await _damage(host, store_root, "Root-loss deletion")
 
@@ -188,6 +181,51 @@ async def _create(host: LaneHost, title: str) -> ContextId:
     assert created.status_code == 200, created.text
     owner = ContextId(created.json()["context_id"])
     return owner
+
+
+async def _create_closed(host: LaneHost, title: str) -> ContextId:
+    owner = await _create(host, title)
+    detail = await host.http.get(f"/ui-api/v1/contexts/{owner}")
+    archived = await host.http.post(
+        f"/api/v1/workspaces/{owner}:archive?wait_for_archived=true",
+        json={"expected_revision": detail.json()["revision"]},
+        headers={"Idempotency-Key": f"archive:{title}"},
+    )
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["lifecycle"] == "closed"
+    return owner
+
+
+@pytest.mark.anyio
+async def test_a_power_loss_leaves_no_workspace_whose_files_are_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    drive = Drive(root, tmp_path / "drive")
+    original_remove = deletion_runtime.remove_context_store
+
+    def remove(folder: Path, store: Path, require_storage: Callable[[], None]) -> None:
+        original_remove(folder, store, require_storage)
+        drive.fail()
+
+    async with scripted_inference(root, monkeypatch, ()):
+        async with open_lane_host(root) as host:
+            owner = await _create_closed(host, "Power-loss deletion")
+            drive.attach(monkeypatch)
+            with monkeypatch.context() as patched:
+                patched.setattr(deletion_runtime, "remove_context_store", remove)
+                deleted = await host.http.post(
+                    f"/api/v1/workspaces/{owner}:delete",
+                    json={},
+                    headers={"Idempotency-Key": "power-loss-delete"},
+                )
+            assert deleted.status_code == 200, deleted.text
+        drive.restore()
+        assert not context_store_root(root, owner).exists()
+
+        async with open_lane_host(root) as host:
+            contexts = host_server_state(host.app).services.runtime.state.contexts
+            assert contexts.tombstone(owner) is not None
 
 
 async def _fault(host: LaneHost, root: Path, owner: ContextId, title: str) -> None:

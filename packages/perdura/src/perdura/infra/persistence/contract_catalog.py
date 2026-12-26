@@ -28,6 +28,7 @@ from perdura.infra.persistence.message_log.format_identity import (
 from perdura.infra.persistence.structure_digests import (
     CONTEXT_ROW_STRUCTURES,
     INSTANCE_ROW_STRUCTURES,
+    LOOKUP_STRUCTURES,
     PERSISTED_STRUCTURES,
     PersistedStructure,
 )
@@ -43,6 +44,7 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.rows import INSTANCE_KINDS
+from perdura.kernel.messaging.lookup_digest import lookup_digest
 from perdura.kernel.messaging.payload_digest import structure_digest
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS
 from perdura.primitive.identities import SchemaVersion
@@ -1209,6 +1211,7 @@ def validate_persisted_structures(
     structures: Mapping[MessageName, PersistedStructure] = (PERSISTED_STRUCTURES),
     instance_rows: Mapping[str, PersistedStructure] = INSTANCE_ROW_STRUCTURES,
     context_rows: Mapping[str, PersistedStructure] = CONTEXT_ROW_STRUCTURES,
+    lookups: Mapping[tuple[str, str], PersistedStructure] = LOOKUP_STRUCTURES,
 ) -> tuple[str, ...]:
     """Require every row's and core Message's declared shape to match the tree.
 
@@ -1240,6 +1243,15 @@ def validate_persisted_structures(
                     f"scope={scope} kind={kind.name!r} "
                     f"declared={None if declared is None else declared.digest} "
                     f"actual={actual_digest}"
+                )
+            declared_lookups = lookups.get((scope, kind.name))
+            actual_lookups = lookup_digest(kind.lookups) if kind.lookups else None
+            if actual_lookups != (
+                None if declared_lookups is None else declared_lookups.digest
+            ):
+                errors.append(
+                    "what rows are found by changed without a reviewed declaration; "
+                    f"scope={scope} kind={kind.name!r} actual={actual_lookups}"
                 )
     for definition in (
         *instance_message_definitions(),

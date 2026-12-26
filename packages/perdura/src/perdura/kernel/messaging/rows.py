@@ -10,7 +10,7 @@ what a Command costs depends on the rows it names, never on how many exist.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import ClassVar, Final, NamedTuple, Protocol
@@ -58,7 +58,7 @@ class StoredKind[RowT: BaseModel](Protocol):
     def models(self) -> tuple[type[RowT], ...]: ...
 
     @property
-    def lookups(self) -> Container[str]: ...
+    def lookups(self) -> Mapping[str, Callable[..., str | None]]: ...
 
     @property
     def body(self) -> object: ...
@@ -66,6 +66,10 @@ class StoredKind[RowT: BaseModel](Protocol):
     def key(self, row: BaseModel) -> str: ...
 
     def lookup_values(self, row: BaseModel) -> tuple[tuple[str, str], ...]: ...
+
+    def found_by(self, row: BaseModel, lookup: str) -> str | None:
+        """The value of one lookup for this row, None if it is not in it."""
+        ...
 
     def parse(self, body: str) -> RowT: ...
 
@@ -114,6 +118,9 @@ class RowKind[RowT: BaseModel]:
             for name, value_of in self.lookups.items()
             if (value := value_of(own)) is not None
         )
+
+    def found_by(self, row: BaseModel, lookup: str) -> str | None:
+        return self.lookups[lookup](self._own(row))
 
     def parse(self, body: str) -> RowT:
         # A row is what the Host wrote itself, so rules for a manifest or value
@@ -192,6 +199,10 @@ class RowStore(Protocol):
 
     def values(self, kind: str, lookup: str) -> Iterable[str]: ...
 
+    def identities(self, kind: str) -> Iterable[str]:
+        """The key of every row of a kind, without its body."""
+        ...
+
     def count(self, kind: str, lookup: tuple[str, str], after: int) -> int: ...
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]: ...
@@ -221,6 +232,22 @@ def decode_stored[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) ->
             reason=f"{type(error).__name__}: {error}",
             number=stored.number,
         ) from error
+
+
+def _found[RowT: BaseModel](
+    kind: StoredKind[RowT], stored: StoredRow, lookup: tuple[str, str] | None
+) -> RowT:
+    """The object of a row found by a lookup, which must say the asked value."""
+
+    row = decode_stored(kind, stored)
+    if lookup is not None and kind.found_by(row, lookup[0]) != lookup[1]:
+        raise StoredRowInvalid(
+            kind=kind.name,
+            key=stored.key,
+            reason=f"Found by {lookup[0]}={lookup[1]!r}, which it does not say",
+            number=stored.number,
+        )
+    return row
 
 
 class RowReader:
@@ -284,6 +311,13 @@ class RowReader:
             for value in self._asking(kind.name).values(kind.name, "figures")
         )
 
+    def identities[RowT: BaseModel](
+        self, kind: StoredKind[RowT]
+    ) -> tuple[tuple[str, ...], ...]:
+        """The identity of every row of a kind, in no order, without a body."""
+
+        return tuple(map(key_parts, self._asking(kind.name).identities(kind.name)))
+
     def greatest[RowT: BaseModel](
         self, kind: RowKind[RowT], lookup: str
     ) -> RowT | None:
@@ -343,7 +377,7 @@ class RowReader:
         """One bounded page of rows, each with the number to continue from."""
 
         return tuple(
-            (stored.number, decode_stored(kind, stored))
+            (stored.number, _found(kind, stored, page.lookup))
             for stored in self._asking(kind.name).select(kind.name, page)
         )
 

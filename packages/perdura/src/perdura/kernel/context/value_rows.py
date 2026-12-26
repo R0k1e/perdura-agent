@@ -49,9 +49,10 @@ def adopt_values(tx: ContextTransaction, data: AdoptValues) -> None:
 def committed_digests(rows: RowReader) -> frozenset[ResourceDigest]:
     """Every body the Context committed; an opening discards the others."""
 
-    return frozenset(row.digest for row in rows.all(VALUE)) | frozenset(
-        row.digest for row in rows.all(RESOURCE)
-    )
+    # The identity of a value ends with its digest, so no body is read.
+    return frozenset(
+        ResourceDigest(identity[-1]) for identity in rows.identities(VALUE)
+    ) | frozenset(row.digest for row in rows.all(RESOURCE))
 
 
 VALUE_COMMANDS: dict[CommandName, RowCommand[ContextTransaction]] = {

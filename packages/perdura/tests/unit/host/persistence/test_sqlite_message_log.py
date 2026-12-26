@@ -226,19 +226,10 @@ async def test_fresh_store_appends_and_reads_canonical_messages(tmp_path: Path) 
 
 
 @pytest.mark.anyio
-async def test_open_configures_wal_journal_mode_and_normal_synchronous(
+async def test_the_drive_holds_every_commit_of_a_store(
     tmp_path: Path,
     sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
-    """domain.db must use the same durability tradeoff as the runtime diagnostics database.
-
-    The diagnostics store already sets `journal_mode=WAL` and
-    `synchronous=NORMAL`; the Job MessageLog authority is the
-    write path a recorded syscall commits through several times per call, so
-    it must not be left on SQLite's default rollback-journal/FULL pairing,
-    which fsyncs twice per commit.
-    """
-
     db_path = tmp_path / "domain.db"
     log = await SQLiteMessageLog.create_exclusive(
         db_path,
@@ -247,20 +238,12 @@ async def test_open_configures_wal_journal_mode_and_normal_synchronous(
         owner_id=LogOwnerId("test-context"),
         first_rows=_first_rows,
     )
-    try:
-        journal_mode_row = await (
-            await sqlite_connections[log.path.resolve()].execute("PRAGMA journal_mode")
-        ).fetchone()
-        synchronous_row = await (
-            await sqlite_connections[log.path.resolve()].execute("PRAGMA synchronous")
-        ).fetchone()
-    finally:
-        await log.close()
-
-    assert journal_mode_row is not None
-    assert journal_mode_row[0] == "wal"
-    assert synchronous_row is not None
-    assert synchronous_row[0] == 1  # PRAGMA synchronous=NORMAL
+    connection = sqlite_connections[log.path.resolve()]
+    assert await connection.execute_fetchall("PRAGMA journal_mode") == [("wal",)]
+    # FULL, and past the cache of the drive.
+    assert await connection.execute_fetchall("PRAGMA synchronous") == [(2,)]
+    assert await connection.execute_fetchall("PRAGMA fullfsync") == [(1,)]
+    await log.close()
 
 
 @pytest.mark.anyio

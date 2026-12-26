@@ -76,6 +76,7 @@ class TelegramPhone(Phone):
         super().__init__()
         self._updates: list[Json] = []
         self._update_ids = count(1)
+        self._last_update = 0
         self._message_ids = count(1000)
         self._files: dict[str, bytes] = {}
         self.pressed: list[str] = []
@@ -126,12 +127,19 @@ class TelegramPhone(Phone):
     async def handed_over(self) -> None:
         """Wait until the Host has done with everything the person did so far."""
 
-        last = int(str(self._updates[-1]["update_id"]))
+        last = self._last_update
 
         async def read() -> bool | None:
             return self._read_up_to > last or None
 
         await self.person.until(read, "the Host to take the updates")
+
+    def is_told_of_arrival(self, request: VendorRequest) -> bool:
+        """Whether this request confirms the last thing written here."""
+
+        return request.path.endswith("/getUpdates") and (
+            int(request.query["offset"]) > self._last_update
+        )
 
     def refuse_next_send(self) -> None:
         """Answer the next message of the Agent with Telegram's rate limit."""
@@ -146,6 +154,10 @@ class TelegramPhone(Phone):
             offset = int(request.query["offset"])
             with self.changed:
                 self._read_up_to = max(self._read_up_to, offset)
+                # Asking past an update confirms it, and Telegram forgets it.
+                self._updates = [
+                    row for row in self._updates if int(str(row["update_id"])) >= offset
+                ]
                 self.changed.wait_for(
                     lambda: any(
                         int(str(row["update_id"])) >= offset for row in self._updates
@@ -174,7 +186,8 @@ class TelegramPhone(Phone):
 
     def _update(self, content: Json) -> None:
         with self.changed:
-            self._updates.append({"update_id": next(self._update_ids), **content})
+            self._last_update = next(self._update_ids)
+            self._updates.append({"update_id": self._last_update, **content})
             self.changed.notify_all()
 
     def _sender(self) -> Json:

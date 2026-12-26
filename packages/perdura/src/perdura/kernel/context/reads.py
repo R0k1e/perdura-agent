@@ -249,7 +249,7 @@ def newest_page[RowT: BaseModel](
                 found.append(row)
                 if len(found) == limit:
                     break
-        if before is None or (len(read) <= limit and before == read[-1][0]):
+        if not read or (len(read) <= limit and before == read[-1][0]):
             return Page(tuple(found), None)
         if len(found) == limit:
             break

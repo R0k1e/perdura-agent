@@ -21,11 +21,14 @@ from helpers.conversation_runs import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.lost_lookup import lose_a_lookup
 from helpers.queued_inference import (
     QueuedInferenceServer,
+    code_tool_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.json import JsonObject
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -36,6 +39,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
     context_store_root,
 )
+from perdura.infra.persistence.instance.store_layout import store_resources_root
 from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
@@ -127,6 +131,12 @@ def _pages(root: Path, admission: InferenceAdmission) -> None:
     store.write_bytes(content[:size] + b"\xff" * (len(content) - size))
 
 
+def _lookups(root: Path, admission: InferenceAdmission) -> None:
+    """A killed Host's store that lost one lookup from one of its two copies."""
+
+    lose_a_lookup(context_store_path(root, admission.context_id))
+
+
 def _empty(root: Path, admission: InferenceAdmission) -> None:
     context_store_path(root, admission.context_id).write_bytes(b"")
 
@@ -153,6 +163,7 @@ _DAMAGES = pytest.mark.parametrize(
         (_pages, "store_failed"),
         (_empty, "store_failed"),
         (_absent, "store_failed"),
+        (_lookups, "records_invalid"),
     ],
 )
 
@@ -291,8 +302,8 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
 ) -> None:
     """Its workspaces stay readable, but new work needs its declarations.
 
-    The saved configuration of one of its own Inferences is no declaration:
-    nothing a workspace does reads it, so the workspace goes on answering.
+    The saved configuration of one of its own Inferences is no declaration, and
+    no declaration is found by a lookup: the workspace goes on answering then.
     The person sees the cause and can change the Instance, and no other Personal
     Context takes its place.
     """
@@ -315,7 +326,7 @@ async def test_a_damaged_personal_context_leaves_the_host_open(
             )
             row = await _row(host, workspace)
             assert row["availability"] == "available"
-            if damage is _configuration:
+            if damage in {_configuration, _lookups}:
                 await converse(host, workspace, "Still there?")
             else:
                 channel = operator_channel_id(ContextId(workspace))
@@ -521,3 +532,43 @@ async def test_an_enospc_on_one_context_store_stops_only_that_context_during_upg
             await converse(host, workspace, "Space is back?")
             assert (await _row(host, workspace))["availability"] == "available"
         assert _store_format(root, workspace) == PERSISTENCE_FORMAT_REVISION
+
+
+async def test_an_agent_reads_that_a_saved_result_is_lost_and_works_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    with WireRecordingOrigin() as origin:
+        fetch = f"pending = web.request('GET', {origin.url('/large')!r})\nawait pending"
+        async with scripted_inference(
+            root, monkeypatch, (code_tool_turn("Read it.", fetch), "Done.")
+        ) as inference:
+            async with open_lane_host(root) as host:
+                context_id = await personal_context_id(host)
+                await converse(host, context_id, "Read the page")
+            values = store_resources_root(
+                context_store_root(root, ContextId(context_id))
+            )
+            for value in values.rglob("*"):
+                if value.is_file():
+                    value.unlink()
+
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Look again.",
+                        "try:\n    await pending\n"
+                        "except Exception as error:\n    print('READ', error)",
+                    ),
+                    "It is lost.",
+                )
+            )
+            async with open_lane_host(root) as host:
+                before = len(inference.received_payloads)
+                await converse(host, context_id, "Look at it again")
+                prompt, answered = map(
+                    json.dumps, inference.received_payloads[before : before + 2]
+                )
+    assert "The saved content is lost: its file is gone" in prompt
+    read = answered.rsplit("READ", 1)[-1]
+    assert "a stored record it needs is damaged (operation " in read

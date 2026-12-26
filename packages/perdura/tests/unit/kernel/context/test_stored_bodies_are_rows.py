@@ -1,5 +1,7 @@
 """Stored bytes stay while a row names them."""
 
+import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -166,4 +168,13 @@ async def test_an_opening_keeps_the_bytes_of_every_value_and_resource(
         *(item.digest for item in (value, text, body)),
         _digest("file"),
     }
+    await store.log.close()
+
+
+async def test_an_opening_reads_no_value_to_keep_its_bytes(tmp_path: Path) -> None:
+    path, value = tmp_path / "domain.db", _value("value")
+    store = await open_context_store(path, value)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("UPDATE object SET body = X'7b7d' WHERE kind = 'value'")
+    assert await store.read(committed_digests) == {value.digest}
     await store.log.close()

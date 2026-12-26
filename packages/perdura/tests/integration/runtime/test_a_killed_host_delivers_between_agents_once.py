@@ -22,6 +22,7 @@ from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.power_loss import Drive
 from helpers.queued_inference import (
     ProviderRequest,
     QueuedInferenceServer,
@@ -279,3 +280,74 @@ async def test_what_one_agent_sent_another_arrives_once_and_in_order(
                     lambda state: (state.delegations[0].outcome is not None),
                 )
                 assert settled_workspace.delegations[0].outcome is not None
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent programs post notes between a Workspace and its helper.",
+)
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("delivery", ["task", "result"])
+async def test_a_power_loss_leaves_both_sides_of_a_delegation_in_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str, delivery: str
+) -> None:
+    """The store that hands over holds it before the store that receives it."""
+
+    root = tmp_path / "instance"
+    drive = Drive(root, tmp_path / "drive")
+    failed = asyncio.Event()
+    submit = ContextSupervisor.submit
+    wanted = ReceiveDelegation if delivery == "task" else SettleDelegation
+
+    async def submit_at_cut(
+        self: ContextSupervisor, context_id: ContextId, command: Command, **options
+    ) -> AppendReceipt:
+        reached = isinstance(command.data, wanted)
+        if reached and side == "before":
+            drive.fail()
+        receipt = await submit(self, context_id, command, **options)
+        if reached:
+            drive.fail()
+            failed.set()
+        return receipt
+
+    with _HelperInference(*("Noted.",) * 12, tasks={_TASK: _LOGS}) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        inference.answer_when(
+            "Log the entries", execute_python_turn("Hand it over.", _HANDS_OVER)
+        )
+        async with open_lane_host(root) as host:
+            workspace_id = await permitted_workspace_context(host)
+            drive.attach(monkeypatch)
+            monkeypatch.setattr(ContextSupervisor, "submit", submit_at_cut)
+            await post_directed_message(host, workspace_id, "Log the entries")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await failed.wait()
+    monkeypatch.setattr(ContextSupervisor, "submit", submit)
+    drive.restore()
+
+    tasks = {_TASK: _LOGS} if delivery == "task" else {}
+    with _HelperInference(*("Noted.",) * 40, tasks=tasks) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+            workspace = await _until(
+                runtime,
+                workspace_id,
+                lambda state: any(
+                    record.outcome is not None for record in state.delegations
+                ),
+            )
+            (record,) = workspace.delegations
+            (helper_id,) = runtime.state.contexts.descendant_context_ids(workspace_id)
+            helper = await view_context(runtime, helper_id)
+            (item,) = [
+                item for item in helper.work_items if item.delegation is not None
+            ]
+            assert record.work_item_id == item.work_item_id
+            assert item.delegation == record.asked
+            entries = _texts(helper, "log entry ")
+            assert [text for _, text in entries] == [
+                f"log entry {index}" for index in range(_LOGGED)
+            ]
+            assert _texts(workspace, "log entry ") == entries

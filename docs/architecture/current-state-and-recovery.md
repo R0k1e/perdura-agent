@@ -204,6 +204,14 @@ with Personal's cause while the declarations they inherit from it cannot be read
 No other Personal is created. A damaged row of Personal that is no declaration,
 such as the saved configuration of one of its own Inferences, blocks no workspace.
 
+A row is found by its lookups, which stand beside it. A read compares the lookup
+it asked for with what the row says, and names a row that says otherwise as
+damaged. A lost lookup leaves no row to compare. SQLite keeps each lookup twice,
+so after an unclean stop, Host start and the opening of a store compare the two,
+and a store in which they differ is `records_invalid`: work that waits there
+would otherwise stay hidden. How a kind computes its lookups is part of the
+reviewed structures, because older rows keep the values they were written with.
+
 The last four kinds before `other` show no damage, so such a Context is tried
 again. `infra/process/exhausted_resource.py` is the one place that tells them
 apart; damage found first wins, and a missing store is damage. The Context stays

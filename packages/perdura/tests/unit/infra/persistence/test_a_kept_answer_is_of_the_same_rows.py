@@ -97,6 +97,9 @@ class _WithoutSettings:
     def values(self, kind: str, lookup: str) -> Iterable[str]:
         return self._stored.values(kind, lookup)
 
+    def identities(self, kind: str) -> Iterable[str]:
+        return self._stored.identities(kind)
+
     def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
         return self._stored.count(kind, lookup, after)
 

@@ -184,6 +184,9 @@ class _StoredRows:
     def kinds(self) -> tuple[str, ...]:
         return tuple(self.held)
 
+    def identities(self, kind: str) -> tuple[str, ...]:
+        return tuple(row.key for row in self.held.get(kind, ()))
+
     def values(self, kind: str, lookup: str) -> tuple[str, ...]:
         return tuple(
             value

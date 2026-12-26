@@ -178,6 +178,15 @@ def read_stored_row(
     return StoredRow(number, kind, key, body)
 
 
+def lookup_damage_on(connection: sqlite3.Connection) -> str | None:
+    """What SQLite finds wrong with the lookups, whose index holds them again."""
+
+    (found,) = connection.execute(
+        f"PRAGMA integrity_check({OBJECT_LOOKUP_TABLE})"
+    ).fetchone()
+    return None if found == "ok" else str(found)
+
+
 class SQLiteRows:
     """The rows of one store on one connection, inside its open transaction."""
 
@@ -279,6 +288,12 @@ class SQLiteRows:
             (kind, lookup),
         ):
             yield value
+
+    def identities(self, kind: str) -> Iterator[str]:
+        for (key,) in self._connection.execute(
+            "SELECT key FROM object WHERE kind = ?", (kind,)
+        ):
+            yield key
 
     def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
         found = self._connection.execute(_LOOKUP_COUNT_SQL, (kind, *lookup, after))
@@ -481,6 +496,10 @@ class CommandRows(SQLiteRows):
         self._write_kind(kind)
         return super().values(kind, lookup)
 
+    def identities(self, kind: str) -> Iterator[str]:
+        self._write_kind(kind)
+        return super().identities(kind)
+
     def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
         self._write_kind(kind)
         return super().count(kind, lookup, after)
@@ -524,6 +543,7 @@ __all__ = [
     "OBJECT_TABLES",
     "CommandRows",
     "SQLiteRows",
+    "lookup_damage_on",
     "read_stored_row",
     "stored_row",
 ]

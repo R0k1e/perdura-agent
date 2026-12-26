@@ -70,3 +70,9 @@ in a fixed order: a live awaiting coroutine, a matching message subscription,
 then the wake table. A fact delivered twice is deduplicated by its identity;
 a consumer lost to a restart passes the fact to the next consumer in that
 order.
+
+Neither a killed process nor a power loss loses a committed fact: the drive holds
+each commit before it is answered, and so before code, a call or a send begins,
+a permission counts, a sender is told that its input arrived, another store
+hears of it, or a file is deleted. What had begun and had not committed its end
+reads as unknown and is not repeated.

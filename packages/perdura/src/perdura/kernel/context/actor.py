@@ -8,6 +8,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
 )
+from functools import partial
 from typing import Protocol
 
 import anyio
@@ -18,6 +19,7 @@ from perdura.kernel.actor.log_advance_observer import (
 )
 from perdura.kernel.actor.ref import ActorMailbox, ActorRef, ActorRequest
 from perdura.kernel.context.interrupted_request import (
+    OpenModelRequest,
     OpenRequestReader,
     no_open_request,
 )
@@ -116,9 +118,11 @@ class ContextActor:
         return self._mailbox.fault_cause
 
     async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
+        # Read here: the event loop writes it while the store's thread runs.
+        begin = partial(self._begin, self._open_request(self._context_id))
         with self._committing() as committed_at:
             committed = await execute_command(
-                self._message_log, self._commands, request.input, self._begin
+                self._message_log, self._commands, request.input, begin
             )
             receipt, transaction = committed
             if transaction is not None:
@@ -131,16 +135,18 @@ class ContextActor:
             self._publish(transaction)
 
     def _begin(
-        self, rows: RowStore, position: LogPosition, command: Command
+        self,
+        open_request: OpenModelRequest | None,
+        rows: RowStore,
+        position: LogPosition,
+        command: Command,
     ) -> ContextTransaction:
         del command
         if position != self._position:
             raise ConcurrentWriterDetected(
                 expected_position=self._position, actual_position=position
             )
-        return ContextTransaction(
-            rows, position, open_request=self._open_request(self._context_id)
-        )
+        return ContextTransaction(rows, position, open_request=open_request)
 
     def _publish(self, transaction: ContextTransaction) -> None:
         """Tell who listens that the log moved. A commit stands without them."""

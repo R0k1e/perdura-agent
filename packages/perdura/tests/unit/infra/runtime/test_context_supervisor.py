@@ -1,5 +1,7 @@
 """Native Context residency opens durable owners without coupling sibling faults."""
 
+import threading
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -21,7 +23,9 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.dashboard_projection_families import families_for_message_names
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.infra.runtime import context_supervisor
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
@@ -385,3 +389,58 @@ async def test_an_owner_that_opens_while_the_lifetime_ends_ends_with_it(
         await opens.wait()
         await anyio.wait_all_tasks_blocked()
         stopped.set()
+
+
+@pytest.mark.anyio
+async def test_a_new_context_opens_though_its_owner_is_released_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Between the store of a new Context and its opening nobody asks its owner."""
+
+    owner = ContextId("personal")
+    directory = admit_context_intent(
+        ContextDirectory(),
+        ContextProvisioningIntent(
+            initial_responsible=responsible_descriptor(owner),
+            initial_declarations=ContextDeclarations(),
+            parent_endpoint=None,
+            context_id=owner,
+            parent_context_id=None,
+            layer=AgentRole.PERSONAL,
+            operation_id=OperationId("create"),
+            title="Personal",
+            instructions="Work",
+        ),
+        MessageId("provisioned"),
+    )
+    asked_on: list[threading.Thread] = []
+
+    def no_request(_context_id: ContextId) -> None:
+        asked_on.append(threading.current_thread())
+
+    supervisor = ContextSupervisor(
+        diagnostics=BindableRuntimeDiagnosticSink(),
+        activity=LogAdvanceHub(location="Context integration activity"),
+        instance_root=tmp_path,
+        directory=lambda: directory,
+        artifacts=replace(bare_context_artifacts(tmp_path), open_request=no_request),
+        clock=lambda: OccurredAt(1),
+        mailbox_capacity=4,
+        command_timeout_seconds=5,
+        shutdown_timeout_seconds=5,
+    )
+
+    def read_and_released(path, context_id, question):
+        answer = read_context_rows(path, context_id, question)
+        assert anyio.from_thread.run(supervisor.release, context_id)
+        return answer
+
+    monkeypatch.setattr(context_supervisor, "read_context_rows", read_and_released)
+    async with supervisor.running():
+        opened = await supervisor.ensure_context(directory.entries[0])
+        directory = acknowledge_context_ready(
+            directory, owner, MessageId("provisioned"), opened
+        )
+        assert (await supervisor.now(owner)).record.opened_message_id == opened
+    # The event loop writes what this reads, so no other thread may ask it.
+    assert set(asked_on) == {threading.current_thread()}

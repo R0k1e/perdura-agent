@@ -62,6 +62,7 @@ from perdura.infra.persistence.message_log.schema import (
 from perdura.infra.persistence.message_log.sqlite import (
     MessageLogStoreAlreadyExists,
     SQLiteMessageLog,
+    require_whole_lookups,
 )
 from perdura.infra.process.exhausted_resource import (
     failure_to_try_again,
@@ -827,6 +828,11 @@ class ContextSupervisor:
         async with self._open_lock(context_id):
             self.require_available(context_id)
             try:
+                # A lost lookup would hide the work that asks for an owner.
+                await to_thread.run_sync(
+                    require_whole_lookups,
+                    context_store_path(self._instance_root, context_id),
+                )
                 return await self._answer(entry, question)
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
@@ -1034,7 +1040,8 @@ class ContextSupervisor:
             raise ValueError(
                 "Context store requires its exact committed Instance intent"
             )
-        owner = await self._owner(committed)
+        # Opening the owner of a new Context creates its store.
+        await self._owner(committed)
         metadata = await self._answer(committed, context_of)
         if (
             metadata.provisioning_message_id != entry.provisioning_message_id
@@ -1054,6 +1061,8 @@ class ContextSupervisor:
         command_id = derive_downstream_command_id(
             entry.provisioning_message_id, OPEN_CONTEXT
         )
+        # Taken again: an owner that nothing asks may be released meanwhile.
+        owner = await self._owner(committed)
         await owner.actor.ref.ask(
             Command(
                 command_id=command_id,

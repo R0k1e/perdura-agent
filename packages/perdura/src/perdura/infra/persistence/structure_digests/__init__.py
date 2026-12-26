@@ -30,6 +30,7 @@ from perdura.infra.persistence.structure_digests import (
     context_value,
     context_work,
     instance,
+    lookups,
 )
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
 
@@ -89,10 +90,19 @@ CONTEXT_ROW_STRUCTURES = _joined(
     )
 )
 INSTANCE_ROW_STRUCTURES = instance.ROWS
+LOOKUP_STRUCTURES = {
+    (scope, kind): structure
+    for scope, declared in (
+        ("context", lookups.CONTEXT_LOOKUPS),
+        ("instance", lookups.INSTANCE_LOOKUPS),
+    )
+    for kind, structure in declared.items()
+}
 
 __all__ = [
     "CONTEXT_ROW_STRUCTURES",
     "INSTANCE_ROW_STRUCTURES",
+    "LOOKUP_STRUCTURES",
     "PERSISTED_STRUCTURES",
     "PersistedStructure",
 ]
