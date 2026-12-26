@@ -13,7 +13,7 @@ statement = "Assigned by the coordinating Agent on 2026-12-26 under the consolid
 
 [change.contract]
 approved_base = "7f8b93313e9281a36d29c3a53bd0692b3a51dc37" # pragma: allowlist secret
-version = 2
+version = 3
 
 [[change.contract.requirements]]
 id = "REQ-001"
@@ -43,7 +43,7 @@ acceptance = ["A Context that cannot be read does not keep the others from being
 [[change.contract.requirements]]
 id = "REQ-006"
 outcome = "The packages an Agent installed are lost only when they are absent or damaged, and it is told."
-acceptance = ["Code whose Python environment or package list cannot be read does not start and names the cause; both stay and the next start uses them.", "Packages that could not be installed again stay listed, also after further installs, and the next start tries again.", "The first code on an environment that lacks packages is told so."]
+acceptance = ["Code whose Python environment or package list cannot be read does not start and names the cause; both stay and the next start uses them.", "Packages that could not be installed again stay listed, also after further installs, and the next start tries again.", "The first code on an environment that lacks packages, or that was built anew for whatever cause, is told that packages and files code put there may be missing."]
 
 [[change.contract.requirements]]
 id = "REQ-007"
