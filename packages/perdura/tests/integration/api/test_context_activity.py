@@ -179,12 +179,19 @@ async def _global_activity(
 
     with monkeypatch.context() as unavailable:
         unavailable.setattr(LocalContextActivityReads, "read", unavailable_read)
-        failed = await host.http.post(
+        partial = await host.http.post(
             "/ui-api/v1/activity/query",
             json={"filter": "work", "cursor": continuation},
         )
-        assert failed.status_code == 503, failed.text
-        assert failed.json()["detail"]["code"] == "unavailable"
+    # One Context that cannot open is named; the page keeps what the others hold.
+    assert partial.status_code == 200, partial.text
+    page = partial.json()
+    assert [item["context_id"] for item in page["unavailable"]] == [owners[0]]
+    assert page["sources"] == first["sources"]
+    assert {row["context_id"] for row in first["items"] + page["items"]} == {
+        *(row["context_id"] for row in first["items"]),
+        owners[1],
+    }
     created = await host.http.post(
         "/ui-api/v1/contexts",
         headers=headers("global-later", "global-later"),

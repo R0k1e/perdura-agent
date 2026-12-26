@@ -596,7 +596,9 @@ class DashboardGlobalActivityPage(_ActivityView):
     items: tuple[DashboardWorkActivityItem, ...]
     next_cursor: DashboardGlobalActivityCursor | None = None
     # This page holds nothing these recorded, also when a cursor froze them.
-    unavailable: tuple[PublicUnavailableContext, ...] = ()
+    unavailable: tuple[PublicUnavailableContext, ...] = Field(
+        default=(), exclude_if=lambda contexts: not contexts
+    )
 
     @model_validator(mode="after")
     def validate_frozen_page(self) -> Self:

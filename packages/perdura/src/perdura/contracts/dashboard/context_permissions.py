@@ -38,7 +38,9 @@ class DashboardPermissionObjectCatalogView(BaseModel):
     objects: tuple[PermissionObject, ...]
     # Each is still in `objects`; its channels and Plugins are not known now, and
     # no permission that names one of them was taken back.
-    unavailable: tuple[PublicUnavailableContext, ...] = ()
+    unavailable: tuple[PublicUnavailableContext, ...] = Field(
+        default=(), exclude_if=lambda contexts: not contexts
+    )
 
 
 class ContextPermissionsPatchRequest(BaseModel):

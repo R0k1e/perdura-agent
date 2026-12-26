@@ -286,7 +286,9 @@ class DashboardWorkspaceResultListView(_ContextView):
     observed_at: OccurredAt
     sources: tuple[DashboardWorkspaceResultSourceView, ...]
     items: tuple[DashboardContextResultView, ...]
-    unavailable: tuple[PublicUnavailableContext, ...] = ()
+    unavailable: tuple[PublicUnavailableContext, ...] = Field(
+        default=(), exclude_if=lambda contexts: not contexts
+    )
 
 
 class DashboardContextResultDetailView(_ContextView):
