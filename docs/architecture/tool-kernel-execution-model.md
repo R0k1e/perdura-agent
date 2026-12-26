@@ -347,7 +347,9 @@ No CodeRun deadline and no uniform syscall ceiling exist. A call that only
 reads or commits runtime-owned state, spawns a local process and returns, or
 returns a Handle carries no wall clock, because Host event-loop scheduling
 under load is not the operation's work and a short number would stop a correct
-commit with an unknown outcome. An expired timeout raises the standard
+commit with an unknown outcome. Awaiting other work counts against no limit of
+the await: it ends when the work ends, at the work's own timeout, or when the
+awaiting code stops, and only reading the finished result is timed. An expired timeout raises the standard
 `TimeoutError` in the Agent's code, which its own `except` can catch; an
 operation whose result is not known raises `OperationOutcomeUnknown`. A call
 stopped in flight is recorded `outcome_unknown`, because a cancelled provider

@@ -216,13 +216,14 @@ class SyscallCeilingScope:
     """The guard's scope for one provider call, and what it does not count.
 
     A class ceiling bounds the provider's own work. Command admission, an
-    Actor committing a Command and a read of a Context's rows are runtime work, and on a loaded Host either
-    alone can outlive a one-second ceiling. While such a wait is
-    in flight the scope is bounded by what the Step has available instead, and
-    when the last overlapping wait ends the ceiling resumes with the time the
-    waits took added back. A wait for a person's decision is not bounded at
-    all: neither the ceiling nor what the Step has available counts it, so a
-    call approved late still has its whole limit.
+    Actor committing a Command and a read of a Context's rows are runtime work,
+    and on a loaded Host either alone can outlive a one-second ceiling. Awaited
+    work takes the time it takes, and only reading its result is the call's own.
+    While such a wait is in flight the scope is bounded by what the Step has
+    available instead, and when the last overlapping wait ends the ceiling
+    resumes with the time the waits took added back. A wait for a person's
+    decision is not bounded at all: neither the ceiling nor what the Step has
+    available counts it, so a call approved late still has its whole limit.
     """
 
     def __init__(
@@ -344,7 +345,7 @@ def outside_the_syscall_ceiling_for_a_person() -> Iterator[None]:
 
 @contextmanager
 def outside_the_syscall_ceiling() -> Iterator[None]:
-    """Run a runtime admission or Actor reply wait outside a provider's ceiling.
+    """Wait for the runtime, or for other work to end, outside a call's ceiling.
 
     On a worker thread of the call it leaves the ceiling as it is.
     """

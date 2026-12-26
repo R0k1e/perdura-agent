@@ -575,6 +575,56 @@ async def test_a_stopped_host_leaves_the_download_unknown_and_nothing_of_it(
     assert origin.asked == {_GATED: 1}
 
 
+_BOUND_EACH_CALL = """
+from perdura.abi.execution.context import ExecutionContextSettingsPatch
+await workspace.settings.configure(
+    ExecutionContextSettingsPatch(operation_timeout=1.0), reason='Bound each call'
+)
+"""
+
+
+@pytest.mark.parametrize("stopped", ["the code", "the Host"])
+async def test_a_wait_past_every_limit_ends_at_once_when_it_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    """The origin answers only afterwards, so nothing but the stop ends the wait."""
+
+    root = tmp_path / "instance"
+    with StreamingOrigin() as origin:
+        async with _model(root, monkeypatch) as inference:
+            async with _workspace_of(root, inference) as work:
+                awaits = f"await web.download({origin.url(_GATED)!r}, filename='a.bin')"
+                await work.run("await-the-sheet", _BOUND_EACH_CALL + awaits)
+                waiting = await work.once(
+                    lambda view: len(view.open_operations) == 2, "the code to wait"
+                )
+                await anyio.sleep(2)
+                if stopped == "the code":
+                    cancelled = await work.host.sdk.contexts.cancel(
+                        SdkContextId(work.context_id),
+                        PublicContextControlRequest(
+                            expected_revision=waiting.record.control_revision
+                        ),
+                        idempotency_key=IdempotencyKey("stop-this-code"),
+                    )
+                    assert isinstance(cancelled, Success), cancelled
+                    ended = await work.once(
+                        lambda view: bool(view.code_run_ends)
+                        and len(view.open_operations) == 1,
+                        "the code and its wait to end",
+                    )
+                    assert ended.code_run_ends[0].outcome is CodeRunOutcome.CANCELLED
+                    (download,) = ended.open_operations
+                    assert download.request.name == _DOWNLOAD
+                    origin.release.set()
+                    await work.nothing_open()
+                    whole = {"a.bin": block_payload(2 * _BLOCK)}
+                    assert _files(root, work.context_id) == whole
+            if stopped == "the Host":
+                assert not origin.release.is_set()
+                assert _files(root, work.context_id) == {}
+
+
 def _killed_in_a_download(root: Path, connection: Connection, cut: str) -> None:
     """Hold the Host while the file is half written, or once it is whole."""
 

@@ -57,6 +57,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.syscall_budget import outside_the_syscall_ceiling
 from perdura.abi.execution.syscall_wait import bound_code_end
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
@@ -2580,12 +2581,15 @@ class RunOwnedOperationExecutor(
         prepared: _PreparedOperationResult,
         subscription: ContextLogAdvanceSubscription,
     ) -> None:
+        """Wait until the work ended: its time is not the time of reading it."""
+
         while True:
             async with self.coordinator.hold():
                 record = await self._authorized_operation_result_held(prepared)
             if record.outcome is not None:
                 return
-            await subscription.receive()
+            with outside_the_syscall_ceiling():
+                await subscription.receive()
 
     def _web_transfer_source_arguments(
         self, source: NativeOperationRecord
