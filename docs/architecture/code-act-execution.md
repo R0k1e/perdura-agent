@@ -114,6 +114,9 @@ that it did not start.
 A CodeRun that settles after its Context's instructions changed is cancelled,
 and its settlement names that change as the cause, whether its next call was
 refused or the Host cancelled it first.
+Code that a person or the model cancelled settles the same way when it ends
+with an error: the refusal of a call can reach it before the cancellation
+does, and its cleanup can raise. Code that succeeded first stays `succeeded`.
 
 A CodeRun runs under the security flags of the Inference that submitted
 it. A subscription records the flags of the request that registered it,

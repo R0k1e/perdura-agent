@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_store import CONTEXT
@@ -29,6 +30,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
     RecordedSyscallCancelled,
+    RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallOutcomeUnknown,
     RecordedSyscallSuccess,
@@ -41,6 +43,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.syscall_wait import bind_wait_abandonment
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
     TOOL_OUTCOME_SYSCALL,
@@ -346,6 +349,21 @@ async def test_only_a_cancelled_card_makes_started_work_unknown(
     row = await contexts.row()
     assert row is not None
     assert row.outcome is outcome
+
+
+async def test_a_wait_that_fails_tells_the_code_its_own_reason(
+    contexts: _Contexts,
+) -> None:
+    async def ended() -> None:
+        raise ValueError("The Handle names no work")
+
+    with bind_wait_abandonment(anyio.Event()):
+        reply = await _effects(contexts, _Call(_answer, before_start=ended))(
+            _request(contexts, "operation.result.read")
+        )
+
+    assert isinstance(reply.outcome, RecordedSyscallFailure)
+    assert "The Handle names no work" in reply.outcome.error.agent_sentence
 
 
 async def test_a_limit_the_work_keeps_itself_is_recorded(contexts: _Contexts) -> None:

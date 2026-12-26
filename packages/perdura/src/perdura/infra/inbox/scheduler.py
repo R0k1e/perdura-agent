@@ -1709,11 +1709,17 @@ class ContextLanes:
             if settlement.claim != claim:
                 raise ValueError("Code executor returned another claim")
             interrupted = settlement.outcome is CodeRunOutcome.INTERRUPTED
+            if settlement.outcome is CodeRunOutcome.FAILED:
+                # The refusal of its next call can end code before the lane
+                # reads what refused it.
+                with anyio.CancelScope(shield=True):
+                    await self._observe_code_cancellation()
             if (
-                settlement.outcome is CodeRunOutcome.CANCELLED or interrupted
+                settlement.outcome in {CodeRunOutcome.CANCELLED, CodeRunOutcome.FAILED}
+                or interrupted
             ) and active.cancellation_detail is not None:
-                # A cancelling CodeRun settles cancelled, even when its
-                # process died before the cancellation reached its end.
+                # A cancelling CodeRun settles cancelled, even when its code
+                # raised another error or its process died on the way.
                 settlement = settlement.model_copy(
                     update={
                         "outcome": CodeRunOutcome.CANCELLED,

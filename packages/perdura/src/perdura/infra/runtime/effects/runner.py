@@ -111,6 +111,9 @@ from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.task_group_support import (
+    unwrap_lone_task_group_failure,
+)
 from perdura.kernel.syscall.commands import OperationEnd, RecordSyscallRequest
 from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.kernel.syscall.outcome_lookup import recorded_outcome
@@ -411,7 +414,10 @@ class ContextEffects:
         if abandoned is None or request.name not in WAIT_ONLY_SYSCALLS:
             return await carry_out()
         outcome: RecordedSyscallOutcome | None = None
-        async with anyio.create_task_group() as group:
+        async with (
+            unwrap_lone_task_group_failure(),
+            anyio.create_task_group() as group,
+        ):
 
             async def end_when_abandoned() -> None:
                 await abandoned.wait()
