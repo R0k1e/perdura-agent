@@ -9,14 +9,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from pathlib import Path
+from zipfile import ZipFile
 
 import anyio
 import grpc
@@ -34,7 +37,9 @@ from opentelemetry.proto.collector.trace.v1 import (
     trace_service_pb2,
     trace_service_pb2_grpc,
 )
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -274,6 +279,102 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
                 assert {record["context_id"] for record in records} == {watch}
                 assert len(await _diagnostics(commands, watch, "--limit", "1")) == 1
 
+                # Keep one completed workspace for observe and export checks.
+                inference.enqueue_response(
+                    execute_python_turn("Steady work.", return_expression())
+                )
+                steady = await _create_workspace(origin, token, "Steady desk")
+                await inference.await_script_consumed()
+
+                # `observe` reads work while the Host is running.
+                obs_ctx = json.loads(
+                    await commands.local("observe", "context", "--context-id", steady)
+                )
+                assert obs_ctx["context_id"] == steady
+                obs_usage_ctx = json.loads(
+                    await commands.local("observe", "usage", "--context-id", steady)
+                )
+                assert obs_usage_ctx["summary"]["model_call_count"] >= 1
+                obs_usage_inst = json.loads(await commands.local("observe", "usage"))
+                assert obs_usage_inst["total"]["model_call_count"] >= 1
+                obs_usage_since = json.loads(
+                    await commands.local("observe", "usage", "--since", "1h")
+                )
+                assert obs_usage_since["since"] is not None
+                obs_res = json.loads(await commands.local("observe", "resources"))
+                assert "series" in obs_res
+                obs_wakes = json.loads(
+                    await commands.local("observe", "wakes", "--context-id", steady)
+                )
+                assert obs_wakes["summary"]["inferences"] >= 1
+                obs_maint = json.loads(
+                    await commands.local(
+                        "observe", "maintenance", "--context-id", steady
+                    )
+                )
+                assert "rows" in obs_maint
+
+                # `export` commands work while the Host is running.
+                run_traj = tmp_path / "running-trajectory.zip"
+                assert json.loads(
+                    await commands.local(
+                        "export",
+                        "trajectory",
+                        "--context-id",
+                        steady,
+                        "--output",
+                        str(run_traj),
+                    )
+                ) == {"output": str(run_traj)}
+                with ZipFile(run_traj) as archive:
+                    assert "manifest.json" in archive.namelist()
+                    assert "canonical/code_runs.jsonl" in archive.namelist()
+
+                run_diag = tmp_path / "running-diagnose.zip"
+                assert json.loads(
+                    await commands.local(
+                        "export", "diagnose", "--output", str(run_diag)
+                    )
+                ) == {"output": str(run_diag)}
+                with ZipFile(run_diag) as archive:
+                    assert "runtime-evidence.json" in archive.namelist()
+
+                # Reads succeed and offline writes refuse while the Host holds the Instance.
+                assert "models" in json.loads(await commands.local("settings", "get"))
+                refused_settings = await commands.run(
+                    "--instance", str(instance), "settings", "set", "--seed", "7"
+                )
+                assert refused_settings.returncode == 2
+                assert "INSTANCE_IN_USE" in refused_settings.stderr.decode()
+                assert "providers" in json.loads(
+                    await commands.local("provider", "list")
+                )
+                inference.enqueue_response("ok")
+                assert (
+                    json.loads(await commands.local("provider", "test"))["ok"] is True
+                )
+                refused_provider = await commands.run(
+                    "--instance",
+                    str(instance),
+                    "provider",
+                    "set",
+                    "--model-id",
+                    "fake-model",
+                    "--effort",
+                    "low",
+                )
+                assert refused_provider.returncode == 2
+                assert "INSTANCE_IN_USE" in refused_provider.stderr.decode()
+                refused_uninstall = await commands.run(
+                    "--instance", str(instance), "uninstall", "--yes"
+                )
+                assert refused_uninstall.returncode == 1
+                assert "Dashboard:" in await commands.local("dashboard", "--no-open")
+                tok_path_text = (await commands.local("api-token", "path")).strip()
+                assert Path(tok_path_text).is_file()
+                rotated_path = (await commands.local("api-token", "rotate")).strip()
+                assert rotated_path == tok_path_text
+
                 # `plugin-deps` reports and installs what a Plugin declares (C10).
                 status = await commands.local("plugin-deps", "status", "feishu")
                 assert status.startswith("feishu: installed lark-oapi")
@@ -281,6 +382,117 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
             # A stopping Host flushes the spans it still holds (C25).
             assert collector.services == {"ledger-desk"}
             assert collector.span_names
+
+            # Stopped-Host parity: reads/exports/mutations succeed; online-only commands refuse.
+            assert "stopped" in (await commands.local("stop")).lower()
+            assert (
+                await commands.run(
+                    "--instance", str(instance), "dashboard", "--no-open"
+                )
+            ).returncode == 2
+            assert (
+                await commands.run("--instance", str(instance), "api-token", "rotate")
+            ).returncode == 2
+            assert (
+                await commands.run(
+                    "context",
+                    "list",
+                    "--connect",
+                    "http://127.0.0.1:1",
+                    "--api-token-file",
+                    str(token_file),
+                )
+            ).returncode == 2
+            assert (
+                json.loads(
+                    await commands.local("observe", "context", "--context-id", steady)
+                )["context_id"]
+                == steady
+            )
+            assert (
+                json.loads(await commands.local("observe", "usage"))["total"][
+                    "model_call_count"
+                ]
+                >= 1
+            )
+            assert (
+                json.loads(await commands.local("observe", "wakes"))["summary"][
+                    "inferences"
+                ]
+                >= 1
+            )
+            assert "rows" in json.loads(await commands.local("observe", "maintenance"))
+            assert "series" in json.loads(await commands.local("observe", "resources"))
+            stopped_traj = tmp_path / "stopped-trajectory.zip"
+            assert json.loads(
+                await commands.local(
+                    "export",
+                    "trajectory",
+                    "--context-id",
+                    steady,
+                    "--output",
+                    str(stopped_traj),
+                )
+            ) == {"output": str(stopped_traj)}
+            assert (
+                json.loads(await commands.local("settings", "set", "--seed", "13"))[
+                    "seed"
+                ]
+                == 13
+            )
+            inference.enqueue_response("ok")
+            assert json.loads(await commands.local("provider", "test"))["ok"] is True
+
+            # Damaged row: instance-wide observe and diagnose name it and show the rest.
+            damaged_instance = tmp_path / "damaged-instance"
+            shutil.copytree(instance, damaged_instance)
+            damaged_db = context_store_path(damaged_instance, ContextId(watch))
+            with closing(sqlite3.connect(damaged_db)) as database:
+                database.execute(
+                    "UPDATE object SET body = ? WHERE kind = 'context'",
+                    (b"corrupted-not-valid",),
+                )
+                database.commit()
+            damaged_commands = Commands(environment, damaged_instance)
+            damaged_usage = json.loads(await damaged_commands.local("observe", "usage"))
+            assert watch in damaged_usage["unavailable_context_ids"]
+            assert any(ws["context_id"] == steady for ws in damaged_usage["workspaces"])
+            damaged_wakes = json.loads(await damaged_commands.local("observe", "wakes"))
+            assert watch in damaged_wakes["unavailable_context_ids"]
+            assert damaged_wakes["summary"]["inferences"] >= 1
+            damaged_maint = json.loads(
+                await damaged_commands.local("observe", "maintenance")
+            )
+            assert watch in damaged_maint["unavailable_context_ids"]
+            damaged_diag = tmp_path / "damaged-diagnose.zip"
+            assert json.loads(
+                await damaged_commands.local(
+                    "export", "diagnose", "--output", str(damaged_diag)
+                )
+            ) == {"output": str(damaged_diag)}
+            with ZipFile(damaged_diag) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+                evidence = json.loads(archive.read("runtime-evidence.json"))
+            assert manifest["evidence_status"] == "partial"
+            assert any(
+                item["code"] == "message_log_unreadable" and watch in item["message"]
+                for item in manifest["collector_diagnostics"]
+            )
+            assert any(ctx["context_id"] == steady for ctx in evidence["contexts"])
+
+            # Isolated uninstall inside tmp_path: --keep-data keeps, full removes.
+            uninstall_home = tmp_path / "uninstall-home"
+            uninstall_instance = uninstall_home / ".perdura"
+            shutil.copytree(instance, uninstall_instance)
+            uninstall_env = host_subprocess_environment(
+                HOME=str(uninstall_home),
+                PERDURA_INSTANCE_DIR=str(uninstall_instance),
+            )
+            uninstall_commands = Commands(uninstall_env, uninstall_instance)
+            await uninstall_commands.local("uninstall", "--keep-data", "--yes")
+            assert uninstall_instance.exists()
+            await uninstall_commands.local("uninstall", "--yes")
+            assert not uninstall_instance.exists()
 
         commands.environment["PATH"] = (
             f"{bin_dir}{os.pathsep}{commands.environment['PATH']}"
