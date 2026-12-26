@@ -287,7 +287,7 @@ always-allow entry, or all-objects grant does not.
 
 A leaving is the only thing the approval policy decides.
 `resolve_context_permissions` allows every other non-messaging requirement that
-is not an exact channel or exact MCP server revocation. An MCP server is
+no stored none rule refuses. An MCP server is
 allowed by default; a stored none rule for its exact object refuses it, and a
 remote server's own reconnects, streams and answers to server messages re-check
 that object against the owning Context's current lineage before each request,

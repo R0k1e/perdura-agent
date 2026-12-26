@@ -1040,8 +1040,9 @@ technical detail.
 `request_approval` can recover the existing request Handles for
 those same requirements; it is not a second permission question the Agent must
 post after every failure. Approval does not replay a failed invocation: a new
-call must pass current authorization. Non-interactive and explicit `none`
-refusals create no card. Tool names, argument selectors and source tags grant
+call must pass current authorization. Non-interactive
+refusals create no card; the card for an explicit `none` names that rule and
+can change it. Tool names, argument selectors and source tags grant
 no authority over the resulting objects.
 
 A configuration provider additionally declares which of its fields are the

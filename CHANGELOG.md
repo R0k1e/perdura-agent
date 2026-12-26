@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- Stored permission rules of level `none` on services, secret bindings, MCP
+  servers, channels, webhook endpoints, browser workspaces, the Plugin catalog
+  and Python environments now forbid their use, also rules stored by an earlier
+  version. Rules of level `none` on files, network addresses, Plugins and
+  commands from 0.1.4 are dropped; the sandbox mode and always-allow decide
+  those.
+
 ## [0.1.4] - 2026-12-21
 
 - Host startup and Context reads assemble stored Context state off the main

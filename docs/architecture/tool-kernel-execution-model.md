@@ -237,8 +237,16 @@ an ancestor or blanket rule says that its effect is broader.
 
 The same resolver is the entry point for every typed object. Filesystem,
 network, Plugin binding, and execution-environment objects are the five sandbox
-leavings. An exact channel none revokes that channel; any other channel use
-stays allowed, and an all-objects none does not revoke a channel. Messaging
+leavings, which no stored rule decides, nor does one decide a Context or the
+Agent's own running work. For every other object, a stored none that names it
+refuses it, whatever else allows it. An
+all-objects none refuses what work reaches outside its Context: accounts,
+counterparts, channels, MCP servers, services, secret bindings and requests a
+person answers. It leaves what the Context itself runs on. A use that no call
+asks for, such as a webhook delivery, a send or a token renewal, meets the same
+decision through `require_not_forbidden`. The model an Agent thinks with is
+refused only by a rule that names its service or its key, and the inference
+then ends with that reason. Messaging
 accounts and counterparts are requestable unless a current none blocks them.
 A fresh authenticated setup proves only that Context's exact account and
 setup-person conversation: the selected enabled profile, the admitted
@@ -247,7 +255,7 @@ configuration, a profile name, credential bytes, and an operator-written
 profile do not. Retained email acquisitions and native queued deliveries prove
 only the effect and target they still hold. Context, browser, MCP, Plugin
 catalog, Python environment, secret binding, webhook, runtime resource, and
-service uses inside the sandbox stay allowed. Role, lifecycle, ambiguous
+service uses inside the sandbox are otherwise allowed. Role, lifecycle, ambiguous
 identity, and a stale or unrelated source stay structural refusals. A durable
 pre-effect operation whose recorded request is a complete Host effect resumes
 while its Context is open, including after

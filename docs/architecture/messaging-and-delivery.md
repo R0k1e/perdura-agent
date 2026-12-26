@@ -241,7 +241,8 @@ the missing-authority cards and fails the current call without running its
 effect. Its response Message and the ordinary grant or durable-policy Commands
 are one atomic Context decision. An answer does not replay that failed call:
 the Agent must issue a new call, which checks current authority again.
-Non-interactive execution and explicit `none` refusals create no approval card.
+Non-interactive refusals create no approval card. The card for an explicit
+`none` names the blocking rule, and only changing that rule allows the call.
 Model-configuration failures expose only the selected model and retained request
 identities, never the endpoint or credential requirements. Shell
 execution has no separate elevation response, subject, capability, or approval
