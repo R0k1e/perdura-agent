@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { WarningDiamond } from "@phosphor-icons/react";
-import { Grid, Row } from "@/primitives/StyleUtilities";
+import { Grid, Row, Text } from "@/primitives/StyleUtilities";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 
 /** The one card a person sees while no Dashboard can open. */
@@ -21,13 +21,14 @@ export function BootAlert({ icon = <WarningDiamond size={18} weight="bold" />, t
   );
 }
 
-export function BootProgress({ apiRootUrl, body, kicker, title }: { apiRootUrl: string; body: string; kicker: string; title: string }) {
+export function BootProgress({ apiRootUrl, body, kicker, progress = null, title }: { apiRootUrl: string; body: string; kicker: string; progress?: string | null; title: string }) {
   return (
     <BootCard>
       <LoadingIndicator label={title} size="lg" />
       <span className="kicker">{kicker}</span>
       <h1>{title}</h1>
       <p>{body}</p>
+      {progress === null ? null : <Text as="p" role="metadata">{progress}</Text>}
       <code>{apiRootUrl}</code>
     </BootCard>
   );

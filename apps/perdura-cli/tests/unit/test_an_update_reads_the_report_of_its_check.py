@@ -6,7 +6,12 @@ import json
 from pathlib import Path
 
 import pytest
-from perdura.cli.version_switch import SourceCheckout, confirm_installed_host
+from perdura.cli.version_switch import (
+    HostPatience,
+    SourceCheckout,
+    StepFailed,
+    confirm_installed_host,
+)
 
 _REPORT = json.dumps(
     {
@@ -37,3 +42,80 @@ def test_the_report_counts_however_much_the_host_logs_after_it(
     confirm_installed_host(checkout, tmp_path / "instance")
 
     assert told in capsys.readouterr().err
+
+
+def _checkout(root: Path, script: str) -> SourceCheckout:
+    checkout = SourceCheckout(root=root, git="git", bash="bash")
+    checkout.launcher.parent.mkdir(parents=True)
+    checkout.launcher.write_text(f"#!/bin/sh\n{script}\n")
+    checkout.launcher.chmod(0o755)
+    return checkout
+
+
+def test_a_host_that_says_how_far_it_is_is_waited_for(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """400 s pass before each line, and each line starts the wait anew."""
+
+    script = "\n".join(
+        f"echo 'log head - [upgrade progress] converting this Instance: store {step} of 4'\n"
+        f"while [ ! -e {tmp_path}/heard-{step} ]; do sleep 0.02; done"
+        for step in range(1, 5)
+    )
+    told: list[str] = []
+
+    def rest(_pid: int) -> float:
+        told.extend(capsys.readouterr().out.splitlines())
+        for step in range(1, len(told) + 1):
+            (tmp_path / f"heard-{step}").touch()
+        return 0.0
+
+    confirm_installed_host(
+        _checkout(tmp_path, f"{script}\necho '{_REPORT}'"),
+        tmp_path / "instance",
+        patience=HostPatience(
+            look_seconds=0.02, now=lambda: 400.0 * len(told), processor_seconds=rest
+        ),
+    )
+
+    assert told == [
+        f"converting this Instance: store {step} of 4" for step in range(1, 5)
+    ]
+
+
+def test_a_host_that_works_without_a_word_is_waited_for(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """400 s pass between two looks, and the Host has worked in each of them."""
+
+    looks = 0
+
+    def work(_pid: int) -> float:
+        nonlocal looks
+        looks += 1
+        if looks == 4:
+            (tmp_path / "done").touch()
+        return 20.0 * looks
+
+    confirm_installed_host(
+        _checkout(
+            tmp_path,
+            f"while [ ! -e {tmp_path}/done ]; do sleep 0.02; done; echo '{_REPORT}'",
+        ),
+        tmp_path / "instance",
+        patience=HostPatience(
+            look_seconds=0.02, now=lambda: 400.0 * looks, processor_seconds=work
+        ),
+    )
+
+    assert looks >= 4
+    assert "Context context-two was already unreadable" in capsys.readouterr().err
+
+
+def test_a_host_that_stands_still_is_stopped_and_named(tmp_path: Path) -> None:
+    with pytest.raises(StepFailed, match="stood still for 0 s and was stopped"):
+        confirm_installed_host(
+            _checkout(tmp_path, "read nothing; exit 1"),
+            tmp_path / "instance",
+            patience=HostPatience(still_seconds=0.0),
+        )

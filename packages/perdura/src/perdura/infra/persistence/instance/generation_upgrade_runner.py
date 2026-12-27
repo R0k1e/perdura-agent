@@ -8,6 +8,9 @@ from pathlib import Path
 from anyio import to_thread
 from loguru import logger
 from perdura.infra.persistence.context.layout import is_context_store_directory
+from perdura.infra.persistence.instance.upgrade_progress import (
+    tell_upgrade_progress,
+)
 from perdura.infra.persistence.message_log.generation_materialization import (
     publish_message_log_upgrade,
 )
@@ -137,13 +140,7 @@ def upgrade_message_log_generations(
     not_upgraded: list[InstanceStoreViolation] = []
     total = len(upgrade_targets)
     for position, (database_path, generation, plan) in enumerate(upgrade_targets):
-        # At most one line for each twentieth of them.
-        if position == 0 or position * 20 // total > (position - 1) * 20 // total:
-            logger.info(
-                "[upgrade] converting this Instance: store {} of {}",
-                position + 1,
-                total,
-            )
+        tell_upgrade_progress("converting this Instance", position, total)
         if is_context_store_directory(
             instance_root, database_path.parent
         ) and is_unwritten_earlier_store(database_path):

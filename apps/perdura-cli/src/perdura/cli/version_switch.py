@@ -26,13 +26,17 @@ import sys
 import tempfile
 import tomllib
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum, unique
 from functools import partial
 from pathlib import Path
+from time import monotonic
 
 import anyio
+import psutil
 from anyio import CancelScope
+from anyio.abc import Process
 from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_snapshot_root,
 )
@@ -53,6 +57,9 @@ from perdura.infra.persistence.instance.upgrade_backup import (
     restore_upgrade_backup,
     set_aside_root,
 )
+from perdura.infra.persistence.instance.upgrade_progress import (
+    UPGRADE_PROGRESS_MARK,
+)
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     discard_upgrade_snapshot,
     read_upgrade_snapshot,
@@ -72,7 +79,6 @@ PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
 # for the network and for a person who types a passphrase.
 _LOCAL_GIT_READ_SECONDS = 30.0
 _NETWORK_GIT_READ_SECONDS = 120.0
-_HOST_CHECK_SECONDS = 600.0
 _HOST_STOP_SECONDS = 120.0
 _LOG_TAIL_LINES = 40
 _INTERRUPTED_EXIT_CODE = 130
@@ -125,6 +131,33 @@ class SourceCheckout:
 
     def install_command(self) -> tuple[str, ...]:
         return (self.bash, self.installer.as_posix())
+
+
+def _processor_seconds(pid: int) -> float:
+    try:
+        used = psutil.Process(pid).cpu_times()
+    except psutil.Error:
+        # It has just ended; the wait for its end says so.
+        return 0.0
+    return used.user + used.system
+
+
+@dataclass(frozen=True)
+class HostPatience:
+    """When the Host of a check counts as standing still.
+
+    It has then neither written a line nor used ``work_seconds`` of processor for
+    ``still_seconds``. One that only waits uses less than a second in that time.
+    """
+
+    still_seconds: float = 600.0
+    work_seconds: float = 10.0
+    look_seconds: float = 1.0
+    now: Callable[[], float] = monotonic
+    processor_seconds: Callable[[int], float] = _processor_seconds
+
+
+DEFAULT_HOST_PATIENCE = HostPatience()
 
 
 class StepFailed(Exception):
@@ -256,8 +289,33 @@ def _log_tail(log_path: Path) -> str:
     return f"Host output ({log_path}):\n" + "".join(tail)
 
 
+async def _wait_while_it_goes_on(
+    process: Process, log_path: Path, patience: HostPatience
+) -> bool:
+    """Wait for the end of a Host that speaks or works; False if it stands still."""
+
+    heard_at = patience.now()
+    worked = 0.0
+    with log_path.open("r", encoding="utf-8", errors="replace") as said:
+        while process.returncode is None:
+            with anyio.move_on_after(patience.look_seconds):
+                await process.wait()
+            lines = said.readlines()
+            for line in lines:
+                _, marked, progress = line.partition(UPGRADE_PROGRESS_MARK)
+                if marked:
+                    _say(progress.rstrip())
+            work = patience.processor_seconds(process.pid)
+            if lines or work - worked >= patience.work_seconds:
+                heard_at = patience.now()
+                worked = work
+            elif patience.now() - heard_at >= patience.still_seconds:
+                return False
+    return True
+
+
 async def _start_check_and_stop(
-    launcher: Path, instance_root: Path, log_path: Path
+    launcher: Path, instance_root: Path, log_path: Path, patience: HostPatience
 ) -> None:
     host = f"the Host of {launcher}"
     with log_path.open("wb") as log:
@@ -281,8 +339,7 @@ async def _start_check_and_stop(
             stderr=subprocess.STDOUT,
         )
         try:
-            with anyio.move_on_after(_HOST_CHECK_SECONDS):
-                await process.wait()
+            went_on = await _wait_while_it_goes_on(process, log_path, patience)
         finally:
             with CancelScope(shield=True):
                 if process.returncode is None and process.stdin is not None:
@@ -292,12 +349,11 @@ async def _start_check_and_stop(
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
-                    raise StepFailed(
-                        f"{host} did not open this Instance within "
-                        f"{_HOST_CHECK_SECONDS:.0f} s",
-                        1,
-                    )
     exit_code = process.returncode
+    if exit_code != 0 and not went_on:
+        raise StepFailed(
+            f"{host} stood still for {patience.still_seconds:.0f} s and was stopped", 1
+        )
     if exit_code is not None and exit_code != 0:
         raise StepFailed(
             f"{host} could not start and open every Context of this Instance "
@@ -335,7 +391,12 @@ def _open_report(log_path: Path) -> _OpenReport | None:
     return None
 
 
-def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> None:
+def confirm_installed_host(
+    checkout: SourceCheckout,
+    instance_root: Path,
+    *,
+    patience: HostPatience = DEFAULT_HOST_PATIENCE,
+) -> None:
     """Start the installed version's Host on the Instance, open every Context, stop.
 
     Its readiness follows the whole-Instance inspection, every registered store
@@ -353,7 +414,7 @@ def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> Non
     os.close(descriptor)
     log_path = Path(log_name)
     try:
-        anyio.run(_start_check_and_stop, launcher, instance_root, log_path)
+        anyio.run(_start_check_and_stop, launcher, instance_root, log_path, patience)
     except StepFailed as failure:
         failure.detail = _log_tail(log_path)
         report = _open_report(log_path)

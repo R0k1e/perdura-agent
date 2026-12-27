@@ -15,6 +15,7 @@ import { FailureDetails, failureDiagnosticText, FailureNote } from "@/infra/plat
 import { ClientConnectionKind } from "@/infra/platform/connectionBook";
 import {
   runtimeOutputText,
+  runtimeUpgradeProgress,
   type DesktopRuntimeExit,
   type DesktopRuntimeStatus,
 } from "@/infra/platform/desktopRuntime";
@@ -185,6 +186,7 @@ export function DesktopRuntimeGate({ children }: PropsWithChildren) {
           apiRootUrl={apiRootUrl}
           body={t("app.desktopRuntimeGate.startingBody")}
           kicker={t("app.desktopRuntimeGate.modeKicker")}
+          progress={owned ? runtimeUpgradeProgress(status) : null}
           title={t("app.desktopRuntimeGate.startingTitle")}
         />
       )}

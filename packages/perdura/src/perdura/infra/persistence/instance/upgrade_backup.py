@@ -59,6 +59,9 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_upgrade_backup_staging_root,
     upgrade_snapshot_store,
 )
+from perdura.infra.persistence.instance.upgrade_progress import (
+    tell_upgrade_progress,
+)
 from perdura.infra.persistence.instance.upgrade_snapshot import (
     UpgradeSnapshotManifest,
     copy_store,
@@ -305,7 +308,6 @@ def back_up_before_conversion(
         return None
     root = inspection.instance_root
     staging = instance_upgrade_backup_staging_root(root)
-    logger.info("[upgrade] backing this Instance up before it is converted")
     try:
         manifest = _publish_backup(
             inspection, staging, product_version=product_version, free_bytes=free_bytes
@@ -387,7 +389,10 @@ def _publish_backup(
     _require_space(root, stores, held, free_bytes)
     ensure_directory(staging)
     staging.chmod(_PRIVATE_DIRECTORY)
-    for store in stores:
+    for position, store in enumerate(stores):
+        tell_upgrade_progress(
+            "backing this Instance up before it is converted", position, len(stores)
+        )
         target = staging / UPGRADE_SNAPSHOT_STORES / store
         if store in held:
             ensure_directory(target.parent)

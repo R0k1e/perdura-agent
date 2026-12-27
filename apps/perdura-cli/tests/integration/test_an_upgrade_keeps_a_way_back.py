@@ -938,7 +938,9 @@ def test_an_update_that_converts_keeps_a_backup_and_goes_back_to_it(
     assert _update(source_fixture) == 0
     assert _revisions(source_fixture.instance) == {PERSISTENCE_FORMAT_REVISION}
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
-    assert str(_backup(source_fixture)) in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert str(_backup(source_fixture)) in said
+    assert "converting this Instance: store 1 of " in said
     retained = _retained(source_fixture)
     assert retained is not None
     assert retained["directory"] == str(_backup(source_fixture))

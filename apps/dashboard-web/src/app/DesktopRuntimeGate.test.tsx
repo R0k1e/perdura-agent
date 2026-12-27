@@ -343,6 +343,20 @@ describe("DesktopRuntimeGate", () => {
     expect(lastQueryRetry).toBe(true);
   });
 
+  it("says how far a conversion is, only while its Runtime converts", () => {
+    queryState = { data: undefined, isLoading: true, isPending: true, isError: false, error: null };
+    const shown = (...messages: string[]) => {
+      runtimeStatus = { refusal: null, exit: null, output: messages.map((message) => ({ stream: "stderr", message })) };
+      return renderToStaticMarkup(<DesktopRuntimeGate><div>main app content</div></DesktopRuntimeGate>);
+    };
+    const converting = "2026-12-27 12:15:00.835 | INFO | runner:7 - process_id=9 - [upgrade progress] converting this Instance: store 40 of 100";
+
+    const markup = shown("starting", converting);
+    expect(markup).toContain("converting this Instance: store 40 of 100");
+    expect(markup).not.toContain("process_id");
+    expect(shown(converting, "services ready")).not.toContain("converting this Instance");
+  });
+
   it("keeps showing the starting screen while its health retries are paused", () => {
     // React Query pauses retries while the document is hidden: the query is
     // still pending, but no longer fetching.
