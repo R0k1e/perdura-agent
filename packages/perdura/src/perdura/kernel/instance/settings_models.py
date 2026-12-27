@@ -529,10 +529,9 @@ class InstanceSettingsChanged(BaseModel):
             return value
         retired = "code_context_keep_steps"
         patch = {key: item for key, item in value.items() if key != retired}
-        if "reset_fields" in patch:
-            patch["reset_fields"] = [
-                name for name in patch["reset_fields"] if name != retired
-            ]
+        reset = patch.get("reset_fields")
+        if isinstance(reset, list):
+            patch["reset_fields"] = [name for name in reset if name != retired]
         return patch
 
 
