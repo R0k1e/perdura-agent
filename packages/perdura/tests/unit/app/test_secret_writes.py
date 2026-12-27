@@ -214,12 +214,9 @@ async def test_a_value_stored_after_its_caller_left_is_left(
     await _until(lambda: found.extend(left_behind(backend)) or found)
 
 
-async def test_a_personal_secret_is_written_while_others_have_the_admission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _service, runtime, backend, _materializer = _harness(tmp_path)
-    leaf = ContextId("leaf")
-
+def _writer(
+    runtime, backend: SecretOperationBackend, personal: ContextId
+) -> ContextSecretWriter:
     class Contexts:
         async def now(self, context_id):
             return runtime.states[context_id]
@@ -231,20 +228,72 @@ async def test_a_personal_secret_is_written_while_others_have_the_admission(
             return LocalDeadline(monotonic_at=anyio.current_time() + 30)
 
     contexts = Contexts()
+    return ContextSecretWriter(
+        instance=SimpleNamespace(
+            state=SimpleNamespace(
+                contexts=SimpleNamespace(personal_context_id=personal)
+            ),
+            command_time=runtime.command_time,
+        ),
+        contexts=contexts,
+        commands=contexts,
+        settings=SettingsUseCases(backend, None),
+        component=RuntimeComponentId("mcp-oauth"),
+    )
+
+
+async def test_a_disabled_name_keeps_no_value(tmp_path: Path) -> None:
+    _service, runtime, backend, _materializer = _harness(tmp_path)
+    leaf = ContextId("leaf")
+    writer = _writer(runtime, backend, leaf)
+
+    async def change(name: str, value: str | None, command: str) -> None:
+        async def attempt(values: SecretValues) -> None:
+            await writer.change_held(
+                runtime.states[leaf],
+                values,
+                name=SecretName(name),
+                value=value,
+                command_id=CommandId(command),
+            )
+
+        await writer.settings.write_context_secrets(runtime.coordinator.hold, attempt)
+
+    await change("ended", "ended-fake-value", "first")
+    await change("other", "other-fake-value", "second")
+    bound = {
+        item.name: item.revision
+        for item in runtime.states[leaf].record.declarations.secret_bindings
+    }
+    await change("ended", None, "end")
+
+    (kept,) = runtime.states[leaf].record.declarations.secret_bindings
+    assert kept.name == "other"
+    held = {
+        name: await stored_secret(
+            backend,
+            SecretBindingKey(
+                owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id="leaf", name=name
+            ),
+            revision,
+        )
+        for name, revision in bound.items()
+    }
+    assert held == {"ended": None, "other": "other-fake-value"}
+    # A name that has no value may be disabled too.
+    await change("never-bound", None, "again")
+    assert left_behind(backend) == []
+
+
+async def test_a_personal_secret_is_written_while_others_have_the_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _service, runtime, backend, _materializer = _harness(tmp_path)
+    leaf = ContextId("leaf")
+
     secrets = PersonalContextSecrets(
         coordinator=runtime.coordinator,
-        writer=ContextSecretWriter(
-            instance=SimpleNamespace(
-                state=SimpleNamespace(
-                    contexts=SimpleNamespace(personal_context_id=leaf)
-                ),
-                command_time=runtime.command_time,
-            ),
-            contexts=contexts,
-            commands=contexts,
-            settings=SettingsUseCases(backend, None),
-            component=RuntimeComponentId("mcp-oauth"),
-        ),
+        writer=_writer(runtime, backend, leaf),
         configurations=runtime.queries,
     )
     taken = store_needs_the_admission(monkeypatch, runtime.coordinator)

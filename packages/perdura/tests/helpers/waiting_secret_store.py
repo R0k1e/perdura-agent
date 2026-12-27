@@ -4,6 +4,7 @@ import asyncio
 from threading import Event, get_ident
 
 import anyio
+import httpx
 import pytest
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.secret_operations import SecretBindingKey
@@ -167,6 +168,18 @@ def store_needs_the_admission(
     return taken
 
 
+async def page_showing(http: httpx.AsyncClient, path: str, text: str) -> str:
+    """The page once it shows ``text``; a store that is slow withholds it first."""
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while True:
+            page = await http.get(path)
+            assert page.status_code == 200, page.text
+            if text in page.text:
+                return page.text
+            await anyio.sleep(0.05)
+
+
 def left_behind(
     backend: SecretOperationBackend,
 ) -> list[tuple[SecretBindingKey, SecretRevision]]:
@@ -183,6 +196,7 @@ __all__ = [
     "WaitingReads",
     "WaitingStore",
     "left_behind",
+    "page_showing",
     "reached",
     "store_needs_the_admission",
 ]

@@ -136,6 +136,14 @@ class SecretValues:
             for name, revision in zip(names, revisions, strict=True)
         )
 
+    def unbind_context(self, record: ContextRecord, name: str) -> None:
+        """Name the value that a Context binds no more once this write commits."""
+
+        binding = _context_binding(record, name)
+        revision = _bound_by(record).get(binding)
+        if revision is not None:
+            self.replaces(binding, revision)
+
     def committed_context(self, record: ContextRecord) -> None:
         self.committed(_bound_by(record))
 

@@ -7,7 +7,7 @@ such as who opened a Context or where a fact stands in its log, is read beside i
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from functools import partial, wraps
@@ -65,7 +65,6 @@ from perdura.app.directory_rows import (
 )
 from perdura.app.inference_views import (
     Redact,
-    ShownInference,
     inference_detail,
     inference_list,
 )
@@ -116,7 +115,6 @@ from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
 from perdura.contracts.dashboard.inferences import (
     DashboardInferenceDetailView,
     DashboardInferenceListView,
-    DashboardInferenceSummaryView,
 )
 from perdura.contracts.dashboard.receipts import (
     DashboardHomeWork,
@@ -470,7 +468,9 @@ class ContextDashboardQueries:
         entry: ContextDirectoryEntry,
         *,
         include_home: bool = False,
-    ) -> _Row:
+    ) -> Callable[[Redact], _Row]:
+        """Read one Context; its row is shown once a page can mask all of them."""
+
         owner = entry.intent.context_id
         try:
             async with self._port.reading(owner):
@@ -482,10 +482,10 @@ class ContextDashboardQueries:
                     if include_home and is_open
                     else None
                 )
-            latest = await self._shown(read.facts.latest_inference)
-            return self._row(read.facts, read.opened_at, cards, latest, home)
+            return partial(self._row, read.facts, read.opened_at, cards, home)
         except ContextRuntimeUnavailableError as error:
-            return _Row(await self._unavailable(call, entry, error))
+            unavailable = _Row(await self._unavailable(call, entry, error))
+            return lambda _redact: unavailable
 
     async def _each[AnswerT](
         self,
@@ -506,21 +506,29 @@ class ContextDashboardQueries:
         return tuple(answers)
 
     async def _rows(self, call: BoundaryCallContext) -> tuple[_Row, ...]:
-        rows: list[_Row] = []
+        rows: list[Callable[[Redact], _Row]] = []
         for entry in (await self._port.directory(call)).entries:
             await checkpoint()
             if entry.phase is ContextProvisioningPhase.DELETING:
                 continue
             rows.append(await self._read_row(call, entry))
-        return tuple(rows)
+        return await self._shown(rows)
+
+    async def _shown(
+        self, rows: Sequence[Callable[[Redact], _Row]]
+    ) -> tuple[_Row, ...]:
+        async def shown(redact: Redact) -> tuple[_Row, ...]:
+            return tuple(row(redact) for row in rows)
+
+        return await self._masked(shown)
 
     def _row(
         self,
         facts: DirectoryFacts,
         opened_at: OccurredAt | None,
         cards: tuple[PostedCommunicationMessage, ...],
-        latest_inference: DashboardInferenceSummaryView | None,
         home: HomeFacts | None,
+        redact: Redact,
     ) -> _Row:
         record = facts.now.record
         owner = record.context_id
@@ -555,7 +563,9 @@ class ContextDashboardQueries:
                 latest_activity_at=facts.latest_activity_at,
                 cursor=encode_message_log_cursor(facts.now.position),
                 responsible=facts.responsible,
-                latest_inference=latest_inference,
+                latest_inference=None
+                if facts.latest_inference is None
+                else facts.latest_inference.summary(redact),
                 pending_request_count=len(pending),
                 unread_count=facts.unread.count,
                 first_unread=facts.unread.first,
@@ -663,12 +673,13 @@ class ContextDashboardQueries:
                 children.setdefault(entry.intent.parent_context_id, []).append(
                     entry.intent.context_id
                 )
-        workspace_rows: list[_Row] = []
+        read_rows: list[Callable[[Redact], _Row]] = []
         for entry in workspace_entries:
             await checkpoint()
-            workspace_rows.append(
+            read_rows.append(
                 await self._read_row(call, entry, include_home=include_home)
             )
+        workspace_rows = await self._shown(read_rows)
         workspaces: list[DashboardContextDirectoryItemView] = []
         descendants_by_workspace: dict[ContextId, tuple[ContextId, ...]] = {}
         for row in workspace_rows:
@@ -1616,34 +1627,33 @@ class ContextDashboardQueries:
             lambda redact: self._ask(call, context_id, question(redact))
         )
 
-    async def _shown(
-        self, inference: ShownInference | None
-    ) -> DashboardInferenceSummaryView | None:
-        async def summary(redact: Redact) -> DashboardInferenceSummaryView | None:
-            return None if inference is None else inference.summary(redact)
-
-        return await self._masked(summary)
-
     async def _masked[AnswerT](
         self, show: Callable[[Redact], Awaitable[AnswerT]]
     ) -> AnswerT:
         """Show what may hold a failure, which is masked before it is shown.
 
-        What to mask is read only for rows that hold a failure, and not while
-        they are read: the secret store may wait for a person.
+        What to mask is asked for only when a page holds a failure, once for all
+        its rows and after their texts were read, so it covers every value they
+        hold. A text that a repeated reading adds is asked for in turn.
         """
 
-        failed = False
+        read: set[str] = set()
+        mask: Redact | None = None
+        while True:
+            added = False
 
-        def noted(_text: str) -> str:
-            nonlocal failed
-            failed = True
-            return ""
+            def shown(text: str, mask: Redact | None = mask) -> str:
+                nonlocal added
+                if mask is not None and text in read:
+                    return mask(text)
+                read.add(text)
+                added = True
+                return ""
 
-        answer = await show(noted)
-        if not failed:
-            return answer
-        return await show(await self._failure_mask())
+            answer = await show(shown)
+            if not added:
+                return answer
+            mask = await self._failure_mask()
 
     async def _ask[AnswerT](
         self,

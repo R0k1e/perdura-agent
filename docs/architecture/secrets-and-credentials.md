@@ -181,7 +181,12 @@ capable. Diagnostics compose exact Instance API token, local-backend, keyring
 and environment replacements before heuristic redaction, including unlabelled
 occurrences in retained logs. When the token or a stored secret is there and
 cannot be read, no archive is written and the person is told why; a failure
-text of the Dashboard is withheld with that reason. Diagnostic exports do not include the API token
+text of the Dashboard is withheld with that reason. A page does not wait
+for a person: `InstanceTextMask` reads what must be masked beside the pages, once
+for all rows of a page. The pages give that read one second; then they withhold
+the text until the stored secrets can be read, and no later page waits for the
+same read. The first page asked after it ended shows the text.
+Diagnostic exports do not include the API token
 file. The token never belongs in URLs, logs, traces, exports, or Git. Secret
 resolution does not become a general configuration fallback.
 
@@ -297,9 +302,11 @@ crash before the commit leaves the last committed revision in force and at most
 an unreferenced value; a crash after the commit leaves the new revision in force
 and at most the superseded value. The next Host start deletes either one.
 Rotation and Instance removal delete the superseded value right after their
-commit. A Context binding that is disabled or removed keeps its value until the
-next Host start, because an execution admitted earlier resolves its exact
-revision.
+commit, and so does the Host when it disables a value it obtained itself, such as
+the sign-in of an email grant that ended: that value is of no more use to anyone.
+A Context binding that a person or an Agent disables or removes keeps its value
+until the next Host start, because an execution admitted earlier resolves its
+exact revision.
 A keychain may answer only after a person did, so no secret write waits for the
 store under the admission of the Instance.
 [`perdura.app.secret_writes`](../../packages/perdura/src/perdura/app/secret_writes.py)

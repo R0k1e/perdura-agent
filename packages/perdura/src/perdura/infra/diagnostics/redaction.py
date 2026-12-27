@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import os
 import re
 from collections.abc import Callable
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
-from perdura.app.secret_reads import with_secrets
+from perdura.app.secret_reads import off_the_event_loop
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.persistence.security.secrets.factory import stored_secret_values
@@ -491,20 +492,73 @@ def redact_text_value(
     return _redact_string(value, replacements)
 
 
-async def instance_text_mask(store_root: Path) -> Callable[[str], str]:
-    """Read what must be masked now; the answer masks any number of texts."""
+# How long pages wait for one read of the store, which then waits for a person.
+_PAGES_WAIT_SECONDS: Final = 1.0
 
-    try:
-        replacements = await with_secrets(
-            partial(load_registered_secret_replacements, store_root)
-        )
-    except SecretsUnreadable as error:
-        withheld = f"This text is withheld. {error}"
-        return lambda _value: withheld
-    return partial(redact_text_value, replacements=replacements)
+
+class _Reading:
+    """One read of what must be masked, and until when a page waits for it."""
+
+    def __init__(self, read: Callable[[], Callable[[str], str]]) -> None:
+        self.answer = asyncio.ensure_future(off_the_event_loop(read))
+        self._until = asyncio.get_running_loop().time() + _PAGES_WAIT_SECONDS
+
+    async def ended(self) -> bool:
+        left = self._until - asyncio.get_running_loop().time()
+        await asyncio.wait({self.answer}, timeout=max(0.0, left))
+        return self.answer.done()
+
+
+class InstanceTextMask:
+    """Masks the texts of a page, or withholds them while the store waits.
+
+    A page asks after it has read its texts, and only a read that began after it
+    asked may answer: an earlier one may miss a value stored since. One thread
+    at a time asks the store, so a locked one asks the person once. No value
+    stays here after its read.
+    """
+
+    def __init__(self, store_root: Path) -> None:
+        self._store_root = store_root
+        self._reading: _Reading | None = None
+
+    async def now(self) -> Callable[[str], str]:
+        """What masks any number of texts, as far as the store answers now."""
+
+        earlier = self._reading
+        if earlier is not None and not await earlier.ended():
+            return _withhold_until_read
+        reading = self._reading or self._read()
+        if not await reading.ended():
+            return _withhold_until_read
+        return reading.answer.result()
+
+    def _read(self) -> _Reading:
+        reading = self._reading = _Reading(self._mask)
+        reading.answer.add_done_callback(self._end)
+        return reading
+
+    def _end(self, _answer: asyncio.Future[Callable[[str], str]]) -> None:
+        self._reading = None
+
+    def _mask(self) -> Callable[[str], str]:
+        try:
+            replacements = load_registered_secret_replacements(self._store_root)
+        except SecretsUnreadable as error:
+            withheld = f"This text is withheld. {error}"
+            return lambda _value: withheld
+        return partial(redact_text_value, replacements=replacements)
+
+
+def _withhold_until_read(_value: str) -> str:
+    return (
+        "This text is withheld until the stored secrets, which must be masked in "
+        "it, can be read. The secret store may wait for you to unlock it."
+    )
 
 
 __all__ = [
+    "InstanceTextMask",
     "SecretsUnreadable",
     "load_registered_secret_replacements",
     "redact_text_value",

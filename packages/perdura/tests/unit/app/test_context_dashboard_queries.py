@@ -829,6 +829,96 @@ async def test_attention_keeps_only_the_latest_outstanding_failure():
 
 
 @pytest.mark.anyio
+async def test_a_page_reads_what_to_mask_once_after_all_its_rows():
+    class SeveralFailed(InferencePort):
+        read_since_mask = 0
+
+        async def directory(self, call):
+            (entry,) = (await super().directory(call)).entries
+            return ContextDirectory(
+                personal_context_id=self.owner,
+                entries=(
+                    entry,
+                    *(
+                        entry.model_copy(
+                            update={
+                                "intent": entry.intent.model_copy(
+                                    update={
+                                        "context_id": ContextId(name),
+                                        "parent_context_id": self.owner,
+                                        "layer": AgentRole.WORKSPACE,
+                                        "operation_id": OperationId(f"create-{name}"),
+                                    }
+                                ),
+                                "provisioning_message_id": MessageId(f"made-{name}"),
+                                "opened_message_id": MessageId(f"opened-{name}"),
+                            }
+                        )
+                        for name in ("second", "third")
+                    ),
+                ),
+            )
+
+        async def read(self, call, context_id, question):
+            self.read_since_mask += 1
+            return await super().read(call, context_id, question)
+
+    port = SeveralFailed(
+        _inference("run", InferencePhase.FAILED, failure=_failure("said a-value"))
+    )
+    asked = 0
+
+    async def mask():
+        nonlocal asked
+        asked += 1
+        port.read_since_mask = 0
+        return lambda text: text.replace("a-value", "<masked>")
+
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10), failure_mask=mask)
+    for page, listed_contexts in ((queries.directory, 3), (queries.workspaces, 2)):
+        asked = 0
+        listed = await page(call())
+        assert [item.latest_inference.failure for item in listed.items] == [
+            "said <masked>"
+        ] * listed_contexts
+        assert (asked, port.read_since_mask) == (1, 0)
+    asked = 0
+    outstanding = await queries.attention(call())
+    assert {run.failure for run in outstanding.failed_inferences} == {"said <masked>"}
+    assert (asked, port.read_since_mask) == (1, 0)
+
+
+@pytest.mark.anyio
+async def test_a_failure_that_ends_while_the_mask_is_read_is_masked_too():
+    port = InferencePort(
+        _inference("run", InferencePhase.FAILED, failure=_failure("said a-value"))
+    )
+    stored = ["a-value"]
+
+    async def mask():
+        known = tuple(stored)
+        if len(known) == 1:
+            stored.append("new-value")
+            port.inferences = (
+                *port.inferences,
+                _inference(
+                    "next", InferencePhase.FAILED, failure=_failure("said new-value")
+                ),
+            )
+
+        def masked(text: str) -> str:
+            for value in known:
+                text = text.replace(value, "<masked>")
+            return text
+
+        return masked
+
+    queries = dashboard_queries(port, clock=lambda: OccurredAt(10), failure_mask=mask)
+    listed = await queries.inferences(call(), ContextId("personal"))
+    assert [item.failure for item in listed.items] == ["said <masked>"] * 2
+
+
+@pytest.mark.anyio
 async def test_attention_states_why_released_work_stopped():
     port = InferencePort(
         _inference(

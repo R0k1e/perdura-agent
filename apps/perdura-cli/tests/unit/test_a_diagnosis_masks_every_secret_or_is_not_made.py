@@ -14,7 +14,7 @@ from keyring import backend
 from keyring.errors import KeyringLocked
 from perdura.cli.composition.diagnostic import run_diagnose
 from perdura.infra.config.paths import build_instance_paths, instance_secrets_dir
-from perdura.infra.diagnostics.redaction import instance_text_mask
+from perdura.infra.diagnostics.redaction import InstanceTextMask
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.persistence.security.secrets.factory import build_secret_backend
 from perdura.primitive.secrets import SecretBackendKind
@@ -100,7 +100,7 @@ def test_a_diagnosis_that_cannot_mask_is_not_written(
     assert told["error_code"] == "secrets_unreadable"
     assert "could not be read" in told["reason"]
     assert _SECRET not in told["reason"]
-    withheld = asyncio.run(instance_text_mask(root))(f"refused {_SECRET}")
+    withheld = asyncio.run(InstanceTextMask(root).now())(f"refused {_SECRET}")
     assert withheld.startswith("This text is withheld.")
     assert _SECRET not in withheld
 

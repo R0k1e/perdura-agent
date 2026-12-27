@@ -33,6 +33,7 @@ from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     patch_context_permission_rules,
 )
+from helpers.waiting_secret_store import page_showing
 from mcp.server.fastmcp import FastMCP
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -523,12 +524,12 @@ async def test_a_forbidden_model_ends_the_turn_with_the_reason(
             lifecycle = state.inferences[-1].lifecycle
             assert lifecycle is not None and lifecycle.failure is not None
             assert str(rule.id) in lifecycle.failure.agent_sentence
-            shown = await host.http.get(
+            await page_showing(
+                host.http,
                 f"/ui-api/v1/contexts/{workspace}/inferences/"
-                f"{inference_public_id(state.inferences[-1].origin)}"
+                f"{inference_public_id(state.inferences[-1].origin)}",
+                str(rule.id),
             )
-            assert shown.status_code == 200, shown.text
-            assert str(rule.id) in shown.json()["inference"]["failure"]
 
             await _store(host, workspace, forbidden, None, "lift")
             await converse(host, workspace, "Think again.")

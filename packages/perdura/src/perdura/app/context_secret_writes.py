@@ -13,7 +13,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionCommands
-from perdura.app.secret_writes import SecretValues
+from perdura.app.secret_writes import PreparedSecretBinding, SecretValues
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -66,11 +66,11 @@ class ContextSecretWriter:
         """Bind `value` under `name`, or disable the name when there is none."""
 
         context_id = state.record.context_id
-        prepared = (
-            ()
-            if value is None
-            else values.bind_context(state.record, command_id, (str(name), value))
-        )
+        prepared: tuple[PreparedSecretBinding, ...] = ()
+        if value is None:
+            values.unbind_context(state.record, str(name))
+        else:
+            prepared = values.bind_context(state.record, command_id, (str(name), value))
         await self.commands.submit_held(
             context_id,
             Command(
@@ -101,9 +101,8 @@ class ContextSecretWriter:
             ),
             deadline=self.contexts.new_deadline(),
         )
-        if prepared:
-            settled = await self.contexts.now(context_id)
-            values.committed_context(settled.record)
+        settled = await self.contexts.now(context_id)
+        values.committed_context(settled.record)
 
 
 @dataclass(frozen=True)

@@ -158,6 +158,7 @@ class _OnceValue[Runtime]:
         self._create = create
         self.secret_reads = secret_reads
         self._lock = Lock()
+        # The attempt that runs, or the one that succeeded.
         self._attempt: Future[Runtime] | None = None
         self._value: Runtime | None = None
 
@@ -166,41 +167,45 @@ class _OnceValue[Runtime]:
         return self._value
 
     def get(self) -> Runtime:
+        while True:
+            attempt = self._attempted()
+            error = attempt.exception()
+            if error is None or isinstance(error, Exception):
+                return attempt.result()
+            # It ended for its own caller alone, which may begin it again.
+
+    def _attempted(self) -> Future[Runtime]:
+        """The attempt of this caller, which succeeded, or that of another one."""
+
         with self._lock:
-            if self._value is not None:
-                return self._value
-            attempt = self._attempt
-            owner = attempt is None
-            if attempt is None:
-                attempt = Future()
-                self._attempt = attempt
-        if not owner:
-            return attempt.result()
+            if self._attempt is not None:
+                return self._attempt
+            attempt = self._attempt = Future[Runtime]()
         try:
             value = self._create()
         except BaseException as error:
-            attempt.set_exception(error)
             with self._lock:
                 self._attempt = None
+            attempt.set_exception(error)
             raise
-        with self._lock:
-            self._value = value
+        self._value = value
         attempt.set_result(value)
-        return value
+        return attempt
 
     @asynccontextmanager
     async def entered(self) -> AsyncIterator[Runtime]:
         """Give the value to one call, with the secrets its package reads at hand."""
 
-        with self._lock:
-            attempt = self._attempt
-        if attempt is not None:
+        while True:
+            attempt = await with_secrets(self._attempted)
+            if attempt.done() and attempt.exception() is None:
+                break
             # Another thread creates it, which may take as long as a person does.
+            # When it fails, this call makes an attempt of its own.
             with suppress(Exception):
                 await asyncio.shield(asyncio.wrap_future(attempt))
-        runtime = await with_secrets(self.get)
         async with secrets_at_hand(*self.secret_reads()):
-            yield runtime
+            yield attempt.result()
 
 
 class DeferredRuntime[Runtime](_OnceValue[Runtime]):
