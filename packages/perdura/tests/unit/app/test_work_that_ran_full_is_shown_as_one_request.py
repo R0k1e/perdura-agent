@@ -3,13 +3,21 @@
 from pathlib import Path
 
 from helpers.context_store import SOURCE
+from helpers.event_rows import EVENT_COMMANDS, register
 from helpers.histories_on_rows import Workspaces
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.long_context_reads import call_context
+from perdura.abi.plugin.events import (
+    RECORD_EXTERNAL_EVENT_FIRE,
+    RecordExternalEventFire,
+    WebhookEventSource,
+    WebhookEventValue,
+)
 from perdura.app.code_run_facts import find_code_run
 from perdura.app.code_run_views import code_run_view
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_receipt_projection import ReceiptCodeRunIndex
+from perdura.app.receipt_rows import served_code_runs
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityCodeRun,
     DashboardWorkActivityInferenceReturned,
@@ -138,5 +146,48 @@ async def test_code_of_an_earlier_part_keeps_the_work_unfinished(
         await context.concludes(third)
         (row,) = await _shown(context, f"{third.origin.operation_id}:ended")
         assert isinstance(row, DashboardWorkActivityInferenceReturned)
+    finally:
+        await context.close()
+
+
+async def test_firings_stay_one_group_when_one_of_them_ran_full(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        hook = await register(
+            context.store, "hook", WebhookEventSource(endpoint_id="hook")
+        )
+        fired = tuple(MessageId(f"fired-{ordinal}") for ordinal in range(3))
+        for fact in fired:
+            at = OccurredAt(context.time)
+            await context.store.run(
+                EVENT_COMMANDS,
+                RECORD_EXTERNAL_EVENT_FIRE,
+                RecordExternalEventFire(
+                    subscription_id=hook,
+                    source=WebhookEventValue(
+                        endpoint_id="hook",
+                        event_name="push",
+                        headers=(),
+                        payload={},
+                        occurred_at=at,
+                    ),
+                    event_message_id=fact,
+                    occurred_at=at,
+                ),
+                command_id=str(fact),
+            )
+            inference = await context.goes_on(fact)
+            await context.ends(await context.runs(f"r_{fact}", inference))
+            if fact == fired[1]:
+                inference = await _goes_on_after_full(context, inference)
+                await context.ends(await context.runs("r_split", inference))
+            await context.concludes(inference, turn=1)
+        served = await context.read(
+            lambda rows: served_code_runs(rows, work_item_id=None, stopped=False)
+        )
+        assert served.firing_ids == (fired[0], fired[2])
+        assert served.event_fire_counts == ((fired[0], 2),)
     finally:
         await context.close()
