@@ -20,7 +20,6 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.agent_context import TranscriptPresentation
 from perdura.abi.notice.message import ExternalProtocolData
-from perdura.abi.plugin.implementation import PluginImplementationReference
 from perdura.abi.plugin.media import ProviderMediaCapability
 from perdura.abi.plugin.media_delivery import MediaDeliveryReport
 from perdura.abi.plugin.output_cap import DEFAULT_REPLY_OUTPUT_TOKENS
@@ -42,7 +41,6 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    SkipValidation,
     field_validator,
     model_validator,
 )
@@ -1696,11 +1694,10 @@ class ProviderSpec(BaseModel, frozen=True):
     tokenizer_label: str = ""
     sandbox_env_mutator: ProviderSandboxEnvMutator | None = None
     factory: ProviderServiceFactory
-    # The implementation modules this provider's inference calls into, so the
-    # Host can prepare them off the event loop before the first decision.
-    implementations: tuple[
-        SkipValidation[PluginImplementationReference[object]], ...
-    ] = ()
+    # Each loads something this provider's first request needs. The Host calls
+    # them once it is ready, off the event loop; a request that comes earlier
+    # joins the loading.
+    implementations: tuple[Callable[[], object], ...] = ()
 
     @field_validator("name", "description")
     @classmethod

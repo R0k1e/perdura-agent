@@ -195,6 +195,11 @@ async def open_host_server_state(
                     http_ready.stop()
                     settle_process_startup()
                     active_startup().emit_host_spans()
+                    # It starts at the next turn of the loop, when the Host
+                    # has said that it is ready.
+                    task_group.start_soon(
+                        _load_beside_the_host, opened.provider_implementations
+                    )
                     yield HostServerState(
                         services=opened.services,
                         webhook_authenticator=opened.webhook_authenticator,
@@ -222,6 +227,22 @@ async def open_host_server_state(
             # its own cancellation.
             task_group.cancel_scope.cancel()
             logger.info("[api] host resources released")
+
+
+async def _load_beside_the_host(loads: tuple[Callable[[], object], ...]) -> None:
+    """Load what the first message needs on a thread no stop waits for."""
+
+    def run() -> None:
+        for load in loads:
+            try:
+                load()
+            except Exception:
+                logger.exception(
+                    "[api] a provider implementation did not load; the first "
+                    "request that needs it tries again"
+                )
+
+    threading.Thread(target=run, name="provider-implementations", daemon=True).start()
 
 
 def installed_dashboard_issue() -> str | None:

@@ -39,7 +39,7 @@ from perdura.abi.execution.process_environment import (
 )
 from perdura.abi.observability import RuntimeStartupPhaseName
 from perdura.abi.plugin.gateway_catalog import supports_restored_im_adapter
-from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.plugin.ownership import INSTANCE_CONFIGURATION_CHAIN, OwnerScopeKind
 from perdura.abi.plugin.permission import PluginCatalogPermissionObject
 from perdura.abi.plugin.provider_stream_liveness import (
     ProviderStop,
@@ -485,6 +485,8 @@ class OpenedHttpApplication:
     root_lease: InstanceRootLease
     process_registry: ProcessRegistry
     runtime_diagnostic_sink: RuntimeDiagnosticSink
+    # What the first request to each provider needs, not loaded yet.
+    provider_implementations: tuple[Callable[[], object], ...]
 
 
 @dataclass(frozen=True)
@@ -1073,6 +1075,9 @@ async def _open_host(
                             root_lease=root_lease,
                             process_registry=processes.registry,
                             runtime_diagnostic_sink=runtime_diagnostic_sink,
+                            provider_implementations=plugin_registry.provider_registry.implementations(
+                                chain=INSTANCE_CONFIGURATION_CHAIN
+                            ),
                         )
                     finally:
                         root_tasks.cancel_scope.cancel()

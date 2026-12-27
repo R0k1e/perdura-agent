@@ -5,6 +5,7 @@ from perdura.abi.plugin.declaration_document import (
     PluginProviderCapabilityMetadata,
     PluginProviderMetadata,
 )
+from perdura.abi.plugin.module_reference import PluginCallableReference
 from perdura.abi.plugin.provider import (
     LITELLM_CATALOG_PROVIDER_NAMES,
     LITELLM_PROVIDER_NAMES,
@@ -46,4 +47,7 @@ METADATA = PluginProviderMetadata(
     description="LiteLLM-backed default inference provider family.",
     tokenizer_label=LITELLM_TOKENIZER_LABEL,
     sandbox_env_mutator=True,
+    implementations=(
+        PluginCallableReference(module="sdk", attribute="load_litellm_sdk"),
+    ),
 )

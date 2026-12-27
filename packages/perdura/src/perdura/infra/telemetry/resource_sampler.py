@@ -383,7 +383,6 @@ class HostObservation:
     async def run(self) -> None:
         subscription = self._contexts.subscribe_changes()
         try:
-            await self._refresh_prices()
             # Read the retained buckets off the event loop once.
             await to_thread.run_sync(self._ledger.latest)
             async with create_task_group() as tasks:
@@ -407,7 +406,6 @@ class HostObservation:
 
     async def usage_buckets(self) -> Mapping[BucketKey, UsageBucket]:
         """Every bucket, including what completed since the last write."""
-        await self._refresh_prices()
         await self._visit_all()
         return self._ledger.latest()
 
@@ -441,6 +439,10 @@ class HostObservation:
             gained = await self._contexts.read(
                 context_id, self._ledger.gained_since(context_id)
             )
+            if gained is not None and gained.turns:
+                # The price table is part of a provider's library: only a turn
+                # to count is a reason to load it.
+                await self._refresh_prices()
             await to_thread.run_sync(
                 self._ledger.visit, context_id, gained, self._prices
             )
@@ -455,7 +457,6 @@ class HostObservation:
 
     async def _tick(self) -> None:
         try:
-            await self._refresh_prices()
             await self._visit_all()
             self._storage_guard()
             await to_thread.run_sync(self._ledger.flush)

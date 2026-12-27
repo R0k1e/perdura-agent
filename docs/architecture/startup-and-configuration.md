@@ -137,8 +137,11 @@ application factories.
 Host metadata reads stored, digest-bound Plugin declaration documents. Builtin
 documents are a build output of the installed code; startup reads a matching
 shipped document in place and does not generate one. Startup
-does not warm provider implementations, and nothing imports LiteLLM before the
-first completion, search or model-description demand. Composition records `config_load`,
+imports no provider implementation. Once a serving Host is ready, a thread of its
+own loads what each provider declares in `implementations`, for LiteLLM its
+library, whatever models or prices the settings hold. Neither ready nor a stop
+waits for that thread, and a request that needs the library meanwhile joins the
+same loading. Composition records `config_load`,
 plugin-declaration admission, `store_open`, `store_recover`, `provider_init`
 (`load_plugins`), and on the HTTP path `http_ready`, as cheap in-memory
 intervals that the telemetry boundary emits after capture opens.

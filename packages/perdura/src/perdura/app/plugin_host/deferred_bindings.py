@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from threading import Lock
@@ -109,6 +110,13 @@ from perdura.kernel.execution.handle_authorities import (
 from perdura.primitive.identities import ContextId, RunId, StepId
 from pydantic import BaseModel
 from returns.result import Result
+
+
+@runtime_checkable
+class ProviderImplementation(Protocol):
+    """Loads something the first request of a provider needs."""
+
+    def __call__(self) -> object: ...
 
 
 @runtime_checkable
@@ -260,7 +268,9 @@ class _DeferredCallback:
 
 
 def provider_spec(
-    declaration: PluginProviderSurfaceDocument, runtime: DeferredRuntime[ProviderSpec]
+    declaration: PluginProviderSurfaceDocument,
+    runtime: DeferredRuntime[ProviderSpec],
+    call: Callable[[PluginCallableReference], object],
 ) -> ProviderSpec:
     metadata = declaration.metadata
     capabilities: list[ProviderCapability] = []
@@ -278,6 +288,9 @@ def provider_spec(
     values.update(
         capabilities=tuple(capabilities),
         factory=_DeferredProviderFactory(runtime),
+        implementations=tuple(
+            partial(call, reference) for reference in metadata.implementations
+        ),
         sandbox_env_mutator=(
             _DeferredCallback(runtime.get, "sandbox_env_mutator")
             if metadata.sandbox_env_mutator

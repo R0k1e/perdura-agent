@@ -55,6 +55,7 @@ declares:
 | `factory` | The `ProviderServiceFactory` that builds the inference service |
 | `token_estimator` | Optional provider token estimation |
 | `sandbox_env_mutator` | Optional sandbox environment injection |
+| `implementations` | What the first request needs, loaded once the Host is ready |
 
 Per-provider behavior is carried on
 `perdura.abi.plugin.provider.ProviderCapability`:
@@ -627,7 +628,9 @@ Gateway delivery and channel topology belong to
 [Communication topology](communication-topology.md).
 
 Provider metadata comes from admitted declaration documents. Host startup does
-not import or warm a provider implementation. First demand acquires its factory
+not import a provider implementation; what one declares in `implementations` is
+loaded in the background after the Host is ready, as
+[startup](startup-and-configuration.md) states. First demand acquires its factory
 in a worker through the package digest's shared module loader; concurrent callers
 join one completed load, and a failed load may retry at later demand. Bootstrap
 fixes LiteLLM and tokenizer import settings once before workers and captures them

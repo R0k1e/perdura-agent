@@ -45,10 +45,8 @@ def _import_litellm_sdk() -> ModuleType:
     before = set(sys.modules)
     try:
         litellm = importlib.import_module("litellm")
-        tiktoken = importlib.import_module("tiktoken")
         importlib.import_module("litellm.litellm_core_utils.default_encoding")
         check_litellm_requests()
-        tiktoken.get_encoding("o200k_base")
         litellm.set_verbose = False
         litellm.suppress_debug_info = True
         _route_sdk_loggers_to_process_logging(

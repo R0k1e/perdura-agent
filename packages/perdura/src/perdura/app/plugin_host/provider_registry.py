@@ -6,6 +6,7 @@ plugin taxonomy entry or a second plugin package kind.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from perdura.abi.plugin.ownership import (
@@ -205,6 +206,15 @@ class ProviderRegistry:
             .capability_for(provider_name)
             .descriptor()
             for provider_name in self.list_catalog_provider_names(chain=chain)
+        )
+
+    def implementations(
+        self, *, chain: ContributionOwnerChain
+    ) -> tuple[Callable[[], object], ...]:
+        return tuple(
+            load
+            for spec in self._resolved_specs(chain)
+            for load in spec.implementations
         )
 
     def sandbox_env_mutators(

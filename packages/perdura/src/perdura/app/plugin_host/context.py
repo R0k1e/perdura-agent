@@ -58,6 +58,7 @@ from perdura.app.plugin_host.deferred_bindings import (
     DeferredMemory,
     DeferredPort,
     DeferredRuntime,
+    ProviderImplementation,
     deferred_registrar,
     gateway_spec,
     provider_spec,
@@ -191,6 +192,12 @@ class PluginContext:
                 )
             return deferred
 
+        def call(reference: PluginCallableReference) -> object:
+            function = resolve_reference(package, reference)
+            if not isinstance(function, ProviderImplementation):
+                raise TypeError(f"Plugin reference is not callable: {reference}")
+            return function()
+
         for declaration in document.tools:
             if not self._allows("tool") or self._module_is_withdrawn(
                 declaration.module
@@ -256,7 +263,7 @@ class PluginContext:
             for declaration in document.providers:
                 self._registry.provider_registry.register(
                     provider_spec(
-                        declaration, runtime(declaration.factory, ProviderSpec)
+                        declaration, runtime(declaration.factory, ProviderSpec), call
                     ),
                     owner=self._registration_owner,
                     scope=self._contribution_scope,
