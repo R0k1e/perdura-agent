@@ -227,6 +227,7 @@ class HomeChildFacts(NamedTuple):
     """What Home asks of a child Context: live work only when it is open."""
 
     record: ContextMetadata
+    opened_at: OccurredAt | None
     home: HomeFacts
     latest_activity_at: OccurredAt | None
     work: WorkNow | None
@@ -236,6 +237,7 @@ def home_child_facts(rows: ContextRows) -> HomeChildFacts:
     record = rows.context
     return HomeChildFacts(
         record=record,
+        opened_at=rows.opened_at,
         home=home_facts(rows),
         latest_activity_at=_latest_activity_at(rows),
         work=work_now(rows) if record.lifecycle is ContextLifecycle.OPEN else None,

@@ -861,16 +861,6 @@ class SQLiteMessageLog:
             ),
         )
 
-    async def message_positions(
-        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
-    ) -> dict[MessageId, int]:
-        if not message_ids:
-            return {}
-        return await self._facts(
-            "SQLiteMessageLog.message_positions",
-            lambda facts: facts.positions(message_ids, through=through),
-        )
-
     async def read_named_before_time(
         self,
         name: MessageName,

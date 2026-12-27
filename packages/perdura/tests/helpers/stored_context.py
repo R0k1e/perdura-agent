@@ -63,6 +63,10 @@ class StoredContext:
         self._require(who)
         return await self.store.read(cast("Callable[[ContextRows], AnswerT]", question))
 
+    def reading(self, context_id: object) -> AbstractAsyncContextManager[None]:
+        self._require((context_id,))
+        return nullcontext()
+
     async def now(self, *asked: object) -> ContextNow:
         self._require(asked)
         return await self.store.read(context_now)

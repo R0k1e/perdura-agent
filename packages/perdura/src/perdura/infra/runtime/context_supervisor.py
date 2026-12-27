@@ -210,6 +210,14 @@ class _Owner:
     readers: int = 0
 
 
+@dataclass
+class _ReadStore:
+    """The store of a Context, open while a request asks it without an owner."""
+
+    rows: ContextRowReader
+    readers: int = 0
+
+
 class _OwnerFailurePhase(StrEnum):
     OPENING = "opening"
     COMMAND = "command"
@@ -349,6 +357,7 @@ class ContextSupervisor:
         self._opening_steps: dict[ContextId, _OpeningStep] = {}
         self._abandoned_reads = AbandonedReads()
         self._store_reads = StoreReads()
+        self._read_stores: dict[ContextId, _ReadStore] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -524,6 +533,8 @@ class ContextSupervisor:
             )
         except TimeoutError as error:
             raise ContextRuntimeUnavailableError(context_id) from error
+        if (read := self._read_stores.pop(context_id, None)) is not None:
+            await anyio.to_thread.run_sync(read.rows.close)
         async with self._open_lock(context_id):
             await self._close_owner_held(context_id)
             self._unavailable.pop(context_id, None)
@@ -699,6 +710,35 @@ class ContextSupervisor:
                 with anyio.CancelScope(shield=True):
                     await log.close()
 
+    @asynccontextmanager
+    async def reading(self, context_id: ContextId) -> AsyncIterator[None]:
+        """Open the store at most once for all that is asked of a Context meanwhile.
+
+        Each question answers from the last commit. A delete does not wait for
+        the end: it closes the store, and what is asked after it is refused.
+        """
+
+        held = self._read_stores.get(context_id)
+        if held is None:
+            held = _ReadStore(self._row_reader(context_id))
+            self._read_stores[context_id] = held
+        held.readers += 1
+        try:
+            yield
+        finally:
+            held.readers -= 1
+            if not held.readers and self._read_stores.get(context_id) is held:
+                del self._read_stores[context_id]
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(held.rows.close)
+
+    def _row_reader(self, context_id: ContextId) -> ContextRowReader:
+        return ContextRowReader(
+            context_store_path(self._instance_root, context_id),
+            context_id,
+            definitions=self._artifacts.message_definitions,
+        )
+
     async def read[AnswerT](
         self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
@@ -742,8 +782,8 @@ class ContextSupervisor:
         self, entry: ContextDirectoryEntry, question: Callable[[ContextRows], AnswerT]
     ) -> AnswerT:
         context_id = entry.intent.context_id
-        store = context_store_path(self._instance_root, context_id)
         owner = self._owners.get(context_id)
+        held = self._read_stores.get(context_id)
         answers = None if owner is None else owner.kept.current
         call = unrecorded_call()
 
@@ -763,9 +803,20 @@ class ContextSupervisor:
 
         try:
             with self.reading_store(context_id):
-                if owner is None:
-                    return read_context_rows(store, context_id, asked)
-                return owner.rows.read(asked, answers)
+                if owner is not None:
+                    return owner.rows.read(asked, answers)
+                if held is not None:
+                    return held.rows.read(asked)
+                return read_context_rows(
+                    context_store_path(self._instance_root, context_id),
+                    context_id,
+                    asked,
+                    definitions=self._artifacts.message_definitions,
+                )
+        except MessageLogDecodeFailed as error:
+            raise _unreadable(
+                context_id, ContextOwnerFailure.RECORDS_INVALID, error
+            ) from error
         except (MessageLogOperationFailed, LegacyRuntimeStateDetected) as error:
             raise self._unread(context_id, error) from error
         except (OSError, MemoryError) as error:
@@ -824,15 +875,6 @@ class ContextSupervisor:
             return kept.answer
         with outside_the_syscall_ceiling():
             return self._answer_here(entry, question)
-
-    async def receipt_message_positions(
-        self,
-        context_id: ContextId,
-        through: LogPosition,
-        identities: tuple[MessageId, ...],
-    ) -> dict[MessageId, int]:
-        async with self._log(context_id) as log:
-            return await log.message_positions(identities, through=through)
 
     async def read_builtin_snapshot(
         self, context_id: ContextId
@@ -1261,7 +1303,7 @@ class ContextSupervisor:
                     raise
                 # Closed before the log, which removes its files when it is last.
                 kept.current = StandingAnswers(actor.position)
-                with closing(ContextRowReader(store, context_id)) as rows:
+                with closing(self._row_reader(context_id)) as rows:
                     owner = _Owner(actor, log, rows, kept)
                     self._owners[context_id] = owner
                     self._stops[context_id] = stop

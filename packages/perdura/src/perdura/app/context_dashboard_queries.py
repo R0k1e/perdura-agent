@@ -7,17 +7,17 @@ such as who opened a Context or where a fact stands in its log, is read beside i
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import partial, wraps
 from itertools import pairwise
 from math import inf
-from typing import Protocol
+from typing import Concatenate, Protocol
 
 from anyio import to_thread
 from anyio.lowlevel import checkpoint
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.notice.message import Message
 from perdura.abi.observability import (
     ContextUnavailableCause,
 )
@@ -139,8 +139,7 @@ from perdura.kernel.context.code_run_state import (
     inference_public_id,
 )
 from perdura.kernel.context.display_title import context_display_title
-from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
-from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import addressed_inference
@@ -174,9 +173,10 @@ from perdura.primitive.identities import (
 
 
 class ContextDashboardReadPort(Protocol):
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> Message: ...
+    def reading(self, context_id: ContextId) -> AbstractAsyncContextManager[None]:
+        """Held by a request for as long as it asks one Context."""
+        ...
+
     async def directory(self, call: BoundaryCallContext) -> ContextDirectory: ...
     async def read[AnswerT](
         self,
@@ -189,9 +189,13 @@ class ContextDashboardReadPort(Protocol):
         call: BoundaryCallContext,
         state: ContextNow,
         inference_id: InferenceAddress | None = None,
-        *,
-        owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]: ...
+    async def own_applications(
+        self, call: BoundaryCallContext, lineage: tuple[ContextRecord, ...]
+    ) -> tuple[DashboardContextApplicationView, ...]:
+        """The apps that belong to the last of these Contexts, its ancestors first."""
+        ...
+
     async def pending_requests(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> tuple[PostedCommunicationMessage, ...]: ...
@@ -333,6 +337,32 @@ def _shown_inference(
     return now, inference_public_id(found.origin)
 
 
+def _of_one_context[**P, AnswerT](
+    page: Callable[
+        Concatenate[ContextDashboardQueries, BoundaryCallContext, ContextId, P],
+        Awaitable[AnswerT],
+    ],
+) -> Callable[
+    Concatenate[ContextDashboardQueries, BoundaryCallContext, ContextId, P],
+    Coroutine[None, None, AnswerT],
+]:
+    """A page that asks one Context several questions opens its store once."""
+
+    @wraps(page)
+    async def read(
+        self: ContextDashboardQueries,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> AnswerT:
+        async with self._port.reading(context_id):
+            return await page(self, call, context_id, *args, **kwargs)
+
+    return read
+
+
 class ContextDashboardQueries:
     def __init__(
         self,
@@ -380,13 +410,12 @@ class ContextDashboardQueries:
             ),
             default=None,
         )
-        if updated_at is None:
-            updated_at = await self._created_at(call, child.record)
         return ClosedChildFigures(
-            updated_at=updated_at,
+            updated_at=child.opened_at if updated_at is None else updated_at,
             totals=ClosedReceiptTotals.of(child.home.period),
         )
 
+    @_of_one_context
     async def _read_home_child(
         self, call: BoundaryCallContext, child_id: ContextId, now: OccurredAt
     ) -> tuple[
@@ -410,11 +439,10 @@ class ContextDashboardQueries:
         if child.work is None:
             return None, None
         cards = await self._port.pending_requests(call, child_id)
-        created_at = await self._created_at(call, child.record)
         return (
             _OpenHomeSource(
                 context_id=child_id,
-                created_at=created_at,
+                created_at=child.opened_at,
                 latest_activity_at=child.latest_activity_at,
                 paused=child.record.paused,
                 work=child.work,
@@ -424,6 +452,7 @@ class ContextDashboardQueries:
             None,
         )
 
+    @_of_one_context
     async def _read_period_child(
         self, call: BoundaryCallContext, child_id: ContextId
     ) -> tuple[ReceiptPeriodFacts, ClosedChildFigures | None]:
@@ -443,16 +472,18 @@ class ContextDashboardQueries:
     ) -> _Row[AnswerT]:
         owner = entry.intent.context_id
         try:
-            cards = await self._port.pending_requests(call, owner)
-            facts, more = await self._ask(
-                call,
-                owner,
-                lambda rows: (
-                    directory_facts(rows, redact=self._redact_failure),
-                    also(rows),
-                ),
-            )
-            return await self._row(call, facts, cards, more)
+            async with self._port.reading(owner):
+                cards = await self._port.pending_requests(call, owner)
+                facts, opened_at, more = await self._ask(
+                    call,
+                    owner,
+                    lambda rows: (
+                        directory_facts(rows, redact=self._redact_failure),
+                        rows.opened_at,
+                        also(rows),
+                    ),
+                )
+                return self._row(facts, opened_at, cards, more)
         except ContextRuntimeUnavailableError as error:
             return _Row(await self._unavailable(call, entry, error))
 
@@ -487,16 +518,16 @@ class ContextDashboardQueries:
             rows.append(await self._read_row(call, entry, also))
         return tuple(rows)
 
-    async def _row[AnswerT](
+    def _row[AnswerT](
         self,
-        call: BoundaryCallContext,
         facts: DirectoryFacts,
+        opened_at: OccurredAt | None,
         cards: tuple[PostedCommunicationMessage, ...],
         more: AnswerT,
     ) -> _Row[AnswerT]:
         record = facts.now.record
         owner = record.context_id
-        results = (await self._results.listing(call, owner, facts.delivered)).items
+        results = facts.delivered.items
         pending = request_views(owner, cards)
         # What it asks is shown before what it delivered.
         preview = (
@@ -523,7 +554,7 @@ class ContextDashboardQueries:
                 if stopped is None
                 else DashboardContextAvailability.UNAVAILABLE,
                 unavailable_reason=stopped,
-                created_at=await self._created_at(call, record),
+                created_at=opened_at,
                 latest_activity_at=facts.latest_activity_at,
                 cursor=encode_message_log_cursor(facts.now.position),
                 responsible=facts.responsible,
@@ -779,6 +810,7 @@ class ContextDashboardQueries:
             triggers=tuple(triggers),
         )
 
+    @_of_one_context
     async def _home_work(
         self, call: BoundaryCallContext, owner: ContextId, item: WorkItemRecord
     ) -> DashboardHomeWork:
@@ -1034,28 +1066,39 @@ class ContextDashboardQueries:
     ) -> DashboardApplicationListView:
         """Personal's and each open workspace's own apps, by their Applications read."""
 
+        rows = await self._rows(call, _nothing_more)
         owners = tuple(
             row
-            for row in await self._rows(call, _nothing_more)
+            for row in rows
             if row.item.layer in {AgentRole.PERSONAL, AgentRole.WORKSPACE}
             and row.item.lifecycle in {ContextLifecycle.OPEN, None}
         )
+        read = {
+            row.item.context_id: row.facts.now.record
+            for row in rows
+            if row.facts is not None
+        }
         items: list[DashboardContextApplicationView] = []
         for row in owners:
-            if row.facts is not None:
-                items.extend(
-                    self._with_application_seen(
-                        await self._port.applications(
-                            call, row.facts.now, owned_only=True
-                        )
-                    )
+            if row.facts is None:
+                continue
+            lineage = [row.facts.now.record]
+            while (parent := lineage[0].parent_context_id) is not None:
+                if parent not in read:
+                    raise ContextRuntimeUnavailableError(parent)
+                lineage.insert(0, read[parent])
+            items.extend(
+                self._with_application_seen(
+                    await self._port.own_applications(call, tuple(lineage))
                 )
+            )
         return DashboardApplicationListView(
             observed_at=self._clock(),
             items=tuple(items),
             sources=tuple(row.item for row in owners),
         )
 
+    @_of_one_context
     async def progress(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextProgressView:
@@ -1073,6 +1116,7 @@ class ContextDashboardQueries:
         retry = self._provider_retry(context_id, live)
         return view.model_copy(update={"provider_retry": retry})
 
+    @_of_one_context
     async def summary(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextSummaryView:
@@ -1082,12 +1126,14 @@ class ContextDashboardQueries:
     async def _ground(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ReceiptGround:
-        now = await self._ask(call, context_id, context_now)
+        now, opened_at = await self._ask(
+            call, context_id, lambda rows: (context_now(rows), rows.opened_at)
+        )
         entry = (await self._port.directory(call)).entry(context_id)
         return ReceiptGround(
             now=self._clock(),
             prices=await to_thread.run_sync(self._read_model_prices),
-            created_at=await self._created_at(call, now.record),
+            created_at=opened_at,
             originating_requests=()
             if entry is None or now.record.layer is not AgentRole.WORKSPACE
             else await self._originating_requests(call, entry),
@@ -1164,6 +1210,7 @@ class ContextDashboardQueries:
             replace(directory, by_item=by_item, view=view), position, positions
         )
 
+    @_of_one_context
     async def workspace_receipts(
         self,
         call: BoundaryCallContext,
@@ -1265,6 +1312,7 @@ class ContextDashboardQueries:
             }
         )
 
+    @_of_one_context
     async def item_receipt(
         self, call: BoundaryCallContext, context_id: ContextId, item_id: WorkItemId
     ) -> DashboardItemReceipt:
@@ -1371,10 +1419,13 @@ class ContextDashboardQueries:
             responsible=responsible,
         )
 
+    @_of_one_context
     async def detail(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextDetailView:
-        state, responsible = await self._ask(call, context_id, _who_answers)
+        (state, responsible), opened_at = await self._ask(
+            call, context_id, lambda rows: (_who_answers(rows), rows.opened_at)
+        )
         applications = await self._port.applications(call, state)
         if any(item.context_id != context_id for item in applications):
             raise ValueError("Application projection contains another Context")
@@ -1391,7 +1442,7 @@ class ContextDashboardQueries:
             observed_at=self._clock(),
             responsible=responsible,
             application_count=len(applications),
-            created_at=await self._created_at(call, state.record),
+            created_at=opened_at,
             workspace_folder=await self._port.workspace_folder(call, context_id),
             reopens_on_message=state.record.lifecycle is ContextLifecycle.CLOSED
             and await was_reclaimed(
@@ -1402,26 +1453,7 @@ class ContextDashboardQueries:
             ),
         )
 
-    async def _created_at(
-        self,
-        call: BoundaryCallContext,
-        record: ContextMetadata,
-    ) -> OccurredAt | None:
-        opened_id = record.opened_message_id
-        if opened_id is None:
-            return None
-        message = await self._port.message(call, record.context_id, opened_id)
-        if (
-            message.meta.id != opened_id
-            or message.meta.name != CONTEXT_OPENED
-            or not isinstance(message.data, ContextOpened)
-            or message.data.context_id != record.context_id
-        ):
-            raise ValueError(
-                "Context opening reference does not identify its canonical fact"
-            )
-        return message.meta.at
-
+    @_of_one_context
     async def applications(
         self,
         call: BoundaryCallContext,

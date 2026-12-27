@@ -9,13 +9,13 @@ from helpers.damaged_rows import damaged_store_rows
 from helpers.dashboard_queries import dashboard_queries
 from helpers.dated_receipt_history import DAY, END, FIRST, WORKSPACES, receipts
 from helpers.histories_on_rows import (
-    ActivityReads,
     Workspaces,
     open_dated_workspace,
     open_worked_context,
 )
 from helpers.long_context_reads import call_context
 from perdura.abi.execution.run_owned_operations import EventOperation
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSubscriptionOrigin,
@@ -31,6 +31,7 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityCodeRun,
     DashboardWorkActivityEventFired,
 )
+from perdura.infra.persistence.message_log.stored_facts import StoredFacts
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOrigin,
@@ -184,7 +185,7 @@ async def test_every_page_states_the_same_sums_for_the_same_work(
 
 
 async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = ContextId("workspace-firings")
     item_a, item_b = WorkItemId("item-a"), WorkItemId("item-b")
@@ -331,28 +332,28 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
 
         await workspace.store.step(commit_other_fires)
 
-        class _CountingReads(ActivityReads):
-            def __init__(self, *stores) -> None:
-                super().__init__(*stores)
-                self.named_pages = 0
-                self.messages: list[MessageId] = []
+        named_pages: list[MessageName] = []
+        read: list[MessageId] = []
+        page, facts = StoredFacts.named_before_time, StoredFacts.messages
 
-            async def message(self, call, context_id, message_id):
-                self.messages.append(message_id)
-                return await super().message(call, context_id, message_id)
+        def counted_page(self, name, **asked):
+            named_pages.append(name)
+            return page(self, name, **asked)
 
-            async def named_time_page(self, *args, **kwargs):
-                self.named_pages += 1
-                return await super().named_time_page(*args, **kwargs)
+        def counted_facts(self, message_ids):
+            read.extend(message_ids)
+            return facts(self, message_ids)
 
-        reads = _CountingReads(personal.store, workspace.store)
+        monkeypatch.setattr(StoredFacts, "named_before_time", counted_page)
+        monkeypatch.setattr(StoredFacts, "messages", counted_facts)
+
         dashboard_reads = Workspaces(personal.store, workspace.store)
         # Default candidate_budget=256 with 300 firings: must never scan EVENT_FIRED,
         # reads only the oldest and newest endpoint firings, and reports exact total 300.
         query = dashboard_queries(
             dashboard_reads,
             clock=lambda: OccurredAt(base_time + 1000.0),
-            activity_queries=ContextActivityQueries(reads),
+            activity_queries=ContextActivityQueries(dashboard_reads),
         )
         receipt = await query.item_receipt(call_context(), owner, item_a)
         fired_items = [
@@ -360,7 +361,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
             for item in receipt.activity
             if isinstance(item, DashboardWorkActivityEventFired)
         ]
-        assert reads.named_pages == 0
+        assert named_pages == []
         assert [item.message_id for item in fired_items] == [
             MessageId("fire-a-1"),
             MessageId("fire-a-300"),
@@ -371,7 +372,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
             receipt.event_fire_counts.get(item.message_id, 1) for item in fired_items
         )
         assert total_reported == 300
-        assert not any(str(mid).startswith("fire-other-") for mid in reads.messages)
+        assert not any(str(mid).startswith("fire-other-") for mid in read)
 
         # A damaged subscription leaves out its firings, and the rest is told.
         with damaged_store_rows(
@@ -489,9 +490,9 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
 
         await opening_ws.store.step(commit_opening_fires)
 
-        opening_reads = _CountingReads(personal_o.store, opening_ws.store)
+        opening_reads = Workspaces(personal_o.store, opening_ws.store)
         opening_query = dashboard_queries(
-            Workspaces(personal_o.store, opening_ws.store),
+            opening_reads,
             clock=lambda: OccurredAt(o_base + 1000.0),
             activity_queries=ContextActivityQueries(opening_reads),
         )
@@ -509,7 +510,7 @@ async def test_item_receipt_reports_exact_count_for_300_firings_without_scanning
             if isinstance(item, DashboardWorkActivityCodeRun)
         ]
         assert opening_receipt.compatibility is True
-        assert opening_reads.named_pages == 0
+        assert named_pages == []
         assert [item.message_id for item in opening_fired] == [
             MessageId("fire-o-1"),
             MessageId("fire-o-300"),

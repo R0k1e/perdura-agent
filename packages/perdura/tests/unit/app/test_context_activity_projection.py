@@ -171,61 +171,59 @@ class ExactFacts:
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
 
-    async def event_source_kind(
+    def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
     ) -> EventSourceKind:
         return EventSourceKind.TIMER
 
-    async def posted_message(
+    def posted_message(
         self, message_id: MessageId
     ) -> PostedCommunicationMessage | None:
         return self.messages.get(message_id)
 
-    async def work_goal(self, work_item_id: WorkItemId) -> str | None:
+    def work_goal(self, work_item_id: WorkItemId) -> str | None:
         return self.goals.get(work_item_id)
 
-    async def resource_media_type(self, resource_id: ResourceId) -> str | None:
+    def resource_media_type(self, resource_id: ResourceId) -> str | None:
         return None
 
-    async def request_handling(
+    def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleView | None:
         return None
 
-    async def inference_wake_message_id(
-        self, run_id: InferenceAddress
-    ) -> MessageId | None:
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         return None
 
-    async def code_run(self, code_run_id: str) -> CodeRunFact | None:
+    def code_run(self, code_run_id: str) -> CodeRunFact | None:
         return self.code_runs.get(code_run_id)
 
-    async def work_change_source(
+    def work_change_source(
         self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
     ) -> CodeRunFact | None:
         return None
 
-    async def returned_inference(
+    def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
         raise AssertionError("No Inference returns in these facts")
 
-    async def waits_for_code(
+    def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool:
         return False
 
-    async def event_source(
+    def event_source(
         self, event_id: SubscriptionId
     ) -> TimerEventSource | FileEventSource | None:
         return self.sources.get(event_id)
 
-    async def work_item_ids(
+    def work_item_ids(
         self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]:
         return self.work_ids
 
-    async def message(
+    def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
         assert context_id == CONTEXT
@@ -345,7 +343,7 @@ async def test_each_submission_uses_its_immutable_replacement_chain() -> None:
     )
     facts = ExactFacts(first, second, third)
     projected = [
-        await project_activity_fact(
+        project_activity_fact(
             fact, context_id=CONTEXT, high_water=LogPosition(2), facts=facts
         )
         for fact in (first, second, third)
@@ -374,7 +372,7 @@ async def test_response_summary_contains_only_the_typed_noncontent_outcome(
 ) -> None:
     asked, answered = _asked(), _answered()
     posted_response, posted_request = _posted(4, answered), _posted(2, asked)
-    item = await project_activity_fact(
+    item = project_activity_fact(
         (posted_response[0], SchemaVersion(stored_version), posted_response[2]),
         context_id=CONTEXT,
         high_water=LogPosition(4),
@@ -395,7 +393,7 @@ async def test_response_summary_contains_only_the_typed_noncontent_outcome(
 @pytest.mark.anyio
 async def test_foreign_request_cannot_attribute_a_response_to_this_context() -> None:
     asked, answered = _asked(context_id=ContextId("foreign")), _answered()
-    item = await project_activity_fact(
+    item = project_activity_fact(
         _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
@@ -426,7 +424,7 @@ async def test_response_refuses_missing_future_wrong_channel_or_wrong_type_paren
         messages=(answered,) if asked is None else (asked, answered),
     )
     with pytest.raises(ValueError):
-        await project_activity_fact(
+        project_activity_fact(
             _posted(4, answered),
             context_id=CONTEXT,
             high_water=LogPosition(4),
@@ -498,7 +496,7 @@ def _recorded_step(
 @pytest.mark.anyio
 async def test_a_started_code_run_is_activity_without_claiming_completed_work() -> None:
     code_run, started, _ = _recorded_step(ended=False)
-    item = await project_activity_fact(
+    item = project_activity_fact(
         started,
         context_id=CONTEXT,
         high_water=LogPosition(3),
@@ -521,7 +519,7 @@ async def test_a_code_run_shows_its_outcome_from_its_exact_fact_position(
     high_water: int, included: bool
 ) -> None:
     code_run, started, terminal = _recorded_step(ended=True)
-    item = await project_activity_fact(
+    item = project_activity_fact(
         started,
         context_id=CONTEXT,
         high_water=LogPosition(high_water),
@@ -536,7 +534,7 @@ async def test_a_code_run_shows_its_outcome_from_its_exact_fact_position(
     assert item.terminal is not None
     assert item.terminal.status is DashboardCodeRunStatus.CANCELLED
     assert item.terminal.source_seq == 5
-    outcome = await project_activity_fact(
+    outcome = project_activity_fact(
         terminal,
         context_id=CONTEXT,
         high_water=LogPosition(5),
@@ -578,19 +576,19 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         ),
         identity="rejected",
     )
-    creation_item = await project_activity_fact(
+    creation_item = project_activity_fact(
         creation, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
-    request_item = await project_activity_fact(
+    request_item = project_activity_fact(
         _posted(2, _asked()),
         context_id=CONTEXT,
         high_water=LogPosition(2),
         facts=ExactFacts(messages=(_asked(),)),
     )
-    fired_item = await project_activity_fact(
+    fired_item = project_activity_fact(
         fired, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
-    rejected_item = await project_activity_fact(
+    rejected_item = project_activity_fact(
         rejected, context_id=CONTEXT, high_water=LogPosition(2), facts=ExactFacts()
     )
     assert isinstance(creation_item, DashboardWorkActivityCreation)
@@ -615,7 +613,7 @@ class _HandledFacts(ExactFacts):
         super().__init__(messages=(_asked(),))
         self.handling = handling
 
-    async def request_handling(
+    def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleView:
         assert (message_id, content) == (MessageId("request"), _asked().content)
@@ -647,7 +645,7 @@ class _HandledFacts(ExactFacts):
 async def test_current_request_handling_comes_from_the_reader_when_it_is_exposed(
     handling: InteractionRequestLifecycleView, possibly_delivered: bool
 ) -> None:
-    item = await project_activity_fact(
+    item = project_activity_fact(
         _posted(2, _asked()),
         context_id=CONTEXT,
         high_water=LogPosition(2),
@@ -684,7 +682,7 @@ async def test_secret_answer_summary_only_states_whether_information_was_provide
             comment="private comment",
         )
     )
-    item = await project_activity_fact(
+    item = project_activity_fact(
         _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),
@@ -698,7 +696,7 @@ async def test_secret_answer_summary_only_states_whether_information_was_provide
 
 @pytest.mark.anyio
 async def test_submitted_result_retains_its_single_work_item_association() -> None:
-    submitted = await project_activity_fact(
+    submitted = project_activity_fact(
         result(1, "submission"),
         context_id=CONTEXT,
         high_water=LogPosition(1),
@@ -722,7 +720,7 @@ async def test_submitted_result_retains_its_single_work_item_association() -> No
 async def test_invalid_activity_schema_is_refused() -> None:
     original = result(1, "first")
     with pytest.raises(ValueError):
-        await project_activity_fact(
+        project_activity_fact(
             (original[0], SchemaVersion(0), original[2]),
             context_id=CONTEXT,
             high_water=LogPosition(2),
@@ -745,7 +743,7 @@ async def test_a_work_change_names_its_plan_item_by_its_recorded_goal() -> None:
         identity="done",
         seq=5,
     )
-    item = await project_activity_fact(
+    item = project_activity_fact(
         completed,
         context_id=CONTEXT,
         high_water=LogPosition(5),
@@ -766,7 +764,7 @@ async def test_foreign_creation_does_not_publish_an_owner_fact() -> None:
         ),
     )
     assert (
-        await project_activity_fact(
+        project_activity_fact(
             foreign, context_id=CONTEXT, high_water=LogPosition(1), facts=ExactFacts()
         )
         is None
@@ -839,7 +837,7 @@ async def test_a_choice_response_states_the_option_the_person_chose(
     | DashboardWorkActivityChooseManySummary,
 ) -> None:
     asked, answered = _asked(request_model), _answered(response_model)
-    item = await project_activity_fact(
+    item = project_activity_fact(
         _posted(4, answered),
         context_id=CONTEXT,
         high_water=LogPosition(4),

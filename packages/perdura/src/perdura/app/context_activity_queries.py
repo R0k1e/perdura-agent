@@ -1,13 +1,13 @@
 """Bounded activity reads over authorized immutable Context facts."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
+from heapq import merge
+from itertools import islice
 from math import isfinite
 from typing import NamedTuple, Protocol
 
-from anyio import to_thread
-from anyio.lowlevel import checkpoint
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.notice.message_name import MessageName
@@ -122,7 +122,11 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.messaging.message_log import PositionedMessage, StoredRowInvalid
+from perdura.kernel.messaging.message_log import (
+    MessageTimeKey,
+    PositionedMessage,
+    StoredRowInvalid,
+)
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.display_name import inference_display
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
@@ -149,42 +153,50 @@ class ContextActivityReadPort(StoredTitleReads, Protocol):
         question: Callable[[ContextRows], AnswerT],
     ) -> AnswerT: ...
 
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None: ...
 
-    async def named_time_page(
+type _Candidate = tuple[DashboardActivityPosition, PositionedMessage]
+
+
+class _Selection:
+    """The newest candidates of a page, taken until enough of them match."""
+
+    def __init__(
         self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
+        candidates: Iterable[_Candidate],
         *,
-        name: MessageName,
-        high_water: LogPosition,
-        before: tuple[OccurredAt, LogPosition] | None,
-        not_before: OccurredAt | None,
+        matches: Callable[[DashboardWorkActivityItem], bool],
         limit: int,
-    ) -> tuple[PositionedMessage, ...]: ...
+        budget: int,
+    ) -> None:
+        self._left = iter(candidates)
+        self._next: list[_Candidate] = []
+        self._matches = matches
+        self._limit = limit
+        self._budget = budget
+        self.items: list[DashboardWorkActivityItem] = []
+        self.before: DashboardActivityPosition | None = None
 
+    @property
+    def more(self) -> bool:
+        self._next = self._next or list(islice(self._left, 1))
+        return bool(self._next)
 
-class _Owner(NamedTuple):
-    """The Context a page is of, and where its log stood when it was asked."""
+    def due(self) -> list[_Candidate]:
+        """As many as the page has room for, or none when it is full."""
 
-    context_id: ContextId
-    position: LogPosition
-    opened_message_id: MessageId | None
+        count = min(self._limit - len(self.items), self._budget)
+        if not count or not self.more:
+            return []
+        due = [*self._next, *islice(self._left, count - 1)]
+        self._next = []
+        self._budget -= len(due)
+        self.before = due[-1][0]
+        return due
 
-
-def _owner(rows: ContextRows) -> _Owner:
-    context = rows.context
-    return _Owner(context.context_id, rows.position, context.opened_message_id)
-
-
-@dataclass(frozen=True)
-class _MergedPage:
-    items: tuple[DashboardWorkActivityItem, ...]
-    before: DashboardActivityPosition | None
-    more: bool
-    lost: dict[ContextId, ContextRuntimeUnavailableError]
+    def add(self, shown: Iterable[DashboardWorkActivityItem | None]) -> None:
+        self.items.extend(
+            item for item in shown if item is not None and self._matches(item)
+        )
 
 
 class ContextActivityQueries:
@@ -203,7 +215,9 @@ class ContextActivityQueries:
     async def receipt_fact_position(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
     ) -> LogPosition | None:
-        located = await self._port.message(call, context_id, message_id)
+        located = await self._port.read(
+            call, context_id, lambda rows: rows.facts.message(message_id)
+        )
         return located[0] if located is not None else None
 
     async def receipt_facts(
@@ -216,25 +230,31 @@ class ContextActivityQueries:
         kept: tuple[PositionedMessage, ...] = (),
     ) -> tuple[DashboardWorkActivityItem, ...]:
         """Project the receipt's exact evidence, with identity-indexed reads."""
-        facts = _ScopedFacts(self._port, call, context_id)
-        items: list[DashboardWorkActivityItem] = []
-        by_id = {positioned[2].meta.id: positioned for positioned in kept}
-        for identity in dict.fromkeys((*by_id, *identities)):
-            message = by_id.get(identity)
-            if message is None:
-                message = await facts.message(context_id, identity)
-            if message is None:
-                continue
-            item = await project_activity_fact(
-                message,
-                context_id=context_id,
-                high_water=high_water,
-                facts=facts,
-            )
-            if item is not None:
-                items.append(item)
+
+        def project(rows: ContextRows) -> list[DashboardWorkActivityItem]:
+            facts = _ScopedFacts(rows, {})
+            by_id = {positioned[2].meta.id: positioned for positioned in kept}
+            return [
+                item
+                for identity in dict.fromkeys((*by_id, *identities))
+                if (message := by_id.get(identity) or rows.facts.message(identity))
+                is not None
+                and (
+                    item := project_activity_fact(
+                        message,
+                        context_id=context_id,
+                        high_water=high_water,
+                        facts=facts,
+                    )
+                )
+                is not None
+            ]
+
         return tuple(
-            sorted(items, key=lambda item: (item.recorded_at, item.source_seq))
+            sorted(
+                await self._port.read(call, context_id, project),
+                key=lambda item: (item.recorded_at, item.source_seq),
+            )
         )
 
     async def page(
@@ -252,7 +272,37 @@ class ContextActivityQueries:
     ) -> DashboardWorkActivityPage:
         _validate_query(filter, limit, work_item_id, event_id)
         validate_activity_time_bounds(since, until)
-        owner = await self._owner(call, context_id)
+        return await self._port.read(
+            call,
+            context_id,
+            partial(
+                self._page,
+                context_id=context_id,
+                filter=filter,
+                work_item_id=work_item_id,
+                event_id=event_id,
+                since=since,
+                until=until,
+                cursor=cursor,
+                limit=limit,
+            ),
+        )
+
+    def _page(
+        self,
+        rows: ContextRows,
+        *,
+        context_id: ContextId,
+        filter: DashboardWorkActivityFilter,
+        work_item_id: WorkItemId | None,
+        event_id: SubscriptionId | None,
+        since: float | None,
+        until: float | None,
+        cursor: str | None,
+        limit: int,
+    ) -> DashboardWorkActivityPage:
+        if rows.context.context_id != context_id:
+            raise RuntimeError("Activity read returned another Context")
         continuation = (
             None
             if cursor is None
@@ -262,18 +312,18 @@ class ContextActivityQueries:
                 filter=filter,
                 work_item_id=work_item_id,
                 event_id=event_id,
-                actual_high_water=owner.position,
+                actual_high_water=rows.position,
                 since=since,
                 until=until,
             )
         )
         high_water = (
-            owner.position
+            rows.position
             if continuation is None
             else LogPosition(continuation.source_high_water)
         )
         before = None if continuation is None else continuation.before
-        creation = await self._creation(call, owner, high_water)
+        creation = _creation(rows, high_water)
         shows_creation = (
             filter
             in (DashboardWorkActivityFilter.ALL, DashboardWorkActivityFilter.WORK)
@@ -287,50 +337,56 @@ class ContextActivityQueries:
             if creation is not None
             else DashboardWorkActivityCreationEvidence.UNAVAILABLE
         )
-        merged = _MergedPage((), None, False, {})
-        if (
-            continuation is None
-            or continuation.phase is not ActivityCursorPhase.CREATION
-        ):
-            merged = await self._merge(
-                call,
-                (
-                    DashboardActivitySource(
-                        context_id=context_id, high_water=int(high_water)
-                    ),
-                ),
-                filter=filter,
-                work_item_id=work_item_id,
-                event_id=event_id,
-                before=None
-                if before is None
-                else DashboardActivityPosition(
-                    recorded_at=before.recorded_at,
-                    context_id=context_id,
-                    source_seq=before.source_seq,
-                    source_subposition=before.source_subposition or None,
-                ),
-                limit=limit,
-                creation_owners=frozenset(),
+        position = (
+            None
+            if before is None
+            else DashboardActivityPosition(
+                recorded_at=before.recorded_at,
+                context_id=context_id,
+                source_seq=before.source_seq,
+                source_subposition=before.source_subposition or None,
+            )
+        )
+        read: dict[MessageId, PositionedMessage] = {}
+        selection = _Selection(
+            ()
+            if continuation is not None
+            and continuation.phase is ActivityCursorPhase.CREATION
+            else self._candidates(
+                rows,
+                filter,
+                position,
+                high_water=high_water,
+                include_creation=False,
                 since=since,
                 until=until,
+                at_once=min(limit, self._candidate_budget) + 1,
+                read=read,
+            ),
+            matches=partial(
+                _matches, filter=filter, work_item_id=work_item_id, event_id=event_id
+            ),
+            limit=limit,
+            budget=self._candidate_budget,
+        )
+        while due := selection.due():
+            selection.add(
+                _projected(rows, due, high_water=high_water, read=read).values()
             )
-            if context_id in merged.lost:
-                raise merged.lost[context_id]
-        items = list(merged.items)
+        items = selection.items
         has_anchor = (
             shows_creation
             and creation is not None
             and _within(creation.recorded_at, since, until)
         )
-        anchor_pending = not merged.more and has_anchor and len(items) == limit
-        if not merged.more and has_anchor and not anchor_pending:
+        anchor_pending = not selection.more and has_anchor and len(items) == limit
+        if not selection.more and has_anchor and not anchor_pending:
             if creation is None:
                 raise RuntimeError("Activity creation projection disappeared")
             items.append(creation)
         next_cursor = None
-        if merged.more or anchor_pending:
-            consumed = merged.before
+        if selection.more or anchor_pending:
+            consumed = selection.before
             if consumed is None:
                 raise RuntimeError(
                     "Activity continuation requires a consumed candidate"
@@ -350,7 +406,7 @@ class ContextActivityQueries:
                         source_subposition=consumed.source_subposition or 0,
                     ),
                     phase=ActivityCursorPhase.MERGE
-                    if merged.more
+                    if selection.more
                     else ActivityCursorPhase.CREATION,
                 )
             )
@@ -406,52 +462,76 @@ class ContextActivityQueries:
             raise ValueError(
                 "A frozen activity owner is no longer available; refresh the timeline"
             )
-        sources = []
         frozen = (
             {}
             if cursor is None
             else {source.context_id: source.high_water for source in cursor.sources}
         )
+        before = None if cursor is None else cursor.before
+        high_waters: dict[ContextId, int] = {}
         lost: dict[ContextId, ContextRuntimeUnavailableError] = {}
+        candidates: list[_Candidate] = []
         for owner in requested:
             try:
-                position = (await self._owner(call, owner)).position
+                high_waters[owner], found = await self._port.read(
+                    call,
+                    owner,
+                    partial(
+                        self._frozen_candidates,
+                        context_id=owner,
+                        frozen=frozen.get(owner),
+                        filter=filter,
+                        before=before,
+                        # The Personal Agent exists with the Instance; its
+                        # opening is not news.
+                        include_creation=owner != directory.personal_context_id,
+                        since=since,
+                        until=until,
+                    ),
+                )
+                candidates.extend(found)
             except ContextRuntimeUnavailableError as error:
                 lost[owner] = error
                 if cursor is not None:
                     # The vector stays as frozen: it may open for a later page.
-                    sources.append(
-                        DashboardActivitySource(
-                            context_id=owner, high_water=frozen[owner]
-                        )
-                    )
-                continue
-            high_water = int(position) if cursor is None else frozen[owner]
-            if high_water > position:
-                raise ValueError(
-                    "Activity cursor exceeds its authorized high-water; refresh the timeline"
-                )
-            sources.append(
-                DashboardActivitySource(context_id=owner, high_water=high_water)
-            )
-        source_vector = tuple(sources)
-        merged = await self._merge(
-            call,
-            tuple(source for source in sources if source.context_id not in lost),
-            filter=filter,
-            before=None if cursor is None else cursor.before,
-            work_item_id=None,
-            event_id=None,
-            limit=limit,
-            # The Personal Agent exists with the Instance; its opening is not news.
-            creation_owners=frozenset(eligible - {directory.personal_context_id}),
-            since=since,
-            until=until,
+                    high_waters[owner] = frozen[owner]
+        source_vector = tuple(
+            DashboardActivitySource(context_id=owner, high_water=high_water)
+            for owner, high_water in high_waters.items()
         )
-        lost.update(merged.lost)
+        selection = _Selection(
+            sorted(candidates, key=_newest, reverse=True),
+            matches=partial(_matches, filter=filter, work_item_id=None, event_id=None),
+            limit=limit,
+            budget=self._candidate_budget,
+        )
+        while due := selection.due():
+            of: dict[ContextId, list[_Candidate]] = {}
+            for candidate in due:
+                of.setdefault(candidate[0].context_id, []).append(candidate)
+            shown: dict[
+                DashboardActivityPosition, DashboardWorkActivityItem | None
+            ] = {}
+            for owner, theirs in of.items():
+                if owner in lost:
+                    continue
+                try:
+                    shown |= await self._port.read(
+                        call,
+                        owner,
+                        partial(
+                            _projected,
+                            due=theirs,
+                            high_water=LogPosition(high_waters[owner]),
+                            read={found[2].meta.id: found for _, found in theirs},
+                        ),
+                    )
+                except ContextRuntimeUnavailableError as error:
+                    lost[owner] = error
+            selection.add(shown.get(key) for key, _ in due)
         next_cursor = None
-        if merged.more:
-            if merged.before is None:
+        if selection.more:
+            if selection.before is None:
                 raise RuntimeError("Global activity continuation did not advance")
             next_cursor = DashboardGlobalActivityCursor(
                 workspace_id=workspace_id,
@@ -459,12 +539,12 @@ class ContextActivityQueries:
                 since=since,
                 until=until,
                 sources=source_vector,
-                before=merged.before,
+                before=selection.before,
             )
         return DashboardGlobalActivityPage(
             filter=filter,
             sources=source_vector,
-            items=merged.items,
+            items=tuple(selection.items),
             next_cursor=next_cursor,
             unavailable=tuple(
                 [
@@ -474,116 +554,68 @@ class ContextActivityQueries:
             ),
         )
 
-    async def _merge(
+    def _frozen_candidates(
         self,
-        call: BoundaryCallContext,
-        sources: tuple[DashboardActivitySource, ...],
+        rows: ContextRows,
         *,
+        context_id: ContextId,
+        frozen: int | None,
         filter: DashboardWorkActivityFilter,
         before: DashboardActivityPosition | None,
-        work_item_id: WorkItemId | None,
-        event_id: SubscriptionId | None,
-        limit: int,
-        creation_owners: frozenset[ContextId],
-        since: float | None,
-        until: float | None,
-    ) -> _MergedPage:
-        candidates: list[tuple[DashboardActivityPosition, PositionedMessage]] = []
-        lost: dict[ContextId, ContextRuntimeUnavailableError] = {}
-        for source in sources:
-            try:
-                streams = await self._candidate_streams(
-                    call,
-                    source,
-                    filter,
-                    before,
-                    include_creation=source.context_id in creation_owners,
-                    since=since,
-                    until=until,
-                )
-            except ContextRuntimeUnavailableError as error:
-                lost[source.context_id] = error
-                continue
-            for stream in streams:
-                for position, schema, message in stream:
-                    key = DashboardActivityPosition(
-                        recorded_at=float(message.meta.at),
-                        context_id=source.context_id,
-                        source_seq=int(position),
-                    )
-                    candidates.append((key, (position, schema, message)))
-        await to_thread.run_sync(
-            partial(candidates.sort, key=lambda entry: entry[0].key(), reverse=True)
-        )
-        high_waters = {
-            source.context_id: LogPosition(source.high_water) for source in sources
-        }
-        facts = {
-            source.context_id: _ScopedFacts(self._port, call, source.context_id)
-            for source in sources
-        }
-        items = []
-        consumed = 0
-        last = None
-        remaining = [
-            (key, positioned)
-            for key, positioned in candidates
-            if before is None or key.key() < before.key()
-        ]
-        for key, positioned in remaining:
-            if consumed == self._candidate_budget or len(items) == limit:
-                break
-            last = key
-            owner = key.context_id
-            consumed += 1
-            await checkpoint()
-            if owner in lost:
-                continue
-            try:
-                projected = await project_activity_fact(
-                    positioned,
-                    context_id=owner,
-                    high_water=high_waters[owner],
-                    facts=facts[owner],
-                )
-            except ContextRuntimeUnavailableError as error:
-                lost[owner] = error
-                continue
-            except ValueError as error:
-                raise RuntimeError(
-                    "Stored activity fact or association is invalid"
-                ) from error
-            if projected is not None and _matches(
-                projected, filter, work_item_id, event_id
-            ):
-                items.append(
-                    projected
-                    if key.source_subposition is None
-                    else projected.model_copy(
-                        update={"source_subposition": key.source_subposition}
-                    )
-                )
-        return _MergedPage(tuple(items), last, consumed < len(remaining), lost)
-
-    async def _candidate_streams(
-        self,
-        call: BoundaryCallContext,
-        source: DashboardActivitySource,
-        filter: DashboardWorkActivityFilter,
-        before: DashboardActivityPosition | None,
-        *,
         include_creation: bool,
         since: float | None,
         until: float | None,
-    ) -> tuple[tuple[PositionedMessage, ...], ...]:
-        page_limit = self._candidate_budget + 1
-        before_position = None
+    ) -> tuple[int, list[_Candidate]]:
+        """Up to where one Context is shown, and what it adds to the feed."""
+
+        if rows.context.context_id != context_id:
+            raise RuntimeError("Activity read returned another Context")
+        if frozen is not None and frozen > rows.position:
+            raise ValueError(
+                "Activity cursor exceeds its authorized high-water; refresh the timeline"
+            )
+        high_water = rows.position if frozen is None else LogPosition(frozen)
+        at_once = self._candidate_budget + 1
+        return int(high_water), list(
+            islice(
+                self._candidates(
+                    rows,
+                    filter,
+                    before,
+                    high_water=high_water,
+                    include_creation=include_creation,
+                    since=since,
+                    until=until,
+                    at_once=at_once,
+                    read={},
+                ),
+                at_once,
+            )
+        )
+
+    @staticmethod
+    def _candidates(
+        rows: ContextRows,
+        filter: DashboardWorkActivityFilter,
+        before: DashboardActivityPosition | None,
+        *,
+        high_water: LogPosition,
+        include_creation: bool,
+        since: float | None,
+        until: float | None,
+        at_once: int,
+        read: dict[MessageId, PositionedMessage],
+    ) -> Iterator[_Candidate]:
+        """The facts a filter asks for, the newest first; `read` keeps each of them."""
+
+        context_id = rows.context.context_id
+        before_position: tuple[OccurredAt, LogPosition] | None = None
         if before is not None:
             sequence = (
                 before.source_seq
-                if source.context_id == before.context_id
-                else source.high_water + 1
-                if source.context_id < before.context_id
+                if context_id == before.context_id
+                else high_water + 1
+                if context_id < before.context_id
                 else 1
             )
             before_position = (OccurredAt(before.recorded_at), LogPosition(sequence))
@@ -592,97 +624,130 @@ class ContextActivityQueries:
             before_position = (
                 ceiling if before_position is None else min(before_position, ceiling)
             )
-        streams = []
-        identities: set[MessageId] = set()
-        positions: set[LogPosition] = set()
         names = _candidate_names(filter)
         if include_creation and filter in (
             DashboardWorkActivityFilter.ALL,
             DashboardWorkActivityFilter.WORK,
         ):
             names = (*names, CONTEXT_OPENED)
-        for name in names:
-            stream_before = before_position
-            stream = await self._port.named_time_page(
-                call,
-                source.context_id,
-                name=name,
-                high_water=LogPosition(source.high_water),
-                before=stream_before,
-                not_before=None if since is None else OccurredAt(since),
-                limit=page_limit,
-            )
-            if len(stream) > page_limit:
-                raise RuntimeError("Activity candidate page exceeded its finite limit")
-            previous = stream_before
-            for position, schema_version, message in stream:
-                key = message.meta.at, position
-                if (
-                    type(position) is not int
-                    or type(schema_version) is not int
-                    or position < 1
-                    or position > source.high_water
-                    or schema_version < 1
-                    or not isfinite(message.meta.at)
-                    or message.meta.at < 0
-                    or (since is not None and message.meta.at < since)
-                    or message.meta.name != name
-                    or (previous is not None and key >= previous)
-                    or message.meta.id in identities
-                    or position in positions
-                ):
+        positions: set[LogPosition] = set()
+
+        def named(name: MessageName) -> Iterator[_Candidate]:
+            previous = before_position
+            while True:
+                page = rows.facts.named_before_time(
+                    name,
+                    high_water=high_water,
+                    before=None
+                    if previous is None
+                    else MessageTimeKey(occurred_at=previous[0], sequence=previous[1]),
+                    not_before=None if since is None else OccurredAt(since),
+                    limit=at_once,
+                )
+                if len(page) > at_once:
                     raise RuntimeError(
-                        "Activity candidate page violates its frozen named ordering"
+                        "Activity candidate page exceeded its finite limit"
                     )
-                identities.add(message.meta.id)
-                positions.add(position)
-                previous = key
-            streams.append(stream)
-        return tuple(streams)
+                for position, schema_version, message in page:
+                    key = message.meta.at, position
+                    if (
+                        type(position) is not int
+                        or type(schema_version) is not int
+                        or position < 1
+                        or position > high_water
+                        or schema_version < 1
+                        or not isfinite(message.meta.at)
+                        or message.meta.at < 0
+                        or (since is not None and message.meta.at < since)
+                        or message.meta.name != name
+                        or (previous is not None and key >= previous)
+                        or message.meta.id in read
+                        or position in positions
+                    ):
+                        raise RuntimeError(
+                            "Activity candidate page violates its frozen named ordering"
+                        )
+                    positions.add(position)
+                    previous = key
+                    read[message.meta.id] = position, schema_version, message
+                for position, schema_version, message in page:
+                    yield (
+                        DashboardActivityPosition(
+                            recorded_at=float(message.meta.at),
+                            context_id=context_id,
+                            source_seq=int(position),
+                        ),
+                        (position, schema_version, message),
+                    )
+                if len(page) < at_once:
+                    return
 
-    async def _owner(self, call: BoundaryCallContext, context_id: ContextId) -> _Owner:
-        owner = await self._port.read(call, context_id, _owner)
-        if owner.context_id != context_id:
-            raise RuntimeError("Activity read returned another Context")
-        return owner
+        return merge(*map(named, names), key=_newest, reverse=True)
 
-    async def _creation(
-        self, call: BoundaryCallContext, held: _Owner, high_water: LogPosition
-    ) -> DashboardWorkActivityItem | None:
-        owner, _, identity = held
-        if identity is None:
-            return None
-        creation = await self._port.message(call, owner, identity)
-        if creation is None:
-            raise RuntimeError("Known Context opening fact is missing")
-        position, schema, message = creation
-        if (
-            type(position) is not int
-            or type(schema) is not int
-            or position < 1
-            or position > held.position
-            or schema != 1
-            or message.meta.id != identity
-            or message.meta.name != CONTEXT_OPENED
-            or not isinstance(message.data, ContextOpened)
-            or message.data.context_id != owner
-            or not isfinite(message.meta.at)
-            or message.meta.at < 0
-        ):
-            raise RuntimeError(
-                "Known Context opening fact violates its snapshot reference"
-            )
-        if position > high_water:
-            raise ValueError("Activity cursor predates this Context's creation")
-        try:
-            return await project_activity_fact(
-                creation,
-                context_id=owner,
+
+def _newest(candidate: _Candidate) -> tuple[float, ContextId, int, int]:
+    return candidate[0].key()
+
+
+def _projected(
+    rows: ContextRows,
+    due: Iterable[_Candidate],
+    *,
+    high_water: LogPosition,
+    read: Mapping[MessageId, PositionedMessage],
+) -> dict[DashboardActivityPosition, DashboardWorkActivityItem | None]:
+    """What the feed shows of each of these facts of one Context."""
+
+    facts = _ScopedFacts(rows, read)
+    try:
+        return {
+            key: project_activity_fact(
+                positioned,
+                context_id=key.context_id,
                 high_water=high_water,
-                facts=_ScopedFacts(self._port, call, owner),
+                facts=facts,
             )
-        except ValueError as error:
-            raise RuntimeError("Stored Context opening fact is invalid") from error
+            for key, positioned in due
+        }
+    except ValueError as error:
+        raise RuntimeError("Stored activity fact or association is invalid") from error
+
+
+def _creation(
+    rows: ContextRows, high_water: LogPosition
+) -> DashboardWorkActivityItem | None:
+    owner, identity = rows.context.context_id, rows.context.opened_message_id
+    if identity is None:
+        return None
+    creation = rows.facts.message(identity)
+    if creation is None:
+        raise RuntimeError("Known Context opening fact is missing")
+    position, schema, message = creation
+    if (
+        type(position) is not int
+        or type(schema) is not int
+        or position < 1
+        or position > rows.position
+        or schema != 1
+        or message.meta.id != identity
+        or message.meta.name != CONTEXT_OPENED
+        or not isinstance(message.data, ContextOpened)
+        or message.data.context_id != owner
+        or not isfinite(message.meta.at)
+        or message.meta.at < 0
+    ):
+        raise RuntimeError("Known Context opening fact violates its snapshot reference")
+    if position > high_water:
+        raise ValueError("Activity cursor predates this Context's creation")
+    try:
+        return project_activity_fact(
+            creation,
+            context_id=owner,
+            high_water=high_water,
+            facts=_ScopedFacts(rows, {}),
+        )
+    except ValueError as error:
+        raise RuntimeError("Stored Context opening fact is invalid") from error
 
 
 _WORK_CHANGE_NAMES = {
@@ -835,156 +900,146 @@ def _asker_of_code(
 class _ScopedFacts:
     """What the rows and the log of one Context say about its facts."""
 
-    port: ContextActivityReadPort
-    call: BoundaryCallContext
-    context_id: ContextId
+    rows: ContextRows
+    # What the page read of the log already.
+    read: Mapping[MessageId, PositionedMessage]
 
-    async def _ask[AnswerT](self, question: Callable[[RowReader], AnswerT]) -> AnswerT:
-        return await self.port.read(self.call, self.context_id, question)
-
-    async def message(
+    def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None:
-        if context_id != self.context_id:
+        if context_id != self.rows.context.context_id:
             raise RuntimeError("Activity association requested another Context")
-        return await self.port.message(self.call, context_id, message_id)
+        return self._fact(message_id)
 
-    async def work_goal(self, work_item_id: WorkItemId) -> str | None:
-        item = await self._ask(lambda rows: rows.get(WORK_ITEM, str(work_item_id)))
+    def _fact(self, message_id: MessageId) -> PositionedMessage | None:
+        return self.read.get(message_id) or self.rows.facts.message(message_id)
+
+    def work_goal(self, work_item_id: WorkItemId) -> str | None:
+        item = self.rows.get(WORK_ITEM, str(work_item_id))
         return None if item is None else item.goal
 
-    async def requested_task(self, refs: tuple[MessageId, ...]) -> str | None:
+    def requested_task(self, refs: tuple[MessageId, ...]) -> str | None:
         """What the Message that asked for a WorkItem says."""
 
         for ref in refs:
-            asked = await self.posted_message(ref)
+            asked = self.posted_message(ref)
             if asked is not None and isinstance(asked.content, TextMessageContent):
                 return asked.content.text
         return None
 
-    async def inference_wake_message_id(
-        self, run_id: InferenceAddress
-    ) -> MessageId | None:
-        admission = await self._ask(lambda rows: shown_inference(rows, run_id))
+    def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
+        admission = shown_inference(self.rows, run_id)
         return None if admission is None else admission.origin.input_message_id
 
-    async def code_run(self, code_run_id: str) -> CodeRunFact | None:
-        return await self._ask(lambda rows: find_code_run(rows, code_run_id))
+    def code_run(self, code_run_id: str) -> CodeRunFact | None:
+        return find_code_run(self.rows, code_run_id)
 
-    async def work_change_source(
+    def work_change_source(
         self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
     ) -> CodeRunFact | None:
         """The CodeRun whose Operation was changing a WorkItem at one instant."""
 
-        def source(rows: RowReader) -> CodeRunFact | None:
-            for operation in rows.where(OPERATION, "changes_work", str(work_item_id)):
-                if (
-                    _WORK_CHANGE_NAMES.get(operation.request.name) == name
-                    and isinstance(operation.origin, CodeRunOperationOrigin)
-                    and operation.terminal_at is not None
-                    and operation.requested_at <= recorded_at <= operation.terminal_at
-                ):
-                    claim = str(operation.origin.claim_message_id)
-                    for record in rows.where(CODE_RUN_RECORD, "claim", claim):
-                        return listed_code_run_fact(rows, record)
-            return None
+        for operation in self.rows.where(OPERATION, "changes_work", str(work_item_id)):
+            if (
+                _WORK_CHANGE_NAMES.get(operation.request.name) == name
+                and isinstance(operation.origin, CodeRunOperationOrigin)
+                and operation.terminal_at is not None
+                and operation.requested_at <= recorded_at <= operation.terminal_at
+            ):
+                claim = str(operation.origin.claim_message_id)
+                for record in self.rows.where(CODE_RUN_RECORD, "claim", claim):
+                    return listed_code_run_fact(self.rows, record)
+        return None
 
-        return await self._ask(source)
-
-    async def waits_for_code(
+    def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool:
-        return await self._ask(
-            lambda rows: any(
-                record.settled_at is None or record.settled_at > recorded_at
-                for record in rows.where(
-                    CODE_RUN_RECORD, "inference", str(inference_id)
-                )
+        return any(
+            record.settled_at is None or record.settled_at > recorded_at
+            for record in self.rows.where(
+                CODE_RUN_RECORD, "inference", str(inference_id)
             )
         )
 
-    async def event_source_kind(
+    def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
     ) -> EventSourceKind | None:
         """The kind of what occurred, or of its trigger when that row is damaged."""
 
-        def kind(rows: RowReader) -> EventSourceKind | None:
-            occurrence = readable_occurrence(rows, message_id)
-            if isinstance(occurrence, EventOccurrence):
-                return occurrence.source.kind
-            record = sound_subscription(rows, event_id)
-            return None if record is None else record.subscription.source.kind
+        occurrence = readable_occurrence(self.rows, message_id)
+        if isinstance(occurrence, EventOccurrence):
+            return occurrence.source.kind
+        record = sound_subscription(self.rows, event_id)
+        return None if record is None else record.subscription.source.kind
 
-        return await self._ask(kind)
-
-    async def event_source(
+    def event_source(
         self, event_id: SubscriptionId
     ) -> TimerEventSource | FileEventSource | None:
-        record = await self._ask(lambda rows: sound_subscription(rows, event_id))
+        record = sound_subscription(self.rows, event_id)
         source = None if record is None else record.subscription.source
         return (
             source if isinstance(source, TimerEventSource | FileEventSource) else None
         )
 
-    async def resource_media_type(self, resource_id: ResourceId) -> str | None:
-        record = await self._ask(lambda rows: rows.get(RESOURCE, str(resource_id)))
+    def resource_media_type(self, resource_id: ResourceId) -> str | None:
+        record = self.rows.get(RESOURCE, str(resource_id))
         return None if record is None else str(record.media_type)
 
-    async def posted_message(
+    def posted_message(
         self, message_id: MessageId
     ) -> PostedCommunicationMessage | None:
-        return await self._ask(lambda rows: rows.get(MESSAGE, str(message_id)))
+        return self.rows.get(MESSAGE, str(message_id))
 
-    async def request_handling(
+    def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleView:
-        return await self._ask(lambda rows: card_lifecycle(rows, content, message_id))
+        return card_lifecycle(self.rows, content, message_id)
 
-    async def returned_inference(
+    def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int] | None:
-        returned = await self._ask(lambda rows: _returned(rows, run_id))
+        returned = _returned(self.rows, run_id)
         if returned is None:
             return None
         result_ids: set[MessageId] = set()
         for version_id in returned.version_ids:
-            published = await self.message(self.context_id, version_id)
+            published = self._fact(version_id)
             if published is not None and published[0] <= position:
                 result_ids.add(version_id)
         for completion_id in returned.completion_ids:
-            result_ids |= await self._completed(completion_id, position)
+            result_ids |= self._completed(completion_id, position)
         if returned.admission.origin.run_id is not None:
             for item in returned.changed_items:
                 for head in item.results:
-                    if await self._completed_by(head.message_id, run_id, position):
+                    if self._completed_by(head.message_id, run_id, position):
                         result_ids.add(head.message_id)
         return (
             returned.name,
-            await self._trigger(returned.admission),
+            self._trigger(returned.admission),
             bool(result_ids or returned.changed_items),
             len(result_ids),
         )
 
-    async def _completed(
+    def _completed(
         self, completion_id: MessageId, position: LogPosition
     ) -> frozenset[MessageId]:
         """The versions one completion wrote, once it was committed."""
 
-        completed = await self.message(self.context_id, completion_id)
+        completed = self._fact(completion_id)
         if completed is None or completed[0] > position:
             return frozenset()
         payload, at = completed[2].data, completed[2].meta.at
         if not isinstance(payload, WorkCompleted) or payload.publication is None:
             return frozenset()
         refs = payload.publication.refs
-        return await self._ask(lambda rows: _versions_written_at(rows, refs, at))
+        return _versions_written_at(self.rows, refs, at)
 
-    async def _completed_by(
+    def _completed_by(
         self, completion_id: MessageId, run_id: InferenceAddress, position: LogPosition
     ) -> bool:
         """Whether a Run of a released build committed this completion."""
 
-        completed = await self.message(self.context_id, completion_id)
+        completed = self._fact(completion_id)
         return (
             completed is not None
             and completed[0] <= position
@@ -992,52 +1047,47 @@ class _ScopedFacts:
             and str(completed[2].data.run_id) == run_id
         )
 
-    async def _trigger(
-        self, admission: InferenceAdmission
-    ) -> DashboardWorkActivityTrigger:
+    def _trigger(self, admission: InferenceAdmission) -> DashboardWorkActivityTrigger:
         """What first asked for an Inference, by the rows and then by the log."""
 
         seen: set[MessageId] = set()
         while True:
-            start = admission
-            asked = await self._ask(lambda rows, start=start: _first_asker(rows, start))
+            asked = _first_asker(self.rows, admission)
             if isinstance(asked, DashboardWorkActivityTrigger):
                 return asked
             if asked in seen:
                 return DashboardWorkActivityTrigger.WORK_ITEM
             seen.add(asked)
-            wake = await self.message(self.context_id, asked)
+            wake = self._fact(asked)
             payload = None if wake is None else wake[2].data
             if isinstance(payload, MessagePosted):
                 return DashboardWorkActivityTrigger.MESSAGE
             if isinstance(payload, EventFired):
-                kind = await self.event_source_kind(asked, payload.subscription_id)
+                kind = self.event_source_kind(asked, payload.subscription_id)
                 return (
                     DashboardWorkActivityTrigger.WORK_ITEM
                     if kind is None
                     else _EVENT_TRIGGERS[kind]
                 )
-            following = await self._ask(
-                lambda rows, payload=payload: _asker_of_wake(rows, payload)
-            )
+            following = _asker_of_wake(self.rows, payload)
             if not isinstance(following, InferenceAdmission):
                 return following
             admission = following
 
-    async def work_item_ids(
+    def work_item_ids(
         self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]:
         """The WorkItems a CodeRun served, and those it changed by high water."""
 
         identities = list(fact.work_item_ids)
-        for operation in await self._ask(lambda rows: code_run_operations(rows, fact)):
+        for operation in code_run_operations(self.rows, fact):
             identity = operation_work_item_id(operation)
             if identity is None or identity in identities:
                 continue
             terminal_id = operation.terminal_message_id
             if terminal_id is None:
                 raise RuntimeError("Successful Work operation has no terminal fact")
-            positioned = await self.message(self.context_id, terminal_id)
+            positioned = self._fact(terminal_id)
             if positioned is None:
                 raise RuntimeError("Successful Work operation terminal fact is missing")
             if positioned[0] <= high_water:

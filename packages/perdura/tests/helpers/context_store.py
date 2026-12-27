@@ -1,6 +1,8 @@
 """One Context store file on which row Commands run as the owner runs them."""
 
-from collections.abc import Callable
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from perdura.abi.execution.context import ExecutionSettings
@@ -10,11 +12,13 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
+from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextFacts, ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
     CONTEXT_SETTINGS_CHANGED,
@@ -22,6 +26,11 @@ from perdura.kernel.context.settings_commands import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.log_owner import LogOwnerId
+from perdura.kernel.messaging.message_log import (
+    MessageLogPage,
+    MessageTimeKey,
+    PositionedMessage,
+)
 from perdura.kernel.messaging.row_commands import (
     CommittedCommand,
     RowCommand,
@@ -47,12 +56,55 @@ SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test:rows"),
 )
+_DEFINITIONS = context_message_registry()
 _STEP = CommandName("test.step")
 
 
 class _Step(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     number: int
+
+
+class _StoredLog:
+    """The log of a store, opened only for what is asked of it."""
+
+    def __init__(self, store: ContextStore) -> None:
+        self._store = store
+
+    def _ask[AnswerT](self, question: Callable[[ContextFacts], AnswerT]) -> AnswerT:
+        return read_context_rows(
+            self._store.log.path,
+            self._store.context_id,
+            lambda rows: question(rows.facts),
+            definitions=_DEFINITIONS,
+        )
+
+    def message(self, message_id: MessageId) -> PositionedMessage | None:
+        return self._ask(lambda facts: facts.message(message_id))
+
+    def positions(
+        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
+    ) -> Mapping[MessageId, int]:
+        return self._ask(lambda facts: facts.positions(message_ids, through=through))
+
+    def named_before_time(
+        self,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None,
+        limit: int,
+        not_before: OccurredAt | None = None,
+    ) -> MessageLogPage:
+        return self._ask(
+            lambda facts: facts.named_before_time(
+                name,
+                high_water=high_water,
+                before=before,
+                limit=limit,
+                not_before=not_before,
+            )
+        )
 
 
 class ContextStore:
@@ -114,7 +166,9 @@ class ContextStore:
         """Put one question to the Context, as its owner does."""
 
         return await self.log.read_rows(
-            lambda rows, position: question(ContextRows(rows, position))
+            lambda rows, position: question(
+                ContextRows(rows, position, facts=_StoredLog(self))
+            )
         )
 
     async def everything(self) -> dict[str, tuple[BaseModel, ...]]:

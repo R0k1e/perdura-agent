@@ -3,6 +3,7 @@
 import gc
 import weakref
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,7 +13,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.context_store import SOURCE
 from helpers.dashboard_queries import dashboard_queries
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.held_contexts import HeldContext
+from helpers.held_contexts import HeldContext, StatedFacts
 from helpers.histories_on_rows import (
     DashboardReads,
     Workspaces,
@@ -122,6 +123,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
+from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.resource.models import (
     ByteCount,
     ResourceRecord,
@@ -142,6 +144,7 @@ from perdura.primitive.identities import (
     ResourceId,
     RunId,
     RuntimeComponentId,
+    SchemaVersion,
     WorkItemId,
 )
 
@@ -165,6 +168,15 @@ def _result_body() -> ResourceRecord:
         media_type=MediaType("text/markdown"),
         locator=canonical_resource_locator(digest),
     )
+
+
+class _Facts(StatedFacts):
+    def __init__(self, fact: Callable[[MessageId], Message]) -> None:
+        super().__init__()
+        self._fact = fact
+
+    def message(self, message_id: MessageId) -> PositionedMessage:
+        return LogPosition(1), SchemaVersion(1), self._fact(message_id)
 
 
 class ReadPort:
@@ -201,7 +213,9 @@ class ReadPort:
         return held
 
     async def read(self, call, context_id, question):
-        return self.held(context_id).ask(question, position=self.position)
+        return self.held(context_id).ask(
+            question, position=self.position, facts=_Facts(self.fact)
+        )
 
     async def directory(self, call):
         if self.denied:
@@ -248,8 +262,17 @@ class ReadPort:
     async def command_receipt(self, call, context_id, command_id):
         return None
 
-    async def message(self, call, context_id, message_id):
+    def fact(self, message_id):
+        """The Message the log of every Context here holds under this id."""
+
         raise LookupError(message_id)
+
+    @asynccontextmanager
+    async def reading(self, context_id):
+        yield
+
+    async def own_applications(self, call, lineage):
+        return ()
 
     async def resource(self, call, context_id, resource_id):
         raise LookupError(resource_id)
@@ -399,7 +422,7 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
                 .model_copy(update={"opened_message_id": MessageId("actual-open")})
             )
 
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             assert message_id == MessageId("actual-open")
             return Message(
                 meta=MessageMeta(
@@ -413,9 +436,9 @@ async def test_creation_time_comes_from_the_exact_opened_fact():
                     at=OccurredAt(4),
                 ),
                 data=ContextOpened(
-                    context_id=context_id,
+                    context_id=self.owner,
                     provisioning_message_id=MessageId("provisioned"),
-                    responsible_endpoint_id=context_endpoint_id(context_id),
+                    responsible_endpoint_id=context_endpoint_id(self.owner),
                 ),
             )
 
@@ -525,8 +548,8 @@ async def test_directory_keeps_siblings_when_owner_becomes_unavailable_during_pr
                 raise ContextRuntimeUnavailableError(self.owner)
             return ()
 
-        async def message(self, call, context_id, message_id):
-            raise ContextRuntimeUnavailableError(context_id)
+        def fact(self, message_id):
+            raise ContextRuntimeUnavailableError(self.owner)
 
     port = LateUnavailablePort()
     queries = dashboard_queries(
@@ -557,7 +580,7 @@ async def test_directory_does_not_hide_projection_refusals(refusal: type[Excepti
         def rows(self, tx):
             tx.put(_delivering("result-work", ("submitted", 1)), _result_body())
 
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             raise refusal("Canonical projection refused")
 
     port = RefusedReadPort()
@@ -611,7 +634,7 @@ async def test_directory_counts_current_work_and_heads_and_previews_latest_resul
                 ),
             )
 
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             return messages[message_id]
 
     port = PublicationPort()
@@ -1252,7 +1275,7 @@ async def test_workspace_results_name_a_child_still_being_created():
                 _result_body(),
             )
 
-        async def message(self, call, context_id, message_id):
+        def fact(self, message_id):
             return _completion("report", "workspace-result", message_id, 3)
 
         def held(self, context_id):

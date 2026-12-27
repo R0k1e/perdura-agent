@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
-from helpers.held_contexts import HeldContext
+from helpers.held_contexts import HeldContext, StatedFacts
 from helpers.histories_on_rows import (
-    ActivityReads,
+    Workspaces,
     open_released,
     open_worked_context,
     released_records,
@@ -68,7 +68,7 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningIntent,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.message_log import PositionedMessage
+from perdura.kernel.messaging.message_log import MessageTimeKey, PositionedMessage
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -219,44 +219,39 @@ class IndexedFacts:
                 )
             )
         )
-        return held.ask(question, position=self.high_water)
+        return held.ask(question, position=self.high_water, facts=self)
 
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None:
+    def message(self, message_id: MessageId) -> PositionedMessage | None:
         self.exact_reads.append(message_id)
         if self.exact_override is not None:
             return self.exact_override
-        return next((row for row in self.rows if row[2].meta.id == message_id), None)
+        return StatedFacts(self.rows).message(message_id)
 
-    async def named_time_page(
+    def positions(
+        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
+    ) -> dict[MessageId, int]:
+        return StatedFacts(self.rows).positions(message_ids, through=through)
+
+    def named_before_time(
         self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
         name: MessageName,
+        *,
         high_water: LogPosition,
-        before: tuple[OccurredAt, LogPosition] | None,
-        not_before: OccurredAt | None,
+        before: MessageTimeKey | None,
         limit: int,
+        not_before: OccurredAt | None = None,
     ) -> tuple[PositionedMessage, ...]:
         self.page_sizes.append(limit)
         if self.closed_records is not None:
             raise self.closed_records
         if self.bad_page is not None:
             return self.bad_page
-        candidates = [
-            row
-            for row in self.rows
-            if row[2].meta.name == name
-            and row[0] <= high_water
-            and (before is None or (row[2].meta.at, row[0]) < before)
-            and (not_before is None or row[2].meta.at >= not_before)
-        ]
-        return tuple(
-            sorted(candidates, key=lambda row: (row[2].meta.at, row[0]), reverse=True)[
-                :limit
-            ]
+        return StatedFacts(self.rows).named_before_time(
+            name,
+            high_water=high_water,
+            before=before,
+            limit=limit,
+            not_before=not_before,
         )
 
 
@@ -294,8 +289,8 @@ async def test_recorded_time_order_survives_equal_and_decreasing_clocks_and_crea
         MessageId("m4"),
         MessageId("m1"),
     ]
-    # Each of the four pages asks for its owner, each result for its file.
-    assert port.read_count == 4 + 3
+    # Each of the four pages asks its owner once for all it shows.
+    assert port.read_count == 4
 
 
 @pytest.mark.anyio
@@ -655,32 +650,6 @@ class GlobalFacts:
     ) -> str | None:
         return None
 
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None:
-        return await self.ports[context_id].message(call, context_id, message_id)
-
-    async def named_time_page(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        name: MessageName,
-        high_water: LogPosition,
-        before: tuple[OccurredAt, LogPosition] | None,
-        not_before: OccurredAt | None,
-        limit: int,
-    ) -> tuple[PositionedMessage, ...]:
-        return await self.ports[context_id].named_time_page(
-            call,
-            context_id,
-            name=name,
-            high_water=high_water,
-            before=before,
-            not_before=not_before,
-            limit=limit,
-        )
-
 
 @pytest.mark.anyio
 async def test_global_equal_time_order_and_high_waters_survive_new_appends() -> None:
@@ -830,7 +799,7 @@ async def test_code_run_work_association_excludes_success_committed_after_frozen
     await context.ends(await context.runs("first", inference))
     claim = await context.runs("second", inference, turn=1)
     call = await context.calls(claim, "work.start", {"work_item_id": str(work_id)})
-    query = ContextActivityQueries(ActivityReads(context.store))
+    query = ContextActivityQueries(Workspaces(context.store))
     first = await query.page(
         CALL, owner, filter=DashboardWorkActivityFilter.CODE_RUNS, limit=1
     )
@@ -1039,7 +1008,7 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     await workspace.returns(call, {"work_item_id": str(work_id)})
     await workspace.ends(claim)
     await workspace.concludes(goal, turn=1)
-    query = ContextActivityQueries(ActivityReads(personal.store, workspace.store))
+    query = ContextActivityQueries(Workspaces(personal.store, workspace.store))
     mine, theirs = personal.store.context_id, workspace.store.context_id
 
     briefing = await query.global_page(
@@ -1102,7 +1071,7 @@ async def test_activity_shows_the_goal_delegated_work_was_asked_with(
         ),
     )
 
-    page = await ContextActivityQueries(ActivityReads(child.store)).page(
+    page = await ContextActivityQueries(Workspaces(child.store)).page(
         CALL, child.store.context_id, limit=50
     )
 
@@ -1124,7 +1093,7 @@ async def test_an_upgraded_history_lists_each_released_code_run_once(
 ) -> None:
     released = await open_released("three_steps", tmp_path)
     (context_id,) = released.context_ids()
-    reads = ActivityReads(*released.stores.values())
+    reads = Workspaces(*released.stores.values())
 
     identities: list[str] = []
     cursor = None

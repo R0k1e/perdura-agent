@@ -8,9 +8,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
-from helpers.held_contexts import HeldContext
+from helpers.held_contexts import HeldContext, StatedFacts
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
 from perdura.api.http.boundary import request_validation_problem_response
 from perdura.api.http.deps import get_application_services
@@ -30,15 +29,13 @@ from perdura.infra.runtime.context_activity_reads import LocalContextActivityRea
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.now import context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.message_log import (
     MessageLogCapabilityUnavailable,
     MessageLogDecodeFailed,
-    PositionedMessage,
 )
-from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
+from perdura.primitive.identities import ContextId, LogPosition, MessageId
 
 
 def _rows(*, opening: MessageId | None = None) -> HeldContext:
@@ -81,27 +78,7 @@ class Reads:
         LocalOperatorContextReads.authorize_operator_call(call)
         if self.failure is not None:
             raise self.failure
-        return _rows().ask(question)
-
-    async def message(
-        self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None:
-        await self.read(call, context_id, context_now)
-        return None
-
-    async def named_time_page(
-        self,
-        call: BoundaryCallContext,
-        context_id: ContextId,
-        *,
-        name: MessageName,
-        high_water: LogPosition,
-        before: tuple[OccurredAt, LogPosition] | None,
-        not_before: OccurredAt | None,
-        limit: int,
-    ) -> tuple[PositionedMessage, ...]:
-        await self.read(call, context_id, context_now)
-        return ()
+        return _rows().ask(question, facts=StatedFacts())
 
 
 def client(reads: ContextActivityReadPort, *, authenticated: bool = True) -> TestClient:
@@ -188,7 +165,7 @@ def test_actual_adapter_reports_missing_index_capability_as_unavailable(
     tmp_path,
 ) -> None:
     contexts = _supervisor(_rows())
-    contexts.read_named_before_time = AsyncMock(
+    contexts.read = AsyncMock(
         side_effect=MessageLogCapabilityUnavailable(
             location="SQLiteMessageLog.read_named_before_time",
             path=tmp_path / "domain.db",
@@ -225,8 +202,7 @@ def test_actual_adapter_never_labels_a_damaged_stored_message_as_client_input(
         expected_generation=1,
         reason="Stored payload is damaged",
     )
-    contexts.get_message = AsyncMock(side_effect=failure)
-    contexts.read_named_before_time = AsyncMock(side_effect=failure)
+    contexts.read = AsyncMock(side_effect=failure)
     reads = LocalContextActivityReads(
         contexts=contexts,
         coordinator=ContextAdmissionCoordinator(),

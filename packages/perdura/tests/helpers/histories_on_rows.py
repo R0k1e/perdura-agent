@@ -7,12 +7,11 @@ one is a store that v0.1.4 wrote, upgraded as a Host upgrades it.
 import json
 import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable
-from contextlib import closing
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import StoreBytesView
 from perdura.abi.plugin.provider import CostBasis, ModelCompletion
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -63,11 +62,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.log_owner import LogOwnerId
-from perdura.kernel.messaging.message_log import (
-    MessageLogPage,
-    MessageTimeKey,
-    PositionedMessage,
-)
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import (
     ContextId,
@@ -355,7 +349,6 @@ class DashboardReads:
     def __init__(self, *stores: ContextStore) -> None:
         self.stores = {store.context_id: store for store in stores}
         self.asked: list[ContextId] = []
-        self.messages_read: list[MessageId] = []
 
     async def read[AnswerT](
         self,
@@ -366,16 +359,14 @@ class DashboardReads:
         self.asked.append(context_id)
         return await self.stores[context_id].read(question)
 
-    async def message(
-        self, call: object, context_id: ContextId, message_id: MessageId
-    ) -> object:
-        self.messages_read.append(message_id)
-        found = await self.stores[context_id].log.get(message_id)
-        if found is None:
-            raise LookupError(message_id)
-        return found[2]
+    @asynccontextmanager
+    async def reading(self, context_id: ContextId) -> AsyncIterator[None]:
+        yield
 
     async def applications(self, *_asked: object, **_options: object) -> tuple[()]:
+        return ()
+
+    async def own_applications(self, *_asked: object) -> tuple[()]:
         return ()
 
     async def pending_requests(self, *_asked: object) -> tuple[()]:
@@ -508,33 +499,3 @@ async def open_dated_workspace(
 
     await context.store.step(names)
     return context
-
-
-class ActivityReads(Workspaces):
-    """What the activity feed asks of stored Contexts and their logs."""
-
-    async def message(
-        self, call: object, context_id: ContextId, message_id: MessageId
-    ) -> PositionedMessage | None:
-        return await self.stores[context_id].log.get(message_id)
-
-    async def named_time_page(
-        self,
-        call: object,
-        context_id: ContextId,
-        *,
-        name: MessageName,
-        high_water: LogPosition,
-        before: tuple[OccurredAt, LogPosition] | None,
-        not_before: OccurredAt | None,
-        limit: int,
-    ) -> MessageLogPage:
-        return await self.stores[context_id].log.read_named_before_time(
-            name,
-            high_water=high_water,
-            before=None
-            if before is None
-            else MessageTimeKey(occurred_at=before[0], sequence=before[1]),
-            limit=limit,
-            not_before=not_before,
-        )

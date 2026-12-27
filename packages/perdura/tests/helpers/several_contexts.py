@@ -81,7 +81,9 @@ class ContextStores:
         *rows: BaseModel,
         layer: AgentRole = AgentRole.WORKSPACE,
     ) -> None:
-        store = await open_context_store(path / f"{context_id}.sqlite", *rows)
+        store = await open_context_store(
+            path / f"{context_id}.sqlite", *rows, context_id=context_id
+        )
 
         def named(tx: ContextTransaction) -> None:
             row = context_of(tx)

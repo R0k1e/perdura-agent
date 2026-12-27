@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.closed_child_figures import (
     CLOSED_CHILD_FIGURES_LIMIT,
     ClosedChildFiguresCache,
@@ -19,17 +20,30 @@ from perdura.app.context_dashboard_queries import (
 )
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.kernel.actor.log_advance import ContextChangeSubscription, LogAdvanceHub
-from perdura.primitive.identities import OccurredAt
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.reads import ContextRows
+from perdura.primitive.identities import ContextId, OccurredAt
+
+from helpers.held_contexts import HeldContext, StatedFacts
 
 
 class _NoActivity:
-    """An activity log that holds nothing."""
+    """The activity of a Context whose log holds nothing."""
 
-    async def message(self, *_args: object) -> None:
-        return None
-
-    async def named_time_page(self, *_args: object, **_options: object) -> tuple[()]:
-        return ()
+    async def read[AnswerT](
+        self,
+        call: object,
+        context_id: ContextId,
+        question: Callable[[ContextRows], AnswerT],
+    ) -> AnswerT:
+        return HeldContext(
+            ContextRecord(
+                context_id=context_id,
+                parent_context_id=None,
+                layer=AgentRole.PERSONAL,
+                instructions="Nothing yet",
+            )
+        ).ask(question, facts=StatedFacts())
 
 
 def dashboard_queries(

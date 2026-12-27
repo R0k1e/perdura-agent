@@ -1,6 +1,7 @@
 """Operator reads through the actual Instance directory, Context owners, and CAS."""
 
 from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from functools import partial
 
 import anyio
@@ -32,8 +33,14 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.pending_requests import answerable, open_requests
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
+from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.open_lineage import (
+    ContextLifecycleRefused,
+    require_open_lineage,
+)
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -169,14 +176,16 @@ class LocalOperatorContextReads:
     ) -> tuple[int, dict[MessageId, int]]:
         """Where the Context last changed what it declares, and each fact named."""
 
-        changed = await self.named_messages(
-            call, context_id, CONTEXT_METADATA_CHANGED, high_water=through, limit=1
-        )
-        return max((position for position, _, _ in changed), default=0), (
-            await self._contexts.receipt_message_positions(
-                context_id, through, identities
+        def positions(rows: ContextRows) -> tuple[int, dict[MessageId, int]]:
+            changed = rows.facts.named_before_time(
+                CONTEXT_METADATA_CHANGED, high_water=through, before=None, limit=1
             )
-        )
+            return (
+                max((position for position, _, _ in changed), default=0),
+                dict(rows.facts.positions(identities, through=through)),
+            )
+
+        return await self.read(call, context_id, positions)
 
     async def _require_served(self, context_id: ContextId) -> None:
         """Refuse, with the cause, a Context that cannot serve.
@@ -194,6 +203,9 @@ class LocalOperatorContextReads:
             with anyio.move_on_after(_OPENING_READ_WAIT_SECONDS):
                 await self._configurations.admission_settled()
         self._contexts.require_available(context_id)
+
+    def reading(self, context_id: ContextId) -> AbstractAsyncContextManager[None]:
+        return self._contexts.reading(context_id)
 
     async def message(
         self, call: BoundaryCallContext, context_id: ContextId, message_id: MessageId
@@ -213,8 +225,6 @@ class LocalOperatorContextReads:
         call: BoundaryCallContext,
         state: ContextNow,
         inference_id: InferenceAddress | None = None,
-        *,
-        owned_only: bool = False,
     ) -> tuple[DashboardContextApplicationView, ...]:
         self.authorize_operator_call(call)
         try:
@@ -235,7 +245,29 @@ class LocalOperatorContextReads:
             context_id=state.record.context_id,
             configuration=configuration,
             inference_id=inference_id,
-            owned_only=owned_only,
+            unavailable_reason=unavailable_reason,
+        )
+
+    async def own_applications(
+        self, call: BoundaryCallContext, lineage: tuple[ContextRecord, ...]
+    ) -> tuple[DashboardContextApplicationView, ...]:
+        """The apps that belong to the last of these Contexts, its ancestors first."""
+
+        self.authorize_operator_call(call)
+        try:
+            require_open_lineage(lineage)
+            unavailable_reason = None
+        except ContextLifecycleRefused as refusal:
+            unavailable_reason = str(refusal)
+        configuration = await self._configurations.prepared_lineage(
+            ContextLineage(nodes=lineage)
+        )
+        return project_context_applications(
+            self._configurations.runtime_for(configuration).registry,
+            bindings=self._bindings,
+            context_id=lineage[-1].context_id,
+            configuration=configuration,
+            owned_only=True,
             unavailable_reason=unavailable_reason,
         )
 

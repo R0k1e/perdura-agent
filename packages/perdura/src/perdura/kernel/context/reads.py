@@ -8,14 +8,21 @@ Whoever answers may keep the answer to a `StandingQuestion` while it holds.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol, TypeGuard
 
+from perdura.abi.notice.message_name import MessageName
+from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import context_of
-from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.message_log import (
+    MessageLogPage,
+    MessageTimeKey,
+    PositionedMessage,
+    StoredRowInvalid,
+)
 from perdura.kernel.messaging.rows import (
     CONTEXT_ROW_KIND,
     EVERY_COMMIT,
@@ -25,11 +32,31 @@ from perdura.kernel.messaging.rows import (
     RowStore,
     StoredKind,
 )
-from perdura.primitive.identities import ContextId, LogPosition
+from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 from pydantic import BaseModel
 
 # How many rows one page looks at when it leaves rows out.
 _SCAN_PAGES = 8
+
+
+class ContextFacts(Protocol):
+    """The log of one Context, up to the position of its rows."""
+
+    def message(self, message_id: MessageId) -> PositionedMessage | None: ...
+
+    def positions(
+        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
+    ) -> Mapping[MessageId, int]: ...
+
+    def named_before_time(
+        self,
+        name: MessageName,
+        *,
+        high_water: LogPosition,
+        before: MessageTimeKey | None,
+        limit: int,
+        not_before: OccurredAt | None = None,
+    ) -> MessageLogPage: ...
 
 
 class ContextRows(RowReader):
@@ -43,8 +70,10 @@ class ContextRows(RowReader):
         asked: set[str] | None = None,
         answers: StandingAnswers | None = None,
         besides: str | None = None,
+        facts: ContextFacts | None = None,
     ) -> None:
         super().__init__(store, asked)
+        self._facts = facts
         self._position = position
         # Only answers of this very position are of these rows.
         self._answers = (
@@ -91,7 +120,17 @@ class ContextRows(RowReader):
             asked=self._rows.asked,
             answers=None if kind is None else self._answers,
             besides=kind,
+            facts=self._facts,
         )
+
+    @property
+    def facts(self) -> ContextFacts:
+        """The log beside the rows, for whoever was given both."""
+
+        if self._facts is None:
+            raise ValueError("These rows were read without their log")
+        self._rows.note(EVERY_COMMIT)
+        return self._facts
 
     @property
     def context(self) -> ContextMetadata:
@@ -99,6 +138,25 @@ class ContextRows(RowReader):
         if self._context is None:
             self._context = context_of(self)
         return self._context
+
+    @property
+    def opened_at(self) -> OccurredAt | None:
+        """When the Context opened, if it has."""
+
+        opened = self.context.opened_message_id
+        if opened is None:
+            return None
+        fact = self.facts.message(opened)
+        if fact is None or not (
+            isinstance(said := fact[2].data, ContextOpened)
+            and said.context_id == self.context.context_id
+        ):
+            raise StoredRowInvalid(
+                kind=CONTEXT_ROW_KIND,
+                key=str(self.context.context_id),
+                reason=f"The log holds no opening under {opened!r}",
+            )
+        return fact[2].meta.at
 
     def standing[AnswerT](self, question: StandingQuestion[AnswerT]) -> AnswerT:
         """The kept answer, or the one these rows give, which is kept."""

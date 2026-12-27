@@ -430,8 +430,8 @@ async def test_a_new_context_opens_though_its_owner_is_released_meanwhile(
         shutdown_timeout_seconds=5,
     )
 
-    def read_and_released(path, context_id, question):
-        answer = read_context_rows(path, context_id, question)
+    def read_and_released(path, context_id, question, **options):
+        answer = read_context_rows(path, context_id, question, **options)
         assert anyio.from_thread.run(supervisor.release, context_id)
         return answer
 

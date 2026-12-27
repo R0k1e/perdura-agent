@@ -28,6 +28,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+from perdura.infra.persistence.message_log.stored_facts import StoredFacts
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileStore
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.rows import CODE_RUN, CODE_RUN_RECORD, INFERENCE, TURN
@@ -143,6 +144,14 @@ async def test_dashboard_inference_list_uses_current_state_without_prompt_or_wak
     reads = DashboardReads(context.store)
     queries = dashboard_queries(reads, clock=lambda: OccurredAt(100_000))
     read = record_rows_read(monkeypatch)
+    messages_read: list[MessageId] = []
+    facts = StoredFacts.messages
+
+    def recorded_facts(self, message_ids):
+        messages_read.extend(message_ids)
+        return facts(self, message_ids)
+
+    monkeypatch.setattr(StoredFacts, "messages", recorded_facts)
 
     view = await queries.inferences(call_context(), LONG_CONTEXT_ID)
 
@@ -150,7 +159,7 @@ async def test_dashboard_inference_list_uses_current_state_without_prompt_or_wak
         InferenceAddress(f"run-{index}") for index in reversed(range(4))
     )
     assert reads.asked == [LONG_CONTEXT_ID]
-    assert reads.messages_read == []
+    assert messages_read == []
     # A list of Inferences reads one turn of each, however many it took.
     assert read.of(path, INFERENCE) == read.of(path, TURN) == 4
     assert read.of(path, CODE_RUN) == read.of(path, CODE_RUN_RECORD) == 0

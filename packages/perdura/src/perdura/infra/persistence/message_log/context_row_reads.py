@@ -18,8 +18,12 @@ from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     require_no_earlier_format,
 )
+from perdura.infra.persistence.message_log.stored_facts import StoredFacts
 from perdura.infra.process.exhausted_resource import require_free_descriptors
 from perdura.kernel.context.reads import ContextRows, StandingAnswers
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
 from perdura.kernel.messaging.log_owner import LogOwnerId
 from perdura.kernel.messaging.message_log import StoreRefused
 from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND
@@ -43,10 +47,18 @@ class ContextRowReader:
     """
 
     def __init__(
-        self, path: Path, context_id: ContextId, *, owner_database: Path | None = None
+        self,
+        path: Path,
+        context_id: ContextId,
+        *,
+        definitions: EffectiveMessageDefinitionRegistry | None = None,
+        owner_database: Path | None = None,
     ) -> None:
+        """With `definitions` a question may ask the log beside the rows."""
+
         self._path = path
         self._context_id = context_id
+        self._definitions = definitions
         self._database = path if owner_database is None else owner_database
         self._lock = Lock()
         self._idle: list[sqlite3.Connection] = []
@@ -127,7 +139,20 @@ class ContextRowReader:
                 number, CONTEXT_ROW_KIND, key, body, checksum, self._database
             ),
         )
-        return ContextRows(rows, position, answers=answers)
+        return ContextRows(
+            rows,
+            position,
+            answers=answers,
+            facts=None
+            if self._definitions is None
+            else StoredFacts(
+                connection,
+                path=self._path,
+                definitions=self._definitions,
+                scope=MessageScope.CONTEXT,
+                owner_database=self._database,
+            ),
+        )
 
 
 def read_context_rows[AnswerT](
@@ -135,6 +160,7 @@ def read_context_rows[AnswerT](
     context_id: ContextId,
     question: Callable[[ContextRows], AnswerT],
     *,
+    definitions: EffectiveMessageDefinitionRegistry | None = None,
     owner_database: Path | None = None,
 ) -> AnswerT:
     """Answer one question on a store that is closed again after it.
@@ -143,7 +169,9 @@ def read_context_rows[AnswerT](
     """
 
     with closing(
-        ContextRowReader(path, context_id, owner_database=owner_database)
+        ContextRowReader(
+            path, context_id, definitions=definitions, owner_database=owner_database
+        )
     ) as reader:
         return reader.read(question)
 

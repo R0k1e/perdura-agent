@@ -150,58 +150,58 @@ def activity_work_message_names() -> tuple[MessageName, ...]:
 
 
 class ActivityFactReads(Protocol):
-    async def message(
+    def message(
         self, context_id: ContextId, message_id: MessageId
     ) -> PositionedMessage | None: ...
 
-    async def posted_message(
+    def posted_message(
         self, message_id: MessageId
     ) -> PostedCommunicationMessage | None: ...
 
-    async def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
+    def code_run(self, code_run_id: str) -> CodeRunFact | None: ...
 
-    async def work_item_ids(
+    def work_item_ids(
         self, fact: CodeRunFact, high_water: LogPosition
     ) -> tuple[WorkItemId, ...]: ...
 
-    async def work_change_source(
+    def work_change_source(
         self, work_item_id: WorkItemId, name: MessageName, recorded_at: OccurredAt
     ) -> CodeRunFact | None: ...
 
-    async def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
+    def work_goal(self, work_item_id: WorkItemId) -> str | None: ...
 
-    async def requested_task(self, refs: tuple[MessageId, ...]) -> str | None: ...
+    def requested_task(self, refs: tuple[MessageId, ...]) -> str | None: ...
 
-    async def returned_inference(
+    def returned_inference(
         self, run_id: InferenceAddress, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int] | None:
         """None when the row of that Inference does not read."""
         ...
 
-    async def waits_for_code(
+    def waits_for_code(
         self, inference_id: OperationId, recorded_at: OccurredAt
     ) -> bool: ...
 
-    async def inference_wake_message_id(
+    def inference_wake_message_id(
         self, run_id: InferenceAddress
     ) -> MessageId | None: ...
 
-    async def event_source_kind(
+    def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
     ) -> EventSourceKind | None: ...
 
-    async def event_source(
+    def event_source(
         self, event_id: SubscriptionId
     ) -> TimerEventSource | FileEventSource | None: ...
 
-    async def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
+    def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
-    async def request_handling(
+    def request_handling(
         self, message_id: MessageId, content: InteractionRequestContent
     ) -> InteractionRequestLifecycleView | None: ...
 
 
-async def project_activity_fact(
+def project_activity_fact(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -224,7 +224,7 @@ async def project_activity_fact(
     ):
         result = published_result_view(
             payload,
-            await facts.resource_media_type(payload.file.resource.resource_id),
+            facts.resource_media_type(payload.file.resource.resource_id),
             title=payload.title,
             work_item_id=payload.work_item_id,
         )
@@ -260,47 +260,45 @@ async def project_activity_fact(
         and isinstance(payload, WorkCompleted)
         and payload.result is not None
     ):
-        return await _project_submission(
+        return _project_submission(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name in _WORK_ACTIVITY_PAYLOADS:
         if not isinstance(payload, _WORK_ACTIVITY_PAYLOADS[message.meta.name]):
             raise ValueError("Work activity requires its canonical typed payload")
-        return await _project_work_change(
+        return _project_work_change(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name in {STEP_EXIT_RECORDED, CODE_RUN_SETTLED}:
-        return await _project_settled(
+        return _project_settled(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name == INFERENCE_ENDED:
-        return await _project_inference_ended(
-            positioned, context_id=context_id, facts=facts
-        )
+        return _project_inference_ended(positioned, context_id=context_id, facts=facts)
     if message.meta.name == CONTEXT_OPENED:
         return _project_creation(
             positioned, context_id=context_id, associations=associations
         )
     if message.meta.name in {STEP_STARTED, CODE_RUN_SUBMITTED}:
-        return await _project_code_run(
+        return _project_code_run(
             positioned, context_id=context_id, facts=facts, high_water=high_water
         )
     if message.meta.name == MESSAGE_POSTED:
-        return await _project_interaction(
+        return _project_interaction(
             positioned, context_id=context_id, facts=facts, associations=associations
         )
     if message.meta.name == EVENT_FIRED:
-        return await _project_event_fired(
+        return _project_event_fired(
             positioned, context_id=context_id, associations=associations, facts=facts
         )
     if message.meta.name == EVENT_SOURCE_CONDITION_FAILED:
-        return await _project_event_rejected(
+        return _project_event_rejected(
             positioned, context_id=context_id, associations=associations, facts=facts
         )
     return None
 
 
-async def _project_settled(
+def _project_settled(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -314,17 +312,17 @@ async def _project_settled(
             return None
         identity = str(payload.step_id)
         if isinstance(payload.transition, RunReturn) and payload.terminal.error is None:
-            return await _returned(
+            return _returned(
                 positioned, context_id, InferenceAddress(str(payload.run_id)), facts
             )
     elif isinstance(payload, CodeRunSettled):
         identity = str(payload.code_run_id)
     else:
         raise ValueError("Execution outcome requires its typed settlement fact")
-    fact = await facts.code_run(identity)
+    fact = facts.code_run(identity)
     if fact is None or fact.status not in _UNSUCCESSFUL:
         return None
-    work_ids = await facts.work_item_ids(fact, high_water)
+    work_ids = facts.work_item_ids(fact, high_water)
     return DashboardWorkActivityCodeRunOutcome(
         context_id=context_id,
         message_id=message.meta.id,
@@ -342,7 +340,7 @@ async def _project_settled(
     )
 
 
-async def _project_inference_ended(
+def _project_inference_ended(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -355,21 +353,19 @@ async def _project_inference_ended(
     origin = payload.inference_origin
     # An Inference that left code running is not done: the one its CodeRun
     # wakes carries the answer.
-    if origin is None or await facts.waits_for_code(
-        origin.operation_id, message.meta.at
-    ):
+    if origin is None or facts.waits_for_code(origin.operation_id, message.meta.at):
         return None
-    return await _returned(positioned, context_id, inference_public_id(origin), facts)
+    return _returned(positioned, context_id, inference_public_id(origin), facts)
 
 
-async def _returned(
+def _returned(
     positioned: PositionedMessage,
     context_id: ContextId,
     run_id: InferenceAddress,
     facts: ActivityFactReads,
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
-    returned = await facts.returned_inference(run_id, position)
+    returned = facts.returned_inference(run_id, position)
     if returned is None:
         return None
     title, trigger, produced, result_count = returned
@@ -452,7 +448,7 @@ def _project_creation(
     )
 
 
-async def _project_code_run(
+def _project_code_run(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -469,15 +465,15 @@ async def _project_code_run(
         identity = str(payload.code_run_id)
     else:
         raise ValueError("CodeRun activity requires its typed submission")
-    fact = await facts.code_run(identity)
+    fact = facts.code_run(identity)
     if fact is None:
         raise ValueError("A recorded CodeRun is absent from its Context")
     settled = None
     if fact.settled_message_id is not None:
-        settled = await _read(
+        settled = _read(
             facts, context_id, fact.settled_message_id, high_water=high_water
         )
-    work_ids = await facts.work_item_ids(fact, high_water)
+    work_ids = facts.work_item_ids(fact, high_water)
     return DashboardWorkActivityCodeRun(
         context_id=context_id,
         message_id=message.meta.id,
@@ -489,7 +485,7 @@ async def _project_code_run(
         origin=fact.origin,
         inference_wake_message_id=None
         if fact.inference_id is None
-        else await facts.inference_wake_message_id(fact.inference_id),
+        else facts.inference_wake_message_id(fact.inference_id),
         title=fact.title,
         work_item_ids=work_ids,
         terminal=None if settled is None else _terminal(settled, fact),
@@ -498,7 +494,7 @@ async def _project_code_run(
     )
 
 
-async def _recorded_result(
+def _recorded_result(
     payload: WorkCompleted,
     context_id: ContextId,
     message_id: MessageId,
@@ -510,7 +506,7 @@ async def _recorded_result(
     media_types: dict[ResourceId, str | None] = {}
     if payload.result is not None:
         for attachment in payload.result.resources:
-            media_types[attachment.resource_id] = await facts.resource_media_type(
+            media_types[attachment.resource_id] = facts.resource_media_type(
                 attachment.resource_id
             )
     return recorded_result_view(
@@ -522,7 +518,7 @@ async def _recorded_result(
     )
 
 
-async def _project_submission(
+def _project_submission(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -558,13 +554,13 @@ async def _project_submission(
         detail=DashboardWorkActivityResultDetail(
             context_id=context_id, result_id=message.meta.id
         ),
-        result=await _recorded_result(
+        result=_recorded_result(
             payload, context_id, message.meta.id, message.meta.at, facts
         ),
     )
 
 
-async def _project_interaction(
+def _project_interaction(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -572,7 +568,7 @@ async def _project_interaction(
     associations: DashboardWorkActivityAssociations,
 ) -> DashboardWorkActivityItem | None:
     position, _, message = positioned
-    posted = await facts.posted_message(message.meta.id)
+    posted = facts.posted_message(message.meta.id)
     if posted is None:
         raise ValueError("Interaction activity requires its stored Message")
     content = posted.content
@@ -584,7 +580,7 @@ async def _project_interaction(
     if isinstance(content, InteractionRequestContent):
         if content.context_id != context_id:
             return None
-        handling = await facts.request_handling(message.meta.id, content)
+        handling = facts.request_handling(message.meta.id, content)
         error = None if handling is None else handling.error
         return DashboardWorkActivityInteractionRequest(
             context_id=context_id,
@@ -605,10 +601,10 @@ async def _project_interaction(
     request_id = message.meta.reply_to
     if request_id is None:
         raise ValueError("Interaction response requires its exact request identity")
-    parent = await _read(facts, context_id, request_id)
+    parent = _read(facts, context_id, request_id)
     if parent is None or parent[0] >= position:
         raise ValueError("Interaction response requires an earlier immutable request")
-    request = await facts.posted_message(request_id)
+    request = facts.posted_message(request_id)
     if request is None or not isinstance(request.content, InteractionRequestContent):
         raise ValueError("Interaction response parent must be a typed request")
     request_content = request.content
@@ -637,7 +633,7 @@ async def _project_interaction(
     )
 
 
-async def _project_event_fired(
+def _project_event_fired(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -655,10 +651,8 @@ async def _project_event_fired(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=await facts.event_source_kind(
-            message.meta.id, payload.subscription_id
-        ),
-        source=await facts.event_source(payload.subscription_id),
+        source_kind=facts.event_source_kind(message.meta.id, payload.subscription_id),
+        source=facts.event_source(payload.subscription_id),
         action_kind=EventExecutionKind.CODE
         if payload.runs_code
         else EventExecutionKind.WAKE,
@@ -670,7 +664,7 @@ async def _project_event_fired(
     )
 
 
-async def _project_event_rejected(
+def _project_event_rejected(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -688,10 +682,8 @@ async def _project_event_rejected(
         recorded_at=message.meta.at,
         associations=associations,
         event_id=payload.subscription_id,
-        source_kind=await facts.event_source_kind(
-            message.meta.id, payload.subscription_id
-        ),
-        source=await facts.event_source(payload.subscription_id),
+        source_kind=facts.event_source_kind(message.meta.id, payload.subscription_id),
+        source=facts.event_source(payload.subscription_id),
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,
@@ -700,14 +692,14 @@ async def _project_event_rejected(
     )
 
 
-async def _read(
+def _read(
     facts: ActivityFactReads,
     context_id: ContextId,
     message_id: MessageId,
     *,
     high_water: LogPosition | None = None,
 ) -> PositionedMessage | None:
-    positioned = await facts.message(context_id, message_id)
+    positioned = facts.message(context_id, message_id)
     if positioned is not None:
         position, schema_version, message = positioned
         if high_water is not None and position > high_water:
@@ -724,7 +716,7 @@ async def _read(
     return positioned
 
 
-async def _project_work_change(
+def _project_work_change(
     positioned: PositionedMessage,
     *,
     context_id: ContextId,
@@ -746,7 +738,7 @@ async def _project_work_change(
             goal = definition.goal
             if goal is None:
                 # The goal it was asked with; its owner may have changed it since.
-                goal = await facts.requested_task(payload.initial_refs)
+                goal = facts.requested_task(payload.initial_refs)
             step_id = definition.created_from_step_id
         case WorkStarted() | WorkUpdated() | WorkCompleted() | WorkCancelled():
             work_ids = (payload.work_item_id,)
@@ -755,14 +747,14 @@ async def _project_work_change(
     if isinstance(payload, WorkExecutionTrace):
         step_id = payload.step_id
     source = (
-        await facts.work_change_source(work_ids[0], message.meta.name, message.meta.at)
+        facts.work_change_source(work_ids[0], message.meta.name, message.meta.at)
         if step_id is None
-        else await facts.code_run(str(step_id))
+        else facts.code_run(str(step_id))
     )
     if isinstance(payload, WorkUpdated):
         goal = payload.goal
     if goal is None:
-        goal = await facts.work_goal(work_ids[0])
+        goal = facts.work_goal(work_ids[0])
     if isinstance(payload, WorkCancelled):
         cancellation_outcome = payload.result
         note = payload.note
