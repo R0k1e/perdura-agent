@@ -167,16 +167,26 @@ def _conversation_anchor(
 _CHARS_PER_TOKEN = 3
 
 
-def _budget_chars(configured: SystemRuntimeConfig, model_id: str) -> int:
-    """The characters one request may hold under the model's context budget."""
+class _PromptRoom(NamedTuple):
+    budget: int
+    input_limit: int
 
-    model = configured.models.get(model_id)
-    window = 128_000 if model is None else model.context_window
+
+def _prompt_room(configured: SystemRuntimeConfig, model_id: str) -> _PromptRoom:
+    model = configured.models[model_id]
+    answer_limit = resolve_reply_output_tokens(
+        request_cap=None,
+        operator_cap=model.args.get("max_tokens"),
+        configured=configured.runtime.execution.max_output_tokens,
+        model_limit=None,
+    )
+    window = model.context_window * _CHARS_PER_TOKEN
+    input_limit = max(0, window - answer_limit * _CHARS_PER_TOKEN)
     factor = min(
         configured.context_budget_measured_factor,
         configured.context_budget_estimated_factor,
     )
-    return int(window * factor * _CHARS_PER_TOKEN)
+    return _PromptRoom(min(int(window * factor), input_limit), input_limit)
 
 
 @dataclass(frozen=True)
@@ -287,13 +297,7 @@ class ContextCodeInferenceExecutor:
             admission.model_copy(update={"current_execution_skills": None}),
             configuration,
         )
-        model = configured.models[model_id]
-        answer_limit = resolve_reply_output_tokens(
-            request_cap=None,
-            operator_cap=model.args.get("max_tokens"),
-            configured=configured.runtime.execution.max_output_tokens,
-            model_limit=None,
-        )
+        room = _prompt_room(configured, model_id)
         shown = partial(
             render_inference_prompt,
             execution=initial,
@@ -302,8 +306,8 @@ class ContextCodeInferenceExecutor:
             maintenance=maintenance,
             workspaces=workspaces,
             now=now,
-            budget_chars=_budget_chars(configured, model_id),
-            window_chars=max(0, model.context_window - answer_limit) * _CHARS_PER_TOKEN,
+            budget_chars=room.budget,
+            window_chars=room.input_limit,
             observation_window=configured.observation_window,
             observation_window_ceiling=configured.observation_window_ceiling,
             program=resolve_product_version(),
@@ -357,7 +361,7 @@ class ContextCodeInferenceExecutor:
                     conversation_anchor=anchor,
                     inference_origin=origin,
                     maintenance=maintenance,
-                    budget_chars=_budget_chars(configured, model_id),
+                    budget_chars=room.budget,
                     progress_limit=self.execution.max_code_runs_without_progress,
                     continues=asked.continues,
                     skill_pins=admission.execution_skills,

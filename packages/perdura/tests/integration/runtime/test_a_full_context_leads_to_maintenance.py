@@ -430,3 +430,40 @@ async def test_message_arriving_before_the_cut_is_read_once(tmp_path: Path) -> N
         )
         assert "".join(_texts(request)).count("Thank you so far") == 1
         assert "Thank you so far" in input_text(request)
+
+
+class _Pages(QueuedInferenceServer):
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if _MAINTENANCE in _input(request.payload):
+            return "Published."
+        return super()._answer_outside_the_script(request)
+
+
+async def test_input_limit_triggers_maintenance_before_omission(tmp_path: Path) -> None:
+    pages = tuple(
+        code_tool_turn(f"File {i}", f"page = {'x' * 30000!r}\nprint({i})")
+        for i in range(18)
+    )
+    with _Pages(tuple(turn for page in pages for turn in (page, "Filed."))) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=200000, max_tokens=32000),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for i in range(len(pages)):
+                await converse(host, context, f"File {i}")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="publication",
+            )
+        asked = ["".join(_texts(payload)) for payload in server.received_payloads]
+        first = next(i for i, text in enumerate(asked) if _MAINTENANCE in text)
+        assert all("earlier tail entries omitted" not in text for text in asked[:first])
+        assert "File 0" in asked[first - 1]

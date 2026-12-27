@@ -288,8 +288,8 @@ cursor-paged Channel query used by Public and Dashboard projections.
 
 ## Budget and Maintenance
 
-The context budget is crossed when `max(measured_input_tokens,
-estimated_input_tokens)` crosses its own factor of the model's
+The context budget is the smaller of the model window less the answer limit
+and the budget set by the model's
 `context_window` (`context_budget_measured_factor` and
 `context_budget_estimated_factor`, declared in
 `kernel/instance/settings_models.py`). A crossing and a provider
