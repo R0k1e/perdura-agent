@@ -176,6 +176,7 @@ from perdura.infra.runtime.sandbox.process_home import (
 from perdura.infra.runtime.sandbox.process_ipc import (
     CallPlace,
     SandboxBoundaryFailure,
+    TellTaskFailure,
     dispatch_message,
     exit_watcher,
     send,
@@ -796,7 +797,7 @@ class SandboxProcess:
         self._code_run_submissions: dict[str, SandboxSubmission] = {}
         self._code_run_futures: dict[str, asyncio.Future[SandboxCodeRunResult]] = {}
         # The host calls each running CodeRun made, which its end follows.
-        self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
+        self._code_run_handlers: dict[str, set[asyncio.Task[None]]] = {}
         self._code_run_ends: dict[str, anyio.Event] = {}
         self._code_run_send_places: dict[str, SendPlaces] = {}
         # Every CodeRun this process was sent, set once its start is written. It
@@ -863,6 +864,7 @@ class SandboxProcess:
         self._bootstrap_script: Path | None = None
         self._on_syscall: OnSyscallCallback | None = None
         self._call_place: CallPlace | None = None
+        self._tell_task_failure: TellTaskFailure | None = None
         # Pending one-shot responses keyed by a unique seq string.
         self._pending_responses: dict[
             str, asyncio.Future[Any]
@@ -2189,7 +2191,7 @@ class SandboxProcess:
         sent = self._code_run_sends[token] = anyio.Event()
         self._code_run_submissions[token] = submission
         self._code_run_futures[token] = future
-        self._code_run_syscalls[token] = set()
+        self._code_run_handlers[token] = set()
         self._code_run_ends[token] = anyio.Event()
         self._code_run_send_places[token] = SendPlaces()
         try:
@@ -2226,7 +2228,7 @@ class SandboxProcess:
             self._code_run_aborts.pop(token, None)
             self._code_run_submissions.pop(token, None)
             self._code_run_futures.pop(token, None)
-            self._code_run_syscalls.pop(token, None)
+            self._code_run_handlers.pop(token, None)
             self._code_run_ends.pop(token, None)
             self._code_run_send_places.pop(token, None)
             _release_response_future(future)
@@ -2606,10 +2608,13 @@ class SandboxProcess:
         """Set (or clear) the syscall callback invoked for each sandbox syscall_request."""
         self._on_syscall = handler
 
-    def set_call_place(self, place: CallPlace) -> None:
-        """Handle each call of its code in `place`, up to its answer."""
+    def bind_code_handlers(
+        self, place: CallPlace, tell_task_failure: TellTaskFailure
+    ) -> None:
+        """Route calls and task failures to the resident Context's scheduler."""
 
         self._call_place = place
+        self._tell_task_failure = tell_task_failure
 
     # ── Internal: message dispatch ─────────────────────────────────────────────
 

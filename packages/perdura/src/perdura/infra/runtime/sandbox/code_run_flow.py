@@ -33,6 +33,8 @@ import traceback
 import types
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
+from operator import attrgetter
 from pathlib import Path
 from typing import IO, Any, Protocol, Unpack, runtime_checkable
 
@@ -53,6 +55,8 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
+    CODE_RUN_TASK_FAILURE,
+    CodeRunTaskFailure,
 )
 from perdura.infra.runtime.sandbox.code_task_scope import (
     TaskFactory,
@@ -86,6 +90,7 @@ from perdura.kernel.context.code_run_primitives import (
     CODE_LOOP_BLOCKED_SECONDS,
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
+    CodeRunStopPoint,
     NeedsDecision,
 )
 from perdura.kernel.execution.namespace_generation import dump_namespace, load_namespace
@@ -114,6 +119,14 @@ _MONITOR_INTERVAL_SECONDS = 1.0
 _LOOP_BEAT_SECONDS = 0.2
 _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
+_TASK_FAILURE = attrgetter("_log_traceback", "_exception")
+
+
+def _unretrieved(task: asyncio.Task[object]) -> BaseException | None:
+    """Read CPython's pending traceback without consuming it via Task.exception()."""
+
+    pending, error = _TASK_FAILURE(task)
+    return error if pending else None
 
 
 def code_run_filename(token: str) -> str:
@@ -207,6 +220,7 @@ class CodeRunTask(ContextHolder):
     stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
+    failed_tasks: list[asyncio.Task[object]] = field(default_factory=list)
     # Those of the calls it submitted; the others are its own.
     submitting: set[asyncio.Task[object]] = field(default_factory=set)
     main: asyncio.Task[None] | None = None
@@ -323,10 +337,12 @@ class CodeRunHost:
                 # So that me.get, me.context and open() ask the Host from here too.
                 greenback.bestow_portal(task)
                 run.tasks.add(task)
-                task.add_done_callback(run.tasks.discard)
                 if submits_in(context):
                     run.submitting.add(task)
+                    task.add_done_callback(run.tasks.discard)
                     task.add_done_callback(run.submitting.discard)
+                else:
+                    task.add_done_callback(partial(self._task_ended, run))
             return task
 
         loop.set_task_factory(create_task)
@@ -359,6 +375,38 @@ class CodeRunHost:
         )
         self.monitor.start()
         self.installed = True
+
+    def _task_ended(self, run: CodeRunTask, task: asyncio.Task[object]) -> None:
+        run.tasks.discard(task)
+        if _unretrieved(task) is None:
+            return
+        run.failed_tasks.append(task)
+        # Let the other callbacks run and the waiters they wake resume.
+        loop = task.get_loop()
+        loop.call_soon(loop.call_soon, partial(self._tell_task_failure, run, task))
+
+    def _tell_task_failure(self, run: CodeRunTask, task: asyncio.Task[object]) -> None:
+        if self.runs.get(run.token) is not run or run.cancel_requested:
+            return
+        error = _unretrieved(task)
+        if error is None:
+            run.failed_tasks.remove(task)
+            return
+        _, line = _agent_traceback(error, run)
+        failure = CodeRunTaskFailure(
+            stopped_at=CodeRunStopPoint(
+                line=line, text=None if line is None else run.line_text(line)
+            ),
+            detail="".join(traceback.format_exception_only(error))[-TRACEBACK_CHARS:],
+        )
+        write_msg(
+            self.ctx,
+            {
+                "type": CODE_RUN_TASK_FAILURE,
+                "submission_token": run.token,
+                "failure": failure.model_dump(mode="json"),
+            },
+        )
 
     def _beat(self, loop: asyncio.AbstractEventLoop) -> None:
         """Mark that the event loop turned; runs on the loop itself."""
@@ -622,9 +670,7 @@ async def _await_scope(host: CodeRunHost, run: CodeRunTask) -> None:
 
     current = asyncio.current_task()
     told = False
-    while pending := tuple(
-        task for task in run.tasks if task is not current and not task.done()
-    ):
+    while pending := tuple(task for task in run.tasks if task is not current):
         if run.cancel_requested:
             for task in pending:
                 task.cancel()
@@ -637,9 +683,12 @@ async def _await_scope(host: CodeRunHost, run: CodeRunTask) -> None:
         await asyncio.wait(own or pending)
 
 
-def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
-    """A submission that failed while no code of the CodeRun looked at it."""
+def _unobserved_failure(run: CodeRunTask) -> BaseException | None:
+    """Take the first failure the code left unread at settlement."""
 
+    for task in run.failed_tasks:
+        if _unretrieved(task) is not None:
+            return task.exception()
     return next(
         (
             failure
@@ -650,14 +699,12 @@ def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
     )
 
 
-async def _settle_failure(
-    host: CodeRunHost,
+def _record_failure(
     run: CodeRunTask,
     error: BaseException,
     report: dict[str, Any],
     ns: Mapping[str, object],
 ) -> None:
-    await _await_scope(host, run)
     rendered, line = _agent_traceback(error, run)
     report["exit"] = "failed"
     report["traceback"] = rendered
@@ -879,19 +926,16 @@ async def _run(
                     # value is: a maintenance pass returns its edited `args`.
                     value = run.args
             await _await_scope(host, run)
-            failed_submission = _unobserved_submission_failure(run)
-            if failed_submission is not None:
-                raise failed_submission
         except NeedsDecision as decision:
             await _await_scope(host, run)
             report["exit"] = "needs_decision"
             report["decision"] = decision.request.model_dump(mode="json")
             report["detail"] = decision.request.reason
         except asyncio.CancelledError as error:
+            await _await_scope(host, run)
             if not run.cancel_requested:
-                await _settle_failure(host, run, error, report, ns)
+                _record_failure(run, error, report, ns)
             else:
-                await _await_scope(host, run)
                 report["exit"] = "cancelled"
                 report["detail"] = "The CodeRun was cancelled"
         except KeyboardInterrupt:
@@ -899,20 +943,26 @@ async def _run(
         except BaseException as error:
             # SystemExit raised by Agent code fails its own CodeRun; the
             # process and its namespace stay for the next one.
-            await _settle_failure(host, run, error, report, ns)
+            await _await_scope(host, run)
+            _record_failure(run, error, report, ns)
         else:
-            report["exit"] = "succeeded"
-            if value is not None:
-                report["value_excerpt"] = build_result_text(value)
-                report["value_projection"] = project_python_value(
-                    value,
-                    fallback_excerpt=build_value_excerpt(value, VALUE_EXCERPT_CHARS),
-                ).model_dump(mode="json")
-                if not isinstance(value, BaseHandle):
-                    try:
-                        report["attachments"] = [_encode_value(value)]
-                    except Exception as error:
-                        logger.debug("CodeRun value is not durable: {}", error)
+            if (failure := _unobserved_failure(run)) is not None:
+                _record_failure(run, failure, report, ns)
+            else:
+                report["exit"] = "succeeded"
+                if value is not None:
+                    report["value_excerpt"] = build_result_text(value)
+                    report["value_projection"] = project_python_value(
+                        value,
+                        fallback_excerpt=build_value_excerpt(
+                            value, VALUE_EXCERPT_CHARS
+                        ),
+                    ).model_dump(mode="json")
+                    if not isinstance(value, BaseHandle):
+                        try:
+                            report["attachments"] = [_encode_value(value)]
+                        except Exception as error:
+                            logger.debug("CodeRun value is not durable: {}", error)
     finally:
         scope = CURRENT_SUBMISSION_SCOPE.get()
         report["namespace_reads"] = sorted(scope.namespace_reads) if scope else []

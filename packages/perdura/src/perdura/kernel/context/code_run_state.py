@@ -512,8 +512,7 @@ class CodeRunOperationSummary(BaseModel):
 class CodeRunStillRunning(InputFact):
     """A reminder that one CodeRun is still running, an Inbox input.
 
-    The first comes after the CodeRun's reminder interval; each next one
-    after twice the previous wait.
+    An exceptional event can prompt a reminder between the timed ones.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -530,6 +529,17 @@ class CodeRunStillRunning(InputFact):
     blocked_loop_seconds: float | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
+    task_failure: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def applies_to(self, submission: CodeRunSubmission) -> bool:
+        if self.task_failure is not None:
+            return submission.effective_notify is not CodeRunNotify.NEVER
+        return (
+            self.blocked_loop_seconds is not None
+            or submission.progress_reminder_seconds is not None
+        )
 
     @property
     def goes_on_from(self) -> RequestSource:

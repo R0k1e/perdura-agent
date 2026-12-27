@@ -77,12 +77,13 @@ from perdura.infra.runtime.execution.code_run_sandbox import (
 from perdura.infra.runtime.open_connections import OpenConnections
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunLoopBlock,
+    CodeRunTaskFailure,
     read_code_run_positions,
 )
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
-from perdura.infra.runtime.sandbox.process_ipc import CallPlace
+from perdura.infra.runtime.sandbox.process_ipc import CallPlace, TellTaskFailure
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.code_run_definitions import (
@@ -288,7 +289,6 @@ class ExecutionConfigurations(Protocol):
 _CODE_CANCEL_GRACE_SECONDS = 10.0
 # How often the Host reads whether a CodeRun's synchronous code holds the loop.
 _CODE_LOOP_POLL_SECONDS = 1.0
-_CODE_LOOP_BLOCKED_INTENT = "code_run.loop_blocked"
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 _PROCESS_STOPPED = "The CodeRun process stopped"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
@@ -351,8 +351,11 @@ class _HeldAuthority:
 @dataclass
 class _RunningCode:
     claim: CodeRunClaim
+    submission: CodeRunSubmission
     authority: _HeldAuthority
     execute: ExecuteCodeRun
+    started: float = field(default_factory=anyio.current_time)
+    reminder_ordinal: int = 0
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
     cancellation_detail: str | None = None
@@ -391,8 +394,10 @@ class ExecuteCodeRun(Protocol):
         """Whether the process still runs code; one that ended never does again."""
         ...
 
-    def handle_calls_in(self, place: CallPlace) -> None:
-        """Handle each call of the code in `place`, up to its answer."""
+    def bind_code_handlers(
+        self, place: CallPlace, tell_task_failure: TellTaskFailure
+    ) -> None:
+        """Route each call and task failure to the owning Context."""
         ...
 
     async def cancel(self, claim: CodeRunClaim) -> bool:
@@ -1653,7 +1658,9 @@ class ContextLanes:
                                     execute = await residency.enter_async_context(
                                         factory(submission, file_policy=file_policy)
                                     )
-                                    execute.handle_calls_in(self._call_place)
+                                    execute.bind_code_handlers(
+                                        self._call_place, self._tell_task_failure
+                                    )
                                     self._code_residency_broken = False
                                 resting_bytes = None
                                 await self._take_place()
@@ -1701,6 +1708,7 @@ class ContextLanes:
                             continue
                         active = _RunningCode(
                             claim=claim,
+                            submission=submission,
                             authority=_HeldAuthority(
                                 file_policy, security, now.position
                             ),
@@ -1708,7 +1716,7 @@ class ContextLanes:
                         )
                         self._code_running[claim.claim_id] = active
                         opening = None
-                        runs.start_soon(self._run_code, active, submission)
+                        runs.start_soon(self._run_code, active)
                 finally:
                     if self._code_running:
                         runs.cancel_scope.cancel()
@@ -1838,9 +1846,7 @@ class ContextLanes:
             active.waiting.discard(call)
             self._leave_place_unless_working()
 
-    async def _run_code(
-        self, active: _RunningCode, submission: CodeRunSubmission
-    ) -> None:
+    async def _run_code(self, active: _RunningCode) -> None:
         """Run one CodeRun to its single settlement."""
 
         claim = active.claim
@@ -1901,12 +1907,12 @@ class ContextLanes:
         try:
             async with anyio.create_task_group() as watchers:
                 watchers.start_soon(self._enforce_code_cancellation, active, settle)
-                watchers.start_soon(self._remind_code_progress, active, submission)
-                watchers.start_soon(self._tell_blocked_loop, active, submission)
+                watchers.start_soon(self._remind_code_progress, active)
+                watchers.start_soon(self._tell_blocked_loop, active)
                 with active.scope:
                     await self._observe_code_cancellation()
                     try:
-                        await active.execute(submission, claim, settle)
+                        await active.execute(active.submission, claim, settle)
                     except SandboxCrashError as crash:
                         # Publication can lose the sandbox after its code ran.
                         # Preserve the known cause before the task group wraps
@@ -1967,69 +1973,27 @@ class ContextLanes:
                         )
             self._wake()
 
-    async def _remind_code_progress(
-        self, active: _RunningCode, submission: CodeRunSubmission
-    ) -> None:
+    async def _remind_code_progress(self, active: _RunningCode) -> None:
         """Remind the model a CodeRun still runs, each time after twice the wait."""
 
-        wait = submission.progress_reminder_seconds
+        wait = active.submission.progress_reminder_seconds
         if wait is None:
             return
-        claim = active.claim
-        started = anyio.current_time()
-        ordinal = 0
         while True:
             await anyio.sleep(wait)
             wait *= 2
-            ordinal += 1
             try:
-                stopped_at = active.execute.stop_points().get(str(claim.claim_id))
+                stopped_at = active.execute.stop_points().get(
+                    str(active.claim.claim_id)
+                )
             except Exception:
                 stopped_at = None
-            command_id = CommandId(
-                derive_intent_digest(
-                    str(REMIND_CODE_RUN), str(claim.claim_id), str(ordinal)
-                )
-            )
-            message_id = derive_message_id(command_id, 0)
-            try:
-                await self._submit_retry(
-                    Command(
-                        command_id=command_id,
-                        name=REMIND_CODE_RUN,
-                        data=RemindCodeRun(
-                            message_id=message_id,
-                            occurred_at=self._clock(),
-                            source=_SOURCE,
-                            reminder=CodeRunStillRunning(
-                                code_run_id=submission.code_run_id,
-                                context_id=self.context_id,
-                                claim_id=claim.claim_id,
-                                ordinal=ordinal,
-                                elapsed_seconds=anyio.current_time() - started,
-                                title=submission.title,
-                                stopped_at=stopped_at,
-                            ),
-                        ),
-                    ),
-                    required_message_id=message_id,
-                )
-            except ContextCommandRefused:
+            if not await self._remind_code(active, stopped_at):
                 return
 
-    async def _tell_blocked_loop(
-        self, active: _RunningCode, submission: CodeRunSubmission
-    ) -> None:
-        """Tell the model, once per episode, that this CodeRun blocks the loop.
+    async def _tell_blocked_loop(self, active: _RunningCode) -> None:
+        """Tell the model, once per episode, that this CodeRun blocks the loop."""
 
-        The sandbox's monitor names the CodeRun whose synchronous code holds
-        the event loop past the threshold; every other CodeRun in the process
-        is stalled behind it until it yields.
-        """
-
-        claim = active.claim
-        started = anyio.current_time()
-        episode = 0
         told = False
         while True:
             await anyio.sleep(_CODE_LOOP_POLL_SECONDS)
@@ -2037,45 +2001,73 @@ class ContextLanes:
                 block = active.execute.loop_block()
             except Exception:
                 block = None
-            if block is None or block.token != str(claim.claim_id):
+            if block is None or block.token != str(active.claim.claim_id):
                 told = False
                 continue
-            # Code already being cancelled is ending; it needs no decision.
             if told or active.cancel_requested.is_set():
                 continue
             told = True
-            episode += 1
-            command_id = CommandId(
-                derive_intent_digest(
-                    _CODE_LOOP_BLOCKED_INTENT, str(claim.claim_id), str(episode)
-                )
-            )
-            message_id = derive_message_id(command_id, 0)
-            try:
-                await self._submit_retry(
-                    Command(
-                        command_id=command_id,
-                        name=REMIND_CODE_RUN,
-                        data=RemindCodeRun(
-                            message_id=message_id,
-                            occurred_at=self._clock(),
-                            source=_SOURCE,
-                            reminder=CodeRunStillRunning(
-                                code_run_id=submission.code_run_id,
-                                context_id=self.context_id,
-                                claim_id=claim.claim_id,
-                                ordinal=episode,
-                                elapsed_seconds=anyio.current_time() - started,
-                                title=submission.title,
-                                stopped_at=block.stopped_at,
-                                blocked_loop_seconds=block.blocked_seconds,
-                            ),
-                        ),
-                    ),
-                    required_message_id=message_id,
-                )
-            except ContextCommandRefused:
+            if not await self._remind_code(
+                active, block.stopped_at, blocked_loop_seconds=block.blocked_seconds
+            ):
                 return
+
+    async def _tell_task_failure(
+        self, claim_id: MessageId, failure: CodeRunTaskFailure
+    ) -> None:
+        active = self._code_running.get(claim_id)
+        if active is not None and not active.cancel_requested.is_set():
+            await self._remind_code(
+                active, failure.stopped_at, task_failure=failure.detail
+            )
+
+    async def _remind_code(
+        self,
+        active: _RunningCode,
+        stopped_at: CodeRunStopPoint | None,
+        *,
+        blocked_loop_seconds: float | None = None,
+        task_failure: str | None = None,
+    ) -> bool:
+        claim = active.claim
+        submission = active.submission
+        active.reminder_ordinal += 1
+        reminder = CodeRunStillRunning(
+            code_run_id=submission.code_run_id,
+            context_id=self.context_id,
+            claim_id=claim.claim_id,
+            ordinal=active.reminder_ordinal,
+            elapsed_seconds=anyio.current_time() - active.started,
+            title=submission.title,
+            stopped_at=stopped_at,
+            blocked_loop_seconds=blocked_loop_seconds,
+            task_failure=task_failure,
+        )
+        if not reminder.applies_to(submission):
+            return False
+        command_id = CommandId(
+            derive_intent_digest(
+                str(REMIND_CODE_RUN), str(claim.claim_id), str(reminder.ordinal)
+            )
+        )
+        message_id = derive_message_id(command_id, 0)
+        try:
+            await self._submit_retry(
+                Command(
+                    command_id=command_id,
+                    name=REMIND_CODE_RUN,
+                    data=RemindCodeRun(
+                        message_id=message_id,
+                        occurred_at=self._clock(),
+                        source=_SOURCE,
+                        reminder=reminder,
+                    ),
+                ),
+                required_message_id=message_id,
+            )
+        except ContextCommandRefused:
+            return False
+        return True
 
     async def _enforce_code_cancellation(
         self, active: _RunningCode, settle: SettleCodeRunCallback

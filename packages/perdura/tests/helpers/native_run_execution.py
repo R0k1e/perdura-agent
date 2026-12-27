@@ -23,7 +23,7 @@ from perdura.infra.runtime.context_observer_supervisor import (
     ObserverRestartPolicy,
 )
 from perdura.infra.runtime.sandbox.code_run_protocol import CodeRunLoopBlock
-from perdura.infra.runtime.sandbox.process_ipc import CallPlace
+from perdura.infra.runtime.sandbox.process_ipc import CallPlace, TellTaskFailure
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.code_run_primitives import CodeRunStopPoint
@@ -138,8 +138,10 @@ class CallbackCodeRuns:
         await settle(settlement)
         return settlement
 
-    def handle_calls_in(self, place: CallPlace) -> None:
-        """This runtime makes no calls."""
+    def bind_code_handlers(
+        self, place: CallPlace, tell_task_failure: TellTaskFailure
+    ) -> None:
+        """This runtime makes no calls and starts no tasks."""
 
     async def cancel(self, claim: CodeRunClaim) -> bool:
         self.cancelled.append(claim)

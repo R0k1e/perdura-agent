@@ -592,11 +592,7 @@ def remind_code_run(tx: ContextTransaction, data: RemindCodeRun) -> None:
         or claim is None
         or submission is None
         or submission.code_run_id != reminder.code_run_id
-        # A blocked event loop is told whatever the reminder interval.
-        or (
-            submission.progress_reminder_seconds is None
-            and reminder.blocked_loop_seconds is None
-        )
+        or not reminder.applies_to(submission)
     ):
         raise ContextCommandRefused("A progress reminder requires its running CodeRun")
     tx.fact(

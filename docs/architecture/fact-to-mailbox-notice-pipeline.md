@@ -58,6 +58,7 @@ What follows from the rule for each fact:
 | The end of a call before its code ended | No; the settlement of that code names the call and how it ended |
 | `NeedsDecision` | Yes, once per settlement |
 | Long-running reminder | Yes; not fatal to the CodeRun |
+| A task raised and its exception is still unread while the CodeRun continues | One running reminder per task, except with `notify="never"` |
 | A result a live `await` consumed | No |
 | A delegated WorkItem's terminal no coroutine awaits | Yes, the delegator; Personal for a delegation it made for the person |
 | The end of an external send its sender is told of | Yes, once, with what was accepted, refused or left unknown |

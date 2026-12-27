@@ -26,7 +26,6 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedTurn,
     code_tool_turn,
-    execute_python_turn,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -60,13 +59,18 @@ class AgentScript(QueuedInferenceServer):
         LaunchEffect.DATA_ONLY,
         reason="The program text is a literal of the calling test and only reaches the sandbox as a scripted model answer.",
     )
-    def when(self, said: str, code: str, *, background: bool = False) -> None:
+    def when(
+        self,
+        said: str,
+        code: str,
+        *,
+        background: bool = False,
+        notify: str | None = None,
+    ) -> None:
         """Answer the next inference whose input holds `said` with `code`."""
 
-        turn = (
-            code_tool_turn("Do what was asked.", code, background=True)
-            if background
-            else execute_python_turn("Do what was asked.", code)
+        turn = code_tool_turn(
+            "Do what was asked.", code, background=background, notify=notify
         )
         self._programs[id(turn)] = said
         self.answer_when(said, turn)

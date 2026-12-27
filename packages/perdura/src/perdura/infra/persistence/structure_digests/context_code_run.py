@@ -34,7 +34,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="eba68fceb40c13c56c770aacfd7c1f1ccdbba43e09f4c04ab56562c6e4a9e3b7"  # pragma: allowlist secret
     ),
     MessageName("code_run.still_running"): PersistedStructure(
-        digest="d08bba06c4bc36bb51e86d4c6d02caab5f2a7ca585434ffcf9f4cc7ef3722ebf"  # pragma: allowlist secret
+        digest="f54e8f5a36ac09a7c8c095d34654176a41f84b9bbb6e6ed4b0f9ce18dfc42011"  # pragma: allowlist secret
     ),
     MessageName("code_run.settled"): PersistedStructure(
         digest="01fece2a3371c0e406d32b64d6d992e92867e5b8621bd31bd4570c31bc1e1d48"  # pragma: allowlist secret

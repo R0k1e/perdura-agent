@@ -484,7 +484,9 @@ Host finds the work lost. Code that awaits the call takes that input, and so
 does code that reads the result before an inference took it, so an end is told
 once and the Agent need not poll. `title=` names
 the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
-reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
+reminder, which doubles from 10 minutes. Between timed reminders the same input
+can report a blocked loop or an unread task exception. With `notify="never"`
+the latter stays silent. A CodeRun has no absolute deadline;
 an Operation's own timeout raises `TimeoutError` inside the program.
 
 What a CodeRun's code shows reaches the model once, when the CodeRun ends.

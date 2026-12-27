@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from enum import Enum
@@ -59,6 +59,8 @@ from perdura.infra.process.process_broker import ProcessBrokerLost
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_OWN_END,
     CODE_RUN_RESULT,
+    CODE_RUN_TASK_FAILURE,
+    CodeRunTaskFailure,
     parse_code_run_result,
 )
 from perdura.infra.runtime.sandbox.sandbox_channel import SandboxChannelClosed
@@ -90,6 +92,9 @@ if TYPE_CHECKING:
 # that code has ended.
 type CallPlace = Callable[
     [MessageId, anyio.Event | None], AbstractAsyncContextManager[None]
+]
+type TellTaskFailure = Callable[
+    [MessageId, CodeRunTaskFailure], Coroutine[object, object, None]
 ]
 
 
@@ -241,12 +246,23 @@ def _handle_code_run_own_end(proc: SandboxProcess, msg: Mapping[str, object]) ->
         ended.set()
 
 
+def _handle_task_failure(proc: SandboxProcess, msg: Mapping[str, object]) -> None:
+    token = str(msg.get("submission_token"))
+    handlers = proc._code_run_handlers.get(token)
+    if handlers is None or proc._tell_task_failure is None:
+        return
+    failure = CodeRunTaskFailure.model_validate(msg["failure"])
+    task = asyncio.create_task(proc._tell_task_failure(MessageId(token), failure))
+    handlers.add(task)
+    task.add_done_callback(handlers.discard)
+    _track_syscall_task(proc, task, f"code_run_task_failure token={token}")
+
+
 def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     """Settle the wait of the one CodeRun this result names.
 
-    The result is applied after every call this CodeRun made, so its last
-    syscalls are recorded before its end. A call of a CodeRun beside it, such
-    as one awaiting a person's answer, does not hold it. A call of this code
+    The result follows this CodeRun's calls and reminders. A call of a CodeRun
+    beside it, such as one awaiting a person's answer, does not hold it. A call of this code
     that still waits for an approval stays open and is waited for here no more.
     """
 
@@ -260,7 +276,7 @@ def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     ended.set()
 
     async def _resolve() -> None:
-        preceding = tuple(proc._code_run_syscalls.get(token, ()))
+        preceding = tuple(proc._code_run_handlers.get(token, ()))
         try:
             if preceding:
                 await asyncio.gather(*preceding, return_exceptions=True)
@@ -303,7 +319,7 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             task = asyncio.create_task(handle_syscall(proc, msg))
     if place is not None:
         task.add_done_callback(lambda _task: place.give_up())
-    own_calls = proc._code_run_syscalls.get(str(msg.get("step_id")))
+    own_calls = proc._code_run_handlers.get(str(msg.get("step_id")))
     if own_calls is not None:
         own_calls.add(task)
     _track_syscall_task(
@@ -399,6 +415,7 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
 ] = {
     CODE_RUN_OWN_END: _handle_code_run_own_end,
     CODE_RUN_RESULT: _handle_code_run_result,
+    CODE_RUN_TASK_FAILURE: _handle_task_failure,
     "syscall_request": _handle_syscall_request,
     SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
 }

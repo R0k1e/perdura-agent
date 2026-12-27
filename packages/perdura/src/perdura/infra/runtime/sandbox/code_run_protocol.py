@@ -41,6 +41,7 @@ CODE_RUN_START = "code_run_start"
 CODE_RUN_FILENAME_PREFIX = "<coderun:"
 CODE_RUN_CANCEL = "code_run_cancel"
 CODE_RUN_RESULT = "code_run_result"
+CODE_RUN_TASK_FAILURE = "code_run_task_failure"
 # The code's own lines and tasks have ended; calls it submitted still run.
 CODE_RUN_OWN_END = "code_run_own_end"
 # Where the sandbox's monitor thread records each running CodeRun's position,
@@ -51,6 +52,15 @@ CODE_RUN_STACKS_FILE = "code-run-stacks.txt"
 # Where the monitor thread records the CodeRun whose synchronous code holds the
 # event loop past the threshold; an empty object while the loop turns.
 CODE_RUN_LOOP_FILE = "code-run-loop.json"
+
+
+class CodeRunTaskFailure(BaseModel):
+    """A task raised while its CodeRun kept running."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stopped_at: CodeRunStopPoint
+    detail: str
 
 
 class CodeRunFileLimit(BaseModel):
@@ -234,9 +244,11 @@ __all__ = [
     "CODE_RUN_RESULT",
     "CODE_RUN_STACKS_FILE",
     "CODE_RUN_START",
+    "CODE_RUN_TASK_FAILURE",
     "CodeRunExit",
     "CodeRunFileLimit",
     "CodeRunLoopBlock",
+    "CodeRunTaskFailure",
     "SandboxCodeRunResult",
     "parse_code_run_result",
     "read_code_run_loop_block",

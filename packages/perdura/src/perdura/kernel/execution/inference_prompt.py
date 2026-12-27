@@ -1083,8 +1083,12 @@ def _inbox_input(
     if said.name == CODE_RUN_STILL_RUNNING:
         reminder = CodeRunStillRunning.model_validate(body)
         view = _still_running_view(reminder)
-        note = blocked_loop_note(reminder)
-        if note is not None:
+        if reminder.task_failure is not None:
+            view["note"] = (
+                f"A coroutine raised {reminder.task_failure.strip()}. "
+                "No code has taken this exception yet. The other coroutines go on."
+            )
+        elif (note := blocked_loop_note(reminder)) is not None:
             view["note"] = note
         return {
             "kind": str(said.name),
