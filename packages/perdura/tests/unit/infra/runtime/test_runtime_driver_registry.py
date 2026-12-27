@@ -600,6 +600,10 @@ class _SessionRegistrar(_Registrar):
     def __init__(self, owner: ContextId) -> None:
         super().__init__((_below_instance_op("named"),))
         self._owner = owner
+        self._sessions = [
+            HeldResource(handle_type="named_session", identity=(("id", name),))
+            for name in ("refuses", "closes")
+        ]
 
     def holds(self, _identity: object, *, context_id: ContextId) -> bool:
         return context_id == self._owner
@@ -608,14 +612,30 @@ class _SessionRegistrar(_Registrar):
         return None
 
     def held_by(self, *, context_id: ContextId) -> tuple[HeldResource, ...]:
-        if context_id != self._owner:
-            return ()
-        return (HeldResource(handle_type="named_session", identity=(("id", "one"),)),)
+        return tuple(self._sessions) if context_id == self._owner else ()
 
     async def release_held(
-        self, _resource: HeldResource, *, context_id: ContextId
+        self, resource: HeldResource, *, context_id: ContextId
     ) -> None:
-        raise AssertionError("not used")
+        assert context_id == self._owner
+        if resource.identity == (("id", "refuses"),):
+            raise OSError("The session did not end")
+        self._sessions.remove(resource)
+
+
+@pytest.mark.anyio
+async def test_a_session_that_cannot_close_does_not_keep_the_others_open() -> None:
+    owner = ContextId("context-1")
+    driver = _SessionRegistrar(owner)
+    registry = RuntimeDriverRegistry(VFSDispatcher(), browser_driver=None)
+    registry.install_execution_registrar(
+        driver, owner=_CONTEXT_OWNER, scope=_CONTEXT_SCOPE
+    )
+    await registry.close_sessions(ContextId("context-2"))
+    assert len(driver.held_by(context_id=owner)) == 2
+    await registry.close_sessions(owner)
+    (left,) = driver.held_by(context_id=owner)
+    assert left.identity == (("id", "refuses"),)
 
 
 def test_a_registry_says_whose_sessions_its_drivers_hold() -> None:

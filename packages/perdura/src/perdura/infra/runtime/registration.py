@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
 from anyio import CancelScope, move_on_after
+from loguru import logger
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.run_owned_operations import require_run_owned_operations
 from perdura.abi.json import JsonObject
@@ -368,6 +369,24 @@ class RuntimeDriverRegistry:
             for runtimes in self._foreign_runtimes.values()
             for runtime in runtimes
         )
+
+    async def close_sessions(self, context_id: ContextId) -> None:
+        """Close every session a driver lists for the Context."""
+
+        for entry in self._entries():
+            driver = entry.registrar
+            if not isinstance(driver, HeldSessionAuthority):
+                continue
+            for session in driver.held_by(context_id=context_id):
+                try:
+                    await driver.release_held(session, context_id=context_id)
+                except Exception:
+                    logger.exception(
+                        "A resting session could not be closed; "
+                        "context_id={} handle_type={}",
+                        context_id,
+                        session.handle_type,
+                    )
 
     def expect_foreign(self, owner: str) -> None:
         """`owner` is about to install a package Perdura does not ship."""

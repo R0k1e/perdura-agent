@@ -355,14 +355,28 @@ CodeRun's value, shown to the model only.
   processes and namespaces and exchange data only through messages, WorkItems
   and files.
 
-A `ContextScheduler` shares `ResidencyConfig.max_resident_tasks`
-across every Context it owns. A process is created when a Context first needs
-to run code and restores the newest committed namespace. A process is idle
-when no CodeRun is running; a coroutine awaiting something is running. An
-idle process is reclaimed after the idle threshold (15 minutes by default),
-or least-recently-used when the global resident limit is reached. Reclaim
-commits the namespace first, so it is invisible to the Agent. A waiting
-coroutine keeps its process resident.
+A process is created when a Context first needs to run code and restores the
+newest committed namespace. It is idle when no CodeRun runs and no call of one
+is open; a coroutine awaiting something is running. The code lane of a Context
+(`ContextLanes`) owns one rule for the process and for the shell, browser and
+MCP sessions its code opened: once the Context has committed nothing for 15
+minutes (`code_idle_reclaim_seconds`), both end. A session lives on when its
+process ended earlier, and ends by the same rule without one. A command that
+still runs in a session is an open call, so neither rests.
+
+`CodeResidencyPool` makes room earlier, for every Context of a
+`ContextScheduler`. A process whose Context is in a turn has one of
+`max_resident_tasks` places, and between two CodeRuns it is asked to close only
+when another Context waits for a place, least recently used first. Once the
+turn is over the process rests: it has no place, and the resting processes
+together may hold `resting_code_max_bytes` (512 MiB), beyond which the one idle
+longest closes. The Host reads what a process and its children hold (resident
+bytes, as the runtime statistics show them) once when it comes to rest after
+code, because nothing runs in it until the next code. A process above the limit
+alone does not rest.
+
+The namespace is committed before a process closes, so the next one restores it
+and tells the Agent which names could not be saved.
 
 The namespace commits at every CodeRun settlement and before reclaim. A
 commit is the namespace at that moment, values written by still-running

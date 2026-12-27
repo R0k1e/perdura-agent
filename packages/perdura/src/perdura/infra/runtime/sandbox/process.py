@@ -25,6 +25,7 @@ from typing import (
 )
 
 import anyio
+import psutil
 from anyio import to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
 from loguru import logger
@@ -108,6 +109,7 @@ from perdura.infra.process.process_liveness import (
     kill_process_identity,
     process_identity_is_stopped,
 )
+from perdura.infra.process.process_memory import read_process_memory
 from perdura.infra.runtime.execution.python_runtime_source import PythonRuntimeSource
 from perdura.infra.runtime.execution.run_sandbox_profile import (
     CompiledRunSandboxProfile,
@@ -2141,6 +2143,14 @@ class SandboxProcess:
         if self._bootstrap is None:
             return None
         return self._bootstrap.pid
+
+    def memory_bytes(self) -> int:
+        """What the process and those it started hold in memory now."""
+
+        try:
+            return sum(read_process_memory(self.pid)) if self.pid else 0
+        except psutil.NoSuchProcess:
+            return 0
 
     async def run_code(
         self,

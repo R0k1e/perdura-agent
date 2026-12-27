@@ -1041,7 +1041,9 @@ driver lists its held sessions through `RunResourceAuthority.held_by`, and
 the Handle bindings of the Context namespace last committed or restored name
 the sessions it references. A held session no binding of its own type and
 identity names is closed: at each commit, at restore, and when a process is
-killed or dies. Restoring a Handle observes the Context's existing held object
+killed or dies. One a name still reaches ends when the Context has rested for 15
+minutes, whether or not a process still holds the name; its next use raises
+`ResourceClosed`. Restoring a Handle observes the Context's existing held object
 through `HeldObjectAuthority`; it does not reclaim that object for the new
 process. The sandbox releases nothing itself. A browser page is not listed,
 because a session adopts pages no Handle named. An operation is never closed

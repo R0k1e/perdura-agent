@@ -6,10 +6,11 @@ real code on a real Host.
 """
 
 import json
+import math
 import os
 import platform
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -48,6 +49,7 @@ from perdura.abi.plugin.permission import PageAction
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
+from perdura.infra.runtime.code_residency_pool import CodeResidencyPool
 from perdura.infra.runtime.sandbox.task_namespace_entry import ORDINARY_UID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
@@ -255,17 +257,34 @@ async def _still_running(
     return running
 
 
-def _idle_after(seconds: float) -> Callable[[Path], None]:
+def _residency(**settings: float) -> Callable[[Path], None]:
     def write(store_root: Path) -> None:
         store_root.mkdir(parents=True, exist_ok=True)
         instance_config_path(store_root).write_text(
-            yaml.safe_dump(
-                {"runtime": {"residency": {"code_idle_reclaim_seconds": seconds}}}
-            ),
-            encoding="utf-8",
+            yaml.safe_dump({"runtime": {"residency": settings}}), encoding="utf-8"
         )
 
     return write
+
+
+def _ended_processes(monkeypatch: pytest.MonkeyPatch) -> Callable[[], Awaitable[None]]:
+    """Wait for the next end of a resident process that was not waited for."""
+
+    hold = CodeResidencyPool.hold
+    ends, ended = anyio.create_memory_object_stream[None](math.inf)
+
+    @asynccontextmanager
+    async def held(pool: CodeResidencyPool, owner: ContextId) -> AsyncIterator[None]:
+        async with hold(pool, owner):
+            yield
+        ends.send_nowait(None)
+
+    async def wait() -> None:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ended.receive()
+
+    monkeypatch.setattr(CodeResidencyPool, "hold", held)
+    return wait
 
 
 @asynccontextmanager
@@ -380,11 +399,99 @@ async def test_a_session_in_running_code_survives_a_sibling_settlement(
             assert await _still_running(sessions) == []
 
 
-async def test_an_idle_shell_session_is_closed(
+async def test_a_session_outlives_a_process_that_makes_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Resting processes may hold nothing, so each ends as soon as it rests.
+    process_ended = _ended_processes(monkeypatch)
+    async with _conversation(
+        tmp_path, monkeypatch, _residency(resting_code_max_bytes=0)
+    ) as conversation:
+        started = await conversation.open_shell(tmp_path, "session")
+        await process_ended()
+        bound = await conversation.run(
+            "bind-names", "kept = 7\nrows = (row for row in range(3))\nTrue"
+        )
+        assert bound.outcome is CodeRunOutcome.SUCCEEDED, bound.traceback
+        await process_ended()
+        used = await conversation.run(
+            "use-them",
+            "(kept, 'rows' in globals(),"
+            " 'still-open' in str(await session.spawn(['echo', 'still-open'])))",
+        )
+        assert used.outcome is CodeRunOutcome.SUCCEEDED, used.traceback
+        assert used.value_excerpt == "(7, False, True)"
+        assert [note for note in used.context_notes if "rows" in note] == [
+            "Names not restored, because their values could not be saved: rows."
+        ]
+        assert started
+        assert all(process.is_running() for process in started)
+
+
+async def test_a_process_keeps_its_names_until_the_turn_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _residency(resting_code_max_bytes=0)(tmp_path)
+    process_ended = _ended_processes(monkeypatch)
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Bind.", "rows = (row for row in range(3))\nnext(rows)"),
+            code_tool_turn("Go on.", "next(rows)"),
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            conversation = _Conversation(
+                host, inference, await permitted_workspace_context(host)
+            )
+            await post_directed_message(host, conversation.context_id, "Count twice")
+            await process_ended()
+            state = await conversation.wait(
+                lambda current: current.active_inference is None, "the turn to end"
+            )
+            assert [run.value_excerpt for run in state.code_run_ends] == ["0", "1"]
+
+
+async def test_a_session_whose_command_runs_does_not_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = 1.0
+    async with _conversation(
+        tmp_path, monkeypatch, _residency(code_idle_reclaim_seconds=limit)
+    ) as conversation:
+        started = await conversation.run(
+            "start-a-command",
+            "session = await shell.new_session()\n"
+            "command = session.spawn(['bash', '-c', "
+            "'until [ -e \"$0\" ]; do sleep 0.05; done; echo finished', "
+            "str(me.agentdir) + '/release'], timeout=None)\nTrue",
+        )
+        assert started.outcome is CodeRunOutcome.SUCCEEDED, started.traceback
+        # Nothing announces that something was left alone: let the limit pass.
+        await anyio.sleep(3 * limit)
+        shared = context_shared_root(tmp_path, ContextId(conversation.context_id))
+        (shared / "release").touch()
+        ended = await conversation.run(
+            "read-the-command", "'finished' in str(await command)"
+        )
+        assert ended.outcome is CodeRunOutcome.SUCCEEDED, ended.traceback
+        assert ended.value_excerpt == "True"
+
+
+@pytest.mark.parametrize(
+    "kept_bytes", [0, 512 * 1024**2], ids=["its-process-ended-before", "with-it"]
+)
+async def test_an_idle_shell_session_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept_bytes: int
+) -> None:
     # The session's own bash ending is the observation that the limit passed.
-    async with _conversation(tmp_path, monkeypatch, _idle_after(1)) as conversation:
+    async with _conversation(
+        tmp_path,
+        monkeypatch,
+        _residency(code_idle_reclaim_seconds=1, resting_code_max_bytes=kept_bytes),
+    ) as conversation:
         started = await conversation.open_shell(tmp_path, "session")
         assert started
         assert await _still_running(started) == []

@@ -164,7 +164,6 @@ from perdura.infra.diagnostics.observability_query import (
     InstanceReports,
     ObservabilityQueryProvider,
 )
-from perdura.infra.diagnostics.runtime_stats import read_process_memory
 from perdura.infra.diagnostics.service import HealthService
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import (
@@ -203,6 +202,7 @@ from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.open_file_limit import raise_open_file_limit
 from perdura.infra.process.process_broker import ProcessBroker, ProcessBrokerLost
+from perdura.infra.process.process_memory import read_process_memory
 from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
 from perdura.infra.runtime.builtin_plugin_packages import (
     builtin_plugin_package_identities,

@@ -151,8 +151,8 @@ class CallbackCodeRuns:
         del state
         return True
 
-    async def close_sessions(self) -> None:
-        return None
+    async def memory_bytes(self) -> int:
+        return 0
 
     async def reconcile_sessions(self) -> None:
         return None

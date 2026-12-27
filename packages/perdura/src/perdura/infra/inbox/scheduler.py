@@ -8,6 +8,7 @@ when a Context's task starts."""
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
@@ -404,8 +405,8 @@ class ExecuteCodeRun(Protocol):
         """Whether a process started now would have the same Tools and time zone."""
         ...
 
-    async def close_sessions(self) -> None:
-        """Close every shell, browser and MCP session the Context's code opened."""
+    async def memory_bytes(self) -> int:
+        """What the process and those it started hold in memory now."""
         ...
 
     async def reconcile_sessions(self) -> None:
@@ -420,9 +421,13 @@ class CodeRunRuntimeFactory(Protocol):
 
 
 class CodeRunHandleWork(Protocol):
-    """The Handle Operations code started, which outlive its CodeRun and process."""
+    """The Operations and sessions of code, which outlive its CodeRun and process."""
 
     def owns(self, context_id: ContextId, operation_id: OperationId) -> bool: ...
+
+    async def close_sessions(self, context_id: ContextId) -> None:
+        """Close every shell, browser and MCP session the Context's code opened."""
+        ...
 
     async def release_context(self, context_id: ContextId) -> None: ...
 
@@ -1375,7 +1380,14 @@ class ContextLanes:
         execute: ExecuteCodeRun | None = None
         self._resident = None
         resident_security = RequestFlags()
-        idle_seconds = self._residency.code_idle_reclaim_seconds
+        rest_seconds = self._residency.code_idle_reclaim_seconds
+        # What the Context opened, its process and its sessions, ends once the
+        # Context committed nothing for that long. Sessions outlive a process
+        # that ended before, so this counts with and without one.
+        quiet_at: LogPosition | None = None
+        rests_until = math.inf
+        # What the process held when its Context came to rest after its last code.
+        resting_bytes: int | None = None
         # The claim whose code is not yet running, for a stop to settle.
         opening: CodeRunClaim | None = None
         try:
@@ -1421,35 +1433,56 @@ class ContextLanes:
                                 raise
                             if dispatched:
                                 continue
-                            if execute is not None and not self._code_running:
+                            if self._code_running:
+                                await subscription.receive()
+                                continue
+                            if execute is not None:
                                 await execute.reconcile_sessions()
-                                reclaim = self._code_capacity.idle(self.context_id)
-                                kept = True
-                                try:
-                                    with anyio.move_on_after(idle_seconds) as idle:
+                            if now.position != quiet_at:
+                                quiet_at = now.position
+                                rests_until = anyio.current_time() + rest_seconds
+                            # A call that goes on, such as a command in a
+                            # session, is work: its end is the next advance.
+                            calls_open = bool(await self._read(open_calls))
+                            reclaim = anyio.Event()
+                            if execute is not None and not calls_open:
+                                if resting_bytes is None and work.inference is None:
+                                    resting_bytes = await execute.memory_bytes()
+                                reclaim = self._code_capacity.idle(
+                                    self.context_id, resting_bytes
+                                )
+                            kept = True
+                            try:
+                                with anyio.CancelScope(
+                                    deadline=math.inf if calls_open else rests_until
+                                ) as rest:
+                                    if execute is None:
+                                        await subscription.receive()
+                                    else:
                                         kept = await self._idle_while_kept(
                                             subscription, reclaim
                                         )
-                                finally:
-                                    self._code_capacity.busy(self.context_id)
-                                if not kept:
-                                    # The process may hold what a person took
-                                    # back; the next code opens a fresh one.
-                                    await residency.aclose()
-                                    execute = None
-                                    await self._settle_abandoned_code_calls()
-                                    continue
-                                if (
-                                    idle.cancelled_caught or reclaim.is_set()
-                                ) and not self._code_running:
-                                    if await self._read(open_calls):
-                                        continue
-                                    if idle.cancelled_caught:
-                                        await execute.close_sessions()
-                                    await residency.aclose()
-                                    execute = None
+                            finally:
+                                self._code_capacity.busy(self.context_id)
+                            if not kept:
+                                # The process may hold what a person took
+                                # back; the next code opens a fresh one.
+                                await residency.aclose()
+                                execute = None
+                                await self._settle_abandoned_code_calls()
                                 continue
-                            await subscription.receive()
+                            if not (rest.cancelled_caught or reclaim.is_set()):
+                                continue
+                            if await self._read(open_calls):
+                                continue
+                            if rest.cancelled_caught:
+                                rests_until = math.inf
+                                if self._code_work is not None:
+                                    await self._code_work.close_sessions(
+                                        self.context_id
+                                    )
+                            await residency.aclose()
+                            execute = None
                             continue
                         submission = unclaimed[0]
                         # From here on the code runs as it was read now.
@@ -1576,6 +1609,9 @@ class ContextLanes:
                                         factory(submission, file_policy=file_policy)
                                     )
                                     self._code_residency_broken = False
+                                else:
+                                    await self._code_capacity.run(self.context_id)
+                                resting_bytes = None
                                 if await self._ended_before_code(opening):
                                     break
                                 opened = execute
@@ -2326,7 +2362,10 @@ class ContextScheduler:
         self._continue_code_calls = continue_code_calls
         self._execute_inference = execute_inference
         self._residency = residency_config
-        self._code_capacity = CodeResidencyPool(residency_config.max_resident_tasks)
+        self._code_capacity = CodeResidencyPool(
+            residency_config.max_resident_tasks,
+            residency_config.resting_code_max_bytes,
+        )
         self._lanes: dict[ContextId, ContextLanes] = {}
         self._faults: dict[ContextId, Exception] = {}
         self._resource_releases: dict[ContextId, _ExecutionResourceRelease] = {}

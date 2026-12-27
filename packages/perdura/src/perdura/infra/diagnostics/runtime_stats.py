@@ -30,6 +30,7 @@ from perdura.abi.observability import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.infra.diagnostics.inference_usage import ContextHistoryPort
+from perdura.infra.process.process_memory import read_process_memory
 from perdura.kernel.context.code_run_state import CodeRunFigures, InferencePhase
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import CODE_RUN_RECORD, INFERENCE
@@ -137,35 +138,19 @@ def _read_process_view() -> RuntimeProcessView:
     """Read this process and its sandbox children as the OS reports them now."""
     process = _process()
     memory = process.memory_info()
+    _own, children_rss_bytes = read_process_memory()
     return RuntimeProcessView(
         pid=process.pid,
         rss_bytes=memory.rss,
         vms_bytes=memory.vms,
         cpu_percent=process.cpu_percent(),
-        agents_rss_bytes=_children_rss_bytes(process),
+        agents_rss_bytes=children_rss_bytes,
         system_total_bytes=psutil.virtual_memory().total,
     )
-
-
-def read_process_memory() -> tuple[int, int]:
-    """This process's resident bytes and the sum over its children."""
-    process = _process()
-    return process.memory_info().rss, _children_rss_bytes(process)
-
-
-def _children_rss_bytes(process: psutil.Process) -> int:
-    total = 0
-    for child in process.children(recursive=True):
-        # A child that exits mid-walk contributes nothing; it is not an error.
-        try:
-            total += child.memory_info().rss
-        except psutil.Error:
-            continue
-    return total
 
 
 def _process() -> psutil.Process:
     return psutil.Process()
 
 
-__all__ = ["build_runtime_stats_view", "read_process_memory"]
+__all__ = ["build_runtime_stats_view"]

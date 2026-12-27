@@ -18,9 +18,13 @@ __all__ = [
 class ResidencyConfig(BaseModel, frozen=True, extra="forbid"):
     """Volatile Task child residency policy."""
 
+    # The resident CodeRun processes of Contexts at work; one at rest has no place.
     max_resident_tasks: int = Field(default=16, ge=1)
-    # How long a resident CodeRun process may sit with no CodeRun before the
-    # Host reclaims it; its namespace is already committed at each settlement.
+    # What the processes of resting Contexts may hold together before the one
+    # idle longest ends; the namespace is already committed at each settlement.
+    resting_code_max_bytes: int = Field(default=512 * 1024**2, ge=0)
+    # How long a Context may commit nothing before the process and the sessions
+    # its code opened end, and after them its owner.
     code_idle_reclaim_seconds: float = Field(default=15 * 60, gt=0, allow_inf_nan=False)
     namespace_generation_keep: int = Field(default=2, ge=1)
     # Sealed runtimes an Instance-owned Task-environment cache keeps, the

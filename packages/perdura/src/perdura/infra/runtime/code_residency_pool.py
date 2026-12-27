@@ -1,9 +1,11 @@
-"""The Host-wide limit on resident CodeRun processes, reclaimed least recently used.
+"""The Host-wide limits on resident CodeRun processes.
 
-Each Context with CodeRuns keeps one resident Python process. The pool admits
-at most a fixed number at once. A Context whose process runs nothing marks it
-idle; when another Context needs a place and none is free, the process idle
-longest is asked to close. A Context that is running code is never asked.
+Each Context with CodeRuns keeps one resident Python process. A process whose
+Context is at work has one of a fixed number of places. One whose Context came
+to rest has none, and the resting processes together have a limit on memory
+instead: beyond it the one idle longest is asked to close. A process between two
+CodeRuns of one turn keeps its place, and is asked to close only when another
+Context waits for one. A Context that is running code is never asked.
 """
 
 from __future__ import annotations
@@ -11,58 +13,102 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
 import anyio
 from perdura.primitive.identities import ContextId
 
 
+@dataclass(frozen=True)
+class _Idle:
+    # What a process without a place holds; None for one that has its place.
+    resting_bytes: int | None
+    reclaim: anyio.Event = field(default_factory=anyio.Event)
+
+
 class CodeResidencyPool:
     """Admit resident CodeRun processes; reclaim the idle ones in LRU order."""
 
-    def __init__(self, limit: int) -> None:
-        self._limiter = anyio.CapacityLimiter(limit)
-        self._idle: OrderedDict[ContextId, anyio.Event] = OrderedDict()
+    def __init__(self, places: int, resting_bytes: int) -> None:
+        self._places = anyio.CapacityLimiter(places)
+        self._resting_bytes = resting_bytes
+        self._processes: set[ContextId] = set()
+        self._idle: OrderedDict[ContextId, _Idle] = OrderedDict()
         self._waiting = 0
 
     @asynccontextmanager
     async def hold(self, owner: ContextId) -> AsyncIterator[None]:
-        """One place for `owner`'s resident process, for as long as it lives."""
+        """Admit `owner`'s resident process, for as long as it lives."""
 
-        self._waiting += 1
-        try:
-            self._reclaim_oldest()
-            await self._limiter.acquire_on_behalf_of(owner)
-        finally:
-            self._waiting -= 1
+        await self.run(owner)
+        self._processes.add(owner)
         try:
             yield
         finally:
+            self._processes.remove(owner)
             self.busy(owner)
-            self._limiter.release_on_behalf_of(owner)
+            self._give_place_back(owner)
+
+    async def run(self, owner: ContextId) -> None:
+        """Wait until `owner`'s process has a place to run code in."""
+
+        self.busy(owner)
+        if self._has_place(owner):
+            return
+        self._waiting += 1
+        try:
+            self._reclaim()
+            await self._places.acquire_on_behalf_of(owner)
+        finally:
+            self._waiting -= 1
 
     def holds(self, owner: ContextId) -> bool:
         """Whether `owner` has a resident process now, idle or not."""
 
-        return owner in self._limiter.statistics().borrowers
+        return owner in self._processes
 
-    def idle(self, owner: ContextId) -> anyio.Event:
-        """Mark `owner`'s process idle; the event is set when it should close."""
+    def idle(self, owner: ContextId, resting_bytes: int | None) -> anyio.Event:
+        """Mark `owner`'s process idle; the event is set when it should close.
 
-        self._idle.pop(owner, None)
-        reclaim = anyio.Event()
-        self._idle[owner] = reclaim
-        self._reclaim_oldest()
-        return reclaim
+        With the memory it holds it rests and gives its place back; without, its
+        Context is still at work.
+        """
+
+        self.busy(owner)
+        idle = self._idle[owner] = _Idle(resting_bytes)
+        if resting_bytes is not None:
+            self._give_place_back(owner)
+        self._reclaim()
+        return idle.reclaim
 
     def busy(self, owner: ContextId) -> None:
-        """`owner`'s process runs code again, or is gone."""
+        """`owner`'s process is not to be reclaimed: it is needed, or is gone."""
 
         self._idle.pop(owner, None)
 
-    def _reclaim_oldest(self) -> None:
-        if self._waiting and self._limiter.available_tokens < 1 and self._idle:
-            _, reclaim = self._idle.popitem(last=False)
-            reclaim.set()
+    def _has_place(self, owner: ContextId) -> bool:
+        return owner in self._places.statistics().borrowers
+
+    def _give_place_back(self, owner: ContextId) -> None:
+        if self._has_place(owner):
+            self._places.release_on_behalf_of(owner)
+
+    def _reclaim(self) -> None:
+        resting = {
+            owner: idle.resting_bytes
+            for owner, idle in self._idle.items()
+            if idle.resting_bytes is not None
+        }
+        held = sum(resting.values())
+        for owner, size in resting.items():
+            if held <= self._resting_bytes:
+                break
+            held -= size
+            self._idle.pop(owner).reclaim.set()
+        if self._waiting and self._places.available_tokens < 1:
+            placed = (o for o, i in self._idle.items() if i.resting_bytes is None)
+            if (oldest := next(placed, None)) is not None:
+                self._idle.pop(oldest).reclaim.set()
 
 
 __all__ = ["CodeResidencyPool"]

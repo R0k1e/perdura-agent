@@ -501,10 +501,10 @@ title) behind the claim that last changed it. `code_run.namespace_observed`
 logs only what the CodeRun changed and the names that went. Whole
 value fingerprints identify changed values even when their excerpts match.
 A read or an equal-value rebinding retains the previous writer. The view is
-shown only while it describes the current namespace head. A resident
-process idle for 15 minutes is reclaimed; when the Host-wide
-limit of resident processes is reached, the one idle longest closes first and
-one running code is never asked to. Name collisions are reported in the code
+shown only while it describes the current namespace head. An idle resident
+process is reclaimed by the rule of the
+[runtime model](runtime-model.md#resident-process); one running code is never
+asked to close. Name collisions are reported in the code
 tool result. A monitor
 thread records each CodeRun's current line every second, so after a Host
 restart each running CodeRun settles `interrupted` with the line it stopped

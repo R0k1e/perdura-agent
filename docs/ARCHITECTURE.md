@@ -412,8 +412,8 @@ reminder, from 10 minutes and doubling. Cancellation raises `CancelledError`
 in its own tasks. Only a resource breach kills the process; its running
 CodeRuns settle `interrupted` with the line each stopped at, what it awaited
 and the committed and unknown Operations, and the namespace returns to its
-latest commit, made at every settlement and before an idle process (15
-minutes by default) is reclaimed. Restart settles running CodeRuns the same
+latest commit, made at every settlement and before an idle process is
+reclaimed. Restart settles running CodeRuns the same
 way and never runs historical Python. Filesystem mutation capture and
 grounded-write checks retain their declared Python interception boundary and
 do not cover subprocess or C-extension writes. External effects use canonical

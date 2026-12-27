@@ -1628,14 +1628,12 @@ class _ResidentCodeRuns:
         owner: ContextId,
         value_limit: int,
         is_current: Callable[[ContextNow], Awaitable[bool]],
-        close_sessions: Callable[[], Awaitable[None]],
         reconcile_sessions: Callable[
             [tuple[NamespaceHandleBinding, ...]], Awaitable[None]
         ],
         reconcile_committed_sessions: Callable[[], Awaitable[None]],
     ) -> None:
         self._is_current = is_current
-        self._close_sessions = close_sessions
         self._reconcile_sessions = reconcile_sessions
         self._reconcile_committed_sessions = reconcile_committed_sessions
         self._value_limit = value_limit
@@ -1750,8 +1748,8 @@ class _ResidentCodeRuns:
     async def is_current(self, state: ContextNow) -> bool:
         return await self._is_current(state)
 
-    async def close_sessions(self) -> None:
-        await self._close_sessions()
+    async def memory_bytes(self) -> int:
+        return await to_thread.run_sync(self._process.memory_bytes)
 
     async def reconcile_sessions(self) -> None:
         async with self._commit:
@@ -1891,6 +1889,10 @@ class ContextCodeRuntimeFactory:
 
     async def release_context(self, context_id: ContextId) -> None:
         await self.running.release_context(context_id)
+
+    async def close_sessions(self, context_id: ContextId) -> None:
+        for view in self.runtime.configurations.materialized_runtimes(context_id):
+            await view.driver_registry.close_sessions(context_id)
 
     @asynccontextmanager
     async def __call__(
@@ -2187,40 +2189,6 @@ class ContextCodeRuntimeFactory:
                         or "This code has the narrower permissions of its request.",
                     )
 
-            async def close_sessions() -> None:
-                async with runtime.coordinator.hold():
-                    state = await runtime.contexts.now(owner)
-                    if state.record.lifecycle is not ContextLifecycle.OPEN:
-                        # A closing Context ends its sessions with its close.
-                        return
-                    configuration = await runtime.configurations.configuration_for_held(
-                        state
-                    )
-                    try:
-                        lineage = (
-                            await runtime.configurations.runtime_file_policy(state)
-                        ).lineage
-                    except ContextLifecycleRefused:
-                        # An ancestor is closing, and its close ends this one.
-                        return
-                index = runtime.configurations.runtime_for(
-                    configuration
-                ).resource_authority_index
-                chain = contribution_owner_chain(
-                    context_lineage=tuple(node.context_id for node in lineage.nodes)
-                )
-                for authority in index.session_authorities(chain=chain):
-                    for resource in authority.held_by(context_id=owner):
-                        try:
-                            await authority.release_held(resource, context_id=owner)
-                        except Exception:
-                            logger.exception(
-                                "An idle session could not be closed; "
-                                "context_id={} handle_type={}",
-                                owner,
-                                resource.handle_type,
-                            )
-
             async def reconcile_sessions(
                 bindings: tuple[NamespaceHandleBinding, ...],
             ) -> None:
@@ -2300,7 +2268,6 @@ class ContextCodeRuntimeFactory:
                 owner,
                 runtime.security.max_var_value_len,
                 started_as_now,
-                close_sessions,
                 reconcile_sessions,
                 reconcile_committed_sessions,
             )
