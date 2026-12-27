@@ -13,6 +13,8 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
+    input_text,
+    request_text,
     return_expression,
     scripted_inference,
 )
@@ -74,8 +76,7 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
     )
     async with scripted_inference(store_root, monkeypatch, ()) as inference:
         opening = r"{\"opening\": {\"message_id\""
-        text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
-        inference.answer_when(text_input + activation_text + r"\"", child_turn)
+        inference.answer_when(rf":\n{activation_text}", child_turn)
         inference.answer_when(opening, parent_turn)
         inference.answer_when(opening, "Ready for the Workspace's request.")
         async with open_lane_host(store_root) as host:
@@ -122,6 +123,12 @@ async def test_a_worker_writes_workspace_memory_its_workspace_reads(
             assert settlement is not None
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED, settlement.traceback
             assert observed.work_items == ()
+            asked = next(
+                payload
+                for payload in inference.received_payloads
+                if rf":\n{activation_text}" in input_text(payload)
+            )
+            assert request_text(asked).count(activation_text) == 1
             worker = await wait_for_store_outcome(store_root, ContextId(worker_id))
             written = worker.output
             assert isinstance(written, dict), worker

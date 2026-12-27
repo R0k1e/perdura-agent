@@ -17,7 +17,11 @@ import pytest
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
-from helpers.queued_inference import configure_local_provider
+from helpers.queued_inference import (
+    configure_local_provider,
+    input_text,
+    request_text,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -144,10 +148,11 @@ async def _reads_the_answer(
 
     async def read() -> bool | None:
         for shown in script.received_payloads:
-            known, _, woken_by = json.dumps(shown).partition("[Input]")
-            if "interaction_response" in woken_by and all(
+            known = request_text(shown)
+            if "interaction_response" in input_text(shown) and all(
                 part in known for part in beside
             ):
+                assert known.count('"kind": "interaction_response"') == 1
                 return True
         return None
 

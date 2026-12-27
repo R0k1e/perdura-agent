@@ -614,8 +614,10 @@ async def test_a_request_asked_again_after_a_restart_names_its_own_prompt(
         _said(payload) for payload in inference.received_payloads
     ]
     assert "in kroner" in json.dumps(unanswered["messages"])
-    assert "in kroner" not in json.dumps(again["messages"])
-    assert "in yen" in json.dumps(again["messages"])
+    # The sent start keeps the old rule; the new one follows it once.
+    assert json.dumps(again["messages"]).count("in kroner") == 1
+    assert json.dumps(again["messages"]).count("in yen") == 1
+    assert "in yen" in json.dumps(again["messages"]).partition("in kroner")[2]
 
 
 async def test_a_request_recorded_without_its_prompt_says_so(

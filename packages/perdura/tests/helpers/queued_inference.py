@@ -695,6 +695,13 @@ def input_text(payload: object) -> str:
     return json.dumps(asked[-1] if asked else "", ensure_ascii=False)
 
 
+def request_text(payload: object) -> str:
+    """All that the messages of a request show the model, in the order sent."""
+
+    roles = ("system", "developer", "user", "assistant", "tool")
+    return "\n\n".join(_prompt_texts(payload, roles))
+
+
 def _new_results(payload: object) -> list[str]:
     """The tool results a request ends with, which no answer has seen yet."""
 
@@ -1991,6 +1998,7 @@ __all__ = [
     "execute_python_turn",
     "input_text",
     "opening_work_reference",
+    "request_text",
     "reserve_local_port",
     "return_expression",
     "scripted_inference",

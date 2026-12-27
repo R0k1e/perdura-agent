@@ -23,6 +23,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     code_tool_turn,
+    request_text,
     return_expression,
     scripted_inference,
 )
@@ -99,10 +100,7 @@ async def _after_a_late_report(
             host,
             context,
             str(settled.claim.code_run_id),
-            tuple(
-                payload["messages"][-1]["content"]
-                for payload in map(_object, inference.received_payloads)
-            ),
+            tuple(map(request_text, inference.received_payloads)),
         )
 
 

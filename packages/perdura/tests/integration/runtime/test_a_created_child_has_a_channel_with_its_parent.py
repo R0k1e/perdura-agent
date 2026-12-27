@@ -25,6 +25,8 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     execute_python_turn,
+    input_text,
+    request_text,
     return_expression,
     scripted_inference,
     written_report_return,
@@ -189,10 +191,10 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
         if native_execution():
             # Match the input each inference works on: a Message that arrives
             # while another inference is prepared shows in its prompt too.
-            text_input = r"\"content\": {\"kind\": \"text\", \"text\": \""
+            said = r":\n"
             for marker, turn in (
-                (text_input + _ACTIVATION + r"\"", _CHILD_SEND),
-                (text_input + _GREETING + r"\"", "The child replied."),
+                (said + _ACTIVATION, _CHILD_SEND),
+                (said + _GREETING, "The child replied."),
                 (_OPENING, _PARENT_START),
                 (_OPENING, "Ready for my parent's Message."),
             ):
@@ -263,6 +265,14 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                         what="the parent to observe the child's exact greeting",
                     )
 
+    if native_execution():
+        for text in (_ACTIVATION, _GREETING):
+            asked = next(
+                payload
+                for payload in inference.received_payloads
+                if rf":\n{text}" in input_text(payload)
+            )
+            assert request_text(asked).count(f":\n{text}") == 1
     assert child.status is RunOutcomeStatus.RETURNED, child.error
     assert isinstance(child.output, dict)
     assert child.output["handle_type"] == "ChannelHandle"

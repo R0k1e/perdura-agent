@@ -37,6 +37,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
+    request_text,
     return_expression,
     scripted_inference,
 )
@@ -597,19 +598,18 @@ async def test_a_second_message_continues_the_first_conversation(
             history = history_response.json()
 
     # Each inference asks twice: its code turn, then the reply that ends it.
-    requests = [
-        payload["messages"]
-        for payload in inference.received_payloads
-        if isinstance(payload, dict)
-    ]
+    requests = [request_text(payload) for payload in inference.received_payloads]
     assert len(requests) == 4, requests
     first_request, second_request = requests[0], requests[2]
-    # The second inference opens on the same standing prompt, and its input
-    # carries the first exchange before the new message.
-    assert second_request[:-1] == first_request[:-1]
-    opening = second_request[-1]["content"]
+    # The second inference opens on all the first one was sent before its state,
+    # and the first exchange follows there before the new message.
+    sent, _, _ = first_request.rpartition("[Current state]")
+    opening = second_request.removeprefix(sent)
+    assert sent and opening != second_request
+    assert opening.count("Create the work first") == 1, opening
+    assert second_request.count("from the person:\nI have a knowledge base") == 1
     positions = [
-        opening.find(text)
+        second_request.find(text)
         for text in (
             "I have a knowledge base",
             "Noted your knowledge base",

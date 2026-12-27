@@ -7,7 +7,6 @@ after something it started has come back. The next request runs under the
 Instance's setting again, at once, even while the first one's code still runs.
 """
 
-import json
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +24,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
+    request_text,
     scripted_inference,
 )
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -187,12 +187,14 @@ async def _ended_as(host: LaneHost, context_id: str, title: str) -> str | None:
     return ended.value_excerpt
 
 
-def _states_refused(payload: object) -> bool:
-    """Whether the request tells the model its code may not write its folder."""
+def _states_refused(payload: object) -> list[bool]:
+    """Whether code may not write its folder, each time the request says it."""
 
-    text = json.dumps(payload)
-    stated = text[text.index("# write: ") :].partition("\\n")[0]
-    return "me.workspace allowed" not in stated
+    return [
+        "me.workspace allowed" not in line
+        for line in request_text(payload).splitlines()
+        if line.startswith("# write: ")
+    ]
 
 
 async def _request(
@@ -274,12 +276,14 @@ async def test_the_sandbox_of_a_request_bounds_its_code(
         await post_directed_message(host, context_id, "Write another file")
         assert await _settled(host, context_id, 2) == str(later_refused)
         assert (folder / "later.txt").exists() is not later_refused
-        # Each request states what its own code met.
+        # Each request states what its own code met: at the start, and once
+        # after it when that has changed.
+        later = [refused] if later_refused is refused else [refused, later_refused]
         assert [_states_refused(item) for item in inference.received_payloads] == [
-            refused,
-            refused,
-            later_refused,
-            later_refused,
+            [refused],
+            [refused],
+            later,
+            later,
         ]
 
 
@@ -329,7 +333,7 @@ async def test_a_request_keeps_its_sandbox_after_its_context_was_full(
         assert continued == str(refused)
         assert (folder / "first.txt").exists() is not refused
         assert (folder / "continued.txt").exists() is not refused
-        assert _states_refused(inference.received_payloads[3]) is refused
+        assert _states_refused(inference.received_payloads[3])[-1] is refused
 
 
 # A background CodeRun that ends once the test releases it.
@@ -394,7 +398,7 @@ async def test_a_background_result_continues_under_the_flags_that_started_it(
         (folder / "release").touch()
         assert await _settled(host, context_id, 2) == str(refused)
         assert (folder / "continued.txt").exists() is not refused
-        assert _states_refused(inference.received_payloads[2]) is refused
+        assert _states_refused(inference.received_payloads[2])[-1] is refused
 
 
 @_NARROWED_OR_WIDENED
@@ -465,7 +469,7 @@ async def test_a_question_is_answered_while_narrower_code_runs(
         assert "Count lines" in refusal
         assert not (folder / "during.txt").exists()
         # What the model read about its permissions is what its code met.
-        assert _states_refused(inference.received_payloads[2])
+        assert _states_refused(inference.received_payloads[2])[-1]
         (folder / "release").touch()
         assert await _settled(host, context_id, 2) == "True"
         await _requests(host, context_id, 3)
@@ -652,7 +656,7 @@ async def test_native_background_result_restores_its_narrow_request_after_new_in
         )
         assert ended.code_run_ends[-1].value_excerpt == "True"
         assert not (folder / "continued.txt").exists()
-        assert _states_refused(inference.received_payloads[-2])
+        assert _states_refused(inference.received_payloads[-2])[-1]
 
 
 async def test_native_timer_registers_direct_request_flags_without_a_run(

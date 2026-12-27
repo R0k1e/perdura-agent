@@ -24,7 +24,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import scripted_inference
+from helpers.queued_inference import request_text, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_store_path
@@ -222,7 +222,7 @@ async def test_a_helper_that_had_not_begun_is_given_its_task_once(
     # It answers the task, and the reminder that the work is still open.
     assert len(_inferences(helper)) == 2
     asked = [
-        request["messages"][-1]["content"].partition("[Input]")
+        request_text(request).rpartition("[Input]")
         for request in inference.received_payloads
     ]
     (told,) = (
@@ -230,7 +230,9 @@ async def test_a_helper_that_had_not_begun_is_given_its_task_once(
         for content, _, answers in asked
         if delegation.request_message_id in content and "idle_reminded" not in answers
     )
-    assert delegation.task in told
+    _, *entries = told.split(delegation.request_message_id)
+    (message,) = entries
+    assert message.splitlines()[1] == delegation.task
 
 
 def _was_reminded(state: ContextView) -> bool:

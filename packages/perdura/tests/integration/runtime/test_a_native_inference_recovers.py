@@ -477,6 +477,15 @@ def _posted(state: ContextView, text: str) -> int:
     )
 
 
+def _turns_sent[MessageT](sent: list[MessageT]) -> list[MessageT]:
+    """The turns after the prompt, which ends with the only `[Input]`."""
+
+    (prompt_end,) = (
+        index for index, message in enumerate(sent) if "[Input]\\n" in str(message)
+    )
+    return sent[prompt_end + 1 :]
+
+
 async def test_a_host_killed_during_a_correction_goes_on_from_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -503,8 +512,9 @@ async def test_a_host_killed_during_a_correction_goes_on_from_it(
                 host, cut.context_id, str(admission.origin.operation_id)
             )
         # The turns it took are replayed to the model as they were.
-        assert messages(inference.received_payloads[0])[3:] == cut.sent[3:]
-        assert len(cut.sent) == 7
+        sent = _turns_sent(cut.sent)
+        assert _turns_sent(messages(inference.received_payloads[0])) == sent
+        assert len(sent) == 4
         assert _posted(state, "The report is out.") == 1
         assert [item.outcome for item in state.code_run_ends] == [
             CodeRunOutcome.SUCCEEDED,
