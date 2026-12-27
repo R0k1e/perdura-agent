@@ -420,6 +420,12 @@ class CodeRunRuntimeFactory(Protocol):
     ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
 
 
+def _any_works(calls: tuple[NativeOperationRecord, ...]) -> bool:
+    """Whether one of these open calls is at work, and not up to a person."""
+
+    return any(not call.waits_for_approval for call in calls)
+
+
 class CodeRunHandleWork(Protocol):
     """The Operations and sessions of code, which outlive its CodeRun and process."""
 
@@ -1443,9 +1449,11 @@ class ContextLanes:
                                 rests_until = anyio.current_time() + rest_seconds
                             # A call that goes on, such as a command in a
                             # session, is work: its end is the next advance.
-                            calls_open = bool(await self._read(open_calls))
+                            # One that waits for an approval needs no process,
+                            # but may need the session it is to run in.
+                            left = await self._read(open_calls)
                             reclaim = anyio.Event()
-                            if execute is not None and not calls_open:
+                            if execute is not None and not _any_works(left):
                                 if resting_bytes is None and work.inference is None:
                                     resting_bytes = await execute.memory_bytes()
                                 reclaim = self._code_capacity.idle(
@@ -1454,7 +1462,7 @@ class ContextLanes:
                             kept = True
                             try:
                                 with anyio.CancelScope(
-                                    deadline=math.inf if calls_open else rests_until
+                                    deadline=math.inf if left else rests_until
                                 ) as rest:
                                     if execute is None:
                                         await subscription.receive()
@@ -1473,7 +1481,8 @@ class ContextLanes:
                                 continue
                             if not (rest.cancelled_caught or reclaim.is_set()):
                                 continue
-                            if await self._read(open_calls):
+                            left = await self._read(open_calls)
+                            if _any_works(left) or (rest.cancelled_caught and left):
                                 continue
                             if rest.cancelled_caught:
                                 rests_until = math.inf

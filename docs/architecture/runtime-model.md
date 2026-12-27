@@ -357,12 +357,15 @@ CodeRun's value, shown to the model only.
 
 A process is created when a Context first needs to run code and restores the
 newest committed namespace. It is idle when no CodeRun runs and no call of one
-is open; a coroutine awaiting something is running. The code lane of a Context
+is at work; a coroutine awaiting something is running. The code lane of a Context
 (`ContextLanes`) owns one rule for the process and for the shell, browser and
 MCP sessions its code opened: once the Context has committed nothing for 15
 minutes (`code_idle_reclaim_seconds`), both end. A session lives on when its
 process ended earlier, and ends by the same rule without one. A command that
-still runs in a session is an open call, so neither rests.
+still runs in a session is an open call, so neither rests. A call that ended
+code left waiting for an approval needs no process: the process gives its place
+back and counts by its memory like a resting one. The 15 minutes start only
+once the call has ended, because it may be a command of an open session.
 
 `CodeResidencyPool` makes room earlier, for every Context of a
 `ContextScheduler`. A process whose Context is in a turn has one of
