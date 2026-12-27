@@ -104,8 +104,10 @@ before that directory is listed. The watcher then takes a census and compares,
 and takes a second census, which arms a directory created during the first, and
 compares again. A kernel notification that arrives during the start is taken
 once the watcher runs, because the last census may have read its directory
-before the change. Every later census and comparison follows a notification;
-nothing is timed.
+before the change. A refused listing leaves its directory due for another
+census under the source retry policy. A successful listing arms the directory
+again and reports changes against the last reading. An idle watch makes no
+timed reads.
 
 What a census or a comparison found counts as read only once every change waits
 to be told, and a change leaves that waiting set only with its Command. So a

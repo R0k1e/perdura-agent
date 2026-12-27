@@ -1313,6 +1313,7 @@ class _Binding:
             or self._installing
             or self._census_owed_entries
             or self._not_compared
+            or self._unread_listings()
             or any(
                 subscription_id not in self._census_judged
                 and isinstance(
@@ -1505,7 +1506,7 @@ class _Binding:
             # owed census is a task of its own that waits for the lock.
             scope = self._take_owed_census()
             if self._task_group is not None:
-                self._task_group.start_soon(self._census_on_kernel, scope)
+                self._task_group.start_soon(self._census_if_running, scope)
         await self._settle()
 
     async def reconcile_watches(self) -> None:
@@ -1707,15 +1708,15 @@ class _Binding:
             await anyio.wait_readable(kernel.fileno())
             ready = kernel.drain()
             changed = ready & self._census_paths
-            if changed and await self._census_on_kernel(
+            if changed and await self._census_if_running(
                 _CensusScope(frozenset(map(_census_location, changed)))
             ):
                 continue
             async with self.degrading():
                 await self.announce_compared_changes()
 
-    async def _census_on_kernel(self, scope: _CensusScope | None) -> bool:
-        """Take the census a kernel notification for a wildcard directory owes.
+    async def _census_if_running(self, scope: _CensusScope | None) -> bool:
+        """Take the census owed by a kernel notification or a refused listing.
 
         A directory below a wildcard pattern's literal prefix changed, and a
         file written into it, or a directory made in it, is matched only from
@@ -2048,6 +2049,8 @@ class _Binding:
             except (PermissionError, BlockingIOError):
                 if before is not None:
                     tree.keep(before, directory)
+                else:
+                    tree.unread.add(directory)
                 continue
             if listing is None:
                 tree.forget(directory)
@@ -2080,6 +2083,8 @@ class _Binding:
                         kept_next[subscription_id] = tree
         notifier.retain_directories(frozenset(watched))
         self._census_trees = kept_next
+        if self._unread_listings() and not self._retry_owed:
+            self._retry_after(self._watch_retries.failed())
         directories = {
             subscription_id: tree.listed
             for subscription_id, tree in trees.items()
@@ -2369,6 +2374,9 @@ class _Binding:
             self._retry_owed = True
             task_group.start_soon(self._retry_watch, delay)
 
+    def _unread_listings(self) -> bool:
+        return any(tree.unread for tree in self._census_trees.values())
+
     async def _retry_watch(self, delay: float) -> None:
         """After `delay`, ask for the watch again from the current roots."""
 
@@ -2381,6 +2389,8 @@ class _Binding:
             self._roots = frozenset()
         async with self.degrading():
             await self.reconcile_watches()
+            if self._unread_listings():
+                await self._census_if_running(_CensusScope())
 
     async def _source_restored(self) -> None:
         """A watcher started: end what the Agent was told of its absence."""

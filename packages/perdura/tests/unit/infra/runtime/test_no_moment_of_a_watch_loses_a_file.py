@@ -116,7 +116,11 @@ async def _until_fired(runtime: WatchedContext, count: int) -> list[str]:
 
 @asynccontextmanager
 async def _watched(
-    root: Path, monkeypatch: pytest.MonkeyPatch, *, named: bool = False
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    named: bool = False,
+    pattern: str = "*.csv",
 ) -> AsyncIterator[
     tuple[WatchedContext, EventSourceBindingRuntime, FileWatchAuthority, Path]
 ]:
@@ -156,7 +160,7 @@ async def _watched(
                 owner_context_id=_CONTEXT,
                 source=FileEventSource(
                     directory=str(folder),
-                    paths=("*.csv",),
+                    paths=(pattern,),
                     changes=(FileChangeKind.CREATED, FileChangeKind.DELETED),
                 ),
             ),
@@ -165,6 +169,73 @@ async def _watched(
         yield runtime, bindings, authority, folder
         await bindings.close()
     await runtime.close()
+
+
+async def test_a_refused_listing_is_retried_without_another_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _watched(tmp_path, monkeypatch, named=True, pattern="**/*.txt") as (
+        runtime,
+        bindings,
+        _,
+        folder,
+    ):
+        watched: set[tuple[str, str]] = set()
+        ready = anyio.Event()
+        hints, receive = anyio.create_memory_object_stream[NativeNotificationHint](1)
+
+        class Notifications(NativeNotifications):
+            def __init__(self, roots: tuple[NativeNotificationRoot, ...]) -> None:
+                pass
+
+            async def start(self) -> None:
+                pass
+
+            async def aclose(self) -> None:
+                pass
+
+            def watch_directory(
+                self, token: str, relative: str, descriptor: int
+            ) -> None:
+                watched.add((token, relative))
+
+            def retain_directories(self, paths: frozenset[tuple[str, str]]) -> None:
+                watched.intersection_update(paths)
+
+            async def receive(self) -> tuple[NativeNotificationHint, ...]:
+                ready.set()
+                return (await receive.receive(),)
+
+        monkeypatch.setattr(
+            "perdura.infra.runtime.event_source_binding.NativeNotifications",
+            Notifications,
+        )
+        inbox = folder / "inbox"
+        inbox.mkdir()
+        await bindings.reconcile(_CONTEXT)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await ready.wait()
+        [(token, _)] = [path for path in watched if path[1] == "inbox"]
+        listing = os.listdir
+        inode = inbox.stat().st_ino
+        refused = False
+
+        def once(directory: int) -> list[str]:
+            nonlocal refused
+            if not refused and os.fstat(directory).st_ino == inode:
+                refused = True
+                raise PermissionError("listing refused")
+            return listing(directory)
+
+        monkeypatch.setattr(os, "listdir", once)
+        (inbox / "a.txt").write_text("one")
+        await hints.send(NativeNotificationHint(token, "inbox/a.txt", Change.added))
+        assert await _until_fired(runtime, 1) == ["inbox/a.txt"]
+        assert refused
+        assert (token, "inbox") in watched
+        (inbox / "b.txt").write_text("two")
+        await hints.send(NativeNotificationHint(token, "inbox/b.txt", Change.added))
+        assert await _until_fired(runtime, 2) == ["inbox/a.txt", "inbox/b.txt"]
 
 
 async def _watching() -> None:
