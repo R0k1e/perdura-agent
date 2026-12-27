@@ -2,9 +2,9 @@
 
 .personal-work-card-actions { gap: var(--spacing-normal); }
 .personal-work-card { padding: var(--spacing-loose); border: 1px solid var(--line); border-radius: var(--radius-md); min-width: 0; }
-.personal-work-card-title { align-items: flex-start; justify-content: space-between; }
+.personal-work-card-title { flex-wrap: wrap; align-items: flex-start; justify-content: space-between; row-gap: 0; }
 .personal-work-card > h2, .personal-work-card-title > h2 { font-size: var(--role-pane-title-size); font-weight: var(--weight-semibold); }
-.personal-work-card-title > h2 { min-width: 0; flex: 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.personal-work-card-title > h2 { min-width: 0; flex: 1 1 60%; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .personal-work-card p { font-size: var(--role-prose-size); color: var(--text-secondary); line-height: 1.7; }
 .personal-work-card footer { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-loose); padding-top: var(--spacing-loose); border-top: 1px solid var(--line); flex-wrap: wrap; }
 .personal-work-card[data-context-id] .personal-work-card-title { font-size: var(--role-pane-title-size); }
@@ -14,7 +14,7 @@
 .personal-work-card-observations { line-height: 1.6; font-size: var(--role-prose-size); }
 .personal-work-card :is(.personal-work-card-goal, .personal-work-card-summary, .personal-work-card-observations):empty { display: none; }
 .personal-work-card[data-context-id] footer { min-height: 38px; }
-.personal-work-card-title > span { flex-shrink: 0; white-space: nowrap; }
+.personal-work-card-title > span { max-width: 100%; }
 .personal-work-card footer { row-gap: var(--spacing-normal); }
 
 @media (max-width: 700px) {

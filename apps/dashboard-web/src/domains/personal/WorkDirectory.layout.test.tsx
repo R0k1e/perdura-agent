@@ -78,6 +78,23 @@ describe("work directory card layout", () => {
     await expect(titleHeading.getAttribute("data-tooltip-truncated")).resolves.toBe("");
     await expect(titleHeading.textContent()).resolves.toBe(title);
   });
+  it.each([1440, 900, 390])("keeps the title visible and the longest status inside its card at %ipx", async (width) => {
+    const status = "Waiting for the model provider · 3 attempts failed · next attempt in 12 minutes";
+    const card = (id: string, stated: string) => <LayoutCard recordId={id} title="Compare the measurements" status={<span role="status">{stated}</span>} onOpen={() => {}} openLabel="Open work" />;
+    const page = await renderPage({ viewport: { width, height: 900 }, markup: renderToStaticMarkup(<ProductPage><Grid columns="implicit" gap="loose" className="personal-work-directory">{card("long", status)}{card("short", "Idle")}{card("third", "Idle")}</Grid></ProductPage>) });
+    const boxes = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".personal-work-card")].map((element) => {
+      const heading = element.querySelector<HTMLElement>("h2")!; const stated = element.querySelector<HTMLElement>("[role=status]")!;
+      const text = document.createRange(); text.selectNodeContents(heading);
+      return { edge: element.getBoundingClientRect().right, title: heading.getBoundingClientRect().toJSON() as DOMRect, titleText: text.getBoundingClientRect().width, status: stated.getBoundingClientRect().toJSON() as DOMRect };
+    }));
+    for (const box of boxes) {
+      expect(box.titleText).toBeGreaterThan(0);
+      expect(box.title.width).toBeGreaterThanOrEqual(box.titleText);
+      expect(box.status.right).toBeLessThanOrEqual(box.edge);
+    }
+    expect(boxes[0].status.top).toBeGreaterThanOrEqual(boxes[0].title.bottom);
+    expect(boxes[1].status.top).toBeLessThan(boxes[1].title.bottom);
+  });
   it.each([1440, 390])("keeps expanded unavailable-source diagnostics inside the page at %ipx", async (width) => {
     const source = { waits_only_for_reply: false, context_id: "opaque-owner", parent_context_id: null, layer: "workspace" as const, title: "Research sources", goal: null, lifecycle: null, revision: null, availability: "unavailable" as const, unavailable_reason: "Detailed diagnostic evidence ".repeat(40) };
     const page = await renderPage({ viewport: { width, height: 900 }, markup: renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><ProductPage><AvailabilityNotice connectionId="remote" sources={[source]} /></ProductPage></QueryClientProvider>) });
