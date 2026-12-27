@@ -21,6 +21,7 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.lived_instance import PackedInstance
 from helpers.queued_inference import scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.persistence.context.layout import (
@@ -124,3 +125,30 @@ async def test_long_former_work_starts_no_maintenance_before_it_is_read(
             )
     assert maintained.inferences[-1].maintenance
     assert inference.request_count == 2
+
+
+async def test_a_long_former_conversation_starts_no_maintenance_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = PackedInstance("released_long_conversations_1", tmp_path, monkeypatch)
+    packed.clock.now = OccurredAt(packed.clock.now + _YEAR)
+    async with (
+        scripted_inference(packed.root, monkeypatch, ["Seen."]) as inference,
+        packed.opened() as host,
+    ):
+        server = host_server_state(host.app)
+        for name in ("compaction_failed_id", "compaction_then_more_id"):
+            rested = await wait_for_context_state(
+                server,
+                context_id=ContextId(packed.ids[name]),
+                predicate=parked,
+                what="the Agent to open",
+            )
+            due = (
+                await server.services.runtime.conversations.reconcile_idle_maintenance(
+                    ContextId(packed.ids[name]), OccurredAt(packed.clock.now)
+                )
+            )
+            assert due is None
+            assert not rested.ask(sections_head).requests
+        assert inference.request_count == 0

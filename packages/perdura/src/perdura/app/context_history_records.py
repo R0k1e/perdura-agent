@@ -89,6 +89,7 @@ def code_run_history_item(rows: RowReader, ended: EndedCodeRun) -> JsonObject:
         "source_message_id": ended.record.submitted_message_id,
         "terminal_message_id": ended.terminal_id,
         **_code(rows, ended.record.code_run_id),
+        "output": ended.outcome.stdout_tail,
         "result": ended.outcome.value_excerpt,
         "error": ended.outcome.detail or None,
         "status": ended.outcome.outcome.value,

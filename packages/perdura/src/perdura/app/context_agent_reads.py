@@ -243,6 +243,7 @@ def _named_record(rows: RowReader, ref: str, reader: InputReader) -> JsonObject:
             "code": code_of(rows, ended.record.code_run_id)
             if ended.archived is None
             else ended.archived.code,
+            **({} if ended.archived is None else {"output": ended.archived.stdout}),
             "settlement": ended.outcome.model_dump(mode="json"),
         }
     if rows.get(CODE_RUN_RECORD, ref) is not None:

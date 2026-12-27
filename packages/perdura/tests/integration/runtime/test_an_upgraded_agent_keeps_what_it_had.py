@@ -1,0 +1,175 @@
+"""What the last request of a released build showed, the first one after the upgrade has.
+
+The store is `released_long_conversations_1`: two conversations v0.1.4 maintained
+and compacted, some compactions failing, with the last request it made in each.
+Nothing here knows which Steps must be there. The released request says it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+from helpers.context_view import ContextView
+from helpers.conversation_runs import converse
+from helpers.host_context_observation import parked, wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.lived_instance import PackedInstance
+from helpers.queued_inference import (
+    SCRIPTED_PROVIDER_API_KEY,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedModel,
+    ScriptedTurn,
+    write_scripted_models,
+)
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_records,
+)
+from perdura.kernel.context.section_rows import read_sections, sections_head
+from perdura.primitive.identities import ContextId
+
+pytestmark = pytest.mark.anyio
+
+_FIXTURE = "released_long_conversations_1"
+_CONVERSATIONS = ("compaction_failed", "compaction_then_more")
+# The window the release ran with, and one the whole conversation fits.
+_SMALL, _LARGE = 26_000, 200_000
+
+
+class _Fact(NamedTuple):
+    """Something the store holds, and the record an Agent reads it from."""
+
+    kind: str
+    record: str
+    text: str
+
+
+def _facts(store: Path) -> Iterator[_Fact]:
+    """Every message, code, output and error of a released store."""
+
+    with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as connection:
+        for step in released_records(connection, "context.step"):
+            fields = json.loads(step.body)
+            ran = fields["execution"] or {}
+            error = (fields["terminal"] or {}).get("error") or {}
+            for kind, text in (
+                ("code", ran.get("canonical_code")),
+                ("output", (ran.get("text_output") or {}).get("display")),
+                ("error", (error.get("developer") or {}).get("summary")),
+            ):
+                if text and text.strip():
+                    yield _Fact(kind, step.key, text.strip())
+        for posted in released_records(connection, "context.communication_message"):
+            fields = json.loads(posted.body)
+            yield _Fact("message", posted.key, fields["content"]["text"].strip())
+
+
+def _text(payload: object) -> str:
+    assert isinstance(payload, dict)
+    return "\n".join(
+        content
+        if isinstance(content := message["content"], str)
+        else "\n".join(block.get("text", "") for block in content)
+        for message in payload["messages"]
+    )
+
+
+def _named_as_readable(view: ContextView, request: str) -> set[str]:
+    """The records of the entries this request leaves out by name or sums up."""
+
+    sections = view.ask(read_sections)
+    ids = [entry.id for entry in sections.tail]
+    left_out = re.search(r"omitted to fit [^:]*: (e_\w+) to (e_\w+)\.", request)
+    named = (
+        set(ids[ids.index(left_out[1]) : ids.index(left_out[2]) + 1])
+        if left_out
+        else set()
+    )
+    return {
+        source
+        for entry in (*sections.history, *sections.tail)
+        if entry.id in named or entry.id in request
+        for source in entry.sources
+    }
+
+
+def _rests(view: ContextView) -> bool:
+    head = view.ask(sections_head)
+    return parked(view) and head.maintenance is None and not head.requests
+
+
+class _Maintained(QueuedInferenceServer):
+    """Answers every Maintenance without an edit, and counts them."""
+
+    maintenance = 0
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if "This inference is Maintenance" in json.dumps(request.payload):
+            self.maintenance += 1
+            return "Nothing to change."
+        return super()._answer_outside_the_script(request)
+
+
+@pytest.mark.parametrize("window", [_LARGE, _SMALL])
+@pytest.mark.parametrize("conversation", _CONVERSATIONS)
+async def test_the_first_request_has_what_the_last_released_one_showed(
+    conversation: str, window: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = PackedInstance(_FIXTURE, tmp_path, monkeypatch)
+    context = ContextId(packed.ids[f"{conversation}_id"])
+    before = json.loads((tmp_path / "last_requests.json").read_text())[conversation]
+    shown = [
+        fact
+        for fact in _facts(context_store_path(packed.root, context))
+        if fact.text in before
+    ]
+    kinds = {fact.kind for fact in shown}
+    assert {"code", "message"} <= kinds, "The released request shows no work"
+
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    with _Maintained(["Noted.", "Noted again."]) as inference:
+        await write_scripted_models(
+            packed.root, inference.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(packed.root) as host:
+            assert inference.request_count == 0
+            await converse(host, str(context), "What did you do?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=_rests,
+                what="the Agent to answer",
+            )
+            fits = "omitted to fit" not in _text(inference.received_payloads[0])
+            assert fits or window == _SMALL
+            assert fits or "[Earlier records]" in _text(inference.received_payloads[0])
+            assert inference.maintenance == (not fits)
+            await converse(host, str(context), "And before that?")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=_rests,
+                what="the Agent to answer again",
+            )
+    # Each message costs one answer, and one Maintenance while it does not fit.
+    assert inference.maintenance == 2 * (not fits)
+    assert inference.request_count == 2 + inference.maintenance
+    first = _text(inference.received_payloads[0])
+    readable = _named_as_readable(state, first)
+    missing = [
+        (fact.kind, fact.record, fact.text[:80])
+        for fact in shown
+        if fact.text not in first and fact.record not in readable
+    ]
+    assert missing == []

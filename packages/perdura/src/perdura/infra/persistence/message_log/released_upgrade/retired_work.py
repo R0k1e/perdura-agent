@@ -81,6 +81,7 @@ from perdura.kernel.context.code_run_state import (
     ReleasedRunState,
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
+from perdura.kernel.context.entry_text import read_whole
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.inference_admission import (
     INFERENCE_TERMINATED,
@@ -122,6 +123,7 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
 )
 from perdura.primitive.json import JsonObject, JsonValue
+from perdura.primitive.text import Keep, fold_text, omission_line
 from pydantic import BaseModel, ConfigDict
 
 from ..codec import encode_message_payload
@@ -150,6 +152,10 @@ _PROVIDER_CODES = frozenset(code.value for code in ProviderErrorCode)
 _STOPPED = "Execution stopped before it finished"
 # Ends a Step of an open Run in the words a native restart uses.
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
+_NOTHING_RAN = "None of its code ran"
+_PARTLY_RAN = (
+    "It stopped while its code ran: whether the rest ran or took effect is unknown"
+)
 _SOURCE = RuntimeMessageSource(
     kind=MessageSourceKind.RUNTIME,
     content_authority=MessageAuthority.RUNTIME,
@@ -1165,7 +1171,6 @@ def _settled(
 
     if record.claim_id is None:
         raise ValueError("A converted CodeRun names the Step start that claimed it")
-    outcome = CodeRunOutcome(archived.status.value)
     return CodeRunSettlement(
         claim=CodeRunClaim(
             code_run_id=record.code_run_id,
@@ -1173,15 +1178,34 @@ def _settled(
             claim_id=record.claim_id,
             control_revision=control_revision,
         ),
-        outcome=outcome,
-        detail=archived.error.summary
-        if archived.error is not None
-        else (
-            _HOST_STOPPED if goes_on and outcome is CodeRunOutcome.INTERRUPTED else ""
-        ),
-        stdout_tail=archived.stdout[-OUTPUT_TAIL_CHARS:],
+        outcome=CodeRunOutcome(archived.status.value),
+        detail=_how_it_stopped(archived, goes_on=goes_on),
+        value_excerpt=archived.value,
+        stdout_tail=_output_tail(archived),
         wakes=False,
     )
+
+
+def _how_it_stopped(archived: ArchivedCodeRun, *, goes_on: bool) -> str:
+    if archived.before_code:
+        return _NOTHING_RAN
+    if archived.error is not None:
+        return archived.error.summary
+    if archived.status is not ArchivedCodeRunStatus.INTERRUPTED:
+        return ""
+    return _HOST_STOPPED if goes_on else _PARTLY_RAN
+
+
+def _output_tail(archived: ArchivedCodeRun) -> str:
+    """The end of what the code printed, within the room of a settlement."""
+
+    if len(archived.stdout) <= OUTPUT_TAIL_CHARS:
+        return archived.stdout
+    where = read_whole(archived.code_run_id)
+    mark = len(omission_line(len(archived.stdout), where)) + len("\n\n")
+    return fold_text(
+        archived.stdout, limit=OUTPUT_TAIL_CHARS - mark, keep=Keep.END, where=where
+    ).text
 
 
 def _goal_revisions(connection: sqlite3.Connection) -> Callable[[_Run], int]:

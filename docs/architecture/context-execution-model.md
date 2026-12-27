@@ -246,15 +246,15 @@ snapshot, never from raw records, in this order:
 6. the permissions granted so far, the time, the claimed input and the
    memories its text recalls, then its images.
 
-Upgrading a Context with retained Step history carries that earlier work into
-the snapshot. Before its first inference after such work, one
-`context.steps_carried` fact writes what the Agent did
-since its last Maintenance into the tail, each Step as its code and its outcome
-at the time of each, and an earlier compressed summary into the work history
-with the Steps it covers as its source. The sections record how far the Steps
-are in, so a stop before the request neither loses nor repeats them, and no
-later prompt reads a Step. Entries are only added: what the Agent wrote or
-edited natively keeps its text and its order.
+Upgrading a Context of a released build carries its earlier work into the
+snapshot: what the Agent had in its context before, it has afterwards. The
+upgrade writes one entry for each Message and, for each Step, its code and its
+outcome at the time of each, in the form new code leaves them. A summary the
+release stored goes into the work history and stands for the Steps it covers,
+and only such a summary does: a released Maintenance tidied names and a failed
+compaction changed nothing, so neither leaves out a Step. No later prompt reads
+a Step. The result may be larger than the model's window; it is then
+[fitted as every context is](context-lifecycle-and-data-plane.md).
 
 A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
 between two inferences without an edit, such as the time, stands before them.

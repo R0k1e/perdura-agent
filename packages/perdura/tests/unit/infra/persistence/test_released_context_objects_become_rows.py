@@ -310,6 +310,57 @@ def test_a_summary_stands_for_the_steps_it_replaced(
 
 
 @pytest.mark.parametrize(
+    ("summary_at", "later"),
+    [
+        pytest.param(None, "maintenance", id="maintenance-without-a-summary"),
+        pytest.param(None, "failed compaction", id="failed-compaction"),
+        pytest.param(0, "maintenance", id="maintenance-after-a-summary"),
+        pytest.param(0, "failed compaction", id="failed-compaction-after-a-summary"),
+    ],
+)
+def test_only_a_stored_summary_stands_for_steps(
+    released: sqlite3.Connection, summary_at: int | None, later: str
+) -> None:
+    records = sorted(
+        released_records(released, "context.code_run_record"),
+        key=lambda record: int(str(record.fields["seq"])),
+    )
+    archive = {
+        record.key: record
+        for record in released_records(released, "context.code_run_archive")
+    }
+    last = records[-1]
+    rewrite_record(
+        released,
+        "context.code_run_record",
+        last.key,
+        {**last.fields, "origin": "maintenance"},
+    )
+    if later == "failed compaction":
+        rewrite_record(
+            released,
+            "context.code_run_archive",
+            last.key,
+            {**archive[last.key].fields, "code": None, "status": "failed"},
+        )
+    if summary_at is not None:
+        covered = records[summary_at].key
+        rewrite_record(
+            released,
+            "context.code_run_archive",
+            covered,
+            {**archive[covered].fields, "history_summary": "The totals were added up."},
+        )
+
+    sections = read_sections(_written(released))
+
+    told = [entry.sources[0] for entry in sections.tail if entry.kind == "settlement"]
+    after = 0 if summary_at is None else summary_at + 1
+    assert told == [record.key for record in records[after:]]
+    assert len(sections.history) == (summary_at is not None)
+
+
+@pytest.mark.parametrize(
     ("released", "call", "calls"),
     [
         pytest.param(_opener(_STEPS / scenario), "workspace.open", calls, id=scenario)

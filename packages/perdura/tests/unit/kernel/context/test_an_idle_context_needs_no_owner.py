@@ -438,9 +438,9 @@ async def test_former_work_counts_once_an_inference_has_read_it(
             lambda rows: idle_maintenance(rows, idle_seconds=60, min_tail_chars=chars)
         )
 
-    assert await due(101) is None
-    assert await due(100) == (MessageId("former-ended"), OccurredAt(65.0))
+    assert await due(1) is None
     await store.step(lambda tx: tx.put(_ended("read")))
+    assert await due(301) is None
     assert await due(300) == (MessageId("read-ended"), OccurredAt(65.0))
     await store.log.close()
 

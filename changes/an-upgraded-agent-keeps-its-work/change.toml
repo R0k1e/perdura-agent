@@ -23,7 +23,7 @@ acceptance = ["A Maintenance without a summary and a failed compaction leave out
 [[change.contract.requirements]]
 id = "REQ-002"
 outcome = "A Context larger than the window after the upgrade takes the ordinary way of every Context."
-acceptance = ["The first message after the upgrade is answered.", "A model whose Maintenance changes nothing is not asked for another one at every message."]
+acceptance = ["The first message after the upgrade is answered.", "A Context that nobody writes to asks for no Maintenance because of the upgrade.", "A model whose Maintenance changes nothing is asked for at most one Maintenance beside each Inference, and for none while nobody writes."]
 
 [[change.contract.requirements]]
 id = "REQ-003"

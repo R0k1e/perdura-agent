@@ -1,15 +1,7 @@
-"""Bring the work an Agent did in a released build into its context sections, once.
+"""The fact by which development builds recorded that released Steps were carried.
 
-A released build ran an Agent's code in Steps; the upgrade keeps each as a
-CodeRun with its archive, which no inference reads. Before its first
-inference one Command reads them here and writes what the Agent did since its
-last Maintenance into the tail, as a CodeRun would have left it, and an
-earlier compressed summary into the work history. The snapshot records how
-far it read, so nothing is written twice and nothing reads the archive for a
-prompt again.
-
-Entries are only added, each at its own time. An Agent that already worked
-natively keeps what it wrote or edited there, in its own order.
+The upgrade writes the entries of released Steps itself. The name stays readable
+for a log that holds the fact.
 """
 
 from __future__ import annotations

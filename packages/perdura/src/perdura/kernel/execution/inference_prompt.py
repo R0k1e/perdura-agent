@@ -12,6 +12,7 @@ memory or a later clock changes only what follows them.
 """
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from perdura.abi.execution.agent_failure import call_label
@@ -252,8 +253,9 @@ _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
 MEDIA_CHARS = 4_800
 # Room kept for naming what code showed that did not fit.
 _LEFT_OUT_RESERVE_CHARS = 2_000
-# Room kept for what stands between the parts of a prompt.
-_LAYOUT_CHARS = 400
+# Room kept for what stands between the parts of a prompt and for the count of
+# records it does not show.
+_LAYOUT_CHARS = 1_200
 
 
 @dataclass(frozen=True)
@@ -379,9 +381,12 @@ def _now_text(now: OccurredAt, facts: InferenceFacts) -> str:
 
 
 def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
-    listed = ", ".join(omitted[:_OMITTED_ID_LIMIT])
-    if len(omitted) > _OMITTED_ID_LIMIT:
-        listed += f" and {len(omitted) - _OMITTED_ID_LIMIT} more"
+    # They follow one another in the tail, so its ends name a long run of them.
+    listed = (
+        ", ".join(omitted)
+        if len(omitted) <= _OMITTED_ID_LIMIT
+        else f"{omitted[0]} to {omitted[-1]}"
+    )
     if maintenance:
         return (
             f"[Tail continues: {len(omitted)} later entries are not shown on this "
@@ -389,8 +394,34 @@ def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
         )
     return (
         f"[{len(omitted)} earlier tail entries omitted to fit the context budget: "
-        f"{listed}. Read them with me.context.tail or "
-        "me.history(refs=...); Maintenance has been requested.]"
+        f"{listed}. me.context.tail in code holds them whole, and "
+        'me.history(refs=entry["sources"]) reads what each was made from; '
+        "Maintenance has been requested.]"
+    )
+
+
+def _unnamed_records(rows: RowReader, entries: Iterable[ContextEntry]) -> str:
+    """How many messages and CodeRuns no entry shown here names, and how they are read.
+
+    Entries leave a prompt for its size, by a Maintenance and by an edit, and
+    some CodeRuns never had one. The Agent learns here that they exist.
+    """
+
+    named = {source for entry in entries for source in entry.sources}
+    messages, code_runs = (
+        sum(key not in named for (key,) in rows.identities(kind))
+        for kind in (MESSAGE, CODE_RUN_RECORD)
+    )
+    if not messages and not code_runs:
+        return ""
+    return (
+        "[Earlier records]\n"
+        f"{messages} messages and {code_runs} CodeRuns of this Context are named by "
+        "no entry above. await me.history(limit=50) returns the latest CodeRuns with "
+        'their code and output, and before=page["next_before"] the ones before '
+        f"them. await me.get({str(context_of(rows).context_id)!r}).search(words, "
+        'plane="messages") finds messages, and plane="code" or "results" CodeRuns. '
+        "await me.history(refs=[id]) reads one record whole."
     )
 
 
@@ -700,11 +731,12 @@ def render_inference_prompt(
             else SEGMENT_SEPARATOR.join(filter(None, (line, tail_body)))
         )
     tail_text = f"[Tail]\n{tail_body}" if tail_body else "[Tail]\n(empty)"
+    unnamed = _unnamed_records(rows, (*shown_notes, *shown))
     segments = ContextSegmentsPrompt(
         agent=agent,
         standing=standing,
         history=history,
-        volatile=SEGMENT_SEPARATOR.join((tail_text, *changing)),
+        volatile=SEGMENT_SEPARATOR.join(filter(None, (tail_text, unnamed, *changing))),
         media=(*facts.media, *delivery.media),
     )
     snapshot = AgentPromptSnapshot(

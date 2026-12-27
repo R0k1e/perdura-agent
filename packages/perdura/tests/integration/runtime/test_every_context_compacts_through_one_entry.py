@@ -355,3 +355,63 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
                 for entry in (*sections.standing, *sections.history, *sections.tail)
             )
             assert inference.exhausted_requests == 0
+
+
+_FORGET = code_tool_turn("Forget it.", "del me.context.tail[:]\nNone")
+
+
+@pytest.mark.parametrize(
+    "forgetting",
+    [
+        pytest.param((_FORGET, "Forgotten."), id="edit"),
+        pytest.param(
+            (
+                code_tool_turn("Ask.", "await me.maintain('tidy')"),
+                "Asked.",
+                _FORGET,
+                "Tidied.",
+            ),
+            id="maintenance",
+        ),
+    ],
+)
+async def test_a_prompt_says_which_records_it_does_not_show_and_how_to_read_them(
+    forgetting: tuple[ScriptedTurn, ...],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Count the boxes.", "print('boxes', 6 * 7)"),
+            "Counted.",
+            *forgetting,
+            code_tool_turn(
+                "Look back.",
+                "import re\n"
+                "page = await me.history(limit=50)\n"
+                "assert any('boxes 42' in str(item) for item in page['items'])\n"
+                "own = me.get(re.search(\"context_id='(.+?)'\", repr(me))[1])\n"
+                "(found,) = await own.search('ledger boxes', plane='messages')\n"
+                "read = await me.history(refs=[found['message_id']])\n"
+                "assert 'ledger boxes' in str(read['items'])\n"
+                "assert await own.search('6 * 7', plane='code')\n"
+                "assert await own.search('boxes 42', plane='results')\n"
+                "print('all', 'read')",
+            ),
+            "Read.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Count the ledger boxes")
+            assert "[Earlier records]" not in _text(inference.received_payloads[-1])
+            await converse(host, context, "Forget what you did")
+            await converse(host, context, "What did you do first?")
+    looked = _text(inference.received_payloads[-1])
+    assert "all read" in looked, looked[looked.rindex("[Tail]") :][-5000:]
+    asked = _text(inference.received_payloads[-2])
+    assert "ledger boxes" not in asked
+    assert "[Earlier records]" in asked
+    assert ").search(words" in asked

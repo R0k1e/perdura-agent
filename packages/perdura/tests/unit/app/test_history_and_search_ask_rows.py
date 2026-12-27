@@ -162,7 +162,7 @@ async def test_history_goes_back_in_pages_through_both_kinds_of_code(
 ) -> None:
     context, inference = await _opened(tmp_path)
     for name in ("a", "b", "c"):
-        await _ran(context, inference, name, "")
+        await _ran(context, inference, name, f"{name} printed this")
     await _was_released(context, "a")
     await context.runs("still-running", inference)
     reads = _Reads(context)
@@ -174,6 +174,7 @@ async def test_history_goes_back_in_pages_through_both_kinds_of_code(
         "source_message_id": "c:submitted",
         "terminal_message_id": "c:settled",
         "code": "check_c()",
+        "output": "c printed this",
         "result": "value of c",
         "error": None,
         "status": "succeeded",

@@ -43,8 +43,8 @@ pytestmark = pytest.mark.anyio
 
 _RELEASED = Path(__file__).parents[2] / "fixtures/persisted/released_step_work_1"
 _ASKED = "Add up the ledger."
-# How the model reads a released Step the Host stopped while its code ran.
-_STOPPED_STEP = "It stopped while its code ran"
+# How the model reads any CodeRun the Host stopped, a released Step among them.
+_STOPPED_STEP = "The Host stopped while this CodeRun ran"
 
 
 def _released(tmp_path: Path, scenario: str) -> tuple[Path, ContextId]:

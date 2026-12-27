@@ -10,12 +10,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceContextFull,
     InferencePhase,
 )
-from perdura.kernel.context.context_sections import (
-    ContextEntry,
-    ContextSegment,
-    MessageEntry,
-)
-from perdura.kernel.context.context_tail import CODE_KIND, SETTLEMENT_KIND
+from perdura.kernel.context.context_sections import ContextSegment
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     INFERENCE,
@@ -46,8 +41,8 @@ def idle_maintenance(
 
     An urgent request starts it at once. Otherwise the Context first rests for
     `idle_seconds`, and without a request its tail holds `min_tail_chars`. One
-    that failed is not repeated for the same request or the same rest. The work
-    of a released build counts once an Inference of this build has read it.
+    that failed is not repeated for the same request or the same rest. What
+    a released build left counts once an Inference of this build has read it.
     """
 
     head = sections_head(rows)
@@ -67,7 +62,7 @@ def idle_maintenance(
         or ended.terminal_message_id is None
         or not (
             head.requests
-            or _tail_holds(rows, min_tail_chars, read=last.origin.run_id is None)
+            or (last.origin.run_id is None and _tail_holds(rows, min_tail_chars))
         )
     ):
         return None
@@ -120,19 +115,8 @@ def work_waits_for(rows: RowReader, entry: InboxEntry) -> bool:
     )
 
 
-def _tail_holds(rows: RowReader, chars: int, *, read: bool) -> bool:
-    """Whether the tail is long enough, former work left out until it is read."""
-
-    tail = [
-        row
-        for row in rows.where(SECTION_ENTRY, "segment", ContextSegment.TAIL.value)
-        if read
-        or isinstance(row.entry, MessageEntry)
-        or (
-            isinstance(row.entry, ContextEntry)
-            and row.entry.kind not in {CODE_KIND, SETTLEMENT_KIND}
-        )
-    ]
+def _tail_holds(rows: RowReader, chars: int) -> bool:
+    tail = rows.where(SECTION_ENTRY, "segment", ContextSegment.TAIL.value)
     return bool(tail) and sum(row.chars for row in tail) >= chars
 
 

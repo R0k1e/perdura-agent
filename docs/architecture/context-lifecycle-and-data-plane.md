@@ -333,8 +333,14 @@ the only remedy and must be able to run over budget --, by a source change, and
 by the Agent's own `await me.maintain(reason)`. If the
 context is still over budget after Maintenance, the Runtime writes no summary:
 rendering omits the oldest tail entries, states how many it omitted and their
-ids, and requests Maintenance again. Every omitted entry stays readable through
+ids (a long run by its first and last), and requests Maintenance again. Every omitted entry stays readable through
 `me.history`.
+
+Entries also leave the context by a Maintenance or an edit, and some CodeRuns
+never had one. After the tail the prompt therefore counts the messages and
+CodeRuns that no entry it shows names as a source, for whatever reason, and
+names the calls that read them: `me.history` page by page or by id, and the
+search of the Agent's own Handle for messages, code and results.
 
 What stands beside the tail must not take the room of the message to answer,
 nor of the Maintenance that repairs it. The current state takes at most half

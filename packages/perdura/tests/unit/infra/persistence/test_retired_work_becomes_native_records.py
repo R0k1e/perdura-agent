@@ -601,16 +601,18 @@ async def test_an_interrupted_upgrade_repeated_writes_the_same_records(
 async def test_the_first_inference_carries_what_each_step_did(tmp_path: Path) -> None:
     (store,) = await _upgraded(tmp_path, "three_steps")
 
-    entries = _entries(_view(store), ContextSegment.TAIL)
+    view = _view(store)
+    entries = _entries(view, ContextSegment.TAIL)
     shown = [entry.text for entry in entries if entry.kind != "message"]
+    added, opened, reported = (str(record.code_run_id) for record in view.code_runs)
     assert shown == [
-        "Step 0 \"Add up.\"\ntotal = 6 * 7\nprint('the total is', total)",
-        "Step 0 succeeded\nstdout:\nthe total is 42\n",
-        "Step 1 \"Open the ledger.\"\nraise ValueError('the ledger is locked')",
-        "Step 1 failed\nLine 1: raise ValueError('the ledger is locked')\n"
+        f"{added} \"Add up.\"\ntotal = 6 * 7\nprint('the total is', total)",
+        f"{added} succeeded\nstdout:\nthe total is 42\n",
+        f"{opened} \"Open the ledger.\"\nraise ValueError('the ledger is locked')",
+        f"{opened} failed\nLine 1: raise ValueError('the ledger is locked')\n"
         "ValueError: the ledger is locked",
-        'Step 2 "Report."\nawait me.dashboard.send("Reported.")\nreturn',
-        "Step 2 succeeded\nvalue: None\noperation user_channel.send: succeeded",
+        f'{reported} "Report."\nawait me.dashboard.send("Reported.")\nreturn',
+        f"{reported} succeeded\nvalue: None\noperation user_channel.send: succeeded",
     ]
 
 
@@ -659,8 +661,8 @@ async def test_a_summary_of_earlier_steps_stays_in_the_work_history(
         for entry in _entries(view, ContextSegment.TAIL)
         if entry.kind != "message"
     ] == [
-        'Step 2 "Report."',
-        "Step 2 succeeded",
+        f'{view.code_runs[2].code_run_id} "Report."',
+        f"{view.code_runs[2].code_run_id} succeeded",
     ]
 
 

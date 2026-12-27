@@ -37,10 +37,12 @@ from perdura.kernel.messaging.rows import RowReader
 def code_entry(rows: RowReader, code_run_id: CodeRunId) -> ContextEntry:
     """Submitted code as the model reads it in its context."""
 
-    return _code_entry(code_run_id, titled_code(rows, code_run_id))
+    return entry_of_code(code_run_id, titled_code(rows, code_run_id))
 
 
-def _code_entry(code_run_id: CodeRunId, submitted: TitledCode) -> ContextEntry:
+def entry_of_code(code_run_id: CodeRunId, submitted: TitledCode) -> ContextEntry:
+    """This code as an entry shows it, wherever it is held."""
+
     title, code = submitted
     head = str(code_run_id)
     if title is not None:
@@ -141,7 +143,7 @@ def shown_entries(
                     "A context entry names code this Context does not hold; "
                     f"code_run_id={entry.code_run_id!r}"
                 )
-            text = _code_entry(code_run_id, code)
+            text = entry_of_code(code_run_id, code)
         return text.model_copy(update={"version": entry.version})
 
     return tuple(shown(entry) for entry in entries)
@@ -150,6 +152,7 @@ def shown_entries(
 __all__ = [
     "code_entry",
     "code_reference",
+    "entry_of_code",
     "shown_entries",
     "shown_entry",
     "stored_entry",
