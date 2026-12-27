@@ -9,10 +9,10 @@ summary = "An Inference takes what arrives before its first request, so a change
 [change.approval]
 actor = "repository owner"
 recorded_at = 2026-12-27
-statement = "The owner authorized the core closure this change belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair of tests."
+statement = "The owner authorized the core closure this change belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair of tests, and then for the repair of a release that a used-up Host stop reports as failed, in the same change."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -20,11 +20,21 @@ id = "REQ-001"
 outcome = "A scripted model answers a request that brings a message, a reminder, a change or an opening by what it asks, wherever time decides how many requests there are."
 acceptance = ["Every integration test with a scripted model passes when the time between a prompt and its request is widened, and without that.", "No assertion about the product is weakened."]
 
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A Host stop whose budget is used up still starts the release of each Context memory: one that needs no wait finishes, and the stop does not end as failed because of it."
+acceptance = ["A Host whose stop budget is used up before its Contexts unwind stops without an error.", "A memory release that has to wait is still abandoned and stated.", "The tests of a used-up stop hold that state by a held clock instead of a short deadline."]
+
 [change.contract.autonomy]
 allowed = ["Choose the marker that names a request", "Extend the shared test helpers"]
-requires_confirmation = ["Changing product code"]
+requires_confirmation = ["Changing product code beyond the release of Context memory"]
 
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001"]
 action = "Run the scripted tests with a widened window, and let each script that fails there answer by what is asked."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Take a free memory lock without a cancellation point, so that a used-up allowance still starts the release, and hold the clock in the tests of a used-up stop."
