@@ -50,6 +50,7 @@ class _Process:
             )
         }
         self._on_syscall = handler
+        self._call_place = None
 
     async def project_syscall_reply(self, request, reply):
         return reply, ()

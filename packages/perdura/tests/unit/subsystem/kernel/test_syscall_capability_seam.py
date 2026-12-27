@@ -179,6 +179,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
                 )
             }
             self._on_syscall = Handler()
+            self._call_place = None
 
     process = TransportPeer()
     sandbox = SandboxProcessContext(

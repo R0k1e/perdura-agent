@@ -46,6 +46,7 @@ class _Process:
         self._code_run_ends = {}
         self._code_run_submissions = {"step-1": _RUNNING}
         self._on_syscall = handler
+        self._call_place = None
 
     async def project_syscall_reply(self, request, reply):
         return reply, ()

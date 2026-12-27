@@ -65,6 +65,7 @@ class _Host:
             for code in codes
         }
         self._syscall_tasks: set[asyncio.Task[None]] = set()
+        self._call_place = None
         self.prepared: dict[str, anyio.Event] = {}
         self.refused: set[str] = set()
         self.asks_a_person: set[str] = set()
