@@ -27,7 +27,9 @@ from helpers.anthropic_messages_endpoint import (
     route_messages_to,
 )
 from helpers.context_completion import RunOutcomeStatus
+from helpers.conversation_runs import converse, personal_context_id
 from helpers.http_app import open_test_http_client, read_test_context_steps
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     write_scripted_models,
@@ -128,6 +130,57 @@ async def _configure(
     monkeypatch.setenv("ANTHROPIC_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     await write_scripted_models(store_root, 0, (model,))
     route_messages_to(lambda request: endpoint.answer(request), monkeypatch)
+
+
+@pytest.mark.anyio
+async def test_litellm_marks_the_sent_tail_across_inferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = _AnthropicEndpoint()
+    await _configure(
+        tmp_path,
+        AnthropicModel(
+            protocol="anthropic",
+            model_name="claude-opus-5-5",
+            api_base="https://anthropic.test",
+        ),
+        endpoint,
+        monkeypatch,
+    )
+    async with open_lane_host(tmp_path) as host:
+        context = await personal_context_id(host)
+        await converse(host, context, "Count the invoices")
+        await converse(host, context, "Check the total")
+        for i in range(8):
+            await converse(host, context, f"Invoice {i}")
+    first, loop, second, *later = endpoint.step_payloads
+
+    def blocks(payload: dict[str, object]) -> list[dict[str, object]]:
+        messages = payload["messages"]
+        assert isinstance(messages, list)
+        return [block for message in messages for block in message["content"]]
+
+    def markers(payload: dict[str, object]) -> list[int]:
+        return [
+            i for i, block in enumerate(blocks(payload)) if "cache_control" in block
+        ]
+
+    before, after = blocks(first), blocks(second)
+    assert markers(first) == [0, len(before) - 2]
+    assert markers(loop) == [*markers(first), len(before) - 1]
+    assert markers(second) == [0, len(after) - 2]
+    assert after[: len(before) - 2] == before[:-2]
+    assert after[len(before) - 2]["text"] == before[-2]["text"]
+    assert first["system"] == second["system"]
+    assert first["tools"] == second["tools"]
+    assert "Count the invoices" in str(before[-2])
+    assert "Check the total" in str(after[-2])
+    for following in later:
+        current = blocks(following)
+        assert markers(following) == [0, len(current) - 2]
+        assert current[: len(after) - 2] == after[:-2]
+        assert current[len(after) - 2]["text"] == after[-2]["text"]
+        after = current
 
 
 @pytest.mark.anyio

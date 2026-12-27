@@ -256,8 +256,10 @@ compaction changed nothing, so neither leaves out a Step. No later prompt reads
 a Step. The result may be larger than the model's window; it is then
 [fitted as every context is](context-lifecycle-and-data-plane.md).
 
-A cache breakpoint follows each of parts 2, 3 and 4. Nothing that changes
-between two inferences without an edit, such as the time, stands before them.
+Cache breakpoints follow parts 2 and 3 and the last tail block.
+The first request freezes the beginning until Maintenance publishes.
+Changes arrive as tail entries. Each request seals the new entries in
+one block. Current state and input follow in a separate message.
 `ContextInferenceFacts` gathers what the snapshot does not hold, at the start
 of each inference. It asks the Context's file policy, which also checks every
 call, for the answers the permissions state, under the flags of the request
@@ -439,7 +441,7 @@ open Inference reads its committed turn records and continues from that
 recorded evidence.
 
 The messages of one inference only grow. Before each later request the Runtime
-compares them with the context budget. When they no longer fit, or the provider
+compares them with the context budget and the step ceiling. When either is exceeded, or the provider
 refuses a request for its size, the inference commits `inference.context_full`:
 it settles the Inference, consumes its input and asks for Maintenance. That
 fact is also the input of a new inference, which starts once this Maintenance ended,

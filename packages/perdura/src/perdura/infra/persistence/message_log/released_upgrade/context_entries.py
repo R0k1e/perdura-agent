@@ -163,9 +163,8 @@ def write_context_entries(
     covered = max(
         (record.seq for record, kept in work if kept.history_summary), default=-1
     )
-    version = 1 if work else 0
     worked = [
-        (at, entry.model_copy(update={"version": version}))
+        (at, entry)
         for record, kept in work
         if record.seq > covered
         for at, entry in _entries_of(settled[str(record.code_run_id)], record, kept)
@@ -175,8 +174,19 @@ def write_context_entries(
         (posted.occurred_at, message_reference(context, posted))
         for posted in tx.all(MESSAGE)
     ]
-    tx.put(ContextSectionsHead(version=version, seeded=True))
-    called = called_with(connection, version=version)
+    entries = tuple(_in_time_order(messages, worked))
+    starts = {str(record.code_run_id) for record, _ in work if record.seq > covered}
+    steps = []
+    for number, entry in enumerate(entries, 1):
+        if (
+            isinstance(entry, ContextEntry)
+            and entry.sources
+            and entry.sources[0] in starts
+        ):
+            steps.append(number)
+            starts.remove(entry.sources[0])
+    tx.put(ContextSectionsHead(version=len(entries), seeded=True, steps=tuple(steps)))
+    called = called_with(connection, version=len(entries))
     if called is not None:
         tx.put(
             StoredContextEntry(segment=ContextSegment.STANDING, order=0, entry=called)
@@ -189,8 +199,12 @@ def write_context_entries(
         )
     tx.put(
         *(
-            StoredContextEntry(segment=ContextSegment.TAIL, order=order, entry=entry)
-            for order, entry in enumerate(_in_time_order(messages, worked))
+            StoredContextEntry(
+                segment=ContextSegment.TAIL,
+                order=order,
+                entry=entry.model_copy(update={"version": order + 1}),
+            )
+            for order, entry in enumerate(entries)
         )
     )
 

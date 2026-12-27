@@ -11,7 +11,6 @@ from collections.abc import Mapping, Sequence
 
 from perdura.abi.notice.message import MessageMeta
 from perdura.kernel.context.code_run_state import InferencePhase
-from perdura.kernel.context.context_editing import EditedContext
 from perdura.kernel.context.context_sections import (
     STORED_SEGMENTS,
     CodeEntry,
@@ -89,30 +88,6 @@ def write_sections(
     _put_head(tx, before.head, after.head)
 
 
-def write_edited(
-    tx: ContextTransaction,
-    before: ContextSectionsHead,
-    tail: tuple[StoredContextEntry, ...],
-    after: EditedContext,
-) -> None:
-    """Store what one edit left of this tail. It reads the text of what changed."""
-
-    segment = ContextSegment.TAIL
-    stored = {item.entry.id: item for item in tail}
-    _place(
-        tx,
-        stored,
-        [
-            stored_entry(tx, segment, order, entry)
-            if isinstance(entry, ContextEntry)
-            and (entry.id not in stored or stored[entry.id].entry != entry)
-            else StoredContextEntry(segment=segment, order=order, entry=entry)
-            for order, entry in enumerate(after.tail)
-        ],
-    )
-    _put_head(tx, before, after.head)
-
-
 def _put_head(
     tx: ContextTransaction, before: ContextSectionsHead, after: ContextSectionsHead
 ) -> None:
@@ -168,12 +143,14 @@ def append_to_tail(
         lookup=("segment", ContextSegment.TAIL.value), limit=1, newest_first=True
     )
     last = next((row.order for _number, row in tx.page(SECTION_ENTRY, page)), -1)
+    added = entry.model_copy(update={"version": version})
+    pending = None if head.pending is None else (*head.pending, added)
     tx.put(
-        head.model_copy(update={"version": version}),
+        head.model_copy(update={"version": version, "pending": pending}),
         StoredContextEntry(
             segment=ContextSegment.TAIL,
             order=last + 1,
-            entry=entry.model_copy(update={"version": version}),
+            entry=added,
         ),
     )
 
@@ -224,7 +201,7 @@ def open_maintenance(tx: ContextTransaction, inference_id: OperationId) -> None:
         frozen_tail=tuple(entry.id for entry in sections.tail),
         standing=sections.standing,
         history=sections.history,
-        tail=sections.tail,
+        tail=sections.tail if head.pending is None else shown_entries(tx, head.pending),
     )
     tx.put(head.model_copy(update={"maintenance": staged, "requests": ()}))
 
@@ -255,6 +232,5 @@ __all__ = [
     "request_for_changed_work",
     "request_maintenance",
     "sections_head",
-    "write_edited",
     "write_sections",
 ]

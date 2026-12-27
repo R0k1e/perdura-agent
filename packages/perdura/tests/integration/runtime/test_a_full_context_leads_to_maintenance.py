@@ -66,7 +66,7 @@ def _texts(payload: object) -> list[str]:
 def _input(payload: object) -> str:
     """What the request says its inference answers."""
 
-    volatile = _texts(payload)[2]
+    volatile = next(text for text in _texts(payload) if "[Current state]" in text)
     return volatile[volatile.rindex("[Input]") :]
 
 
@@ -106,7 +106,7 @@ class _Writer(QueuedInferenceServer):
             return self._answer(request.payload)
 
     def _answer(self, payload: object) -> ScriptedTurn:
-        looped = len(_texts(payload)) > 3
+        looped = any(m["role"] == "assistant" for m in payload["messages"])
         if _MAINTENANCE in _input(payload):
             self.kinds.append("maintenance")
             if self.refuse_maintenance:
@@ -123,7 +123,9 @@ class _Writer(QueuedInferenceServer):
                 "    if entry['kind'] == 'message' and 'Chapter' not in entry['text']\n"
                 "]\nNone",
             )
-        if "Thank you" in _texts(payload)[2] and not self._asks_for_chapters(payload):
+        if "Thank you" in "".join(_texts(payload)[2:]) and not self._asks_for_chapters(
+            payload
+        ):
             self.kinds.append("message")
             return "Noted."
         self.kinds.append("chapter" if looped else "first chapter")
@@ -187,7 +189,7 @@ async def _write_chapters(
     root: Path, server: _Writer, *, window: int, late: str | None = None
 ) -> ContextView:
     await write_scripted_models(
-        root, server.port, (ScriptedModel(context_window=window),)
+        root, server.port, (ScriptedModel(context_window=window, max_tokens=1024),)
     )
     async with open_lane_host(root) as host:
         context = await personal_context_id(host)
@@ -248,7 +250,7 @@ async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
         # Room for several chapters, so a full context is what work fills.
         assert server.kinds[:3] == ["first chapter", "chapter", "chapter"]
         sizes = [_size(payload) for payload in server.received_payloads]
-        assert max(sizes) <= _WINDOW * _CHARS_PER_TOKEN
+        assert max(sizes) <= (_WINDOW - 1024) * _CHARS_PER_TOKEN
 
 
 async def test_a_request_refused_for_its_size_leads_to_maintenance(

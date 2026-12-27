@@ -52,7 +52,7 @@ def _state(payload: object) -> str:
     """The current state of a prompt."""
 
     assert isinstance(payload, dict)
-    volatile = str(payload["messages"][2]["content"])
+    volatile = str(payload["messages"][-1]["content"])
     return volatile.split("[Current state]", 1)[1].split("\n\n[", 1)[0]
 
 

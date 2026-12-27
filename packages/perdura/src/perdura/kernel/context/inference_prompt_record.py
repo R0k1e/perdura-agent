@@ -19,6 +19,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.context_sections import ContextEntry, PromptPrefix
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -71,6 +72,18 @@ class InferencePromptRecorded(BaseModel):
         return self
 
 
+class PromptSending(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    prefix: PromptPrefix
+    through: int
+    window: int
+    half_budget: int | None
+    changes: tuple[ContextEntry, ...]
+    leaving: tuple[str, ...] = ()
+    kept_steps: tuple[int, ...] = ()
+
+
 class RecordInferencePrompt(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -78,6 +91,8 @@ class RecordInferencePrompt(BaseModel):
     occurred_at: OccurredAt
     source: RuntimeMessageSource
     request: InferencePromptRecorded
+    sending: PromptSending | None = None
+    full: bool = False
 
 
 def prompt_revision(messages: JsonValue, tools: JsonValue) -> str:

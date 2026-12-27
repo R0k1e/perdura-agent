@@ -19,7 +19,7 @@ from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.idle_maintenance import worth_folding
+from helpers.idle_maintenance import answer_for_idle, one_step_window, worth_folding
 from helpers.inference_phases import SETTLED_PHASES
 from helpers.marked_process import IS_THE_MARKED_PROCESS, MARK_THIS_PROCESS
 from helpers.permissions_preview import run_permissions_preview
@@ -207,7 +207,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
     monkeypatch.setattr(SystemScheduleClock, "now", schedule_time)
     normal = execute_python_turn(
         "Answering the incoming message.",
-        'await me.dashboard.send("done")\n' + return_expression(),
+        answer_for_idle("done") + "\n" + return_expression(),
     )
     async with scripted_inference(tmp_path, monkeypatch, (normal,)) as inference:
         async with open_lane_host(tmp_path) as host:
@@ -223,6 +223,7 @@ async def test_native_idle_schedule_maintains_the_context_once(
                 is None
             )
             assert not (await view_context(runtime, context)).inferences
+            await one_step_window(host)
             await converse(
                 host, context_id, worth_folding("Leave some names to maintain")
             )
@@ -328,13 +329,18 @@ async def test_native_idle_schedule_maintains_the_context_once(
 async def test_a_message_behind_a_queued_native_maintenance_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (execute_python_turn("Reply", answer_for_idle("Noted.")), "Noted."),
+    ) as inference:
         async with open_lane_host(tmp_path) as host:
             context_id = await personal_context_id(host)
             state = host_server_state(host.app)
             runtime = state.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             context = ContextId(context_id)
+            await one_step_window(host)
             await converse(host, context_id, worth_folding("Remember invoice 42"))
             await wait_for_context_state(
                 state,
@@ -1272,7 +1278,15 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     )
                 runtime = server.services.runtime
                 assert isinstance(runtime, ContextHostRuntime)
-                inference.load(("Invoice 42 was verified.",))
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Reply", answer_for_idle("Invoice 42 was verified.")
+                        ),
+                        "Recorded.",
+                    )
+                )
+                await one_step_window(host)
                 await converse(
                     host, personal, worth_folding("Record the verdict for invoice 42")
                 )

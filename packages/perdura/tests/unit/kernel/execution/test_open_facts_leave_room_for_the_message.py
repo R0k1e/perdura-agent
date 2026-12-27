@@ -70,6 +70,7 @@ async def _prompt(
             ),
             admission.origin,
             budget_chars=budget,
+            window_chars=budget,
             maintenance=maintenance,
         )
     )
@@ -84,6 +85,7 @@ def _text(rendered: RenderedInference) -> str:
             segments.agent,
             segments.standing,
             segments.history,
+            *segments.tail,
             segments.volatile,
         )
     )

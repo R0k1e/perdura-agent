@@ -125,7 +125,6 @@ from perdura.kernel.context.section_rows import (
     append_to_tail,
     read_tail,
     sections_head,
-    write_edited,
 )
 from perdura.kernel.context.source_rows import edit_sources
 from perdura.kernel.context.stored_entries import code_reference, shown_entry
@@ -840,7 +839,7 @@ def _apply_context_edit(
         at=data.occurred_at,
         source=data.source,
     )
-    write_edited(tx, head, stored, after)
+    tx.put(after.head)
     return fact.model_copy(update={"context_notes": after.notes})
 
 

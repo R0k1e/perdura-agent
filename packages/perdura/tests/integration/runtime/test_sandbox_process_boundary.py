@@ -1392,7 +1392,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     lambda rows: render_inference_prompt(rows, execution, origin)
                 ).snapshot
                 assert prompt.context_segments is not None
-                assert "How is the task going?" in prompt.context_segments.volatile
+                assert "How is the task going?" in "".join(prompt.context_segments.tail)
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
                 inference_ids.append(origin.operation_id)
                 # Ending the inference ends this call: the supervisor stops an

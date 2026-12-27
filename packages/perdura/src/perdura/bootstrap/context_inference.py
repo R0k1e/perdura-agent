@@ -6,6 +6,7 @@ from functools import partial
 from typing import NamedTuple, Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.plugin.output_cap import resolve_reply_output_tokens
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import PermissionDeniedError
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
@@ -20,7 +21,6 @@ from perdura.app.code_run_submission import (
 )
 from perdura.app.code_tool_loop import CodeRunReads
 from perdura.app.code_windows import CodeWindows
-from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.open_model_requests import OpenModelRequests
 from perdura.infra.runtime.execution.code_inference import RegistryCodeInference
@@ -30,6 +30,7 @@ from perdura.infra.runtime.execution.model_request import (
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
+from perdura.infra.update_surface import resolve_product_version
 from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.code_run_state import (
@@ -40,17 +41,12 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     NamespaceView,
 )
-from perdura.kernel.context.context_sections import (
-    BUDGET_REASON_PREFIX,
-    ContextSections,
-)
 from perdura.kernel.context.inference_commands import (
     continued_inference,
 )
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW
-from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.current_state_rows import WorkspaceReading
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
@@ -64,7 +60,6 @@ from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.inbox.claims import goal_revision, is_opening_input
 from perdura.kernel.inbox.said_rows import inference_reply_input
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
-from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.failure import InferenceRequestFailed
@@ -291,6 +286,13 @@ class ContextCodeInferenceExecutor:
             admission.model_copy(update={"current_execution_skills": None}),
             configuration,
         )
+        model = configured.models[model_id]
+        answer_limit = resolve_reply_output_tokens(
+            request_cap=None,
+            operator_cap=model.args.get("max_tokens"),
+            configured=configured.runtime.execution.max_output_tokens,
+            model_limit=None,
+        )
         shown = partial(
             render_inference_prompt,
             execution=initial,
@@ -300,6 +302,10 @@ class ContextCodeInferenceExecutor:
             workspaces=workspaces,
             now=now,
             budget_chars=_budget_chars(configured, model_id),
+            window_chars=max(0, model.context_window - answer_limit) * _CHARS_PER_TOKEN,
+            observation_window=configured.observation_window,
+            observation_window_ceiling=configured.observation_window_ceiling,
+            program=resolve_product_version(),
             changed_sources=await self.changed_sources(committed)
             if maintenance
             else (),
@@ -323,13 +329,7 @@ class ContextCodeInferenceExecutor:
                 holding_run_id=origin.run_id,
             ),
         )
-        rendered, wants_maintenance = await self.contexts.read(
-            context_id,
-            lambda rows: (
-                shown(rows),
-                ContextSections(head=sections_head(rows)).wants_budget_request(),
-            ),
-        )
+        rendered = await self.contexts.read(context_id, shown)
         if await self.take_what_waits(context_id, origin.operation_id):
             # The prompt may show what the Inference had not taken yet.
             await self(
@@ -339,27 +339,12 @@ class ContextCodeInferenceExecutor:
                 ),
             )
             return
-        if (rendered.omitted or rendered.shortened) and wants_maintenance:
-            await request_maintenance(
-                self.writer,
-                context_id=context_id,
-                request_id=MessageId(
-                    derive_intent_digest(
-                        "context.maintenance.budget", str(origin.operation_id)
-                    )
-                ),
-                reason=(
-                    f"{BUDGET_REASON_PREFIX}: {rendered.shortened} did not fit whole"
-                    if rendered.shortened
-                    else f"{BUDGET_REASON_PREFIX}: {len(rendered.omitted)} tail "
-                    "entries did not fit"
-                ),
-                occurred_at=self.clock(),
-                deadline=self.admission_deadline(),
-            )
         result = await adapter.complete(
             model_id=model_id,
             snapshot=rendered.snapshot,
+            sending=rendered.sending,
+            steps_left=rendered.steps_left,
+            over_limit=bool(rendered.omitted or rendered.shortened),
             inference_id=origin.operation_id,
             goal_revision=goal_revision,
             deadline=lambda: create_local_deadline(

@@ -37,7 +37,9 @@ def _volatile(rendered: RenderedInference) -> str:
 
 
 def _tail(rendered: RenderedInference) -> str:
-    return _volatile(rendered).split("[Tail]\n", 1)[1].split("[Current state]", 1)[0]
+    segments = rendered.snapshot.context_segments
+    assert segments is not None
+    return "".join(segments.tail)
 
 
 def _input(rendered: RenderedInference) -> dict[str, object]:
@@ -79,7 +81,7 @@ async def test_code_that_ran_on_is_the_input_of_the_next_inference(
         await context.close()
 
 
-async def test_the_oldest_of_the_tail_is_left_out_over_the_budget(
+async def test_the_oldest_of_the_tail_is_left_out_only_over_the_input_limit(
     tmp_path: Path,
 ) -> None:
     context = await open_lived_context(tmp_path / "context.db")
@@ -91,8 +93,10 @@ async def test_the_oldest_of_the_tail_is_left_out_over_the_budget(
         # Read together, so that the current state does not list them as unread.
         admission = await context.answers(last, claims=tuple(notes))
         whole = await _rendered(context, admission)
-        size = len(_volatile(whole))
+        size = sum(len(str(m.content)) for m in whole.snapshot.provider_messages) - 1000
         cut = await _rendered(context, admission, budget_chars=size)
+        assert cut.omitted == ()
+        cut = await _rendered(context, admission, window_chars=size)
         assert whole.omitted == ()
         assert cut.omitted
         assert "Which note came first?" in _tail(cut)

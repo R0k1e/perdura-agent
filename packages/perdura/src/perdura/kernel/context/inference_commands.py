@@ -37,6 +37,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
+    FAILED_REQUEST_FINISH_REASON,
     INFERENCE_CONTEXT_FULL,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
@@ -224,6 +225,16 @@ def end_inference(tx: ContextTransaction, data: EndInference) -> None:
         finished=RequestFinish.of_completion(completion),
     )
     _keep_closing_text(tx, admission, ended, completion, at=data.occurred_at)
+    if not admission.maintenance and sections_head(tx).full:
+        request_maintenance(
+            tx,
+            MaintenanceRequest(
+                request_id=data.message_id,
+                at=data.occurred_at,
+                reason=f"{BUDGET_REASON_PREFIX}: the observation window or context budget was exceeded",
+                urgent=True,
+            ),
+        )
     _claim_inputs_read_by_code(tx, origin, ended.requested_at)
     end_lifecycle(
         tx,
@@ -322,6 +333,46 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
             raise ContextCommandRefused(
                 "Model request must name the exact active Inference and admitted model"
             )
+    sending = data.sending
+    if sending is not None:
+        head = sections_head(tx)
+        for change in sending.changes:
+            append_to_tail(tx, change)
+        current = sections_head(tx)
+        start = (head.blocks[-1] if head.blocks else head.published_version) + 1
+        if request.purpose is InferencePromptPurpose.MAINTENANCE:
+            staged = current.maintenance
+            if staged is not None:
+                current = current.model_copy(
+                    update={
+                        "maintenance": staged.model_copy(
+                            update={
+                                "leaving": sending.leaving,
+                                "kept_steps": sending.kept_steps,
+                            }
+                        )
+                    }
+                )
+        tx.put(
+            current.model_copy(
+                update={
+                    "prefix": sending.prefix,
+                    "refresh": False,
+                    "step_start": start,
+                    "full": data.full,
+                    "window": sending.window,
+                    "half_budget": sending.half_budget,
+                    "blocks": (*head.blocks, sending.through)
+                    if sending.through >= start
+                    else head.blocks,
+                }
+            )
+        )
+    elif request.turn and request.purpose is InferencePromptPurpose.REPLY:
+        head = sections_head(tx)
+        tx.put(
+            head.model_copy(update={"step_start": head.version + 1, "full": data.full})
+        )
     tx.fact(
         data.message_id,
         INFERENCE_PROMPT_RECORDED,
@@ -571,6 +622,9 @@ def put_turn(
     """Keep what one model request cost and what it led to."""
 
     origin = admission.origin
+    if not admission.maintenance and finished.reason != FAILED_REQUEST_FINISH_REASON:
+        head = sections_head(tx)
+        tx.put(head.model_copy(update={"steps": (*head.steps, head.step_start)}))
     tx.put(
         InferenceTurnRecord(
             seq=next_number(tx, TURN, lambda row: row.seq),

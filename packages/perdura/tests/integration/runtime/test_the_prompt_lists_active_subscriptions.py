@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 
@@ -23,7 +25,7 @@ def _prompt_parts(payload: object) -> tuple[str, str, str, str]:
     assert len(messages) >= 3
     system = messages[0]["content"]
     cached_prefix = messages[1]["content"]
-    volatile = messages[2]["content"]
+    volatile = "".join(m["content"] for m in messages[2:])
     assert isinstance(system, str)
     assert isinstance(cached_prefix, str)
     assert isinstance(volatile, str)
@@ -111,13 +113,21 @@ async def test_prompt_before_current_state_stays_byte_identical_across_ten_turns
     ):
         context_id = await permitted_workspace_context(host)
         await converse(host, context_id, "Start the ticker.")
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=context_id,
+            predicate=lambda state: any(
+                record.fire_count for record in state.subscriptions
+            ),
+            what="the first timer firing",
+        )
         for turn in range(1, 10):
             await converse(host, context_id, f"Follow-up {turn}.")
         payloads = list(inference.received_payloads)
 
-    # Opening request of each Inference carries [system, cached_prefix, volatile].
+    # Opening requests end in the current state before the first code call.
     opening_payloads = [
-        payload for payload in payloads if len(payload["messages"]) == 3
+        payload for payload in payloads if payload["messages"][-1]["role"] == "user"
     ]
     assert len(opening_payloads) >= 10, [len(p["messages"]) for p in payloads]
     parts = [_prompt_parts(payload) for payload in opening_payloads[:10]]

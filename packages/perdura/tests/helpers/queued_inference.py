@@ -1849,6 +1849,7 @@ class ScriptedModel:
     model_name: str = SCRIPTED_MODEL_ID
     stream: bool | None = None
     context_window: int | None = None
+    max_tokens: int | None = None
     api_key: str = SCRIPTED_PROVIDER_API_KEY
 
     def entry(self, inference_port: int) -> ModelEntryPatch:
@@ -1864,6 +1865,8 @@ class ScriptedModel:
             model_entry["stream"] = self.stream
         if self.context_window is not None:
             model_entry["context_window"] = self.context_window
+        if self.max_tokens is not None:
+            model_entry["args"] = {"max_tokens": self.max_tokens}
         return ModelEntryPatch.model_validate(model_entry)
 
 

@@ -15,6 +15,7 @@ from perdura.kernel.context.inference_prompt_record import (
     RECORD_INFERENCE_PROMPT,
     InferencePromptPurpose,
     InferencePromptRecorded,
+    PromptSending,
     RecordInferencePrompt,
     prompt_revision,
 )
@@ -96,6 +97,8 @@ async def record_inference_prompt(
     model_id: str,
     messages: Sequence[LLMMessage],
     tools: Sequence[Mapping[str, object]] = (),
+    sending: PromptSending | None = None,
+    full: bool = False,
     secret_values: Mapping[str, str],
     requested_at: OccurredAt,
     deadline: LocalDeadline,
@@ -124,6 +127,8 @@ async def record_inference_prompt(
                 message_id=message_id,
                 occurred_at=requested_at,
                 source=_SOURCE,
+                sending=sending,
+                full=full,
                 request=InferencePromptRecorded(
                     context_id=context_id,
                     run_id=run_id,

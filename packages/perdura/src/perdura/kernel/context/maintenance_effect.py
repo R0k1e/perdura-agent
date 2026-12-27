@@ -8,7 +8,13 @@ in ``maintenance_report`` reads them; no runtime path does.
 
 from __future__ import annotations
 
-from perdura.kernel.context.context_sections import ContextEntry, ContextSections
+from collections.abc import Sequence
+
+from perdura.kernel.context.context_sections import (
+    ContextSections,
+    ContextSectionsHead,
+    StoredContextEntry,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 # A character count over three is the runtime's context size estimate.
@@ -29,6 +35,26 @@ def context_tokens(sections: ContextSections) -> int:
     )
 
 
+def retained_steps(
+    head: ContextSectionsHead, tail: Sequence[StoredContextEntry]
+) -> tuple[int, ...]:
+    """Choose a suffix of complete steps, keeping the newest even on its own."""
+
+    starts = head.steps[max(0, len(head.steps) - head.window) :]
+    if not starts or head.half_budget is None:
+        return starts
+    size = 0
+    index = len(tail)
+    for position in range(len(starts) - 1, -1, -1):
+        while index and tail[index - 1].entry.version >= starts[position]:
+            index -= 1
+            if not tail[index].entry.transient:
+                size += tail[index].chars
+        if size > head.half_budget:
+            return starts[min(position + 1, len(starts) - 1) :]
+    return starts
+
+
 def publish_maintenance(sections: ContextSections) -> ContextSections:
     """Publish a finished Maintenance revision in one step.
 
@@ -41,21 +67,13 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
     if staged is None:
         return sections
     frozen = set(staged.frozen_tail)
-    current = {entry.id: entry for entry in sections.tail}
-    tail: list[ContextEntry] = []
-    for entry in staged.tail:
-        if entry.id not in frozen:
-            tail.append(entry)
-            continue
-        live = current.get(entry.id)
-        if live is None:
-            continue
-        tail.append(entry if entry.version > staged.frozen_version else live)
+    leaving = set(staged.leaving)
+    tail = [entry for entry in staged.tail if entry.id not in leaving]
     staged_ids = {entry.id for entry in staged.tail}
     tail.extend(
         entry
         for entry in sections.tail
-        if entry.id not in frozen and entry.id not in staged_ids
+        if entry.id not in frozen and entry.id not in staged_ids and not entry.transient
     )
     published, version = sections.bumped()
     return published.model_copy(
@@ -64,7 +82,14 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
             "history": staged.history,
             "tail": tuple(tail),
             "head": published.head.model_copy(
-                update={"maintenance": None, "published_version": version}
+                update={
+                    "maintenance": None,
+                    "published_version": version,
+                    "steps": staged.kept_steps,
+                    "blocks": (),
+                    "pending": None,
+                    "refresh": True,
+                }
             ),
         }
     )
@@ -120,4 +145,5 @@ __all__ = [
     "context_tokens",
     "measure_maintenance",
     "publish_maintenance",
+    "retained_steps",
 ]

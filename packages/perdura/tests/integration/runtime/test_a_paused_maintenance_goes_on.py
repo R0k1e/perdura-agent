@@ -17,6 +17,7 @@ import anyio
 import pytest
 import yaml
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.idle_maintenance import one_step_window
 from helpers.person_at_the_host import AgentScript, Json, Person
 from helpers.queued_inference import (
     ProviderRefusal,
@@ -104,6 +105,7 @@ async def _in_maintenance(
     async with open_lane_host(root) as host:
         person = Person(host)
         agent = await person.workspace("Notes")
+        await one_step_window(host)
         await person.write(agent, _WORK)
         assert await anyio.to_thread.run_sync(
             script.asked_for_it.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS

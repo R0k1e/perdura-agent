@@ -89,8 +89,7 @@ def _apply(
         author=author,
         maintenance_run=maintenance_run,
     )
-    tail = tuple(_with_text(entry) for entry in edited.tail)
-    return sections.model_copy(update={"head": edited.head, "tail": tail}), edited.notes
+    return sections.model_copy(update={"head": edited.head}), edited.notes
 
 
 def _with_text(entry: HeldEntry) -> ContextEntry:
@@ -147,14 +146,16 @@ def test_a_tail_edit_prunes_rewrites_and_adds_by_id() -> None:
         ),
     )
     sections, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
-    assert notes == ()
+    assert notes
+    assert sections.tail == state.tail
+    sections = publish_maintenance(_staged(sections))
     assert [entry.text for entry in sections.tail] == [
         "Hello",
         "Dump: 3 rows, all valid",
         "Checked the rows.",
     ]
     assert sections.tail[2].id.startswith("e_")
-    assert sections.head.version == 1
+    assert sections.head.version == 2
 
 
 def test_an_entry_over_a_limit_is_refused_alone() -> None:
@@ -179,12 +180,14 @@ def test_an_entry_over_a_limit_is_refused_alone() -> None:
         ),
     )
     sections, notes = _apply(state, edit, author="m_claim", maintenance_run=None)
+    assert sections.tail == state.tail
+    sections = publish_maintenance(_staged(sections))
     assert [entry.text for entry in sections.tail] == [
         "Hello",
         "A dump",
         "Checked the rows.",
     ]
-    assert len(notes) == 3
+    assert len(notes) == 4
 
 
 def test_entries_appended_after_the_read_stay() -> None:
@@ -194,7 +197,10 @@ def test_entries_appended_after_the_read_stay() -> None:
     state = _appended(state, later)
     edit = _tail_edit(0, (first,), ())
     state = _applied(state, edit, "m_claim")
-    assert [entry.id for entry in state.tail] == [later.id]
+    assert state.tail == (first, later.model_copy(update={"version": 1}))
+    assert [entry.id for entry in publish_maintenance(_staged(state)).tail] == [
+        later.id
+    ]
 
 
 def test_concurrent_edits_of_one_entry_keep_the_first_settlement() -> None:
@@ -204,12 +210,18 @@ def test_concurrent_edits_of_one_entry_keep_the_first_settlement() -> None:
     second = _tail_edit(0, (entry,), (ContextEditEntry(id=entry.id, text="Second"),))
     state = _applied(state, first, "m_first")
     sections, notes = _apply(state, second, author="m_second", maintenance_run=None)
-    assert [item.text for item in sections.tail] == ["First"]
+    assert sections.tail == (entry,)
+    assert [item.text for item in publish_maintenance(_staged(sections)).tail] == [
+        "First"
+    ]
     assert any("changed by other code after you read it" in note for note in notes)
 
     removal = _tail_edit(0, (entry,), ())
     sections, notes = _apply(state, removal, author="m_third", maintenance_run=None)
-    assert [item.text for item in sections.tail] == ["First"]
+    assert sections.tail == (entry,)
+    assert [item.text for item in publish_maintenance(_staged(sections)).tail] == [
+        "First"
+    ]
     assert any("was not removed" in note for note in notes)
 
 
@@ -274,7 +286,9 @@ def _staged(sections: ContextSections) -> ContextSections:
                         frozen_tail=tuple(entry.id for entry in sections.tail),
                         standing=sections.standing,
                         history=sections.history,
-                        tail=sections.tail,
+                        tail=sections.tail
+                        if sections.head.pending is None
+                        else tuple(_with_text(e) for e in sections.head.pending),
                     )
                 }
             )

@@ -82,9 +82,7 @@ async def test_long_former_work_starts_no_maintenance_before_it_is_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, context = _released_with_long_work(tmp_path)
-    async with scripted_inference(
-        root, monkeypatch, ["Seen.", "Maintained."]
-    ) as inference:
+    async with scripted_inference(root, monkeypatch, ["Seen."]) as inference:
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -115,16 +113,8 @@ async def test_long_former_work_starts_no_maintenance_before_it_is_read(
             assert "ledger ledger" in json.dumps(inference.received_payloads[0])
             read_at = answered.inferences[-1].admitted_at
             due_at = await conversations.reconcile_idle_maintenance(context, read_at)
-            assert due_at is not None
-            await conversations.reconcile_idle_maintenance(context, due_at)
-            maintained = await wait_for_context_state(
-                server,
-                context_id=context,
-                predicate=lambda view: view.ask(sections_head).published_version > 0,
-                what="the idle Agent to maintain what it has read",
-            )
-    assert maintained.inferences[-1].maintenance
-    assert inference.request_count == 2
+            assert due_at is None
+    assert inference.request_count == 1
 
 
 async def test_a_long_former_conversation_starts_no_maintenance_at_the_start(

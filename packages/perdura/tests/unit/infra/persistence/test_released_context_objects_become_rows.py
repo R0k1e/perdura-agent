@@ -40,6 +40,7 @@ from perdura.infra.persistence.message_log.released_upgrade.stored_records impor
     released_records,
     rewrite_record,
 )
+from perdura.kernel.context.maintenance_effect import retained_steps
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
     CODE_RUN_RECORD,
@@ -54,7 +55,7 @@ from perdura.kernel.context.rows import (
     SECTIONS,
     WORK_ITEM,
 )
-from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.context.section_rows import read_sections, read_tail
 from perdura.kernel.inbox.claims import ended_by_cancel
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import ContextId, LogPosition, MessageId
@@ -161,6 +162,13 @@ def test_the_work_of_an_agent_is_in_its_context_once_and_in_order(
     head = rows.get(SECTIONS, "singleton")
     assert head is not None
     assert head.seeded
+    kept = retained_steps(head, read_tail(rows))
+    assert len(kept) == min(10, len(worked))
+    assert [
+        entry.sources[0]
+        for entry in entries
+        if entry.kind == "code" and entry.version >= kept[0]
+    ] == [code_run_id for _at, code_run_id in sorted(worked)[-10:]]
     tables = {
         name
         for (name,) in released.execute("SELECT name FROM sqlite_schema").fetchall()

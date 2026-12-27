@@ -1,19 +1,15 @@
-"""Lay out one inference's prompt from the Context's stored sections.
+"""Render a Context's frozen prefix, tail blocks and volatile state.
 
-The prompt has five sections. The system section is the Runtime's protocol and
-the catalog of calls code has, then this Agent's role, its ``me`` and its
-permissions. The standing context opens with the instruction files and active
-Skills. The work history, the tail and the current state follow, and after
-them what may differ at every inference: the memory index, the time and the
-input this inference took. The Context's own sections are read from its
-snapshots and the rest from ``InferenceFacts``; no raw record is scanned. The
-first three sections end at the cache breakpoints, so a tail edit, a new
-memory or a later clock changes only what follows them.
+The sent beginning is stored by program version and publication. Facts that
+change between publications travel in the tail. Each request seals the new
+entries before the separate state and input message.
 """
 
 import json
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import groupby
 
 from perdura.abi.execution.agent_failure import call_label
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
@@ -50,7 +46,13 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
 )
 from perdura.kernel.context.context_editing import instructions_entry
-from perdura.kernel.context.context_sections import ENTRY_TEXT_CHARS, ContextEntry
+from perdura.kernel.context.context_sections import (
+    ENTRY_TEXT_CHARS,
+    ContextEntry,
+    ContextSections,
+    PromptPrefix,
+    context_entry_id,
+)
 from perdura.kernel.context.context_tail import (
     MESSAGE_KIND,
     SETTLEMENT_KIND,
@@ -69,7 +71,11 @@ from perdura.kernel.context.inference_commands import (
     replied_to,
     unfinished_inputs,
 )
-from perdura.kernel.context.message_entry import attachment_expression
+from perdura.kernel.context.inference_prompt_record import PromptSending
+from perdura.kernel.context.maintenance_rows import retirement
+from perdura.kernel.context.message_entry import (
+    attachment_expression,
+)
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -123,6 +129,7 @@ from perdura.kernel.inbox.said_rows import (
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from perdura.primitive.text import Keep, fold_text, whole_at
 from pydantic import BaseModel, ConfigDict
@@ -156,7 +163,7 @@ state; the input at the end names what to handle now. The context is yours to \
 edit: in code, me.context.standing, .history, .tail and .state are plain lists \
 of {"id", "kind", "text", "sources"} dicts, with the ids shown in brackets. \
 Remove or reorder entries, change their text, or append a dict without an id; \
-edits show at your next inference. Standing context and history change only \
+state edits show at your next inference. Standing context, history and tail edits publish only \
 in Maintenance, which await me.maintain(reason) asks for. The originals stay \
 readable: await me.history(refs=entry["sources"]).
 
@@ -173,12 +180,11 @@ MAINTENANCE_PROTOCOL = (
     "This inference is Maintenance. Rewrite your context so later inferences "
     "start from what matters: move lasting facts, decisions and conventions "
     "into me.context.standing, write what happened into me.context.history, "
-    "and remove the tail entries you absorbed. The revision is frozen: your "
+    "and record what you need from entries that will leave. The revision is frozen: your "
     "code's edits of standing, history and tail are staged and publish "
     "together when you end this inference with a reply that calls no tool; "
     "if it fails, nothing changes. Messages that arrive meanwhile stay in the "
-    "tail. Edit entries by id, so entries you did not read stay as they are; "
-    "what to keep and how to write it is your decision. changed_sources names "
+    "tail. Edit entries by id. changed_sources names "
     "entries whose source is no longer what they were written from: read it "
     "again in code, then correct them; me.history(refs=[read_by]) returns the "
     "original record."
@@ -263,6 +269,8 @@ class RenderedInference:
     """One inference's prompt, and what of its Context it had to leave out."""
 
     snapshot: AgentPromptSnapshot
+    sending: PromptSending
+    steps_left: int
     # Tail entries.
     omitted: tuple[str, ...] = ()
     # What Maintenance can make fit again is shown shortened: the standing
@@ -300,7 +308,7 @@ def _system_text(facts: InferenceFacts) -> str:
     return f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\n{catalog}"
 
 
-def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
+def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[str, ...]:
     """This Agent: its role, what ``me`` holds and what its code may do."""
 
     record = context_of(rows)
@@ -328,6 +336,8 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
                 )
             )
         parts.append("[Me]\n" + "\n".join(me_lines))
+    if facts.granted:
+        parts.append("[Granted]\n" + "\n".join(facts.granted))
     if facts.permissions:
         parts.append("[Permissions]\n" + "\n".join(facts.permissions))
     if facts.inactive_skills and "skill.activate" in calls:
@@ -348,7 +358,7 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> str:
         parts.append(
             "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)
         )
-    return SEGMENT_SEPARATOR.join(parts)
+    return tuple(parts)
 
 
 def _contributed_sections(facts: InferenceFacts) -> tuple[AgentDataPlaneSection, ...]:
@@ -393,7 +403,7 @@ def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
             f"page ({listed}). Read them with me.context.tail in code.]"
         )
     return (
-        f"[{len(omitted)} earlier tail entries omitted to fit the context budget: "
+        f"[{len(omitted)} earlier tail entries omitted to fit the model input limit: "
         f"{listed}. me.context.tail in code holds them whole, and "
         'me.history(refs=entry["sources"]) reads what each was made from; '
         "Maintenance has been requested.]"
@@ -532,18 +542,18 @@ def render_inference_prompt(
     workspaces: tuple[WorkspaceReading, ...] = (),
     now: OccurredAt | None = None,
     budget_chars: int | None = None,
+    window_chars: int | None = None,
+    observation_window: int = 10,
+    observation_window_ceiling: int = 40,
+    program: str = "",
     changed_sources: tuple[ChangedSource, ...] = (),
     facts: InferenceFacts = _NO_FACTS,
     namespace: AgentDataPlaneNamespaceObservation | None = None,
 ) -> RenderedInference:
-    """Build the prompt one inference sends, and the Dashboard shows.
+    """Render the frozen beginning, sealed blocks and current state.
 
-    ``budget_chars`` bounds the whole request. The current state takes at most
-    half of it, and so do the standing context and work history once they do
-    not fit whole. Over it, the oldest tail entries are left out and named, but
-    never the message this inference answers, which is shortened if need be; in Maintenance the first page of the tail
-    is kept instead, so Maintenance always runs. ``namespace`` is the
-    observed namespace with its Handles as they are now.
+    The budget governs Maintenance and the room for state. The model input
+    limit governs the last-resort page of the tail.
     """
 
     view = read_sections(rows)
@@ -568,22 +578,37 @@ def render_inference_prompt(
         None if budget_chars is None else budget_chars // 2,
         place="me.context.state",
     )
-    staged = view.head.maintenance
-    tail = staged.tail if maintenance and staged is not None else view.tail
+    tail = view.tail
     system = _system_text(facts)
-    agent = _agent_section(rows, facts)
+    agent_parts = _agent_section(rows, facts)
+    agent = SEGMENT_SEPARATOR.join(agent_parts)
     contributed = _contributed_sections(facts)
     last_turn = latest(rows, TURN)
     changed_model = model_change_section(
         None if last_turn is None else last_turn.model_id, execution.admission.model_id
     )
-    contributed_standing = render_data_plane_sections(
-        tuple(item for item in contributed if _is_standing(item)), describe=False
+    standing_parts = tuple(
+        render_data_plane_sections((item,), describe=False)
+        for item in contributed
+        if _is_standing(item)
     )
+    contributed_standing = SEGMENT_SEPARATOR.join(standing_parts)
     instructions = instructions_entry(context_of(rows))
     state_text = _section("Current state", _render_state(current_state))
+    half_budget = None if budget_chars is None else budget_chars // 2
+    keep, departing = (
+        retirement(
+            rows,
+            view.head.model_copy(
+                update={"window": observation_window, "half_budget": half_budget}
+            ),
+        )
+        if maintenance
+        else ((), ())
+    )
+    leaving = tuple(row.entry.id for row in departing)
     current = (
-        _maintenance_input(rows, changed_sources)
+        _maintenance_input(rows, changed_sources, leaving, len(keep))
         if maintenance
         else _current_input(
             rows,
@@ -614,7 +639,6 @@ def render_inference_prompt(
                     tuple(item for item in contributed if not _is_standing(item)),
                     describe=False,
                 ),
-                "[Granted]\n" + "\n".join(facts.granted) if facts.granted else "",
                 "" if now is None else _now_text(now, facts),
                 input_text,
             ),
@@ -653,6 +677,7 @@ def render_inference_prompt(
     shown_notes = (
         notes
         if budget_chars is None
+        or (view.head.prefix is not None and not view.head.refresh)
         else _notes_within(
             notes,
             whole=budget_chars - fixed - _LAYOUT_CHARS - asked,
@@ -684,14 +709,26 @@ def render_inference_prompt(
         "Work history",
         _render_entries(tuple(e for e in shown_notes if e.id in in_history)),
     )
-    fixed += (
-        len(standing)
-        + len(history)
-        - len(contributed_standing)
-        - len(_render_entries((instructions,)))
+    prefix, changes = _freeze(
+        view,
+        program,
+        system,
+        agent,
+        standing,
+        history,
+        (*agent_parts, *standing_parts, _render_entries((instructions,))),
+    )
+    tail = (*tail, *changes)
+    fixed = (
+        len(prefix.system)
+        + len(prefix.agent)
+        + len(prefix.standing)
+        + len(prefix.history)
+        + sum(map(len, changing))
+        + len(facts.media) * MEDIA_CHARS
     )
     # What code showed that the input brings and no answered request carried
-    # goes before the tail: as much as fits, in order, and the rest named so
+    # goes with the input: as much as fits, in order, and the rest named so
     # the model can show it again.
     undelivered = (
         ()
@@ -718,30 +755,31 @@ def render_inference_prompt(
     shown, omitted = _fit_tail(
         tail,
         fixed=fixed + _LAYOUT_CHARS,
-        budget_chars=budget_chars,
+        budget_chars=window_chars,
         maintenance=maintenance,
         answered_entry=answered_entry,
     )
-    tail_body = _render_entries(shown)
-    if omitted:
-        line = _omission_line(omitted, maintenance=maintenance)
-        tail_body = (
-            SEGMENT_SEPARATOR.join(filter(None, (tail_body, line)))
-            if maintenance
-            else SEGMENT_SEPARATOR.join(filter(None, (line, tail_body)))
+    blocks = tuple(
+        _render_entries(tuple(group))
+        for _, group in groupby(
+            shown, key=lambda entry: bisect_left(view.head.blocks, entry.version)
         )
-    tail_text = f"[Tail]\n{tail_body}" if tail_body else "[Tail]\n(empty)"
+    )
+    if blocks:
+        blocks = ("[Tail]\n" + blocks[0], *blocks[1:])
+    line = _omission_line(omitted, maintenance=maintenance) if omitted else ""
     unnamed = _unnamed_records(rows, (*shown_notes, *shown))
     segments = ContextSegmentsPrompt(
-        agent=agent,
-        standing=standing,
-        history=history,
-        volatile=SEGMENT_SEPARATOR.join(filter(None, (tail_text, unnamed, *changing))),
+        agent=prefix.agent,
+        standing=prefix.standing,
+        history=prefix.history,
+        tail=blocks,
+        volatile=SEGMENT_SEPARATOR.join(filter(None, (line, unnamed, *changing))),
         media=(*facts.media, *delivery.media),
     )
     snapshot = AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
-        static_prompt_content=system,
+        static_prompt_content=prefix.system,
         context_prefix=ContextPrefix(sections=()),
         current_state=None,
         retained_turns=(),
@@ -761,7 +799,17 @@ def render_inference_prompt(
     )
     return RenderedInference(
         snapshot=snapshot,
-        omitted=() if maintenance else omitted,
+        sending=PromptSending(
+            prefix=prefix,
+            through=view.head.version + len(changes),
+            changes=changes,
+            leaving=leaving,
+            kept_steps=keep,
+            window=observation_window,
+            half_budget=half_budget,
+        ),
+        steps_left=max(0, observation_window_ceiling - len(view.head.steps)),
+        omitted=omitted,
         shortened=None
         if maintenance
         else "the standing context and work history"
@@ -772,7 +820,71 @@ def render_inference_prompt(
     )
 
 
-def _maintenance_input(rows: RowReader, sources: tuple[ChangedSource, ...]) -> str:
+def _freeze(
+    view: ContextSections,
+    program: str,
+    system: str,
+    agent: str,
+    standing: str,
+    history: str,
+    sections: tuple[str, ...],
+) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
+    previous = view.head.prefix
+    parts = {"Capabilities": system.removeprefix(EXECUTION_PROTOCOL).strip()}
+    for text in sections:
+        name = text.partition("\n")[0]
+        parts[name] = text
+    told = {name: sha256_hex(text) for name, text in parts.items()}
+    if previous is None or view.head.refresh:
+        if (
+            previous is not None
+            and previous.program == program
+            and previous.system != system
+        ):
+            agent = SEGMENT_SEPARATOR.join((agent, parts["Capabilities"]))
+        return PromptPrefix(
+            program=program,
+            system=system
+            if previous is None or previous.program != program
+            else previous.system,
+            agent=agent,
+            standing=standing,
+            history=history,
+            told=tuple(told.items()),
+        ), ()
+    changes = []
+    prior = dict(previous.told)
+    for name in dict.fromkeys((*prior, *told)):
+        if prior.get(name) == told.get(name):
+            continue
+        text = parts.get(name) or f"{name} withdrawn"
+        for offset in range(0, len(text), ENTRY_TEXT_CHARS):
+            changes.append(
+                ContextEntry(
+                    id=context_entry_id(
+                        "change", str(view.head.version), name, str(offset)
+                    ),
+                    kind="update",
+                    text=text[offset : offset + ENTRY_TEXT_CHARS],
+                    transient=True,
+                    version=view.head.version + len(changes) + 1,
+                )
+            )
+    return previous.model_copy(
+        update={
+            "told": tuple(told.items()),
+            "program": program,
+            "system": system if previous.program != program else previous.system,
+        }
+    ), tuple(changes)
+
+
+def _maintenance_input(
+    rows: RowReader,
+    sources: tuple[ChangedSource, ...],
+    leaving: tuple[str, ...],
+    steps: int,
+) -> str:
     staged = sections_head(rows).maintenance
     requests = () if staged is None else staged.requests
     reasons = [request.reason for request in requests] or ["idle"]
@@ -780,6 +892,7 @@ def _maintenance_input(rows: RowReader, sources: tuple[ChangedSource, ...]) -> s
     body: dict[str, object] = {
         "maintenance": MAINTENANCE_PROTOCOL,
         "reasons": reasons,
+        "retention": f"{len(leaving)} entries leave the tail at publication, keeping the newest {steps} steps and unanswered messages. Write down what you need from the departing entries.",
     }
     if changed or sources:
         body["changed_sources"] = [

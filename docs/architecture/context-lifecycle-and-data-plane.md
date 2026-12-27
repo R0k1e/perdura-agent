@@ -2,8 +2,7 @@
 
 Agent context is a stored snapshot, not a replay. It is five ordered lists,
 one per section; a new fact is appended to the tail list in the transaction
-that commits it, and an Agent's edits are written back when the CodeRun that
-made them settles. An entry that shows a Message as it was posted, or code as it
+that commits it, and a CodeRun stages its tail edits for publication when it settles. An entry that shows a Message as it was posted, or code as it
 was submitted, is stored as the id of that object and the length of its text,
 which it gets from the object's row; an entry the Agent rewrote holds its own
 text. How full the tail is, and so whether idle Maintenance is due, is asked
@@ -119,24 +118,18 @@ or synthetic tool row.
 
 | Section | Content | Edited by | Takes effect | Cache |
 | --- | --- | --- | --- | --- |
-| T1 system | Execution protocol and tool contracts; then role, `me`, and permissions | The Runtime only | -- | Boundary 1 |
-| T2 standing | First the Context's instructions (read-only, revised by the creator); then lasting facts, decisions and conventions | The Agent, in Maintenance | When Maintenance publishes | Boundary 2 |
-| T3 history | Work history the Agent wrote | The Agent, in Maintenance | When Maintenance publishes | Boundary 3 |
-| Tail | Raw messages, code and settlements since the last Maintenance, in arrival order | The Agent, any time: prune, fold, replace | The next inference | Volatile |
-| Current state | Inbox, WorkItems, running code, variable observation, and Personal's Workspace directory | The Agent, any time: hide or rewrite entries | The next inference | Volatile |
+| T1 system | Protocol, capabilities, role, me and permissions | Runtime | First request and publication. A new program version refreshes the system message | Routing |
+| T2 standing | Instructions, active Skills, lasting facts and decisions | Agent in Maintenance | Publication | Extended |
+| T3 history | Work history | Agent in Maintenance | Publication | Prefix |
+| Tail | Messages, code, settlements and changed facts in commit order | Agent | Publication | End of last block |
+| Current state | Inbox, WorkItems, running code, variables and Workspace directory | Agent | Next inference | Volatile |
 
-The declared `AGENTS.md` entries and the active Skills stand at the head of T2.
-They are read from their files at each inference and are not entries of
-`me.context`.
-
-Every section but T1 is the Agent's to edit. The Runtime writes no summary of
-its own. Historical Step code, outcomes and earlier compressed history are
-carried into the Context snapshot before its first native inference; the
-retained records remain readable without executing Step code or a Compression
-Step.
-Pruning the tail is how an Agent drops context it no longer needs, such as
-folding a 2,000-line download log into one conclusion after reading it; the
-pruned entries stay in the raw records.
+The first request freezes the beginning. Each later inference compares
+the current facts with those last told. A changed section or withdrawal
+joins the tail. This includes instruction files and Skills, which stand
+outside the editable lists. A publication incorporates the current facts
+and retires their updates. The raw records remain readable through
+`me.history`.
 
 A hidden or rewritten entry of the current state stays so until its fact
 changes. Its digest is of the text without a time zone, so a new time zone
@@ -178,7 +171,7 @@ snapshot the code read, so the settlement's own tail entry and namespace
 change follow it. Entries appended to a list after the read keep their place
 at its end. Current state lists live facts, so a new state entry is refused
 with a note to write it into the tail.
-The comparison also enforces three guarantees. A deleted entry that must stay
+Tail edits outside Maintenance wait for publication. The settlement says so. A deleted entry that must stay
 visible -- the instructions, the Agent's own open WorkItems, running code,
 unanswered cards and questions, a pending `NeedsDecision` -- is restored and
 the settlement says so; the same protection rule decides which entries a full
@@ -242,11 +235,13 @@ Skill bodies, MCP methods, or discovery recipes; `man(target)` remains the
 detail boundary.
 
 Prompt-cache identity is a Kernel projection, not a provider heuristic. The
-boundaries fall at the ends of T1, T2 and T3. `derive_prompt_cache_key`
+boundaries fall at the ends of T1, T2 and the tail. `derive_prompt_cache_key`
 (`perdura-abi/plugin/provider.py`), the sole Provider-cache-key authority,
 derives the opaque routing key from the T1 fingerprint and the API model alone.
-T2 and T3 change only when Maintenance publishes, so editing the tail or the
-current state never invalidates a cached prefix. Each boundary carries its own
+Each request seals one block of new tail entries. Later arrivals start
+another block, including late results of earlier code. The last user
+message holds volatile state and input. Within an inference the model
+turns follow it and the next inference sees their entries in the tail. Each boundary carries its own
 message index, character offset and fingerprint. `PromptCacheDirective`
 carries them, and `apply_anthropic_prompt_cache_directive`
 (`perdura-abi/plugin/provider.py`) is the one realization an Anthropic Messages
@@ -255,7 +250,7 @@ provider-name branch, marks exactly the boundaries the directive carries as
 `cache_control`, verifies each fingerprint against the exact messages and never
 moves a boundary to fit. It can also mark the last block before the latest
 assistant message; that marker is positional, not a Kernel boundary, and is
-placed last into the budget the boundaries leave. The Claude Code route sends
+placed last into the budget the boundaries leave. LiteLLM on Anthropic marks routing, the end of the tail and the block before the latest assistant. The Claude Code route sends
 boundaries only once its own live cache proof is recorded. Dashboard character
 geometry draws the boundaries from the same projection; it never infers one
 from token ratios. The Codex subscription adapter may realize the first
@@ -299,8 +294,10 @@ estimated_input_tokens)` crosses its own factor of the model's
 `context_budget_estimated_factor`, declared in
 `kernel/instance/settings_models.py`). A crossing and a provider
 `CONTEXT_OVERFLOW` rejection enter one remedy, Maintenance; there is no other
-overflow path. What the Agent keeps is its decision: the Runtime holds no
-ratio, target size or predicted-relief gate.
+overflow path. More than `observation_window_ceiling` model steps
+(default 40) triggers the same path. A step is one model answer, with or without code. Inputs, code and late
+results add no steps. Work continues after Maintenance, including when the
+crossing occurs inside an inference.
 
 Maintenance is an inference in maintenance mode. When it is triggered, the
 next inference of the Context runs in that mode. The Runtime freezes a context
@@ -312,9 +309,12 @@ same revision, and edits `me.context.standing`, `history` and `tail`; each resul
 returns within the inference, so the model reads and edits in turn. Those
 edits are staged on the revision and published together, atomically, when
 Maintenance succeeds: the staged standing context and history replace the
-live ones, and the tail keeps the staged form of each frozen entry still
-present, every entry Maintenance added and every entry appended after the
-freeze. A failed or interrupted Maintenance discards them all, keeps the
+live ones. The tail keeps the suffix beginning at the first entry of
+the newest `observation_window` steps (default 10), unanswered messages
+from the person, entries added in Maintenance and arrivals after the
+freeze. The suffix takes at most half the budget, keeping at least one
+step for a positive window. The input states the number of departing
+entries and retained steps. A failed or interrupted Maintenance discards them all, keeps the
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
@@ -325,18 +325,13 @@ Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving
 meanwhile wait for the next inference, and running code is not affected.
 
-Usually the Agent writes the tail into T3, moves lasting conclusions into T2
-and clears the tail entries it absorbed; how much it writes is its own choice.
-Maintenance is triggered by idleness when the tail holds at least
-`maintenance_idle_min_tail_chars` characters, by budget pressure -- where it is
-the only remedy and must be able to run over budget --, by a source change, and
-by the Agent's own `await me.maintain(reason)`. If the
-context is still over budget after Maintenance, the Runtime writes no summary:
-rendering omits the oldest tail entries, states how many it omitted and their
-ids (a long run by its first and last), and requests Maintenance again. Every omitted entry stays readable through
-`me.history`.
+Idle Maintenance counts only characters due to leave against
+`maintenance_idle_min_tail_chars`. The Agent can request Maintenance
+with `await me.maintain(reason)`. The Runtime omits older entries only
+when the request exceeds the model window less the answer limit. It
+names the omitted entries and `me.history` reads the records.
 
-Entries also leave the context by a Maintenance or an edit, and some CodeRuns
+Entries leave the context at publication, and some CodeRuns
 never had one. After the tail the prompt therefore counts the messages and
 CodeRuns that no entry it shows names as a source, for whatever reason, and
 names the calls that read them: `me.history` page by page or by id, and the
@@ -345,7 +340,7 @@ search of the Agent's own Handle for messages, code and results.
 What stands beside the tail must not take the room of the message to answer,
 nor of the Maintenance that repairs it. The current state takes at most half
 of the budget. The standing context and history do too, but only once they do
-not fit whole, and such a render requests Maintenance as well. Over its room,
+not fit whole at publication. Over its room,
 an entry longer than one common size keeps its start and its end; that size is
 halved until all fit, so one more entry rarely changes the others. What does
 not fit even then is counted by kind, after what waits for the Agent and the
@@ -368,8 +363,7 @@ the Runtime requests Maintenance and names the citing entries; Maintenance
 input lists them, and the Agent rewrites them from the source rather than
 patching a copy. Requests are recorded as `context.maintenance_requested` facts. The
 Agent's own request and budget pressure start Maintenance as soon as no Inference is
-queued or active, over budget or not; an over-budget render requests it once
-per published revision, and again after a Maintenance that failed. A source-change request waits for the
+queued or active, over budget or not. A source-change request waits for the
 Context to go idle and is listed among the reasons then.
 
 ## Recovery and Work

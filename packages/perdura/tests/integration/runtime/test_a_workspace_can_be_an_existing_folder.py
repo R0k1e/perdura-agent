@@ -61,9 +61,9 @@ class _FolderInference(QueuedInferenceServer):
         payload = request.payload
         if isinstance(payload, dict):
             messages = payload.get("messages")
-            if isinstance(messages, list) and len(messages) == 3:
+            if isinstance(messages, list) and messages[-1]["role"] == "user":
                 stable = messages[1].get("content")
-                volatile = messages[2].get("content")
+                volatile = "\n".join(str(m.get("content")) for m in messages[2:])
                 if (
                     isinstance(stable, str)
                     and stable.startswith("[Agent]\nContext ")

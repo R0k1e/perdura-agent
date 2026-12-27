@@ -1,7 +1,7 @@
 """The stored snapshot of one Context's editable model context.
 
-The prompt has five sections. The system section belongs to the Runtime and is
-not stored here. Standing context and work history are lists the Agent writes
+The Runtime freezes the prompt prefix at its first sending. Standing context
+and work history are lists the Agent writes
 in Maintenance; the tail is the list of raw facts since the last Maintenance,
 appended when each fact commits; current state is derived from the Context's
 other snapshots at read time, and only the Agent's hide or replace overrides of
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Self
+from typing import ClassVar, Self
 from weakref import WeakValueDictionary
 
 from perdura.abi.execution.source_version import SourceRead, bounded_reads, latest_reads
@@ -76,6 +76,7 @@ class ContextEntry(BaseModel):
     )
     # The snapshot version at which this text was set.
     version: int = Field(default=0, ge=0)
+    transient: bool = Field(default=False, exclude_if=lambda value: not value)
 
     def digest(self) -> str:
         """What a reader compares to tell whether this entry changed."""
@@ -113,6 +114,7 @@ class MessageEntry(BaseModel):
     message_id: MessageId
     chars: int = Field(ge=0)
     version: int = Field(default=0, ge=0)
+    transient: ClassVar[bool] = False
 
 
 class CodeEntry(BaseModel):
@@ -127,6 +129,7 @@ class CodeEntry(BaseModel):
     code_run_id: str = Field(min_length=1, max_length=128)
     chars: int = Field(ge=0)
     version: int = Field(default=0, ge=0)
+    transient: ClassVar[bool] = False
 
 
 # An entry as it is stored: with its own text, or naming the object that holds it.
@@ -179,6 +182,17 @@ class MaintenanceRequest(BaseModel):
     urgent: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class PromptPrefix(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    program: str
+    system: str
+    agent: str
+    standing: str
+    history: str
+    told: tuple[tuple[str, str], ...]
+
+
 class StagedMaintenance(BaseModel):
     """The revision one Maintenance inference edits, published when it ends.
 
@@ -196,6 +210,8 @@ class StagedMaintenance(BaseModel):
     requests: tuple[MaintenanceRequest, ...] = ()
     frozen_version: int = Field(ge=0)
     frozen_tail: tuple[str, ...] = ()
+    leaving: tuple[str, ...] = ()
+    kept_steps: tuple[int, ...] = ()
     standing: tuple[ContextEntry, ...] = ()
     history: tuple[ContextEntry, ...] = ()
     tail: tuple[ContextEntry, ...] = ()
@@ -232,6 +248,15 @@ class ContextSectionsHead(BaseModel):
     # The published version a budget request was last made for: a context
     # still over budget after one Maintenance asks once more, not every turn.
     budget_requested_for: int | None = Field(default=None, ge=0)
+    prefix: PromptPrefix | None = None
+    refresh: bool = False
+    full: bool = False
+    step_start: int = 1
+    blocks: tuple[int, ...] = ()
+    steps: tuple[int, ...] = ()
+    window: int = 10
+    half_budget: int | None = None
+    pending: tuple[HeldEntry, ...] | None = None
     state_overrides: tuple[StateOverride, ...] = ()
     requests: tuple[MaintenanceRequest, ...] = ()
     maintenance: StagedMaintenance | None = None
@@ -525,6 +550,7 @@ __all__ = [
     "HeldEntry",
     "MaintenanceRequest",
     "MessageEntry",
+    "PromptPrefix",
     "ReaderEntry",
     "StagedMaintenance",
     "StateOverride",

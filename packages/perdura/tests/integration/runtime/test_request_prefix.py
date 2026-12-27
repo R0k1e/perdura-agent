@@ -1,0 +1,284 @@
+"""Observe the bytes sent by a Host across turns and publication."""
+
+import json
+from itertools import pairwise
+from pathlib import Path
+
+import pytest
+from helpers.context_view import view_context
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    post_directed_message,
+)
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.mcp_fixture import running_mcp_fixture
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from mcp.server.fastmcp import FastMCP
+from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.primitive.identities import ContextId
+from perdura.sdk import (
+    ChooseOneResponse,
+    IdempotencyKey,
+    InteractionIntent,
+    InteractionReply,
+)
+from perdura.sdk import ContextId as SdkContextId
+
+pytestmark = pytest.mark.anyio
+
+
+def _messages(payload: object) -> list[dict]:
+    assert isinstance(payload, dict)
+    return payload["messages"]
+
+
+def _prefix(payload: object) -> bytes:
+    messages = _messages(payload)
+    end = next(
+        i for i, m in enumerate(messages) if "[Current state]" in str(m["content"])
+    )
+    return b"".join(json.dumps(m, ensure_ascii=False).encode() for m in messages[:end])
+
+
+async def test_prefix_survives_edit_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Edit the first note.",
+                "me.context.tail[0]['text'] = 'Rewritten'\nawait skill.activate('plugin-authoring')",
+            ),
+            code_tool_turn("Check the server.", "await mcp_counting.list()"),
+            "Done.",
+            "Again.",
+            "Back.",
+            code_tool_turn(
+                "Ask for a color.",
+                "card = me.dashboard.request_choice('Color?', ['blue', 'red'])\nawait card",
+                background=True,
+            ),
+            "Asked.",
+            "Answered.",
+            "Next.",
+            "Delegated.",
+            "Received.",
+            "Acknowledged.",
+            "Final.",
+        ),
+    ) as inference:
+        inference.answer_when(
+            "Delegate the check",
+            code_tool_turn(
+                "Delegate.",
+                "helper = await agents.create('Check the total')\nawait helper.delegate('Check the figures')",
+            ),
+        )
+        async with (
+            running_mcp_fixture(FastMCP("counting", stateless_http=True)) as url,
+            open_lane_host(tmp_path) as host,
+        ):
+            context = await permitted_workspace_context(host)
+            path = f"/ui-api/v1/contexts/{context}/plugins/tool-mcp/config"
+            current = await host.http.get(path)
+            declared = await host.http.patch(
+                path,
+                json={
+                    "expected_revision": current.json()["revision"],
+                    "values": {
+                        "servers": [
+                            {
+                                "name": "counting",
+                                "transport": "streamable-http",
+                                "url": url,
+                            }
+                        ],
+                        "mcp_eager_activation": True,
+                    },
+                    "removals": [],
+                },
+                headers=headers("server", "server"),
+            )
+            assert declared.status_code == 200, declared.text
+            rules = context_workspace_root(tmp_path, ContextId(context)) / "AGENTS.md"
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("Check the original invoice.")
+            await converse(host, context, "First note")
+            rules.write_text("Check the revised invoice.")
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context
+            )
+            assert inference.received_payloads, str(state.inferences[-1].lifecycle)
+            await converse(host, context, "Next note")
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={
+                    "profile": {"user_timezone": "Asia/Tokyo"},
+                    "execution": {"sandbox": "read-only"},
+                },
+                headers=headers("zone", "zone"),
+            )
+            assert changed.status_code == 200
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context, "Last note")
+            await post_directed_message(host, context, "Ask me")
+            server = host_server_state(host.app)
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: any(
+                    isinstance(m.content, InteractionRequestContent)
+                    for m in state.messages
+                )
+                and state.active_inference is None,
+                what="the card",
+            )
+            (card,) = [
+                m
+                for m in waiting.messages
+                if isinstance(m.content, InteractionRequestContent)
+            ]
+            (
+                await host.sdk.interactions.respond(
+                    SdkContextId(context),
+                    InteractionReply(
+                        channel_id=str(operator_channel_id(ContextId(context))),
+                        reply_to_message_id=str(card.message_id),
+                        response=ChooseOneResponse(
+                            intent=InteractionIntent.CHOOSE_ONE, selected_value="red"
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("color"),
+                )
+            ).unwrap()
+            await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: len(state.code_run_ends) == 3
+                and state.active_inference is None,
+                what="the answer",
+            )
+            await converse(host, context, "Check again")
+            await converse(host, context, "Delegate the check")
+            await converse(host, context, "Final note")
+            final = await view_context(server.services.runtime, context)
+            assert len(final.code_run_ends) == 4
+            assert all(
+                end.outcome.value == "succeeded" for end in final.code_run_ends
+            ), [end.traceback for end in final.code_run_ends]
+        payloads = [
+            payload
+            for payload in inference.received_payloads
+            if f"Context {context}," in str(_messages(payload)[1])
+        ]
+        first, second, _, third, fourth = payloads[:5]
+        assert _messages(second)[: len(_messages(first))] == _messages(first)
+        assert b"First note" in _prefix(first)
+        assert b"Check the revised invoice." in _prefix(third)
+        assert b"mcp_counting" in _prefix(third)
+        assert b"plugin-authoring" in _prefix(third)
+        assert b"Check the figures" in _prefix(payloads[-1])
+        assert b"Asia/Tokyo" in _prefix(fourth)
+        for before, after in pairwise(payloads):
+            if any(m["role"] == "assistant" for m in _messages(after)):
+                assert _messages(after)[: len(_messages(before))] == _messages(before)
+                continue
+            assert _prefix(after).startswith(_prefix(before))
+            assert b"from the person:\\nFirst note" in _prefix(after)
+
+
+async def test_publication_keeps_ten_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = [code_tool_turn(f"Step {i}", f"print('result-{i:02}')") for i in range(12)]
+    turns[1] = code_tool_turn(
+        "Remember the first ID.",
+        "old_id = next(e['sources'][0] for e in me.context.tail if e['kind'] == 'code')\nprint('result-01')",
+    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            *turns,
+            "Finished.",
+            "Published.",
+            code_tool_turn(
+                "Read the first result.", "print(await me.history(refs=[old_id]))"
+            ),
+            "Next.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"observation_window_ceiling": 12}},
+                headers=headers("marks", "marks"),
+            )
+            assert changed.status_code == 200, changed.text
+            await converse(host, context, "Count")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not any(r.urgent for r in state.sections.head.requests),
+                what="publication",
+            )
+            await converse(host, context, "Continue")
+        assert len(inference.received_payloads) == 16
+        assert "retention" in str(inference.received_payloads[-3])
+        tail = _prefix(inference.received_payloads[-2])
+        assert "result-00" in str(
+            _messages(inference.received_payloads[-1])[-1]["content"]
+        )
+        assert [i for i in range(12) if f"result-{i:02}".encode() in tail] == list(
+            range(3, 12)
+        )
+        assert b"Finished." in tail
+        assert b"result-03" in _prefix(inference.received_payloads[-3])
+        frozen = "".join(
+            str(m["content"]) for m in _messages(inference.received_payloads[-3])[2:-1]
+        )
+        retained = "".join(
+            str(m["content"]) for m in _messages(inference.received_payloads[-2])[2:-1]
+        )
+        assert frozen[frozen.index("result-03") :] in retained
+
+
+async def test_large_answers_keep_only_the_newest_steps_that_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = [f"page-{i:02} " + str(i) * 24_000 for i in range(10)]
+    turns = tuple(
+        code_tool_turn(f"Keep {i}", f"page = {page!r}") for i, page in enumerate(pages)
+    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            *turns,
+            code_tool_turn("Request upkeep", "await me.maintain('pages')"),
+            "Finished.",
+            "Published.",
+            "Read.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "Keep the pages")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="the large steps to publish",
+            )
+            await converse(host, context, "Review")
+    prefix = _prefix(inference.received_payloads[-1])
+    assert [page for page in pages if page.encode() in prefix] == pages[-7:]

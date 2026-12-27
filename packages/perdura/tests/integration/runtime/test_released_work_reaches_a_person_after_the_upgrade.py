@@ -21,11 +21,15 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_view import ContextView, view_context
-from helpers.conversation_runs import post_directed_message
+from helpers.conversation_runs import converse, post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    code_tool_turn,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
@@ -90,6 +94,50 @@ def _phase(admission: InferenceAdmission) -> InferencePhase | None:
 
 def _reads(request: dict[str, object], text: str) -> bool:
     return text in json.dumps(request, ensure_ascii=False)
+
+
+async def test_the_window_counts_released_and_native_answers_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context = _released(tmp_path, "three_steps")
+    for folder in ("workspace", "shared", "resources"):
+        for directory in (root / "contexts").iterdir():
+            (directory / folder).mkdir(exist_ok=True)
+    turns = (
+        *(code_tool_turn(f"Record {i}", f"print('native-{i}')") for i in range(6)),
+        code_tool_turn(
+            "Request publication", "await me.maintain('retain recent work')"
+        ),
+        "Finished.",
+        "Published.",
+        "Read.",
+    )
+    async with scripted_inference(root, monkeypatch, turns) as inference:
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            opened = await _reached(
+                server,
+                context_id=context,
+                predicate=parked,
+                what="the upgraded Context",
+            )
+            released = [e for e in opened.sections.tail if e.kind == "code"]
+            assert len(released) == 3
+            await converse(host, context, "Record the figures")
+            state = await _reached(
+                server,
+                context_id=context,
+                predicate=lambda view: view.sections.head.published_version > 0
+                and parked(view),
+                what="publication of the mixed window",
+            )
+            await converse(host, context, "Review")
+    first, last = inference.received_payloads[0], inference.received_payloads[-1]
+    assert all(_reads(first, entry.id) for entry in released)
+    assert not _reads(last, released[0].id)
+    assert all(_reads(last, entry.id) for entry in released[1:])
+    assert all(_reads(last, f"native-{i}") for i in range(6))
+    assert len([e for e in state.sections.tail if e.kind == "code"]) == 9
 
 
 async def test_a_task_that_waited_for_a_card_goes_on_once(

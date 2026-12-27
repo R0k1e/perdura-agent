@@ -19,7 +19,7 @@ from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_questions import settled_inferences, wait_for_answer
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.idle_maintenance import worth_folding
+from helpers.idle_maintenance import one_step_window, worth_folding
 from helpers.queued_inference import (
     code_tool_turn,
     execute_python_turn,
@@ -81,7 +81,10 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
             background=True,
         ),
         "Started.",
-        execute_python_turn("Reporting.", "await me.dashboard.send('ready')"),
+        execute_python_turn(
+            "Reporting.",
+            "await me.get(me.context.tail[0]['sources'][0]).reply('ready')",
+        ),
         "Done.",
         "Nothing to do.",
     )
@@ -100,6 +103,7 @@ async def test_wakes_and_a_maintenance_are_reported_from_recorded_state(
                     what=f"{admissions} settled inferences",
                 )
 
+            await one_step_window(host)
             await converse(host, context_id, worth_folding("Check the invoices"))
             await settled(2)
             await converse(host, context_id, "Thanks")

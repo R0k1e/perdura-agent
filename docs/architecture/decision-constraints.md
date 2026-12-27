@@ -230,8 +230,8 @@ requests and validation. Maintainers own integration and release decisions.
 
 | do_not | because |
 | --- | --- |
-| Answer a provider context overflow on a path of its own, or write a Runtime summary for it | Maintenance is the one context remedy and runs over budget; if the context still exceeds it, rendering omits the oldest tail entries, names their ids and requests Maintenance again, and `me.history` reads every omitted record back |
-| Gate over-budget Maintenance on its predicted relief, or give it a ratio, target size or margin | What the Agent keeps is its decision, and such a gate is what left an unbounded window unmaintained |
+| Omit tail entries at the budget or write a Runtime summary for overflow | Maintenance handles both marks and provider overflow. Omission is reserved for the model window less the answer limit. |
+| Gate Maintenance on predicted relief | Either high mark triggers Maintenance. The low mark determines what stays at publication. |
 
 ## Agent instruction
 

@@ -5,8 +5,7 @@ version it read. When the CodeRun settles, the Runtime compares what the code
 left with what it read, by id: a missing id is a deletion, changed text an
 edit, an entry without an id a new entry, and list order the order. Three
 rules hold on that comparison: a required entry (``context_entry_protection``)
-is put back; standing context and work history change only in a Maintenance
-inference; and an entry another settlement changed after this code read it
+is put back; standing context, history and tail edits publish in Maintenance; and an entry another settlement changed after this code read it
 keeps that other change.
 """
 
@@ -367,10 +366,9 @@ def _apply_state(
 
 
 class EditedContext(NamedTuple):
-    """What one edit leaves; the live standing and history lists stay as they are."""
+    """The new section head and the settlement notes."""
 
     head: ContextSectionsHead
-    tail: tuple[HeldEntry, ...]
     notes: tuple[str, ...]
 
 
@@ -413,6 +411,7 @@ def apply_context_edit(
     staged = staged_revision(
         head, run_id=maintenance_run, inference_id=maintenance_inference
     )
+    pending = head.pending if head.pending is not None else tail
     for segment in (
         ContextSegment.STANDING,
         ContextSegment.HISTORY,
@@ -428,7 +427,7 @@ def apply_context_edit(
                 notes.append(OUTSIDE_MAINTENANCE_NOTE)
             continue
         updated = _apply_segment(
-            tail if staged is None else getattr(staged, segment.value),
+            pending if staged is None else getattr(staged, segment.value),
             change,
             shown=shown,
             segment=segment,
@@ -439,7 +438,11 @@ def apply_context_edit(
             notes=notes,
         )
         if staged is None:
-            tail = updated
+            if updated != pending:
+                head = head.model_copy(update={"pending": updated})
+                notes.append(
+                    "Your tail edits take effect when the next Maintenance publishes."
+                )
         else:
             staged = staged.model_copy(update={segment.value: updated})
     if staged is not None:
@@ -453,7 +456,7 @@ def apply_context_edit(
             version=version,
             notes=notes,
         )
-    return EditedContext(head, tail, tuple(dict.fromkeys(notes)))
+    return EditedContext(head, tuple(dict.fromkeys(notes)))
 
 
 def _differs(change: ContextSegmentEdit) -> bool:

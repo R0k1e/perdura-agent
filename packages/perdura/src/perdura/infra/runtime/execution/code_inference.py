@@ -75,6 +75,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.inference_prompt_record import PromptSending
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.agent_prompt import (
@@ -185,6 +186,9 @@ class RegistryCodeInference:
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance: bool = False,
         budget_chars: int | None = None,
+        sending: PromptSending | None = None,
+        steps_left: int | None = None,
+        over_limit: bool = False,
         progress_limit: int = 5,
         continues: bool = False,
         skill_pins: tuple[ExecutionSkillPin, ...] = (),
@@ -197,7 +201,9 @@ class RegistryCodeInference:
         full_origin = None if maintenance or not looping else inference_origin
         # A prompt already over budget gains nothing from starting again.
         sent_chars = _sent_chars(snapshot.provider_messages)
-        if budget_chars is not None and sent_chars > budget_chars:
+        if continues:
+            over_limit = False
+        if continues and budget_chars is not None and sent_chars > budget_chars:
             budget_chars = None
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
@@ -209,6 +215,11 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
+            full = (
+                over_limit
+                or (steps_left is not None and turn >= steps_left)
+                or (budget_chars is not None and sent_chars > budget_chars)
+            )
             answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(
                 self.reader,
@@ -232,13 +243,16 @@ class RegistryCodeInference:
                 if (
                     turn
                     and full_origin is not None
-                    and budget_chars is not None
-                    and sent_chars > budget_chars
+                    and (
+                        over_limit
+                        or (steps_left is not None and turn > steps_left)
+                        or (budget_chars is not None and sent_chars > budget_chars)
+                    )
                 ):
                     return await self._end_full(
                         full_origin,
                         conversation_anchor,
-                        "the inference's results no longer fit",
+                        "the observation window or context budget was exceeded",
                         admission_deadline(),
                         progress_limited=not tools_open,
                     )
@@ -259,6 +273,8 @@ class RegistryCodeInference:
                         maintenance=maintenance,
                         model_id=model_id,
                         messages=messages,
+                        sending=sending if not turn else None,
+                        full=full,
                         tools=code_tools() if offered else (),
                         secret_values=await _until_host_stop(self.secret_values),
                         requested_at=requested_at,

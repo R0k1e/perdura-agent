@@ -136,8 +136,8 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             assert inference.request_count == 1
             await converse(host, context, "Second")
             system, stable, _ = _last(inference)
-            assert "Quote every price in yen." in stable
-            assert "kroner" not in stable
+            assert "Quote every price in yen." in "".join(_last(inference))
+            assert stable == first_stable
             # The edit leaves what the first cache breakpoint covers as it was.
             assert system == first_system
             head = first_stable.partition("# run:AGENTS.md")[0]
@@ -145,7 +145,8 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
 
             rules.unlink()
             await converse(host, context, "Third")
-            assert "Quote every price" not in "".join(_last(inference))
+            assert "Quote every price in yen." in "".join(_last(inference))
+            assert "withdrawn" in "".join(_last(inference))
             state = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
             )
@@ -443,7 +444,7 @@ async def test_the_request_names_the_mcp_servers_connected_ahead(
         stated = [
             line
             for payload in inference.received_payloads
-            for line in _request(payload)[1].splitlines()
+            for line in "\n".join(_request(payload)).splitlines()
             if line.startswith(ahead)
         ]
         assert stated[0] == ahead + "connects when this Agent's code first runs"

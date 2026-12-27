@@ -3,7 +3,7 @@
 Each test drives a native Host with a scripted provider and reads what the
 provider was sent: the system message, the stable first user message (the
 Context's role, standing context and work history, whose ends are the cache
-breakpoints) and the volatile second one (tail, current state, input).
+breakpoints), the sealed tail blocks and volatile state and input.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def breakpoints(payload: object) -> tuple[str, str, str]:
 
 
 def _volatile(payload: object) -> str:
-    return _messages(payload)[2]
+    return "\n\n".join(_messages(payload)[2:])
 
 
 def _maintenance_ended(state: ContextView) -> bool:
@@ -83,7 +83,7 @@ def _maintenance_ended(state: ContextView) -> bool:
 
 
 @pytest.mark.anyio
-async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
+async def test_a_tail_edit_waits_for_publication_and_state_changes_immediately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with scripted_inference(
@@ -137,8 +137,9 @@ async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
             before, after = payloads[2], payloads[-1]
             assert "Raw export" in _volatile(before)
             assert "[var:export_rows]" in _volatile(before)
-            assert "Raw export" not in _volatile(after)
-            assert "Export loaded: 200 rows." in _volatile(after)
+            assert "Raw export" in _volatile(after)
+            assert any("Raw export" in entry.text for entry in state.sections.tail)
+            assert any("Maintenance" in note for note in folding.context_notes)
             assert "[var:export_rows]" not in _volatile(after), folding.context_notes
             assert "Exports are CSV." not in _messages(after)[1]
             # The edit changed only what follows the breakpoints.
@@ -612,7 +613,7 @@ async def test_an_over_budget_context_completes_maintenance(
             # but not for the full pasted log.
             tmp_path,
             inference.port,
-            (ScriptedModel(context_window=12_000),),
+            (ScriptedModel(context_window=12_000, max_tokens=1024),),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -622,6 +623,10 @@ async def test_an_over_budget_context_completes_maintenance(
                 context_id=context,
                 predicate=lambda snapshot: (
                     snapshot.sections.head.published_version > 0
+                    or (
+                        len(snapshot.inferences) > 1
+                        and snapshot.active_inference is None
+                    )
                 ),
                 what="Maintenance over budget to publish",
             )
@@ -675,7 +680,9 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
         # Leave room for the native setup and package catalog plus the input,
         # but keep the tail too large for a single Maintenance page.
         await write_scripted_models(
-            tmp_path, inference.port, (ScriptedModel(context_window=_SMALL_WINDOW),)
+            tmp_path,
+            inference.port,
+            (ScriptedModel(context_window=_SMALL_WINDOW, max_tokens=1024),),
         )
         inference.load(
             (
@@ -756,9 +763,13 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
         assert f"[{condensed.id} " not in first_page, prompt_sizes
         sections = state.sections
         kept = {entry.id: entry for entry in sections.tail}
-        assert all(kept[entry.id] == entry for entry in unread)
+        assert all(
+            kept[entry.id] == entry
+            for entry in unread
+            if entry.id not in staged.leaving
+        )
         assert [entry.id for entry in sections.tail] == [
-            entry.id for entry in frozen.tail
+            entry.id for entry in frozen.tail if entry.id not in staged.leaving
         ]
         assert kept[condensed.id].text == "Paste 7, condensed."
         assert [entry.text for entry in sections.history] == ["Paste 7 was condensed."]

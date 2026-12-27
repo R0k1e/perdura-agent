@@ -1,8 +1,6 @@
 """Every context compacts through one entry.
 
-A native Context keeps every entry it was given. When the next prompt cannot
-hold them all, the oldest tail entries leave the prompt and the Context asks
-for Maintenance; a provider that refuses a prompt for its size asks for the
+The context budget requests Maintenance, which publishes the retained suffix; a provider that refuses a prompt for its size asks for the
 same Maintenance. Maintenance is the one place that rewrites the context.
 """
 
@@ -138,7 +136,9 @@ async def _keep_pages(
 ) -> ContextView:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     await write_scripted_models(
-        root, inference.port, (ScriptedModel(context_window=context_window),)
+        root,
+        inference.port,
+        (ScriptedModel(context_window=context_window, max_tokens=1024),),
     )
     async with open_lane_host(root) as host:
         context = await personal_context_id(host)
@@ -147,7 +147,15 @@ async def _keep_pages(
         return await wait_for_context_state(
             host_server_state(host.app),
             context_id=context,
-            predicate=lambda state: _settled_pages(state, pages),
+            predicate=lambda state: _settled_pages(state, pages)
+            or (
+                any(
+                    item.lifecycle is not None
+                    and item.lifecycle.phase is InferencePhase.FAILED
+                    for item in state.inferences
+                )
+                and state.active_inference is None
+            ),
             what=f"{pages} kept pages",
         )
 
@@ -163,7 +171,7 @@ async def _first_prompt_characters(root: Path, monkeypatch: pytest.MonkeyPatch) 
     reason="The fixed programs only assign a string literal.",
 )
 @pytest.mark.anyio
-async def test_a_tail_over_the_window_leaves_the_prompt_and_asks_for_maintenance(
+async def test_budget_pressure_publishes_a_shorter_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "first").mkdir()
@@ -196,16 +204,11 @@ async def test_a_tail_over_the_window_leaves_the_prompt_and_asks_for_maintenance
         )
         for text in payloads
     ]
-    # The oldest page left the prompt; the Context still holds it.
-    assert "earlier tail entries omitted to fit the context budget" in last, str(shape)
-    assert _page_marker(0) not in last, str(shape)
-    # A later page took its place.
-    assert any(_page_marker(index) in last for index in range(1, _PAGES)), str(shape)
-    assert any(_page_marker(0) in entry.text for entry in state.sections.tail)
-    assert any(
-        f"{BUDGET_REASON_PREFIX}: " in text and "tail entries did not fit" in text
-        for text in reasons
-    ), reasons
+    assert reasons, shape
+    assert _page_marker(0) not in last, shape
+    assert any(_page_marker(index) in last for index in range(1, _PAGES)), shape
+    assert not any(_page_marker(0) in entry.text for entry in state.sections.tail)
+    assert any(BUDGET_REASON_PREFIX in text for text in reasons)
 
 
 @local_launch_effect(
@@ -324,7 +327,9 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
             messages = first_maintenance["messages"]
             assert isinstance(messages, list)
             contents = [str(message["content"]) for message in messages]
-            (volatile,) = [content for content in contents if "[Tail]\n" in content]
+            (volatile,) = [
+                content for content in contents if "[Current state]\n" in content
+            ]
             before_state, state_heading, after_state = volatile.partition(
                 "[Current state]\n"
             )
@@ -363,7 +368,16 @@ _FORGET = code_tool_turn("Forget it.", "del me.context.tail[:]\nNone")
 @pytest.mark.parametrize(
     "forgetting",
     [
-        pytest.param((_FORGET, "Forgotten."), id="edit"),
+        pytest.param(
+            (
+                code_tool_turn(
+                    "Forget it.", "del me.context.tail[:]\nawait me.maintain('tidy')"
+                ),
+                "Asked.",
+                "Tidied.",
+            ),
+            id="deferred-edit",
+        ),
         pytest.param(
             (
                 code_tool_turn("Ask.", "await me.maintain('tidy')"),
@@ -408,6 +422,12 @@ async def test_a_prompt_says_which_records_it_does_not_show_and_how_to_read_them
             await converse(host, context, "Count the ledger boxes")
             assert "[Earlier records]" not in _text(inference.received_payloads[-1])
             await converse(host, context, "Forget what you did")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="the tail edit to publish",
+            )
             await converse(host, context, "What did you do first?")
     looked = _text(inference.received_payloads[-1])
     assert "all read" in looked, looked[looked.rindex("[Tail]") :][-5000:]
