@@ -1,12 +1,14 @@
 """Delete stored secret values that no committed state names."""
 
 import asyncio
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from anyio import to_thread
 from loguru import logger
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.app.secret_reads import off_the_event_loop
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
@@ -92,7 +94,7 @@ async def delete_unreferenced_secrets_once(
     try:
         # Every owner is read first: one that cannot be read keeps every value.
         referenced = await _references(instance, contexts)
-        await to_thread.run_sync(backend.delete_unreferenced, referenced)
+        await off_the_event_loop(partial(backend.delete_unreferenced, referenced))
         await to_thread.run_sync(lambda: retired_receipts.unlink(missing_ok=True))
     except Exception as error:
         logger.warning(

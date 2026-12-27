@@ -9,6 +9,7 @@ name-to-value reader, so this resolver owns no persistence of its own.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 from perdura.abi.plugin.security import (
     OpaqueSecretRef,
@@ -21,6 +22,7 @@ from perdura.abi.plugin.security import (
     reject_secret_placeholders,
     substitute_secret_references,
 )
+from perdura.app.secret_reads import released_read
 from perdura.primitive.json import JsonValue
 from perdura.primitive.secret_identity import canonical_secret_name
 
@@ -67,7 +69,7 @@ class SecretResolver:
 
     def resolve(self, name: str) -> str:
         name = str(canonical_secret_name(name))
-        value = self._resolve_instance_secret(name)
+        value = released_read(partial(self._resolve_instance_secret, name))
         if value is None:
             raise SecretNotBoundError(
                 "SecretResolver.resolve: secret has no committed owner binding "

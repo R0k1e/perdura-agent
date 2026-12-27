@@ -44,7 +44,7 @@ from perdura.app.secret_operations import (
     effective_secret_bindings,
     resolve_context_secrets,
 )
-from perdura.app.secret_reads import with_secrets
+from perdura.app.secret_reads import released_read, with_secrets
 from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.models import ContextPluginConfiguration
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -331,7 +331,7 @@ class ProjectedRuntimeConfigService(ToolRuntimeConfigServicePort):
         return dict(self.payload)
 
     def read_secret_values(self) -> dict[str, str]:
-        return dict(self.secret_value_reader())
+        return dict(released_read(self.secret_value_reader))
 
     def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
         return dict(self.secret_bindings)
@@ -358,7 +358,7 @@ class PluginRuntimeConfigBinding(ToolRuntimeConfigServicePort):
         return self.source.read_plugin_config_payload(normalized_name)
 
     def read_secret_values(self) -> dict[str, str]:
-        return self.source.read_secret_values()
+        return released_read(self.source.read_secret_values)
 
     def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
         if not isinstance(self.source, RuntimeConfigSecretBindingMetadataPort):

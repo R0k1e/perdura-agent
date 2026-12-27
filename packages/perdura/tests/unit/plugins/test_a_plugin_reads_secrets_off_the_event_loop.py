@@ -24,7 +24,7 @@ from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.runtime_context import PluginRuntimeContext
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
-from perdura.app.secret_reads import SecretReadOnEventLoop
+from perdura.app.secret_reads import SecretStoreDidNotAnswer
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
@@ -136,8 +136,26 @@ async def test_nothing_is_read_for_a_plugin_that_took_no_way_to_the_store(
     assert not store.asked.is_set()
 
 
-async def test_a_plugin_that_reads_outside_a_call_is_told_how(tmp_path: Path) -> None:
+async def test_a_plugin_reads_its_secret_outside_a_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async with _runtime(tmp_path, _reads_when_called).entered() as driver:
         pass
-    with pytest.raises(SecretReadOnEventLoop, match="worker thread"):
-        driver.read()
+    store = WaitingReads(monkeypatch, "plugin-value")
+    store.released.set()
+    assert driver.read() == "plugin-value"
+    assert store.on_loop == 0
+
+
+async def test_a_read_outside_a_call_gives_up_and_says_how(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _runtime(tmp_path, _reads_when_called).entered() as driver:
+        pass
+    store = WaitingReads(monkeypatch, "plugin-value")
+    try:
+        with pytest.raises(SecretStoreDidNotAnswer, match="worker thread"):
+            driver.read()
+    finally:
+        store.released.set()
+    assert store.on_loop == 0

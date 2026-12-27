@@ -323,7 +323,10 @@ A Plugin reads secrets with a call that answers at once. Before the Host calls a
 package that took `secrets` or a Context secret resolver, it reads what that
 package may ask for and keeps it for this call and the work this call starts. A
 package that took neither waits for nothing. Other code of a package, such as a
-task it started by itself, reads in a worker thread.
+task it started by itself, may read with the same call. The released port then
+lets a thread ask the store and holds the event loop until it answers, for three
+seconds at most; after that the read fails and says to use a worker thread,
+which can wait for a person.
 
 What only states whether a secret is there, such as the settings page and the
 quick health check, reads committed bindings and asks the store nothing.

@@ -2,11 +2,15 @@
 
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from helpers.instance_state import build_empty_instance_state
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.stored_secret import stored_secret
+from helpers.waiting_secret_store import reached
 from loguru import logger
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
@@ -139,3 +143,27 @@ async def test_an_unreadable_context_keeps_every_value(tmp_path: Path) -> None:
     assert len(store.list_names()) == 1
     assert "failure=RuntimeError" in "".join(logged)
     assert "fake-kept-value" not in "".join(logged)
+
+
+async def test_a_store_that_waits_does_not_hold_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _store(tmp_path).set("fake-name", "fake-value")
+    asked, released = Event(), Event()
+    names = LocalSecretBackend.list_names
+
+    def waited(store: LocalSecretBackend):
+        asked.set()
+        released.wait()
+        return names(store)
+
+    monkeypatch.setattr(LocalSecretBackend, "list_names", waited)
+    try:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            async with anyio.create_task_group() as host:
+                host.start_soon(_run, tmp_path, (), _Contexts())
+                await reached(asked)
+                host.cancel_scope.cancel()
+        assert not released.is_set()
+    finally:
+        released.set()

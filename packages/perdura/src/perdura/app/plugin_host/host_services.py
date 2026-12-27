@@ -7,6 +7,7 @@ from functools import partial
 from typing import Protocol
 
 from perdura.abi.plugin.security import SecretBindingMetadata
+from perdura.app.secret_reads import released_read
 
 
 class SecretReadServicePort(Protocol):
@@ -27,7 +28,7 @@ class SetupPluginSecretService:
         self._service = service
 
     def read(self, name: str) -> str:
-        value = self._service.resolve_secret_value(name)
+        value = released_read(partial(self._service.resolve_secret_value, name))
         if value is not None:
             return value
         raise KeyError(

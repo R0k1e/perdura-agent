@@ -20,8 +20,13 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from functools import partial
 from threading import Thread
+from time import monotonic
+from typing import Final
 
 type StoredValues = tuple[str, ...]
+
+# How long a released synchronous read may hold the event loop of the Host.
+_RELEASED_READ_SECONDS: Final = 3.0
 
 
 @dataclass(frozen=True)
@@ -56,10 +61,23 @@ class _NotRead(BaseException):
 class SecretReadOnEventLoop(RuntimeError):
     """A read that would have stopped the whole Host was not made."""
 
-    def __init__(self) -> None:
+    def __init__(self, asked: _Stored) -> None:
         super().__init__(
             "A secret value cannot be read on the event loop of the Host: the "
             "store may wait for a person. Read it in a worker thread."
+        )
+        self.asked = asked
+
+
+class SecretStoreDidNotAnswer(TimeoutError):
+    """A synchronous read on the event loop gave up, so that the Host goes on."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"The secret store did not answer within {_RELEASED_READ_SECONDS:g} "
+            "seconds; it may wait for a person to unlock it. This read holds the "
+            "event loop of the Host, so it waits no longer. Read the value in a "
+            "worker thread, such as with asyncio.to_thread, which can wait."
         )
 
 
@@ -82,7 +100,38 @@ def from_store(name: Hashable, read: Callable[[], StoredValues]) -> StoredValues
         return read()
     if use is not None and use.repeats is asyncio.current_task():
         raise _NotRead(asked)
-    raise SecretReadOnEventLoop
+    raise SecretReadOnEventLoop(asked)
+
+
+def released_read[T](read: Callable[[], T]) -> T:
+    """``read`` for a synchronous port that Plugins call on the event loop.
+
+    That interface is released and answers at once, so a read outside a call of
+    the Host waits here, but not longer than ``_RELEASED_READ_SECONDS``: the
+    loop stands still meanwhile. A thread of its own asks the store.
+    """
+
+    outer = _USE.get() or _Use()
+    use = _Use(answers=dict(outer.answers), repeats=outer.repeats)
+    until = monotonic() + _RELEASED_READ_SECONDS
+    while True:
+        token = _USE.set(use)
+        try:
+            return read()
+        except SecretReadOnEventLoop as refused:
+            asked = refused.asked
+        finally:
+            _USE.reset(token)
+        answered: Future[Future[StoredValues]] = Future()
+        _in_its_own_thread(partial(_settle, answered, asked))
+        try:
+            use.answers[asked] = answered.result(max(0.0, until - monotonic()))
+        except TimeoutError:
+            raise SecretStoreDidNotAnswer from None
+
+
+def _settle(answered: Future[Future[StoredValues]], asked: _Stored) -> None:
+    answered.set_result(_answer(asked))
 
 
 async def read_secrets[T](
@@ -200,18 +249,24 @@ async def off_the_event_loop[T](call: Callable[[], T]) -> T:
             if not loop.is_closed():
                 raise
 
+    _in_its_own_thread(run)
+    return await answer
+
+
+def _in_its_own_thread(run: Callable[[], None]) -> None:
     Thread(
         target=copy_context().run, args=(run,), name="secret-store", daemon=True
     ).start()
-    return await answer
 
 
 __all__ = [
     "SecretReadOnEventLoop",
+    "SecretStoreDidNotAnswer",
     "from_store",
     "keeping_secrets",
     "off_the_event_loop",
     "read_secrets",
+    "released_read",
     "secrets_at_hand",
     "with_secrets",
 ]
