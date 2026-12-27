@@ -675,7 +675,7 @@ async def test_an_over_budget_context_completes_maintenance(
             assert "Pasted log line." in first and pasted not in first
             assert "characters omitted; next: await me.history(refs=[" in first
             await converse(host, context, "Ready?")
-            await converse(host, context, "Short question")
+            await converse(host, context, "Short question " + "q" * 26000)
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
@@ -698,7 +698,7 @@ async def test_an_over_budget_context_completes_maintenance(
             assert _MAINTENANCE in maintenance
             assert "context budget" in maintenance
             assert "Pasted log line." in maintenance
-            assert "omitted" not in _volatile(payloads[-1])
+            assert "await me.history(refs=[" in _volatile(payloads[-1])
             assert "Short question" in _volatile(payloads[-1])
             assert "The user pasted a log." in _messages(payloads[-1])[1]
             assert not inference.unserved_turns

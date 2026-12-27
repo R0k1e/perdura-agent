@@ -405,7 +405,7 @@ async def test_catalog_leaves_room_for_notes(
         system = first["messages"][0]["content"]
         assert "module " in system
         assert ("Use man(target)" in system) == (
-            window <= (32000 if packed else 16000)
+            window <= (32000 if packed else 26000)
         ), (
             window,
             upgrade,

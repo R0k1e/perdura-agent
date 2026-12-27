@@ -90,7 +90,6 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
                     "maintenance": None,
                     "published_version": version,
                     "steps": staged.kept_steps,
-                    "blocks": (),
                     "pending": None,
                     "refresh": True,
                 }

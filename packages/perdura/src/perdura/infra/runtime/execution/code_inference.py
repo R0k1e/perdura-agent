@@ -216,10 +216,7 @@ class RegistryCodeInference:
             offered = tools_open and turn < self.max_turns
             over_budget = budget_chars is not None and request_chars > budget_chars
             if not turn and sending is not None and budget_chars is not None:
-                over_budget = (
-                    sending.can_fold
-                    and max(request_chars, sending.whole_chars) > budget_chars
-                )
+                over_budget = max(request_chars, sending.whole_chars) > budget_chars
             full = over_budget or (steps_left is not None and turn >= steps_left)
             answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(

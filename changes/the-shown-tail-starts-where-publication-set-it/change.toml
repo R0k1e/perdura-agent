@@ -17,7 +17,7 @@ approved_base = "dfbe1348b8d32c7fb4d3cbb13125888bede5e68f" # pragma: allowlist s
 
 [[change.contract.requirements]]
 id = "REQ-001"
-outcome = "Publication fixes the start of the visible tail while preserving unread entries for later Maintenance."
+outcome = "Each Maintenance ending fixes a new visible tail. Publication alone refreshes the frozen beginning and retires entries shown on its page."
 acceptance = ["Compare requests across a restart and successive pages at 8000 and 64000 tokens.", "Check the input limit, continued answers and backlog clearance.", "Exercise a refused page followed by new work, and current state growing beside sealed blocks.", "Compare the visible message and retained steps throughout a long task with a large input."]
 
 [change.contract.autonomy]
@@ -48,3 +48,9 @@ action = "Reserve room for each message before selecting tail entries and check 
 id = "STEP-005"
 requirements = ["REQ-001"]
 action = "Check that a continued request carries the newest work beside the message after a refused page."
+
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-001"]
+action = "Select the visible tail within the room left by other sections and check both endings, continued steps, and sealed additions across windows."

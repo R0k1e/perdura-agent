@@ -301,9 +301,7 @@ and the budget set by the model's
 `context_window` (`context_budget_measured_factor` and
 `context_budget_estimated_factor`, declared in
 `kernel/instance/settings_models.py`). A crossing and a provider
-`CONTEXT_OVERFLOW` rejection use Maintenance. A size crossing on the first
-request of an inference needs an entry due to leave or notes due to shorten.
-A message named by the input still travels with the work after retirement.
+`CONTEXT_OVERFLOW` rejection use Maintenance. A message named by the input still travels with the work after retirement.
 An inline result that crosses the mark ends the inference before the next request. More than `observation_window_ceiling` model steps
 (default 40) triggers the same path. A step is one model answer, with or without code. Inputs, code and late
 results add no steps. Work continues after Maintenance, including when the
@@ -339,14 +337,11 @@ characters for standing context and history. A failed or interrupted Maintenance
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
-budget request is dropped. The high mark stays at the budget. A new size
-crossing after either outcome needs at least a quarter of the budget in
-entries added since Maintenance ended. The first request after publication
-reserves that quarter for growth. The
-answer reserves at most half the model window. At the first request and
-publication, the system section lists names and points to `man(target)`
-when the full catalog would crowd out notes or history. A change of layout
-alone does not announce a capability change.
+budget request is dropped. The high mark stays at the budget. The answer reserves at most half the model window.
+At the first freezing and each publication, the system and Agent sections
+aim for half the budget. The catalog lists names and points to
+`man(target)` when the full descriptions would crowd out other sections.
+A change of layout alone does not announce a capability change.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving
@@ -354,15 +349,21 @@ meanwhile wait for the next inference, and running code is not affected.
 
 Idle Maintenance counts only characters due to leave against
 `maintenance_idle_min_tail_chars`. The Agent can request Maintenance
-with `await me.maintain(reason)`. The first request of a Context and the first after publication choose
-the newest suffix that fits alongside the other sections in three quarters
-of the budget. The start and the line naming earlier entries stay fixed
-across restarts. New blocks follow the sealed ones. An entry too large for
-the remaining room leaves space for later entries. The current state names
-the gaps and the call to read those entries. A gap inside a sealed block
-stays there until publication. Earlier entries remain
-in `me.context.tail` and the next Maintenance shows them first. The budget
-never exceeds the model window less the answer limit.
+with `await me.maintain(reason)`. The first request and the first after either ending of Maintenance choose
+the shown tail. A failure leaves the frozen beginning and all entries intact.
+Subtract the beginning, current state, input and other sections from the
+budget. The tail takes at most three quarters of the room left. First give
+the messages being answered and the latest code and result of continuing
+work bounded parts of that room. Then take older entries newest first.
+A readable beginning with the sender and the call to read the rest takes
+precedence over the three-quarter target, up to the model input limit.
+
+The start, omission line and lengths of shown entries stay fixed across
+restarts until the next Maintenance ends. Every new entry joins the next
+block. A size crossing asks for Maintenance before sending that request.
+This leaves a quarter of the room for growth after either ending. Earlier
+entries stay in `me.context.tail` and the next Maintenance shows them first.
+A message that has left the tail travels with the input.
 
 Entries leave the context at publication, and some CodeRuns
 never had one. After the tail the prompt therefore counts the messages and
@@ -379,14 +380,7 @@ an entry longer than one common size keeps its start and its end; that size is
 halved until all fit, so one more entry rarely changes the others. What does
 not fit even then is counted by kind, after what waits for the Agent and the
 newest entries. When a message named by the input is absent from the shown
-tail, the input carries its text and attachments. The message shares the
-three quarters available at publication. The input takes its room first.
-The tail leaves a quarter of the input limit for the work at hand. A new
-input can use half of that space even beside a full tail. When work resumes,
-the code and result of its last call share the same space with the messages.
-The sender stays with the text. If it needs shortening, the first
-request sets the excerpt until the next publication and names the call to
-read the whole message. The lists of `me.context` hold every entry whole.
+tail, the input carries its text and attachments. The lists of `me.context` hold every entry whole.
 
 T2 and T3 entries record their `sources` as the ids of the records they came
 from, and the Runtime stores beside them the version of each file, page and

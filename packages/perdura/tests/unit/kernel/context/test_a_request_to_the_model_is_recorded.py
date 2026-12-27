@@ -166,7 +166,7 @@ async def test_first_request_seals_the_retained_tail_even_without_an_arrival(
         ),
         whole_chars=1000,
         through=12,
-        shown_through=12,
+        block=((0, 120),),
         window=10,
         half_budget=10000,
         changes=(),
@@ -177,5 +177,5 @@ async def test_first_request_seals_the_retained_tail_even_without_an_arrival(
         _prompt().model_copy(update={"sending": sending}),
         command_id="prompt",
     )
-    assert (await store.read(sections_head)).blocks == (12,)
+    assert (await store.read(sections_head)).blocks == (((0, 120),),)
     await store.log.close()

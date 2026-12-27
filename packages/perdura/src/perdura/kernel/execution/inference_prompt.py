@@ -6,10 +6,9 @@ entries before the separate state and input message.
 """
 
 import json
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import groupby
 
 from perdura.abi.execution.agent_failure import call_label
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
@@ -124,6 +123,7 @@ from perdura.kernel.execution.current_state_rows import (
     overridden,
 )
 from perdura.kernel.execution.entry_room import entries_within
+from perdura.kernel.execution.tail_room import Block, choose_tail
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, input_message, is_opening_input
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
@@ -464,12 +464,14 @@ def _unnamed_records(rows: RowReader, entries: Iterable[ContextEntry]) -> str:
     )
 
 
-def _within(entry: ContextEntry, room: int, *, minimum: int = 1) -> ContextEntry:
+def _within(entry: ContextEntry, room: int) -> ContextEntry:
+    if entry_chars(entry) <= room:
+        return entry
     where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
     overhead = len(entry.id) + len(entry.kind) + 200
     text = fold_text(
         entry.text,
-        limit=max(minimum, room - overhead),
+        limit=max(1, entry.text.find("\n") + 2, room - overhead),
         keep=Keep.START,
         where=where,
     ).text
@@ -496,14 +498,32 @@ def _notes_within(
     )
 
 
-def _entry_chars(entry: ContextEntry) -> int:
+def entry_chars(entry: ContextEntry) -> int:
     return len(entry.text) + len(entry.id) + len(entry.kind) + 6
+
+
+def render_tail(
+    tail: tuple[ContextEntry, ...], blocks: tuple[Block, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Render the sealed blocks and name the earlier entries they leave out."""
+    if not blocks:
+        return (), ()
+    rendered = tuple(
+        _render_entries(tuple(_within(tail[i], length) for i, length in block))
+        for block in blocks
+    )
+    first = {i for i, _ in blocks[0]}
+    omitted = tuple(tail[i].id for i in range(max(first) + 1) if i not in first)
+    rendered = ("[Tail]\n" + rendered[0], *rendered[1:])
+    if omitted:
+        rendered = (_omission_line(omitted, maintenance=False), *rendered)
+    return rendered, omitted
 
 
 def _notes_room(
     budget: int, fixed_prefix: int, tail: tuple[ContextEntry, ...], leaving: set[str]
 ) -> int:
-    retained = sum(_entry_chars(entry) for entry in tail if entry.id not in leaving)
+    retained = sum(entry_chars(entry) for entry in tail if entry.id not in leaving)
     # A retained step can itself exceed the allowance. Leave room for notes
     # before fitting the tail to the model's input limit.
     return max(
@@ -513,61 +533,22 @@ def _notes_room(
     )
 
 
-def _tail_start(
-    tail: tuple[ContextEntry, ...], room: int, reserved: frozenset[str]
-) -> int:
-    """Choose the newest suffix once, when the beginning is frozen."""
-
-    for index in range(len(tail) - 1, -1, -1):
-        if tail[index].id in reserved:
-            continue
-        room -= _entry_chars(tail[index])
-        if room < 0:
-            return index + 1
-    return 0
-
-
-def _visible_tail(
-    tail: tuple[ContextEntry, ...],
-    room: int | None,
-    *,
-    sealed: int,
-    skipped: set[str],
-    reserved: frozenset[str],
-) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
-    """Leave gaps in a sealed block where an entry could not fit."""
-
-    shown: list[ContextEntry] = []
-    hidden: list[str] = []
-    for entry in tail:
-        size = 0 if entry.id in reserved else _entry_chars(entry)
-        if entry.id in skipped or (
-            room is not None and size > room and entry.version > sealed
-        ):
-            hidden.append(entry.id)
-            continue
-        shown.append(entry)
-        if room is not None:
-            room -= size
-    return tuple(shown), tuple(hidden)
-
-
 def _maintenance_page(
     tail: tuple[ContextEntry, ...], room: int
 ) -> tuple[ContextEntry, ...]:
     for index, entry in enumerate(tail):
-        if _entry_chars(entry) > room:
+        if entry_chars(entry) > room:
             if index:
                 return tail[:index]
             break
-        room -= _entry_chars(entry)
+        room -= entry_chars(entry)
     else:
         return tail
     entry = tail[0]
     where = next_call(f"next(e for e in me.context.tail if e['id'] == {entry.id!r})")
     limit = (
         room
-        - (_entry_chars(entry) - len(entry.text))
+        - (entry_chars(entry) - len(entry.text))
         - len(omission_line(len(entry.text), where))
         - 2
     )
@@ -596,11 +577,12 @@ def is_first_inference(
 
 
 def _continued_step(
-    rows: RowReader, input_id: MessageId, tail: tuple[ContextEntry, ...]
+    rows: RowReader,
+    continued: InferenceContextFull | None,
+    tail: tuple[ContextEntry, ...],
 ) -> tuple[ContextEntry, ...]:
     """The entries made by the last call of the work that ran full."""
 
-    continued = continued_inference(rows, input_id)
     if continued is None:
         return ()
     previous = continued.inference_origin.operation_id
@@ -632,8 +614,8 @@ def render_inference_prompt(
 ) -> RenderedInference:
     """Render the frozen beginning, sealed blocks and current state.
 
-    A publication opens a new prefix. The first request chooses its tail
-    start, and subsequent requests seal only newly shown entries.
+    Either ending of Maintenance opens a new tail. Only publication
+    refreshes the beginning.
     """
 
     view = read_sections(rows)
@@ -688,7 +670,8 @@ def render_inference_prompt(
             conversation_anchor=conversation_anchor,
         )
     )
-    answering = frozenset(entry.id for entry in named.entries.values())
+    keep: tuple[int, ...] = ()
+    leaving: tuple[str, ...] = ()
     if maintenance:
         answering = frozenset(
             message_entry_id(message)
@@ -696,44 +679,30 @@ def render_inference_prompt(
             if (continued := continued_inference(rows, waiting.message_id)) is not None
             for message in unfinished_inputs(rows, continued)
         )
-    keep, departing = (
-        retirement(rows, head, answering=answering) if maintenance else ((), ())
-    )
-    leaving = tuple(row.entry.id for row in departing)
+        keep, departing = retirement(rows, head, answering=answering)
+        leaving = tuple(row.entry.id for row in departing)
     reading.named_messages = set(named.entries)
     state = overridden(current_state_entries(reading), view.head.state_overrides)
-    current_state = entries_within(
-        state,
-        None if budget_chars is None else budget_chars // 2,
-        place="me.context.state",
-    )
+    current_state = entries_within(state, half_budget, place="me.context.state")
     state_text = _section("Current state", _render_state(current_state))
-    about = (
-        *named.entries.values(),
-        *_continued_step(rows, origin.input_message_id, tail),
-    )
+    step = _continued_step(rows, named.continued, tail)
+    about = (*named.entries.values(), *step)
     asked = sum(len(entry.text) for entry in about)
     notes = (*view.standing, *view.history)
     publishing = maintenance or view.head.refresh
     room = budget_chars
     if budget_chars is not None and publishing:
         room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
-        if sum(map(_entry_chars, tail)) <= budget_chars // 2:
+        if sum(map(entry_chars, tail)) <= budget_chars // 2:
             room = budget_chars * 3 // 4 - fixed_prefix - len(state_text) - len(current)
     elif budget_chars is not None and view.head.prefix is None:
         room = budget_chars - fixed_prefix - len(state_text) - len(current) - asked
-    if room is not None and notes:
-        room -= len(_render_entries(notes))
+    if room is not None and half_budget is not None:
+        room = min(room - len(_render_entries(notes)), half_budget - len(agent))
     system, catalog = _system_text(facts, room)
     fixed_prefix += len(system)
     if window_chars is not None and (view.head.prefix is None or view.head.refresh):
-        available = (
-            window_chars
-            - fixed_prefix
-            - len(state_text)
-            - len(current)
-            - min(asked, window_chars // 4)
-        )
+        available = min(window_chars, half_budget or window_chars) - fixed_prefix
         if available < 0:
             before = len(instructions.text)
             instructions = _within(instructions, before + available)
@@ -806,8 +775,9 @@ def render_inference_prompt(
         _render_entries(tuple(e for e in shown_notes if e.id in in_history)),
     )
     if view.head.folded_refs and not maintenance:
-        room = (
-            max(
+        room = sum(len(ref) + 1 for ref in view.head.folded_refs)
+        if budget_chars is not None:
+            room = max(
                 0,
                 budget_chars * 3 // 4
                 - fixed
@@ -815,14 +785,10 @@ def render_inference_prompt(
                 - len(_render_entries(shown_notes))
                 - 100,
             )
-            if budget_chars is not None
-            else sum(len(ref) + 1 for ref in view.head.folded_refs)
-        )
-        tail_size = sum(map(_entry_chars, tail))
-        if tail_size <= room:
-            room -= tail_size
-        elif budget_chars is not None:
-            room = min(room, budget_chars // 8)
+            tail_size = sum(map(entry_chars, tail))
+            room = (
+                room - tail_size if tail_size <= room else min(room, budget_chars // 8)
+            )
         refs, left = keep_rows(view.head.folded_refs, char_limit=room)
         folded = "[Folded records]\n" + "\n".join(refs)
         if left:
@@ -885,19 +851,13 @@ def render_inference_prompt(
         fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
     fixed += _LAYOUT_CHARS
     limit = window_chars
-    sealed = head.blocks[-1] if head.blocks and not maintenance else -1
-    skipped = set(prefix.skipped)
-    target = None if budget_chars is None else budget_chars * 3 // 4
-    sealed_entries = tuple(
-        entry
-        for entry in tail[prefix.tail_start or 0 :]
-        if entry.version <= sealed and entry.id not in skipped
-    )
-    sealed_size = sum(map(_entry_chars, sealed_entries))
+    blocks = () if maintenance else head.blocks
+    sealed = max((i for block in blocks for i, _ in block), default=-1) + 1
+    sealed_size = sum(length for block in blocks for _, length in block)
     if limit is not None:
-        state_room = (
-            limit - fixed + len(state_text) - sealed_size - min(asked, limit // 4)
-        )
+        fresh = sum(entry_chars(e) for e in tail[sealed:])
+        needed = fresh if blocks else min(fresh, 2000)
+        state_room = limit - fixed + len(state_text) - sealed_size - needed
         if state_room < len(state_text):
             current_state = entries_within(
                 state,
@@ -905,71 +865,58 @@ def render_inference_prompt(
                 place="me.context.state",
             )
             bounded = _section("Current state", _render_state(current_state))
-            fixed += len(state_text) - len(bounded)
+            fixed += len(bounded) - len(state_text)
             changing = (bounded, *changing[1:])
-    hidden: tuple[str, ...] = ()
-    rooms = dict(prefix.input_rooms)
+    block: Block = ()
+    carried: tuple[ContextEntry, ...] = ()
     if maintenance:
         shown = (
             tail
             if limit is None
             else _maintenance_page(tail, limit - fixed - limit // 16)
         )
-        measured = shown
         omitted = tuple(entry.id for entry in tail[len(shown) :])
+        whole_chars = fixed + sum(map(entry_chars, shown))
+        rendered_blocks = ("[Tail]\n" + _render_entries(shown),) if shown else ()
     else:
-        start = prefix.tail_start
-        sealed_ids = {entry.id for entry in sealed_entries}
-        incoming = tuple(entry for entry in about if entry.id not in sealed_ids)
-        reserved = frozenset(entry.id for entry in incoming)
-        room = None
-        if limit is not None:
-            available = limit - fixed - sealed_size
-            reserve = limit // 4
-            if start is None and target is not None:
-                available = min(available, target - fixed)
-            space = max(reserve, available)
-            fresh = tuple(entry for entry in incoming if entry.id not in rooms)
-            charge = sum(rooms[entry.id] for entry in incoming if entry.id in rooms)
-            remaining = space - charge if charge else space // 2
-            for index, entry in enumerate(sorted(fresh, key=_entry_chars)):
-                size = _entry_chars(entry)
-                allowance = max(0, remaining // (len(fresh) - index))
-                if size > allowance:
-                    rooms[entry.id] = allowance
-                used = min(size, allowance)
-                charge += used
-                remaining -= used
-            skipped.update(rooms)
-            tail_room = limit - fixed - sealed_size - reserve
-            if charge > tail_room:
-                skipped.update(reserved)
-            room = min(available - charge, tail_room) + sealed_size
-        if start is None:
-            start = 0 if room is None else _tail_start(tail, room, reserved)
-            prefix = prefix.model_copy(update={"tail_start": start})
-        omitted = tuple(entry.id for entry in tail[:start])
-        candidates = tail[start:]
-        shown, hidden = _visible_tail(
-            candidates, room, sealed=sealed, skipped=skipped, reserved=reserved
+        positions = {entry.id: i for i, entry in enumerate(tail)}
+        extra = tuple(entry for entry in about if entry.id not in positions)
+        entries = (*tail, *extra)
+        positions.update((entry.id, i) for i, entry in enumerate(extra, len(tail)))
+        visible = {i for part in blocks for i, _ in part}
+
+        def unseen(group: Iterable[ContextEntry]) -> tuple[int, ...]:
+            return tuple(
+                positions[e.id] for e in group if positions[e.id] not in visible
+            )
+
+        sizes = tuple(map(entry_chars, entries))
+        available = sum(sizes) if limit is None else limit - fixed - sealed_size
+        room = available if budget_chars is None or blocks else budget_chars - fixed
+        selection = choose_tail(
+            sizes,
+            unseen(named.entries.values()),
+            unseen(step),
+            sealed=sealed,
+            room=room,
+            limit=available,
+            reset=not blocks and limit is not None,
         )
-        if hidden:
-            prefix = prefix.model_copy(update={"skipped": hidden})
-        measured = tail if not head.maintenance_end else candidates
-    whole_chars = fixed + sum(map(_entry_chars, measured))
-    if state != current_state:
-        whole_chars += len(_section("Current state", _render_state(state))) - len(
-            changing[0]
+        block = tuple((i, length) for i, length in selection if i < len(tail))
+        if block:
+            blocks = (*blocks, block)
+        carried = tuple(
+            _within(entries[i], length) for i, length in selection if i >= len(tail)
         )
-    if notes != shown_notes and not view.head.refresh:
-        whole_chars += len(_render_entries(notes)) - len(_render_entries(shown_notes))
-    if delivery.left_out:
-        whole_chars += sum(
-            MEDIA_CHARS if item.media is not None else len(item.text or "")
-            for item in delivery.left_out
-        )
-    visible = {entry.id for entry in shown}
+        shown = tuple(tail[i] for part in blocks for i, _ in part)
+        rendered_blocks, omitted = render_tail(tail, blocks)
+        whole_chars = fixed + sealed_size + sum(sizes[i] for i, _ in selection)
+        if not sealed and budget_chars is not None and limit is not None:
+            whole_chars = fixed + sum(length for _, length in selection)
+            if view.head.prefix is None and head.steps:
+                whole_chars = fixed + sum(sizes)
     if maintenance_body is not None:
+        visible = {entry.id for entry in shown}
         leaving = tuple(entry_id for entry_id in leaving if entry_id in visible)
         maintenance_body["retention"] = (
             f"{len(leaving)} entries leave the tail at publication, keeping the newest {len(keep)} steps. "
@@ -984,71 +931,20 @@ def render_inference_prompt(
                 )
             ),
         )
-    missing = tuple(entry for entry in about if entry.id not in visible)
-    if missing:
-        present = {entry.id for entry in measured}
-        whole_chars += sum(
-            _entry_chars(entry) for entry in missing if entry.id not in present
-        )
-    can_fold = True
-    if not maintenance and budget_chars is not None and whole_chars > budget_chars:
-        _, departing = retirement(rows, head, answering=answering)
-        leaving_ids = {row.entry.id for row in departing}
-        notes_limit = _notes_room(budget_chars, fixed_prefix, tail, leaving_ids)
-        growth = sum(
-            _entry_chars(entry)
-            for entry in tail
-            if entry.version > head.maintenance_end
-        )
-        can_fold = (not head.maintenance_end or growth >= budget_chars // 4) and (
-            bool(leaving_ids - answering)
-            or len(_render_entries(shown_notes)) > notes_limit
-        )
-    carried = tuple(
-        _within(entry, rooms[entry.id], minimum=entry.text.find("\n") + 2)
-        if entry.id in rooms
-        else entry
-        for entry in missing
-    )
-    if rooms:
-        prefix = prefix.model_copy(update={"input_rooms": tuple(rooms.items())})
     if carried:
         changing = (
             *changing,
             SEGMENT_SEPARATOR.join(
-                entry.text.removeprefix(f"{entry.sources[0]} ")
-                if entry.id in answering
-                else entry.text
-                for entry in carried
+                entry.text.removeprefix(f"{entry.sources[0]} ") for entry in carried
             ),
         )
-    blocks = tuple(
-        _render_entries(tuple(group))
-        for _, group in groupby(
-            shown, key=lambda entry: bisect_left(view.head.blocks, entry.version)
-        )
-    )
-    if blocks:
-        blocks = ("[Tail]\n" + blocks[0], *blocks[1:])
-    line = _omission_line(omitted, maintenance=maintenance) if omitted else ""
-    if line and not maintenance:
-        blocks = (line, *blocks)
-        line = ""
-    if hidden:
-        listed = ", ".join(hidden[:_OMITTED_ID_LIMIT])
-        if len(hidden) > _OMITTED_ID_LIMIT:
-            listed += ", …"
-        notice = (
-            f"[{len(hidden)} tail entries not shown in these blocks: {listed}. "
-            "Read them with me.context.tail in code.]"
-        )
-        changing = (changing[0], notice, *changing[1:])
+    line = _omission_line(omitted, maintenance=True) if maintenance and omitted else ""
     unnamed = _unnamed_records(rows, (*shown_notes, *shown))
     segments = ContextSegmentsPrompt(
         agent=prefix.agent,
         standing=prefix.standing,
         history=prefix.history,
-        tail=blocks,
+        tail=rendered_blocks,
         volatile=SEGMENT_SEPARATOR.join(filter(None, (line, unnamed, *changing))),
         media=(*facts.media, *delivery.media),
     )
@@ -1072,6 +968,11 @@ def render_inference_prompt(
         dashboard_assembly=None,
         context_segments=segments,
     )
+    if not maintenance and budget_chars is not None:
+        whole_chars += (
+            len(unnamed) + (len(rendered_blocks[0]) if omitted else 0) - _LAYOUT_CHARS
+        )
+
     steps = view.head.steps
     before = bisect_right(steps, view.head.maintenance_end)
     if before > observation_window_ceiling:
@@ -1088,11 +989,10 @@ def render_inference_prompt(
             kept_steps=keep,
             window=observation_window,
             half_budget=half_budget,
-            shown_through=shown[-1].version if shown and not maintenance else None,
-            can_fold=can_fold,
+            block=block,
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
-        omitted=(*omitted, *hidden),
+        omitted=omitted,
     )
 
 
@@ -1290,6 +1190,7 @@ class _NamedInputs:
         self.rows = rows
         self.reader = reader
         self.entries: dict[MessageId, ContextEntry] = {}
+        self.continued: InferenceContextFull | None = None
 
     def name(self, message: PostedCommunicationMessage) -> dict[str, object]:
         entry = message_entry(context_of(self.rows), message)
@@ -1355,6 +1256,8 @@ def _input_item(
             }
         }
     if (continued := continued_inference(rows, input_id)) is not None:
+        if reader.continued is None:
+            reader.continued = continued
         return _continued_input(rows, continued, reader)
     if entry is None:
         raise ValueError(f"Inbox input does not exist; message_id={input_id!r}")
@@ -1536,6 +1439,8 @@ __all__ = [
     "InferenceFacts",
     "RenderedInference",
     "blocked_loop_note",
+    "entry_chars",
     "is_first_inference",
     "render_inference_prompt",
+    "render_tail",
 ]

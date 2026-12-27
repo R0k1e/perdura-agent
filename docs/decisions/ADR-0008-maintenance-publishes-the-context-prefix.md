@@ -18,11 +18,25 @@ request loses the cached prefix. The Agent can choose what to record
 without choosing the size of the recent window. The two marks bound
 that window while every budget crossing still requests Maintenance.
 
+The later rule for the visible tail was
+
+> | Move the start of the shown tail between publications or write a Runtime summary for overflow | A publication leaves room for growth by fixing the visible suffix. The next Maintenance reads the oldest entries first, including those outside that suffix. |
+
+A failed Maintenance leaves the published sections intact. If the visible
+suffix stays fixed across that failure, an oversized entry can still hide
+the next message or the result of the code that read it. A failed attempt
+needs a new visible suffix for the same reason a publication does.
+
 ## Decision
 
-Keep the sent prefix until Maintenance publishes. Use the observation
-ceiling and budget for admission and the observation window for retention.
-Reserve omission for the model input limit.
+Freeze the beginning at the first request and each publication. At either
+end of Maintenance, select a new visible tail. Give the messages being
+answered and the last step of continuing work bounded parts of the room
+left by the other sections. Fill the rest newest first, up to three
+quarters of that room. Keep the sender and a readable beginning even when
+that requires more. Seal every addition until the next Maintenance ends.
+Use the observation ceiling and budget for admission and the observation
+window for retention.
 
 ## Rejected alternatives
 
@@ -35,6 +49,6 @@ will leave before it edits the frozen revision.
 
 ## Enforcement
 
-The Context budget rows now prohibit early omission and predicted relief
-gates. [Context lifecycle](../architecture/context-lifecycle-and-data-plane.md)
+The Context budget rows prohibit moving the tail start between Maintenance
+endings and predicting relief. [Context lifecycle](../architecture/context-lifecycle-and-data-plane.md)
 defines both marks and publication.

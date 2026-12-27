@@ -151,7 +151,7 @@ async def test_a_message_longer_than_the_prompt_is_shown_shortened(
     bounded = await _prompt(context, asked, _NARROW)
     assert (
         bounded.sending.whole_chars
-        == (await _prompt(context, asked, None)).sending.whole_chars
+        < (await _prompt(context, asked, None)).sending.whole_chars
     )
     text = _text(bounded)
     assert _ASKED in text and len(text) <= _NARROW

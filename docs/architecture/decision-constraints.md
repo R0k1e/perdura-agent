@@ -230,7 +230,7 @@ requests and validation. Maintainers own integration and release decisions.
 
 | do_not | because |
 | --- | --- |
-| Move the start of the shown tail between publications or write a Runtime summary for overflow | A publication leaves room for growth by fixing the visible suffix. The next Maintenance reads the oldest entries first, including those outside that suffix. |
+| Move the start of the shown tail between Maintenance endings or write a Runtime summary for overflow | Either ending leaves room for growth by fixing the visible suffix. The next Maintenance reads the oldest entries first, including those outside that suffix. |
 | Predict the benefit of Agent edits to decide whether to run Maintenance | The retention cut and notes allowance determine what can change on a size crossing. The step ceiling and provider overflow trigger Maintenance independently. |
 
 ## Agent instruction

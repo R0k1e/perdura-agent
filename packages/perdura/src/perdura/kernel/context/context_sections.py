@@ -214,11 +214,6 @@ class PromptPrefix(BaseModel):
     standing: str
     history: str
     told: tuple[tuple[str, str], ...]
-    tail_start: int | None = None
-    skipped: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
-    input_rooms: tuple[tuple[str, int], ...] = Field(
-        default=(), exclude_if=lambda value: not value
-    )
 
     def after(self, changes: tuple[PromptChange, ...]) -> Self:
         told = dict(self.told)
@@ -238,9 +233,8 @@ class PromptSending(BaseModel):
     through: int
     window: int
     half_budget: int | None
-    shown_through: int | None = None
+    block: tuple[tuple[int, int], ...] = ()
     changes: tuple[ContextEntry, ...]
-    can_fold: bool = True
     unshown: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     leaving: tuple[str, ...] = ()
     kept_steps: tuple[int, ...] = ()
@@ -305,7 +299,8 @@ class ContextSectionsHead(BaseModel):
     folded_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     full: bool = False
     step_start: int = 1
-    blocks: tuple[int, ...] = ()
+    # Each sealed block records the position and displayed size of its entries.
+    blocks: tuple[tuple[tuple[int, int], ...], ...] = ()
     steps: tuple[int, ...] = ()
     window: int = 10
     half_budget: int | None = None
