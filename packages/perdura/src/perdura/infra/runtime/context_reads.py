@@ -31,7 +31,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
-from perdura.kernel.communication.pending_requests import answerable, open_requests
+from perdura.kernel.communication.pending_requests import answerable, shown_requests
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.now import ContextNow
@@ -276,14 +276,15 @@ class LocalOperatorContextReads:
     ) -> tuple[PostedCommunicationMessage, ...]:
         """The cards shown in this Context that an answer still reaches."""
 
-        cards = await self.read(call, context_id, open_requests)
+        cards, own = await self.read(call, context_id, shown_requests)
         asked_for: dict[ContextId, list[PostedCommunicationMessage]] = {}
         for card in cards:
             if not isinstance(content := card.content, InteractionRequestContent):
                 raise ValueError("Pending request classification returned non-request")
-            asked_for.setdefault(content.context_id, []).append(card)
+            if content.context_id != context_id:
+                asked_for.setdefault(content.context_id, []).append(card)
         # A card shown here may ask for another Context, whose rows judge it.
-        reached: set[MessageId] = set()
+        reached = set(own)
         for owner, theirs in asked_for.items():
             reached |= await self.read(
                 call, owner, partial(answerable, cards=tuple(theirs))

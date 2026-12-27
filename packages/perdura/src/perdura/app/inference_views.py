@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from typing import NamedTuple
 
 from perdura.abi.plugin.channel import UnreadableRecord
 from perdura.app.model_failure_view import dashboard_model_failure
@@ -78,18 +79,35 @@ def inference_list(
     )
 
 
+class ShownInference(NamedTuple):
+    """What the rows say of an Inference that a page shows beside others."""
+
+    admission: InferenceAdmission
+    display: RunDisplay
+    begun: TurnFigures | None
+
+    def summary(self, redact: Redact) -> DashboardInferenceSummaryView:
+        """As a person sees it, less what `redact` takes out of a text now."""
+
+        return _summary(self.admission, self.display, self.begun, redact)
+
+
+def shown_inferences(
+    rows: RowReader, admissions: Iterable[InferenceAdmission]
+) -> tuple[ShownInference, ...]:
+    displays = InferenceDisplays(rows)
+    return tuple(
+        ShownInference(admission, displays.of(admission), _first_turn(rows, admission))
+        for admission in admissions
+    )
+
+
 def inference_summaries(
     rows: RowReader, admissions: Iterable[InferenceAdmission], *, redact: Redact
 ) -> tuple[DashboardInferenceSummaryView, ...]:
     """These Inferences, as a page that shows a few of them states each."""
 
-    displays = InferenceDisplays(rows)
-    return tuple(
-        _summary(
-            admission, displays.of(admission), _first_turn(rows, admission), redact
-        )
-        for admission in admissions
-    )
+    return tuple(shown.summary(redact) for shown in shown_inferences(rows, admissions))
 
 
 def inference_detail(
@@ -265,4 +283,11 @@ def _naming_usage(
     )
 
 
-__all__ = ["Redact", "inference_detail", "inference_list", "inference_summaries"]
+__all__ = [
+    "Redact",
+    "ShownInference",
+    "inference_detail",
+    "inference_list",
+    "inference_summaries",
+    "shown_inferences",
+]

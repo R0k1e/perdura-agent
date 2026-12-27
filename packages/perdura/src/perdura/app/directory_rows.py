@@ -19,7 +19,12 @@ from perdura.app.context_work_now import (
     request_views,
     work_now,
 )
-from perdura.app.inference_views import Redact, inference_summaries
+from perdura.app.inference_views import (
+    Redact,
+    ShownInference,
+    inference_summaries,
+    shown_inferences,
+)
 from perdura.app.receipt_rows import message_start, receipt_outcome
 from perdura.app.work_item_views import work_item_view
 from perdura.contracts.dashboard.contexts import (
@@ -29,7 +34,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardResponsibleBindingView,
     DashboardUnreadLocationView,
 )
-from perdura.contracts.dashboard.inferences import DashboardInferenceSummaryView
 from perdura.contracts.dashboard.receipts import DashboardReceiptOutcome
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.communication.channel_reads import (
@@ -49,7 +53,7 @@ from perdura.kernel.context.events.projections import next_agent_timer_fire_at
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import CONTEXT_NOW_KINDS, ContextNow, context_now
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
@@ -86,7 +90,7 @@ class DirectoryFacts(NamedTuple):
     work: WorkNow
     unread: UnreadMessages
     alerts: tuple[DashboardContextAlertView, ...]
-    latest_inference: DashboardInferenceSummaryView | None
+    latest_inference: ShownInference | None
     # Whether that Inference failed and nothing else will replace it.
     needs_attention: bool
     open_items: int
@@ -109,7 +113,8 @@ _DIRECTORY_ROWS = RowSet(
 )
 
 
-def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
+@StandingQuestion
+def directory_facts(rows: ContextRows) -> DirectoryFacts:
     rows.read_ahead(_DIRECTORY_ROWS)
     last = last_inference(rows)
     shown = None if last is None or last.lifecycle is None else last
@@ -119,15 +124,38 @@ def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
         work=work_now(rows),
         unread=_unread(rows),
         alerts=_alerts(rows),
-        latest_inference=None
-        if shown is None
-        else inference_summaries(rows, (shown,), redact=redact)[0],
+        latest_inference=None if shown is None else shown_inferences(rows, (shown,))[0],
         needs_attention=failed_inference(rows) is not None,
         open_items=rows.count(WORK_ITEM, *WORK_ITEM.unfinished),
         delivered=delivered_results(rows),
         next_timer_fire_at=next_agent_timer_fire_at(rows),
         latest_activity_at=_latest_activity_at(rows),
     )
+
+
+class DirectoryRow(NamedTuple):
+    """The facts of a directory row, and when the log says the Context opened."""
+
+    facts: DirectoryFacts
+    opened_at: OccurredAt | None
+
+
+@StandingQuestion
+def directory_row(rows: ContextRows) -> DirectoryRow:
+    return DirectoryRow(directory_facts(rows), rows.opened_at)
+
+
+class ContextFace(NamedTuple):
+    """Who a Context is, who speaks for it and since when."""
+
+    now: ContextNow
+    responsible: DashboardResponsibleBindingView | None
+    opened_at: OccurredAt | None
+
+
+@StandingQuestion
+def context_face(rows: ContextRows) -> ContextFace:
+    return ContextFace(context_now(rows), responsible(rows), rows.opened_at)
 
 
 def responsible(rows: ContextRows) -> DashboardResponsibleBindingView | None:
@@ -254,6 +282,7 @@ class HomeChildFacts(NamedTuple):
     work: WorkNow | None
 
 
+@StandingQuestion
 def home_child_facts(rows: ContextRows) -> HomeChildFacts:
     record = rows.context
     return HomeChildFacts(
@@ -265,6 +294,7 @@ def home_child_facts(rows: ContextRows) -> HomeChildFacts:
     )
 
 
+@StandingQuestion
 def home_facts(rows: ContextRows) -> HomeFacts:
     period = ReceiptPeriodFacts.of(rows)
     last = latest(rows, MESSAGE)
@@ -364,10 +394,14 @@ def progress(
 
 
 __all__ = [
+    "ContextFace",
     "DirectoryFacts",
+    "DirectoryRow",
     "HomeChildFacts",
     "HomeFacts",
+    "context_face",
     "directory_facts",
+    "directory_row",
     "home_child_facts",
     "home_facts",
     "progress",

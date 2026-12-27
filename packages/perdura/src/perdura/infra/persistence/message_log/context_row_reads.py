@@ -84,6 +84,12 @@ class ContextRowReader:
             self._keep(connection)
             return answer
 
+    @property
+    def is_open(self) -> bool:
+        """Whether a connection waits here for the next question."""
+
+        return bool(self._idle)
+
     def close(self) -> None:
         """Keep no connection from here on; a question still in one closes it."""
 
@@ -158,6 +164,7 @@ def read_context_rows[AnswerT](
     *,
     definitions: EffectiveMessageDefinitionRegistry | None = None,
     owner_database: Path | None = None,
+    answers: StandingAnswers | None = None,
 ) -> AnswerT:
     """Answer one question on a store that is closed again after it.
 
@@ -169,7 +176,7 @@ def read_context_rows[AnswerT](
             path, context_id, definitions=definitions, owner_database=owner_database
         )
     ) as reader:
-        return reader.read(question)
+        return reader.read(question, answers)
 
 
 __all__ = ["ContextRowReader", "read_context_rows"]

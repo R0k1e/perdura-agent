@@ -81,7 +81,7 @@ class ContextRows(RowReader):
         self._position = position
         # Only answers of this very position are of these rows.
         self._answers = (
-            answers if answers is not None and answers.position == position else None
+            answers if answers is not None and answers.are_of(position) else None
         )
         # The kind that a view shows otherwise than the store.
         self._besides = besides
@@ -226,16 +226,25 @@ class KeptAnswer[AnswerT]:
 
 
 class StandingAnswers:
-    """What the standing questions to a Context are answered at one position."""
+    """What the standing questions to a Context are answered at one position.
+
+    Without a position they are those of the first rows that are asked. Two
+    threads may ask at once: one operation on a dictionary decides.
+    """
 
     def __init__(
-        self, position: LogPosition, kept: Iterable[KeptAnswer[object]] = ()
+        self,
+        position: LogPosition | None = None,
+        kept: Iterable[KeptAnswer[object]] = (),
     ) -> None:
-        self.position = position
+        self._position = {} if position is None else {"position": position}
         self._kept: dict[object, KeptAnswer[object]] = {
             item.question: item for item in kept
         }
         self._forgets = False
+
+    def are_of(self, position: LogPosition) -> bool:
+        return self._position.setdefault("position", position) == position
 
     def find[AnswerT](
         self, question: Callable[[ContextRows], AnswerT], *, besides: str | None = None

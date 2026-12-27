@@ -9,7 +9,7 @@ from contextlib import (
     closing,
     contextmanager,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -172,18 +172,20 @@ class _OwnerClosure:
 
 @dataclass(slots=True)
 class _KeptAnswers:
-    """What the standing questions to an open Context were answered.
+    """What the standing questions to a Context were answered.
 
-    `current` serves until the next commit, which takes it away before it
-    begins. Only a commit that ended well brings the next one: after a refused,
-    cancelled or failed one every reader asks the store. A reader takes it
+    Only an owner writes a store while the supervisor runs, so what was answered
+    at rest stands as well, until an owner opens. `current` serves until the next
+    commit, which takes it away before it begins. Only a commit that ended well
+    brings the next one: after a refused, cancelled or failed one every reader
+    asks the store, at the longest until the owner is closed. A reader takes it
     before it reads and leaves its answer there if the rows are of the same
     position, so an answer that a commit overtook is left where nobody looks.
     Each step is one operation on one dictionary or one attribute, so readers on
     other threads need no lock.
     """
 
-    current: StandingAnswers | None = None
+    current: StandingAnswers | None = field(default_factory=StandingAnswers)
 
     @contextmanager
     def committing(self) -> Iterator[Committed]:
@@ -205,7 +207,6 @@ class _Owner:
     actor: ContextActor
     log: SQLiteMessageLog
     rows: ContextRowReader
-    kept: _KeptAnswers
     # Who reads the log now. A release waits for none of them; it is refused.
     readers: int = 0
 
@@ -358,6 +359,7 @@ class ContextSupervisor:
         self._abandoned_reads = AbandonedReads()
         self._store_reads = StoreReads()
         self._read_stores: dict[ContextId, _ReadStore] = {}
+        self._kept: dict[ContextId, _KeptAnswers] = {}
         self._quiescing: set[ContextId] = set()
         self._open_locks: dict[ContextId, anyio.Lock] = {}
         self._task_group: TaskGroup | None = None
@@ -533,6 +535,7 @@ class ContextSupervisor:
             )
         except TimeoutError as error:
             raise ContextRuntimeUnavailableError(context_id) from error
+        self._kept.pop(context_id, None)
         if (read := self._read_stores.pop(context_id, None)) is not None:
             await anyio.to_thread.run_sync(read.rows.close)
         async with self._open_lock(context_id):
@@ -729,8 +732,11 @@ class ContextSupervisor:
             held.readers -= 1
             if not held.readers and self._read_stores.get(context_id) is held:
                 del self._read_stores[context_id]
-                with anyio.CancelScope(shield=True):
-                    await anyio.to_thread.run_sync(held.rows.close)
+                if held.rows.is_open:
+                    with anyio.CancelScope(shield=True):
+                        await anyio.to_thread.run_sync(held.rows.close)
+                else:
+                    held.rows.close()
 
     def _row_reader(self, context_id: ContextId) -> ContextRowReader:
         return ContextRowReader(
@@ -784,7 +790,6 @@ class ContextSupervisor:
         context_id = entry.intent.context_id
         owner = self._owners.get(context_id)
         held = self._read_stores.get(context_id)
-        answers = None if owner is None else owner.kept.current
         call = unrecorded_call()
 
         def asked(stored: ContextRows) -> AnswerT:
@@ -803,16 +808,25 @@ class ContextSupervisor:
 
         try:
             with self.reading_store(context_id):
-                if owner is not None:
-                    return owner.rows.read(asked, answers)
-                if held is not None:
-                    return held.rows.read(asked)
-                return read_context_rows(
-                    context_store_path(self._instance_root, context_id),
-                    context_id,
-                    asked,
-                    definitions=self._artifacts.message_definitions,
-                )
+                kept = self._kept.setdefault(context_id, _KeptAnswers())
+                # Before and after its lifetime others may write the stores.
+                answers = None if self._task_group is None else kept.current
+                try:
+                    if owner is not None:
+                        return owner.rows.read(asked, answers)
+                    if held is not None:
+                        return held.rows.read(asked, answers)
+                    return read_context_rows(
+                        context_store_path(self._instance_root, context_id),
+                        context_id,
+                        asked,
+                        definitions=self._artifacts.message_definitions,
+                        answers=answers,
+                    )
+                except (StoredRowInvalid, StoreRefused):
+                    # What was read before the damage must not hide it.
+                    kept.current = None
+                    raise
         except MessageLogDecodeFailed as error:
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID, error
@@ -825,9 +839,6 @@ class ContextSupervisor:
                 raise
             raise self._unread(context_id, error) from error
         except (StoredRowInvalid, StoreRefused) as error:
-            if owner is not None:
-                # What was read before the damage must not hide it.
-                owner.kept.current = None
             raise _unreadable(
                 context_id, ContextOwnerFailure.RECORDS_INVALID, error
             ) from error
@@ -853,9 +864,8 @@ class ContextSupervisor:
     ) -> KeptAnswer[AnswerT] | None:
         """The answer to a standing question that no commit has touched since."""
 
-        owner = self._owners.get(context_id)
-        answers = None if owner is None else owner.kept.current
-        if answers is None:
+        kept = self._kept.get(context_id)
+        if kept is None or (answers := kept.current) is None:
             return None
         # A call that no commit carries yet sees itself among the operations.
         besides = None if unrecorded_call() is None else OPERATION.name
@@ -1247,7 +1257,9 @@ class ContextSupervisor:
             return position
 
         store = context_store_path(self._instance_root, context_id)
-        kept = _KeptAnswers()
+        # An opening may write what no Command does.
+        kept = self._kept.setdefault(context_id, _KeptAnswers())
+        kept.current = None
         self._opening_steps[context_id] = _OpeningStep.STORE
         log = await self._open_log(entry)
         stop = anyio.Event()
@@ -1304,7 +1316,7 @@ class ContextSupervisor:
                 # Closed before the log, which removes its files when it is last.
                 kept.current = StandingAnswers(actor.position)
                 with closing(self._row_reader(context_id)) as rows:
-                    owner = _Owner(actor, log, rows, kept)
+                    owner = _Owner(actor, log, rows)
                     self._owners[context_id] = owner
                     self._stops[context_id] = stop
                     if self._task_group is None:
@@ -1349,7 +1361,6 @@ class ContextSupervisor:
                 "Context owner stopped: context_id={} error={}", context_id, error
             )
         finally:
-            kept.current = None
             with anyio.CancelScope(shield=True):
                 if not log_closed:
                     try:
@@ -1367,6 +1378,10 @@ class ContextSupervisor:
                     context_id
                 ):
                     await self._close_hub(context_id)
+                if closure.failure is not None:
+                    kept.current = None
+                elif kept.current is None:
+                    kept.current = StandingAnswers()
                 closure.completed.set()
 
     @asynccontextmanager
@@ -1383,6 +1398,7 @@ class ContextSupervisor:
                     for stop in self._stops.values():
                         stop.set()
                     self._task_group = None
+                    self._kept.clear()
         finally:
             with anyio.CancelScope(shield=True):
                 for context_id in tuple(self._hubs):

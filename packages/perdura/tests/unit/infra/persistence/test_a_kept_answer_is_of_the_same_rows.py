@@ -51,6 +51,22 @@ async def test_a_snapshot_newer_than_the_answers_is_read(
     assert reader.read(_model, answers) == "another-model"
 
 
+async def test_answers_without_a_position_are_of_the_first_rows_asked(
+    store: ContextStore, reader: ContextRowReader
+) -> None:
+    answers = StandingAnswers()
+    before = reader.read(context_now, answers)
+    assert answers.find(context_now) is not None
+    await store.step(
+        lambda tx: tx.put(ExecutionSettings(default_model_id="another-model"))
+    )
+    after = reader.read(context_now, answers)
+    assert after.record.declarations.settings.default_model_id == "another-model"
+    kept = answers.find(context_now)
+    assert kept is not None
+    assert kept.answer == before
+
+
 async def test_a_question_rests_on_what_a_question_inside_it_read(
     reader: ContextRowReader,
 ) -> None:

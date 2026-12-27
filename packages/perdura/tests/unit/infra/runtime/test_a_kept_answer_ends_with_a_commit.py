@@ -1,4 +1,4 @@
-"""What an open Context was asked is answered again only while it still holds.
+"""What a Context was asked is answered again only while it still holds.
 
 Each order below is forced by an event inside the question or the commit, never
 by load: the question itself says when it read, and waits to be let go.
@@ -6,8 +6,10 @@ by load: the question itself says when it read, and waits to be let go.
 
 from __future__ import annotations
 
+import gc
 import sqlite3
 import threading
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -222,14 +224,18 @@ class _Overtaken:
                 self.let_go.set()
 
 
+@pytest.mark.parametrize("at_rest", (False, True))
 @pytest.mark.parametrize("taken_back", (False, True))
 async def test_a_reader_that_a_commit_overtook_leaves_no_answer_behind(
-    tmp_path: Path, taken_back: bool
+    tmp_path: Path, taken_back: bool, at_rest: bool
 ) -> None:
     before, after = ((_GRANT,), ()) if taken_back else ((), (_GRANT,))
     async with _agent(tmp_path) as agent:
         if taken_back:
             await agent.grant()
+        if at_rest:
+            # The change opens the owner again while the reader has the store.
+            assert await agent.contexts.release(_AGENT)
         slow = _Overtaken()
         async with slow.reading(agent) as told:
             await (agent.revoke() if taken_back else agent.grant())
@@ -277,6 +283,52 @@ async def test_an_answer_holds_until_a_kind_of_row_it_read_is_written(
         for _ in range(2):
             await agent.contexts.read(_AGENT, lambda rows: ordinary.append(1))
         assert ordinary == [1, 1]
+
+
+async def test_an_answer_at_rest_stands_until_an_owner_opens(tmp_path: Path) -> None:
+    asked: list[int] = []
+
+    def ask(rows: ContextRows) -> tuple[AlwaysAllowEntry, ...]:
+        asked.append(1)
+        return context_now(rows).workspace_grants
+
+    question = StandingQuestion(ask)
+    async with _agent(tmp_path) as agent:
+        assert await agent.contexts.release(_AGENT)
+        # What was kept beside the owner may stand as well.
+        await agent.contexts.read(_AGENT, question)
+        asked.clear()
+        for _ in range(3):
+            assert await agent.contexts.read(_AGENT, question) == ()
+        assert asked == []
+        # The store may be written from here on, whatever by.
+        await agent.grant()
+        assert await agent.contexts.read(_AGENT, question) == (_GRANT,)
+        assert asked == [1]
+        assert await agent.contexts.release(_AGENT)
+        assert await agent.contexts.read(_AGENT, question) == (_GRANT,)
+        assert asked == [1]
+
+
+@pytest.mark.parametrize("at_rest", (False, True))
+async def test_nothing_stands_of_a_context_that_is_deleted(
+    tmp_path: Path, at_rest: bool
+) -> None:
+    class Told:
+        """An answer that something else can wait to see gone."""
+
+    question = StandingQuestion(lambda _rows: Told())
+    async with _agent(tmp_path) as agent:
+        if at_rest:
+            assert await agent.contexts.release(_AGENT)
+        told = weakref.ref(await agent.contexts.read(_AGENT, question))
+        assert told() is not None
+        assert told() is await agent.contexts.read(_AGENT, question)
+        await agent.contexts.quiesce(_AGENT)
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await agent.contexts.read(_AGENT, question)
+        gc.collect()
+        assert told() is None
 
 
 async def test_what_a_commit_did_not_change_is_told_at_its_position(

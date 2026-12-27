@@ -57,13 +57,18 @@ from perdura.app.directory_rows import (
     DirectoryFacts,
     HomeChildFacts,
     HomeFacts,
-    directory_facts,
+    context_face,
+    directory_row,
     home_child_facts,
     home_facts,
     progress,
-    responsible,
 )
-from perdura.app.inference_views import Redact, inference_detail, inference_list
+from perdura.app.inference_views import (
+    Redact,
+    ShownInference,
+    inference_detail,
+    inference_list,
+)
 from perdura.app.receipt_rows import (
     ReceiptDirectory,
     ReceiptGround,
@@ -103,7 +108,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardOriginatingRequestView,
     DashboardPersonalContextView,
     DashboardProviderRetryView,
-    DashboardResponsibleBindingView,
     DashboardWorkspaceFolderView,
     DashboardWorkspaceResultListView,
     DashboardWorkspaceResultSourceView,
@@ -112,6 +116,7 @@ from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
 from perdura.contracts.dashboard.inferences import (
     DashboardInferenceDetailView,
     DashboardInferenceListView,
+    DashboardInferenceSummaryView,
 )
 from perdura.contracts.dashboard.receipts import (
     DashboardHomeWork,
@@ -235,15 +240,16 @@ class _Read[AnswerT]:
 
 
 @dataclass(frozen=True)
-class _Row[AnswerT]:
-    """One Context as the directory lists it, and what else its page asked."""
+class _Row:
+    """One Context as the directory lists it."""
 
     item: DashboardContextDirectoryItemView
     # None for a Context that cannot be read.
     facts: DirectoryFacts | None = None
     results: tuple[DashboardContextResultView, ...] = ()
     pending_requests: tuple[DashboardContextRequestView, ...] = ()
-    more: AnswerT | None = None
+    # None unless its page is Home and the Context is open.
+    home: HomeFacts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,16 +315,6 @@ def _personal_delegation_row(
             plugins=plugins,
         ),
     )
-
-
-def _nothing_more(_rows: ContextRows) -> None:
-    """A page that shows only what the directory row states."""
-
-
-def _who_answers(
-    rows: ContextRows,
-) -> tuple[ContextNow, DashboardResponsibleBindingView | None]:
-    return context_now(rows), responsible(rows)
 
 
 def _shown_inference(
@@ -429,7 +425,7 @@ class ContextDashboardQueries:
         | None,
         ClosedChildFigures | None,
     ]:
-        child = await self._ask(call, child_id, home_child_facts)
+        child = await self._port.read(call, child_id, home_child_facts)
         if child.record.lifecycle is ContextLifecycle.CLOSED:
             figures = await self._closed_child_figures(call, child)
             answer: (
@@ -468,28 +464,26 @@ class ContextDashboardQueries:
         )
         return period, figures
 
-    async def _read_row[AnswerT](
+    async def _read_row(
         self,
         call: BoundaryCallContext,
         entry: ContextDirectoryEntry,
-        also: Callable[[ContextRows], AnswerT],
-    ) -> _Row[AnswerT]:
+        *,
+        include_home: bool = False,
+    ) -> _Row:
         owner = entry.intent.context_id
         try:
             async with self._port.reading(owner):
                 cards = await self._port.pending_requests(call, owner)
-                facts, opened_at, more = await self._ask_masked(
-                    call,
-                    owner,
-                    lambda redact: (
-                        lambda rows: (
-                            directory_facts(rows, redact=redact),
-                            rows.opened_at,
-                            also(rows),
-                        )
-                    ),
+                read = await self._port.read(call, owner, directory_row)
+                is_open = read.facts.now.record.lifecycle is ContextLifecycle.OPEN
+                home = (
+                    await self._port.read(call, owner, home_facts)
+                    if include_home and is_open
+                    else None
                 )
-                return self._row(facts, opened_at, cards, more)
+            latest = await self._shown(read.facts.latest_inference)
+            return self._row(read.facts, read.opened_at, cards, latest, home)
         except ContextRuntimeUnavailableError as error:
             return _Row(await self._unavailable(call, entry, error))
 
@@ -511,26 +505,23 @@ class ContextDashboardQueries:
                 answers.append(_Read(entry, None, error))
         return tuple(answers)
 
-    async def _rows[AnswerT](
-        self, call: BoundaryCallContext, also: Callable[[ContextRows], AnswerT]
-    ) -> tuple[_Row[AnswerT], ...]:
-        """The directory, and what a page asks of each Context at the same position."""
-
-        rows: list[_Row[AnswerT]] = []
+    async def _rows(self, call: BoundaryCallContext) -> tuple[_Row, ...]:
+        rows: list[_Row] = []
         for entry in (await self._port.directory(call)).entries:
             await checkpoint()
             if entry.phase is ContextProvisioningPhase.DELETING:
                 continue
-            rows.append(await self._read_row(call, entry, also))
+            rows.append(await self._read_row(call, entry))
         return tuple(rows)
 
-    def _row[AnswerT](
+    def _row(
         self,
         facts: DirectoryFacts,
         opened_at: OccurredAt | None,
         cards: tuple[PostedCommunicationMessage, ...],
-        more: AnswerT,
-    ) -> _Row[AnswerT]:
+        latest_inference: DashboardInferenceSummaryView | None,
+        home: HomeFacts | None,
+    ) -> _Row:
         record = facts.now.record
         owner = record.context_id
         results = facts.delivered.items
@@ -564,7 +555,7 @@ class ContextDashboardQueries:
                 latest_activity_at=facts.latest_activity_at,
                 cursor=encode_message_log_cursor(facts.now.position),
                 responsible=facts.responsible,
-                latest_inference=facts.latest_inference,
+                latest_inference=latest_inference,
                 pending_request_count=len(pending),
                 unread_count=facts.unread.count,
                 first_unread=facts.unread.first,
@@ -582,7 +573,7 @@ class ContextDashboardQueries:
             facts=facts,
             results=results,
             pending_requests=pending,
-            more=more,
+            home=home,
         )
 
     async def _unavailable(
@@ -643,7 +634,7 @@ class ContextDashboardQueries:
     async def directory(
         self, call: BoundaryCallContext
     ) -> DashboardContextDirectoryView:
-        rows = await self._rows(call, _nothing_more)
+        rows = await self._rows(call)
         return DashboardContextDirectoryView(
             observed_at=self._clock(), items=tuple(row.item for row in rows)
         )
@@ -672,18 +663,11 @@ class ContextDashboardQueries:
                 children.setdefault(entry.intent.parent_context_id, []).append(
                     entry.intent.context_id
                 )
-        workspace_rows: list[_Row[HomeFacts | None]] = []
+        workspace_rows: list[_Row] = []
         for entry in workspace_entries:
             await checkpoint()
             workspace_rows.append(
-                await self._read_row(
-                    call,
-                    entry,
-                    lambda context: home_facts(context)
-                    if include_home
-                    and context.context.lifecycle is ContextLifecycle.OPEN
-                    else None,
-                )
+                await self._read_row(call, entry, include_home=include_home)
             )
         workspaces: list[DashboardContextDirectoryItemView] = []
         descendants_by_workspace: dict[ContextId, tuple[ContextId, ...]] = {}
@@ -701,11 +685,9 @@ class ContextDashboardQueries:
             prices = await to_thread.run_sync(self._read_model_prices)
             for row in workspace_rows:
                 if (
-                    row.item.lifecycle is not ContextLifecycle.OPEN
-                    or row.item.availability
-                    is not DashboardContextAvailability.AVAILABLE
+                    row.item.availability is not DashboardContextAvailability.AVAILABLE
                     or row.facts is None
-                    or row.more is None
+                    or row.home is None
                 ):
                     continue
                 home.append(
@@ -713,7 +695,7 @@ class ContextDashboardQueries:
                         call,
                         row,
                         row.facts,
-                        row.more,
+                        row.home,
                         descendants_by_workspace[row.item.context_id],
                         prices,
                     )
@@ -725,7 +707,7 @@ class ContextDashboardQueries:
     async def _home_workspace(
         self,
         call: BoundaryCallContext,
-        workspace: _Row[HomeFacts | None],
+        workspace: _Row,
         facts: DirectoryFacts,
         home: HomeFacts,
         descendants: tuple[ContextId, ...],
@@ -882,7 +864,7 @@ class ContextDashboardQueries:
         return tuple(rows)
 
     async def attention(self, call: BoundaryCallContext) -> DashboardAttentionView:
-        rows = await self._rows(call, _nothing_more)
+        rows = await self._rows(call)
         known = tuple((row, row.facts) for row in rows if row.facts is not None)
         return DashboardAttentionView(
             observed_at=self._clock(),
@@ -896,9 +878,9 @@ class ContextDashboardQueries:
             ),
             alerts=tuple(alert for _, facts in known for alert in facts.alerts),
             failed_inferences=tuple(
-                facts.latest_inference
-                for _, facts in known
-                if facts.needs_attention and facts.latest_inference is not None
+                row.item.latest_inference
+                for row, facts in known
+                if facts.needs_attention and row.item.latest_inference is not None
             ),
             submissions=self._with_result_seen(
                 result for row in rows for result in row.results
@@ -1036,7 +1018,7 @@ class ContextDashboardQueries:
     ) -> DashboardResultPage:
         """The latest version of every result, most recently updated first, a page at a time."""
 
-        rows = await self._rows(call, _nothing_more)
+        rows = await self._rows(call)
         sources = [
             ResultSource(
                 item=row.item,
@@ -1072,7 +1054,7 @@ class ContextDashboardQueries:
     ) -> DashboardApplicationListView:
         """Personal's and each open workspace's own apps, by their Applications read."""
 
-        rows = await self._rows(call, _nothing_more)
+        rows = await self._rows(call)
         owners = tuple(
             row
             for row in rows
@@ -1129,9 +1111,7 @@ class ContextDashboardQueries:
     async def _ground(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ReceiptGround:
-        now, opened_at = await self._ask(
-            call, context_id, lambda rows: (context_now(rows), rows.opened_at)
-        )
+        now, _, opened_at = await self._port.read(call, context_id, context_face)
         entry = (await self._port.directory(call)).entry(context_id)
         return ReceiptGround(
             now=self._clock(),
@@ -1415,7 +1395,7 @@ class ContextDashboardQueries:
         owner = directory.personal_context_id
         if owner is None:
             raise LookupError("Personal Context has not been provisioned")
-        state, responsible = await self._ask(call, owner, _who_answers)
+        state, responsible, _ = await self._port.read(call, owner, context_face)
         return DashboardPersonalContextView(
             context_id=owner,
             title=context_display_title(state.record),
@@ -1426,8 +1406,8 @@ class ContextDashboardQueries:
     async def detail(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextDetailView:
-        (state, responsible), opened_at = await self._ask(
-            call, context_id, lambda rows: (_who_answers(rows), rows.opened_at)
+        state, responsible, opened_at = await self._port.read(
+            call, context_id, context_face
         )
         applications = await self._port.applications(call, state)
         if any(item.context_id != context_id for item in applications):
@@ -1632,7 +1612,22 @@ class ContextDashboardQueries:
         context_id: ContextId,
         question: Callable[[Redact], Callable[[ContextRows], AnswerT]],
     ) -> AnswerT:
-        """Ask what may show a failure, which is masked before it is shown.
+        return await self._masked(
+            lambda redact: self._ask(call, context_id, question(redact))
+        )
+
+    async def _shown(
+        self, inference: ShownInference | None
+    ) -> DashboardInferenceSummaryView | None:
+        async def summary(redact: Redact) -> DashboardInferenceSummaryView | None:
+            return None if inference is None else inference.summary(redact)
+
+        return await self._masked(summary)
+
+    async def _masked[AnswerT](
+        self, show: Callable[[Redact], Awaitable[AnswerT]]
+    ) -> AnswerT:
+        """Show what may hold a failure, which is masked before it is shown.
 
         What to mask is read only for rows that hold a failure, and not while
         they are read: the secret store may wait for a person.
@@ -1645,10 +1640,10 @@ class ContextDashboardQueries:
             failed = True
             return ""
 
-        answer = await self._ask(call, context_id, question(noted))
+        answer = await show(noted)
         if not failed:
             return answer
-        return await self._ask(call, context_id, question(await self._failure_mask()))
+        return await show(await self._failure_mask())
 
     async def _ask[AnswerT](
         self,

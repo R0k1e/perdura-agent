@@ -6,6 +6,8 @@ the person sees it and nobody answered, the second whether its call still waits.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.card_queries import approval_still_applies
@@ -17,6 +19,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.rows import ENDPOINT, MESSAGE, context_of
 from perdura.kernel.messaging.rows import RowReader, RowSet
 from perdura.primitive.identities import EndpointId, MessageId
@@ -82,6 +85,18 @@ def open_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
     )
 
 
+class ShownRequests(NamedTuple):
+    cards: tuple[PostedCommunicationMessage, ...]
+    # Those that ask for this Context itself and that an answer still reaches.
+    answerable: frozenset[MessageId]
+
+
+@StandingQuestion
+def shown_requests(rows: ContextRows) -> ShownRequests:
+    cards = open_requests(rows)
+    return ShownRequests(cards, answerable(rows, cards))
+
+
 def answerable(
     rows: RowReader, cards: tuple[PostedCommunicationMessage, ...]
 ) -> frozenset[MessageId]:
@@ -100,9 +115,11 @@ def answerable(
 
 
 __all__ = [
+    "ShownRequests",
     "answerable",
     "dashboard_endpoints",
     "open_requests",
     "responsible_endpoint",
+    "shown_requests",
     "unanswered_requests",
 ]

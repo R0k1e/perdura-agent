@@ -129,9 +129,7 @@ async def _reads(
         later = await pages.list_code_runs(call_context(), CONTEXT, after=4, limit=5)
         assert isinstance(later, Success), later
         assert [item.number for item in later.unwrap().items] == list(range(5, 10))
-        await context.store.read(
-            lambda rows: directory_facts(rows, redact=lambda text: text)
-        )
+        await context.store.read(lambda rows: directory_facts(rows))
 
     async def works() -> None:
         inference = await context.answers(await context.hears("Again"))

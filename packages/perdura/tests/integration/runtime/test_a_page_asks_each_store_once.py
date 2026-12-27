@@ -3,6 +3,7 @@
 import sqlite3
 from collections import Counter
 from collections.abc import AsyncIterator
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -14,6 +15,7 @@ from helpers.dashboard_queries import dashboard_queries
 from helpers.histories_on_rows import Workspaces
 from helpers.long_context_reads import call_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.tool.availability import AgentRole
@@ -23,14 +25,21 @@ from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.contracts.dashboard.contexts import DashboardContextAvailability
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.now import context_now
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import WorkCompleted, WorkResultVersion
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import (
+    CommandId,
     ContextId,
     MessageId,
     OccurredAt,
@@ -124,20 +133,75 @@ def _queries(opened: NativeExternalRuns) -> ContextDashboardQueries:
     )
 
 
-async def test_the_list_opens_each_store_once(
-    tmp_path: Path, restarted: NativeExternalRuns, stores: _Stores
+@pytest.mark.parametrize("first", range(4))
+async def test_the_list_opens_each_store_once_until_its_context_changes(
+    tmp_path: Path, restarted: NativeExternalRuns, stores: _Stores, first: int
 ) -> None:
     queries = _queries(restarted)
-    paths = {context_store_path(tmp_path, owner) for owner in OWNERS}
-    for page in (queries.directory, queries.attention, queries.workspace_applications):
-        stores.opened.clear()
-        stores.asked.clear()
-        stores.closed.clear()
+    paths = {owner: context_store_path(tmp_path, owner) for owner in OWNERS}
+    pages = (
+        queries.directory,
+        queries.attention,
+        queries.workspace_applications,
+        partial(queries.workspaces, include_home=True),
+    )
+    await pages[first](call_context())
+    assert {stores.opened[path] for path in paths.values()} == {1}
+    assert stores.closed == stores.opened
+    # What is asked of one does not depend on how many others there are.
+    assert len({stores.asked[path] for path in paths.values()}) == 1
+
+    for page in pages:
         await page(call_context())
-        assert {stores.opened[path] for path in paths} == {1}
-        assert stores.closed == stores.opened
-        # What is asked of one does not depend on how many others there are.
-        assert len({stores.asked[path] for path in paths}) == 1
+    stores.opened.clear()
+    stores.asked.clear()
+    for page in pages:
+        await page(call_context())
+    assert not stores.opened
+    assert not stores.asked
+
+    changed, *others = OWNERS
+    record = (await restarted.contexts.now(changed)).record
+    await restarted.contexts.submit(
+        changed,
+        Command(
+            command_id=CommandId("rename"),
+            name=CHANGE_CONTEXT_METADATA,
+            data=ChangeContextMetadata(
+                context_id=changed,
+                expected_revision=record.revision,
+                title="Renamed",
+                message_id=MessageId("renamed"),
+                occurred_at=restarted.instance.command_time(),
+                source=SOURCE,
+            ),
+        ),
+        deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+    )
+    listed = await queries.directory(call_context())
+    titles = {item.context_id: item.title for item in listed.items}
+    assert titles[changed] == "Renamed"
+    assert not {paths[owner] for owner in others} & stores.opened.keys()
+
+
+async def test_damage_at_rest_is_met_when_the_owner_opens(
+    tmp_path: Path, restarted: NativeExternalRuns
+) -> None:
+    queries, (damaged, *healthy) = _queries(restarted), OWNERS
+    await queries.directory(call_context())
+    async with damaged_rows(tmp_path, damaged, CONTEXT_ROW_KIND):
+        entry = restarted.instance.state.contexts.entry(damaged)
+        assert entry is not None
+        with pytest.raises(ContextRuntimeUnavailableError):
+            await restarted.contexts.ensure_context(entry)
+        listed = {
+            item.context_id: item.availability
+            for item in (await queries.directory(call_context())).items
+        }
+    assert listed[damaged] is DashboardContextAvailability.UNAVAILABLE
+    assert {listed[owner] for owner in healthy} == {
+        DashboardContextAvailability.AVAILABLE
+    }
 
 
 async def test_the_page_of_one_context_opens_its_store_once(

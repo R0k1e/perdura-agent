@@ -91,9 +91,7 @@ async def _failed_send(
 
 
 async def _alerts(store):
-    return await store.read(
-        lambda rows: directory_facts(rows, redact=lambda value: value).alerts
-    )
+    return await store.read(lambda rows: directory_facts(rows).alerts)
 
 
 async def _inputs(store) -> tuple[tuple[MessageId, bool], ...]:

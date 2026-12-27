@@ -58,13 +58,24 @@ wrote. A question returns values and keeps nothing; a caller that needs a later
 answer asks again. `me.history(refs=...)` and the Dashboard's activity and audit
 pages read facts through explicit paged queries.
 
-What the lanes and observers ask after every commit is declared as a
-`StandingQuestion`: its answer rests on the rows alone. While the Context has an
-owner, the supervisor keeps that answer until a commit writes a kind of row the
+What the lanes, the observers and the lists of the Dashboard ask again and
+again is declared as a `StandingQuestion`: its answer rests on the rows alone.
+The supervisor keeps that answer until a commit writes a kind of row the
 question read. The read itself records those kinds, so no list of them exists
-beside the question, and every observer still wakes for every commit. An answer
+beside the question, and every observer still wakes for every commit. Text that
+names a secret is kept as it was stored and redacted when it is shown. An answer
 is never kept from a read that a commit overtook, across a commit that was
 refused, failed or was cancelled, or after a read met a damaged row.
+
+Answers stand for a Context at rest too, because only an owner writes a store
+while the supervisor runs: an upgrade ends before that, and the Instance lock
+keeps a second Host out. They end when an owner opens, when the Context is
+deleted and with the supervisor. Damage done to a store at rest is therefore
+met by the next question that is not answered yet or by the next opening.
+
+A question that needs many rows names them ahead (`ContextRows.read_ahead`), so
+they are read with one statement for each way of finding them. Within one
+snapshot each row is read and decoded once.
 
 Opening checks retained history only after what it already checked. The
 disposable `history_check` table records the position the log's row invariants
