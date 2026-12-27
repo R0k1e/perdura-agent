@@ -182,13 +182,45 @@ def _strings(value: object) -> Iterator[str]:
             yield from _strings(item)
 
 
+def _blocks(text: str) -> dict[str, str]:
+    """The entries of a catalog text by name, each with all that stands inside it."""
+
+    named = re.compile(r"(?m)^(?:module |primitive )?(\w[^:(\n]*\b).*(?:\n[ ].*)*")
+    return {block[1]: block[0] for block in named.finditer(text)}
+
+
+def _updates(payload: object) -> list[str]:
+    """What the catalog updates of a request say, in reading order."""
+
+    return [
+        change
+        for text in _strings(payload)
+        for update in re.findall(r"(?ms)^\[e_\w+ update\]\n(.*?)(?=\n\n\[e_|\Z)", text)
+        for change in update.split("\n\n")
+        if change.startswith("[Capabilities]")
+    ]
+
+
+def _catalog(payload: object) -> dict[str, str]:
+    """The catalog as the Agent reads it: what was sent first, then each update.
+
+    An update replaces the earlier text of its name, and a withdrawal ends it.
+    """
+
+    sent = next(text for text in _strings(payload) if "[Capabilities]\n" in text)
+    body = sent.partition("[Capabilities]\n")[2]
+    catalog = _blocks(re.split(r"\n\[", body, maxsplit=1)[0])
+    for change in _updates(payload):
+        withdrawn = re.fullmatch(r"\[Capabilities\] (.+) withdrawn", change)
+        if withdrawn:
+            del catalog[withdrawn[1]]
+        else:
+            catalog |= _blocks(change.removeprefix("[Capabilities]\n"))
+    return catalog
+
+
 def _catalog_body(payload: object) -> str:
-    sections = [text for text in _strings(payload) if "[Capabilities]\n" in text]
-    assert sections, payload
-    # Later turns keep one catalog and then quote earlier code. Read the
-    # catalog only, so a hidden entrance is not counted from that quotation.
-    body = sections[-1].partition("[Capabilities]\n")[2]
-    return re.split(r"\n\[", body, maxsplit=1)[0]
+    return "\n".join(_catalog(payload).values())
 
 
 def _calls(payload: object) -> set[str]:
@@ -401,7 +433,12 @@ async def test_hiding_the_creation_entrance_keeps_existing_child_management(
     shown_calls = _calls(shown)
     assert "agents.create" in shown_calls
     assert _calls(concealed) == shown_calls - {"agents.create"}
-    assert _calls(shown_again) == shown_calls
+    assert _catalog(shown_again) == _catalog(shown)
+    (hiding,) = _updates(concealed)
+    (_, showing) = _updates(shown_again)
+    assert list(_blocks(hiding.removeprefix("[Capabilities]\n"))) == ["agents"]
+    assert "AgentHandle" in hiding
+    assert showing == f"[Capabilities]\n{_catalog(shown)['agents']}"
     personal_calls = _calls(personal_prompt)
     assert "open" in _unsigned_module_tools(personal_prompt, "workspace")
     assert "agents.create" not in personal_calls

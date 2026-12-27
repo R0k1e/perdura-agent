@@ -602,6 +602,8 @@ def _shared_type(owner: AgentCapability | AgentCapabilityMember) -> str | None:
 
 
 class CatalogEntry(NamedTuple):
+    """One unindented line of the catalog and everything that stands inside it."""
+
     name: str
     lines: tuple[str, ...]
 
@@ -735,18 +737,22 @@ def capability_catalog(
     depths: dict[str, int] = {}
     bindings_started = False
     pending_types: list[tuple[int, AgentCapability]] = []
-    entries: list[CatalogEntry] = []
+    blocks: list[tuple[str, list[str]]] = []
 
-    def finish_types() -> None:
+    def finish_types(rows: list[str]) -> None:
         owner_depth, owner = pending_types.pop()
         for member in owner.members:
             if member.kind is AgentCapabilityMemberKind.HANDLE:
-                lines = type_rows(member, "  " * (owner_depth + 1), labelled=True)
-                entries.append(
-                    CatalogEntry(f"{owner.name}.{member.name}", tuple(lines))
-                )
+                rows.extend(type_rows(member, "  " * (owner_depth + 1), labelled=True))
 
     for capability in capabilities:
+        depth = (
+            depths[capability.parent] + 1
+            if capability.parent is not None and capability.parent in depths
+            else 0
+        )
+        while pending_types and pending_types[-1][0] >= depth:
+            finish_types(blocks[-1][1])
         rows: list[str] = []
         if capability.kind == "primitive":
             rows.append(described("primitive", capability.name, capability.description))
@@ -754,20 +760,13 @@ def capability_catalog(
                 rows.append(f"  {capability.signature}")
         elif capability.kind == "binding":
             if not bindings_started:
-                rows.append("me bindings")
+                blocks.append(("me bindings", ["me bindings"]))
                 bindings_started = True
-            rows.append(f"  {capability.name} → {capability.description}")
+            blocks[-1][1].append(f"  {capability.name} → {capability.description}")
         elif capability.kind == "handle":
             if capability.name not in nested_names:
                 rows.extend(handle_rows(capability, ""))
         elif capability.kind == "module":
-            depth = (
-                depths[capability.parent] + 1
-                if capability.parent is not None and capability.parent in depths
-                else 0
-            )
-            while pending_types and pending_types[-1][0] >= depth:
-                finish_types()
             depths[capability.name] = depth
             indent = "  " * depth
             label = (
@@ -791,11 +790,13 @@ def capability_catalog(
                 )
             )
             pending_types.append((depth, capability))
-        if rows:
-            entries.append(CatalogEntry(capability.name, tuple(rows)))
+        if depth:
+            blocks[-1][1].extend(rows)
+        elif rows:
+            blocks.append((capability.name, rows))
     while pending_types:
-        finish_types()
-    return tuple(entries)
+        finish_types(blocks[-1][1])
+    return tuple(CatalogEntry(name, tuple(rows)) for name, rows in blocks)
 
 
 def _member_top_level_tool_specs(

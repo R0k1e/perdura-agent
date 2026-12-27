@@ -13,6 +13,7 @@ import pytest
 from helpers.builtin_plugins import builtin_registry
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import (
+    capability_catalog,
     project_callable_capabilities,
     render_capability_catalog,
 )
@@ -77,6 +78,22 @@ def test_each_handle_type_is_introduced_once(depth: int) -> None:
     assert len(introduced) == len(set(introduced))
     for handle_type in (*_CHANNEL_TYPES, "PackagesHandle", "PackageHandle"):
         assert introduced.count(handle_type) == 1
+
+
+@pytest.mark.parametrize("names_only", (False, True))
+@pytest.mark.parametrize("depth", _ROLE_DEPTHS)
+def test_an_entry_holds_everything_that_stands_inside_it(
+    depth: int, names_only: bool
+) -> None:
+    capabilities = project_callable_capabilities(
+        _snapshot(depth), module_order=_MODULE_ORDER
+    )
+    entries = capability_catalog(capabilities, names_only=names_only)
+
+    for entry in entries:
+        assert not entry.lines[0].startswith(" ")
+        assert all(line.startswith(" ") for line in entry.lines[1:]), entry.name
+    assert len({entry.name for entry in entries}) == len(entries)
 
 
 @pytest.mark.parametrize("depth", _ROLE_DEPTHS)

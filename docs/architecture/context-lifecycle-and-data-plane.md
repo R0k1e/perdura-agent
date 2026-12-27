@@ -124,15 +124,17 @@ or synthetic tool row.
 | Tail | Messages, code, settlements and changed facts in commit order | Agent | Publication | End of last block |
 | Current state | Inbox, WorkItems, running code, variables and Workspace directory | Agent | Next inference | Volatile |
 
-The first request freezes the beginning. Each later inference compares
-the current entries with those last told. A new or changed entry joins the
-tail in full. A withdrawal names the entry. Instruction files are named by
-source, Skills by name, capabilities by module or name, and MCP servers by
-connection id. Each permission and grant has its own entry. A section with
-one body contributes one entry. Publication incorporates the current facts
-and retires their updates. A Skill change delivered with a code result enters
-the tail when that request is recorded. The next inference carries that entry
-in its prefix. The raw records remain readable through `me.history`.
+The first request freezes the beginning. Each later inference compares the
+current entries with those last told. A new or changed entry joins the tail
+in full. A withdrawal names the entry. Instruction files are named by
+source, Skills by name and MCP servers by connection id. A capability entry
+is one outermost block of the catalog: a primitive, or a module with its
+submodules, calls and Handle types. An update of it states the whole block.
+Each permission and grant has its own entry. A section with one body
+contributes one entry. Publication incorporates the current facts and
+retires their updates. A Skill change delivered with a code result enters
+the tail when that request is recorded. The next inference carries that
+entry in its prefix. The raw records remain readable through `me.history`.
 
 A hidden or rewritten entry of the current state stays so until its fact
 changes. Its digest is of the text without a time zone, so a new time zone
