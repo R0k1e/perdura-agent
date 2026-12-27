@@ -43,11 +43,23 @@ try {
   });
   const conversation = new URL("/dashboard/ui?center=work&connection=local&page=conversation", baseUrl);
   conversation.searchParams.set("context", contextId);
+  const isDirectoryRead = ({ method, path }) => method === "GET" && path === "/ui-api/v1/workspaces";
+  // Each start of the event stream announces a full refresh, which reads the
+  // list again. The stream waits until the reads of the page itself are counted.
+  const { promise: streamMayStart, resolve: startStream } = Promise.withResolvers();
+  await page.route("**/ui-api/v1/events/stream*", async (route) => {
+    await streamMayStart;
+    await route.continue();
+  });
   await page.goto(conversation.toString(), { waitUntil: "domcontentloaded" });
   await authenticateDashboard(page);
   await page.getByText("Ready for archive.", { exact: true }).waitFor({ state: "visible" });
-  const directoryReads = apiRequests.filter(({ method, path }) => method === "GET" && path === "/ui-api/v1/workspaces").length;
+  const directoryReads = apiRequests.filter(isDirectoryRead).length;
   if (directoryReads !== 1) throw new Error(`Conversation startup requested the workspace list ${directoryReads} times`);
+  const refreshed = page.waitForRequest((request) => isDirectoryRead({ method: request.method(), path: new URL(request.url()).pathname }));
+  startStream();
+  await refreshed;
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 
   const url = new URL("/dashboard/ui?center=work&connection=local", baseUrl);
   await page.goto(url.toString(), { waitUntil: "domcontentloaded" });

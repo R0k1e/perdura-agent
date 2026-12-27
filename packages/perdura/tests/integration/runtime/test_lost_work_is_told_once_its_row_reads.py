@@ -94,6 +94,19 @@ def _host_with_lasting_work(root: Path, connection: Connection, cut: str) -> Non
                     agent = await person.workspace("Jobs")
                     await person.write(agent, _ASK)
                     await person.allows(agent, "Started")
+
+                    async def is_sent() -> bool | None:
+                        # The person reads the message before its call has ended.
+                        [run] = await person.code_runs(agent)
+                        return (
+                            any(
+                                (name, outcome) == ("channel.send", "succeeded")
+                                for name, outcome, _error in run["calls"]
+                            )
+                            or None
+                        )
+
+                    await person.until(is_sent, "the send to have ended")
                     if cut == _RESTS:
                         await person.rests(agent)
                     [broker] = [
