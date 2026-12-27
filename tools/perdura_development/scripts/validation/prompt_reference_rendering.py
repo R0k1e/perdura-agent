@@ -57,6 +57,7 @@ from perdura.kernel.context.resolution import (
     resolve_context,
 )
 from perdura.kernel.context.rows import ContextTransaction
+from perdura.kernel.execution.agent_prompt_sections import PromptEntry
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
     render_inference_prompt,
@@ -130,11 +131,13 @@ def _rows_of(record: ContextRecord) -> RowReader:
 
 # The catalog order the Host gives a CodeRun.
 MODULE_ORDER = ("workspace", "agents", "comms")
-# What the Host states a call is checked against, in its line form.
-PERMISSIONS = (
-    "# write: me.workspace allowed; me.agentdir allowed; me.userdir allowed",
-    "# read: files on this computer allowed",
-    "# network: allowed",
+PERMISSIONS = tuple(
+    PromptEntry(name=name, text=f"# {name}: {verdict}")
+    for name, verdict in (
+        ("write", "me.workspace allowed; me.agentdir allowed; me.userdir allowed"),
+        ("read", "files on this computer allowed"),
+        ("network", "allowed"),
+    )
 )
 LAYERS: tuple[tuple[Role, AgentRole, str], ...] = (
     ("Personal", AgentRole.PERSONAL, "Personal"),
