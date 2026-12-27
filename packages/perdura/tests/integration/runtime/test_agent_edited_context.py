@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from multiprocessing.connection import Connection
 from pathlib import Path
 
@@ -80,6 +81,58 @@ def _maintenance_ended(state: ContextView) -> bool:
         and item.lifecycle.phase is not InferencePhase.QUEUED
         for item in state.inferences
     )
+
+
+@pytest.mark.anyio
+async def test_a_tail_settlement_names_only_the_entries_this_edit_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Recorded.",
+            code_tool_turn(
+                "Condense the first three entries.",
+                "first, second, third = me.context.tail[:3]\n"
+                "print(first['id'], second['id'], third['id'])\n"
+                "del me.context.tail[:2]\n"
+                "third['text'] = 'Revised figure'\n"
+                "me.context.tail.append({'text': 'Check the total'})\n"
+                "await me.maintain('publish')",
+            ),
+            "Ready.",
+            "Published.",
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Initial figures")
+            await converse(host, context, "Condense them")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: view.sections.head.published_version > 0,
+                what="the edit to publish",
+            )
+            (edit,) = state.code_run_ends
+            assert edit.outcome is CodeRunOutcome.SUCCEEDED, edit.traceback
+            first, second, third = edit.stdout_tail.split()
+            (added,) = [
+                entry.id
+                for entry in state.sections.tail
+                if entry.text == "Check the total"
+            ]
+            await converse(host, context, "Show the result")
+            lines = _volatile(inference.received_payloads[-1]).splitlines()
+            changes = [
+                re.findall(r"e_\w+", line)
+                for line in lines
+                if line in edit.context_notes and "e_" in line
+            ]
+            assert changes == [[first, second], [third], [added]], edit.context_notes
+            assert all("Revised figure" not in note for note in edit.context_notes)
 
 
 @pytest.mark.anyio

@@ -42,6 +42,7 @@ from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.section_rows import write_sections
 from perdura.kernel.execution.current_state_rows import overridden
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt, RunId
+from perdura.primitive.text import clip_list
 
 _CONTEXT = ContextId("a_research0000")
 
@@ -187,7 +188,27 @@ def test_an_entry_over_a_limit_is_refused_alone() -> None:
         "A dump",
         "Checked the rows.",
     ]
-    assert len(notes) == 4
+    (addition,) = [note for note in notes if sections.tail[-1].id in note]
+    assert kept.id not in addition and cited.id not in addition
+
+
+def test_maintenance_reports_only_its_own_removals_in_one_short_line() -> None:
+    entries = tuple(_entry(str(i), str(i)) for i in range(12))
+    state = ContextSections(tail=entries)
+    waiting = _applied(
+        state,
+        _tail_edit(0, entries, tuple(ContextEditEntry(id=e.id) for e in entries[1:])),
+        "m_first",
+    )
+    _, notes = _apply(
+        _staged(waiting),
+        _tail_edit(waiting.head.version, entries[1:], ()),
+        author="m_second",
+        maintenance_run=RunId("maintenance"),
+    )
+    (line,) = notes
+    assert clip_list([entry.id for entry in entries[1:]], 5) in line
+    assert entries[0].id not in line
 
 
 def test_entries_appended_after_the_read_stay() -> None:

@@ -81,7 +81,7 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
             + render_workspace_changes(settlement.workspace_changes)
         )
     if settlement.context_notes:
-        lines.append("context: " + " ".join(settlement.context_notes))
+        lines.extend(("context:", *settlement.context_notes))
     return "\n".join(lines)
 
 

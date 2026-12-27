@@ -49,12 +49,13 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
-from perdura.primitive.text import whole_at
+from perdura.primitive.text import clip_list, whole_at
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTEXT_EDITED = parse_message_name("context.edited")
 REQUEST_MAINTENANCE = CommandName("context.maintenance.request")
 MAINTENANCE_REQUESTED = parse_message_name("context.maintenance_requested")
+_TAIL_IDS_PER_LINE = 5
 _DEFAULT_KIND = {
     ContextSegment.STANDING: "fact",
     ContextSegment.HISTORY: "history",
@@ -164,6 +165,8 @@ def _apply_segment[EntryT: HeldEntry](
     position = {entry.id: index for index, entry in enumerate(current)}
     listed: list[EntryT | ContextEntry] = []
     seen: set[str] = set()
+    rewritten: list[str] = []
+    added: list[str] = []
     for index, item in enumerate(change.entries):
         if item.id is not None and item.id in base and item.id not in seen:
             seen.add(item.id)
@@ -195,6 +198,8 @@ def _apply_segment[EntryT: HeldEntry](
                 listed.append(present)
                 continue
             read = shown(present)
+            if item.text is not None and item.text != read.text:
+                rewritten.append(item.id)
             listed.append(
                 read.model_copy(
                     update={
@@ -219,9 +224,11 @@ def _apply_segment[EntryT: HeldEntry](
         if limit is not None:
             notes.append(f"A new entry in {segment.value} did not apply: {limit}")
             continue
+        entry_id = context_entry_id("edit", author, segment.value, str(index))
+        added.append(entry_id)
         listed.append(
             ContextEntry(
-                id=context_entry_id("edit", author, segment.value, str(index)),
+                id=entry_id,
                 kind=item.kind or _DEFAULT_KIND[segment],
                 text=item.text,
                 sources=item.sources or (),
@@ -230,6 +237,7 @@ def _apply_segment[EntryT: HeldEntry](
             )
         )
     kept: list[EntryT] = []
+    removed: list[str] = []
     for entry_id in base:
         if entry_id in seen or entry_id not in by_id:
             continue
@@ -240,6 +248,15 @@ def _apply_segment[EntryT: HeldEntry](
                 "was not removed."
             )
             kept.append(present)
+        else:
+            removed.append(entry_id)
+    if segment is ContextSegment.TAIL:
+        if removed:
+            notes.append(f"Tail removed: {clip_list(removed, _TAIL_IDS_PER_LINE)}")
+        if rewritten:
+            notes.append(f"Tail rewritten: {clip_list(rewritten, _TAIL_IDS_PER_LINE)}")
+        if added:
+            notes.append(f"Tail added: {clip_list(added, _TAIL_IDS_PER_LINE)}")
     # Entries this code never read -- appended since -- keep their place at
     # the end, in order.
     later = [entry for entry in current if entry.id not in base]

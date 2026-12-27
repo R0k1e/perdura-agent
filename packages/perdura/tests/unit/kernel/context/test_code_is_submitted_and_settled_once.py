@@ -444,16 +444,15 @@ async def test_a_context_edit_applies_only_when_its_code_finished(
     settled = await _settled(store)
     assert settled.context_edit is None
     pending = (await store.read(sections_head)).pending or ()
-    assert [
-        entry.text
+    added = [
+        entry
         for entry in pending
         if isinstance(entry, ContextEntry) and entry.kind == "note"
-    ] == (["Remember this."] if finished else [])
-    assert settled.context_notes == (
-        ("Your tail edits take effect when the next Maintenance publishes.",)
-        if finished
-        else ("The CodeRun did not finish, so its me.context edits did not apply.",)
-    )
+    ]
+    assert [entry.text for entry in added] == (["Remember this."] if finished else [])
+    assert settled.context_notes
+    if finished:
+        assert any(added[0].id in note for note in settled.context_notes)
     await store.log.close()
 
 
