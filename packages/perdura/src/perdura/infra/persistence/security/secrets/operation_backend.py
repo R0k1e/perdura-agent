@@ -17,7 +17,7 @@ from perdura.primitive.identities import CommandId, SecretRevision
 from perdura.primitive.json import dump_json
 
 _VALUE_PREFIX = "perdura-operation:"
-_REVISION_KEY_NAME = "perdura-operation-revision-key"
+REVISION_KEY_NAME = "perdura-operation-revision-key"
 
 
 class SecretOperationBackend:
@@ -148,10 +148,10 @@ class SecretOperationBackend:
     def _revision(
         self, kind: str, command_id: CommandId, binding: SecretBindingKey, value: str
     ) -> SecretRevision:
-        key = self._backend.get(_REVISION_KEY_NAME)
+        key = self._backend.get(REVISION_KEY_NAME)
         if key is None:
             key = secrets.token_urlsafe(32)
-            self._backend.set(_REVISION_KEY_NAME, key)
+            self._backend.set(REVISION_KEY_NAME, key)
         identity = dump_json(
             [kind, str(command_id), binding.model_dump(mode="json"), value]
         )
@@ -166,4 +166,4 @@ def _backend_name(binding: SecretBindingKey, revision: SecretRevision) -> str:
     return f"{_VALUE_PREFIX}{binding.owner_kind.value}:{digest}:{revision}"
 
 
-__all__ = ["SecretOperationBackend"]
+__all__ = ["REVISION_KEY_NAME", "SecretOperationBackend"]

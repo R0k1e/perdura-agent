@@ -14,14 +14,15 @@ deletes it once it has read that state.
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from functools import partial
 from threading import Lock
 
-from anyio import to_thread
 from perdura.app.secret_operations import (
     SecretBindingKey,
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_reads import off_the_event_loop
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.messaging.idempotency import derive_secret_binding_id
 from perdura.primitive.identities import (
@@ -140,7 +141,7 @@ class SecretValues:
 
     async def _store(self, values: tuple[_Value, ...]) -> None:
         for value in values:
-            await to_thread.run_sync(self._store_here, value, abandon_on_cancel=True)
+            await off_the_event_loop(partial(self._store_here, value))
 
     def _store_here(self, value: _Value) -> None:
         revision = (
@@ -162,8 +163,8 @@ class SecretValues:
             return
         for binding, revision in self._used():
             if self._bound.get(binding) != revision:
-                await to_thread.run_sync(
-                    self._backend.delete, binding, revision, abandon_on_cancel=True
+                await off_the_event_loop(
+                    partial(self._backend.delete, binding, revision)
                 )
 
     def _used(self) -> tuple[tuple[SecretBindingKey, SecretRevision], ...]:

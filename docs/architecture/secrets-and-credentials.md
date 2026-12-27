@@ -306,6 +306,9 @@ store under the admission of the Instance.
 is the one way a command binds new values: it checks under the admission, gives
 it back while the values are stored, and runs every check again under the
 admission that commits.
+Writes, deletions and reads of the store all run in a thread of their own, never
+in one the Host shares, so a locked store keeps neither the stop of the Host nor
+the end of its process waiting.
 
 A read may wait for a person as well, so no read of the store runs on the event
 loop of the Host.

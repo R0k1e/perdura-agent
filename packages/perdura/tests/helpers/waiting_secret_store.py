@@ -9,6 +9,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.secret_operations import SecretBindingKey
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
+    REVISION_KEY_NAME,
     SecretOperationBackend,
 )
 from perdura.primitive.identities import SecretRevision
@@ -71,6 +72,55 @@ class WaitingReads:
         monkeypatch.setattr(LocalSecretBackend, "get", waited)
 
 
+class LockedStore:
+    """Answers nothing, neither a read nor a write, until released.
+
+    It is made on the event loop, which it never holds: a call on that thread
+    is counted in ``on_loop`` and answered.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.read, self.written, self.released = Event(), Event(), Event()
+        self.on_loop = 0
+        loop_thread = get_ident()
+
+        def wait(asked: Event) -> None:
+            asked.set()
+            if get_ident() == loop_thread:
+                self.on_loop += 1
+            else:
+                self.released.wait()
+
+        get, listed, put, delete = (
+            LocalSecretBackend.get,
+            LocalSecretBackend.list_names,
+            LocalSecretBackend.set,
+            LocalSecretBackend.delete,
+        )
+
+        def was_read(store: LocalSecretBackend, name: str) -> str | None:
+            # A write first reads the key of its revisions.
+            wait(self.written if name == REVISION_KEY_NAME else self.read)
+            return get(store, name)
+
+        def was_listed(store: LocalSecretBackend) -> list[str]:
+            wait(self.read)
+            return listed(store)
+
+        def was_written(store: LocalSecretBackend, name: str, value: str) -> None:
+            wait(self.written)
+            put(store, name, value)
+
+        def was_deleted(store: LocalSecretBackend, name: str) -> None:
+            wait(self.written)
+            delete(store, name)
+
+        monkeypatch.setattr(LocalSecretBackend, "get", was_read)
+        monkeypatch.setattr(LocalSecretBackend, "list_names", was_listed)
+        monkeypatch.setattr(LocalSecretBackend, "set", was_written)
+        monkeypatch.setattr(LocalSecretBackend, "delete", was_deleted)
+
+
 def store_needs_the_admission(
     monkeypatch: pytest.MonkeyPatch, coordinator: ContextAdmissionCoordinator
 ) -> list[str]:
@@ -129,6 +179,7 @@ def left_behind(
 
 
 __all__ = [
+    "LockedStore",
     "WaitingReads",
     "WaitingStore",
     "left_behind",

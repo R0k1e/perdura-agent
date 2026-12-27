@@ -1,9 +1,9 @@
 """Update the exact owner-scoped secret selected by a Microsoft mailbox."""
 
 from dataclasses import dataclass
+from functools import partial
 from uuid import uuid4
 
-from anyio.to_thread import run_sync
 from perdura.abi.plugin.credential_admission import MessagingCredentialAdmissionOrigin
 from perdura.abi.plugin.email_credentials import (
     MICROSOFT_MAIL_SEND_PERMISSION,
@@ -29,6 +29,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_reads import off_the_event_loop
 from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.kernel.context.authorization import require_not_forbidden
@@ -102,11 +103,8 @@ class EmailRefreshGrants:
                 async with self.coordinator.hold():
                     _state, revisions = await selected()
                 stored, refresh = [
-                    await run_sync(
-                        self.backend.resolve,
-                        _address(binding),
-                        revision,
-                        abandon_on_cancel=True,
+                    await off_the_event_loop(
+                        partial(self.backend.resolve, _address(binding), revision)
                     )
                     for binding, revision in zip(
                         (sign_in_binding, refresh_binding), revisions, strict=True

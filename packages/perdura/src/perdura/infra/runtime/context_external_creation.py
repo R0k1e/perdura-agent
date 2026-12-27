@@ -7,7 +7,6 @@ from functools import partial
 from json import dumps
 from pathlib import Path
 
-from anyio import to_thread
 from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_creation import (
@@ -52,6 +51,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_reads import off_the_event_loop
 from perdura.app.secret_writes import SecretValues, write_secrets
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
@@ -498,8 +498,8 @@ class LocalExternalContextCreation:
         binding = creation_profile_binding(intent)
         if binding.name != preparation.profile.secret_name:
             raise ValueError("Context profile reference names another creation")
-        plaintext = await to_thread.run_sync(
-            self.secrets.resolve, binding, preparation.profile.revision
+        plaintext = await off_the_event_loop(
+            partial(self.secrets.resolve, binding, preparation.profile.revision)
         )
         if plaintext is None:
             raise ValueError("Prepared Context profile is unavailable")

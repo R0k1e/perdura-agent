@@ -1,12 +1,17 @@
 """A stored value is bound by the command that needed it, or deleted."""
 
+import subprocess
+import sys
+import textwrap
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
 import keyring
 import pytest
+from anyio import to_thread
 from helpers.context_plugin_services import _harness
 from helpers.stored_secret import stored_secret
 from helpers.waiting_secret_store import (
@@ -272,3 +277,93 @@ async def test_a_keyring_value_is_listed_before_it_is_stored(
     )
     store.set("name", "fake-value")
     assert listed == [["name"]]
+
+
+@pytest.mark.parametrize("held", ["write", "replaced", "left"])
+async def test_the_process_ends_while_the_store_still_holds(held: str) -> None:
+    program = """
+        import sys
+        import threading
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        import anyio
+        from perdura.app.secret_operations import (
+            SecretBindingKey,
+            SecretBindingOwnerKind,
+        )
+        from perdura.app.secret_writes import write_secrets
+        from perdura.infra.persistence.security.secrets.operation_backend import (
+            SecretOperationBackend,
+        )
+        from perdura.infra.runtime.unreferenced_secrets import delete_left_secrets
+        from perdura.primitive.identities import CommandId, SecretRevision
+
+        held = sys.argv[1]
+        asked = threading.Event()
+        binding = SecretBindingKey(
+            owner_kind=SecretBindingOwnerKind.INSTANCE, owner_id="local", name="KEY"
+        )
+        instance = SimpleNamespace(
+            state=SimpleNamespace(
+                contexts=SimpleNamespace(entries=()),
+                settings=SimpleNamespace(secret_bindings=()),
+            )
+        )
+
+        def wait():
+            asked.set()
+            threading.Event().wait()
+
+        class Store(dict):
+            def list_names(self):
+                return list(self)
+
+            def set(self, name, value):
+                if held == "write":
+                    wait()
+                self[name] = value
+
+            def delete(self, name):
+                wait()
+
+        async def attempt(values):
+            (revision,) = values.stored(CommandId("one"), (binding, "fake-value"))
+            if held == "left":
+                raise ConnectionError
+            values.replaces(binding, SecretRevision("replaced"))
+            values.committed({binding: revision})
+
+        async def write(backend):
+            try:
+                await write_secrets(backend, nullcontext, attempt)
+            except ConnectionError:
+                pass
+
+        async def main():
+            backend = SecretOperationBackend(Store())
+            async with anyio.create_task_group() as group:
+                group.start_soon(
+                    lambda: delete_left_secrets(
+                        backend, instance=instance, contexts=None
+                    )
+                )
+                group.start_soon(write, backend)
+                while not asked.is_set():
+                    await anyio.sleep(0.01)
+                group.cancel_scope.cancel()
+            print("ended")
+
+        anyio.run(main)
+    """
+    ended = await to_thread.run_sync(
+        partial(
+            subprocess.run,
+            [sys.executable, "-c", textwrap.dedent(program), held],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+    )
+    assert ended.stdout.strip() == "ended"

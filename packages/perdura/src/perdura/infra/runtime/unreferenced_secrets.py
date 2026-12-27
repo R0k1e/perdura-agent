@@ -79,7 +79,7 @@ async def _delete_left(
         return
     if left in await _references(instance, contexts, only=left[0]):
         return
-    await to_thread.run_sync(backend.delete_unused, *left, mark, abandon_on_cancel=True)
+    await off_the_event_loop(partial(backend.delete_unused, *left, mark))
 
 
 async def delete_unreferenced_secrets_once(
