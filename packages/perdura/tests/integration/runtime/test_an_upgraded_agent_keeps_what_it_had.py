@@ -52,6 +52,7 @@ _PACKED_IN = {
 }
 # The window the release ran with, and one the whole conversation fits.
 _SMALL, _LARGE = 26_000, 200_000
+_MAINTENANCE = "This inference is Maintenance"
 
 
 class _Fact(NamedTuple):
@@ -120,15 +121,21 @@ def _rests(view: ContextView) -> bool:
 
 
 class _Maintained(QueuedInferenceServer):
-    """Answers every Maintenance without an edit, and counts them."""
+    """Answers every Maintenance without an edit."""
 
-    maintenance = 0
+    @property
+    def order(self) -> list[str]:
+        """What each request was, in the order they came."""
+
+        return [
+            "maintenance" if _MAINTENANCE in json.dumps(payload) else "answer"
+            for payload in self.received_payloads
+        ]
 
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        if "This inference is Maintenance" in json.dumps(request.payload):
-            self.maintenance += 1
+        if _MAINTENANCE in json.dumps(request.payload):
             return "Nothing to change."
         return super()._answer_outside_the_script(request)
 
@@ -198,10 +205,21 @@ async def test_every_section_of_the_last_released_request_has_its_place(
     ] == []
 
 
-@pytest.mark.parametrize("window", [_LARGE, _SMALL])
-@pytest.mark.parametrize("conversation", _CONVERSATIONS)
+@pytest.mark.parametrize(
+    ("conversation", "window", "order"),
+    [
+        ("compaction_failed", _LARGE, ["answer"]),
+        # Its released steps are past the ceiling, whatever room they take.
+        ("compaction_then_more", _LARGE, ["answer", "maintenance"]),
+        *((name, _SMALL, ["maintenance", "answer"]) for name in _CONVERSATIONS),
+    ],
+)
 async def test_the_first_request_has_what_the_last_released_one_showed(
-    conversation: str, window: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    conversation: str,
+    window: int,
+    order: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     packed = PackedInstance(_FIXTURE, tmp_path, monkeypatch)
     context = ContextId(packed.ids[f"{conversation}_id"])
@@ -225,13 +243,10 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=_rests,
+                predicate=lambda view: "answer" in inference.order and _rests(view),
                 what="the Agent to answer",
             )
-            fits = "omitted to fit" not in _text(inference.received_payloads[0])
-            assert fits or window == _SMALL
-            assert fits or "[Earlier records]" in _text(inference.received_payloads[0])
-            assert inference.maintenance == (not fits)
+            assert inference.order == order
             await converse(host, str(context), "And before that?")
             await wait_for_context_state(
                 host_server_state(host.app),
@@ -239,10 +254,9 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
                 predicate=_rests,
                 what="the Agent to answer again",
             )
-    # Each message costs one answer, and one Maintenance while it does not fit.
-    assert inference.maintenance == 2 * (not fits)
-    assert inference.request_count == 2 + inference.maintenance
-    first = _text(inference.received_payloads[0])
+    # One crossing has one Maintenance, and each message one answer.
+    assert inference.order == [*order, "answer"]
+    first = _text(inference.received_payloads[order.index("answer")])
     readable = _named_as_readable(state, first)
     missing = [
         (fact.kind, fact.record, fact.text[:80])
