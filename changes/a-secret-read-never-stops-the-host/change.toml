@@ -12,7 +12,7 @@ recorded_at = 2026-12-27
 statement = "The owner authorized the stability work this repair belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked that a read of the secret store cannot run on the event loop, that only the one who needs the value waits, and that neither a transaction nor the admission is held across a read. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 1
+version = 2
 approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -25,11 +25,16 @@ id = "REQ-002"
 outcome = "A read that nobody waits for any more keeps nothing."
 acceptance = ["The Host stops, and its process ends, while the store still holds a value.", "A value is kept no longer than the use that read it."]
 
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A package that reads a secret through the released interface outside a call of the Host, as in a task of its own, gets the value as in v0.1.4, and a store that does not answer holds the Host for a few seconds at most."
+acceptance = ["A task of a package that no call started reads its value with the released synchronous read.", "While the store never answers, that read ends after its bound with an error that names the reason and the better way, and pages open again."]
+
 [change.contract.autonomy]
 allowed = ["Read the values a use needs before the use, away from the event loop", "Show on the settings page that a secret is configured without reading its value"]
 requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "Removing a name of the Plugin interface"]
 
 [[change.execution.steps]]
 id = "STEP-001"
-requirements = ["REQ-001", "REQ-002"]
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
 action = "Hold a value back on a real Host for each kind of use, then let the owner of the store refuse a read on the event loop, read the value a use asks for in a thread of its own, and run the use again from its first check."
