@@ -100,7 +100,7 @@ def _work_stopped(view: ContextView) -> bool:
         bool(view.inference_facts)
         and view.active_inference is None
         and not view.open_code_runs
-        and not view.is_told_of_code()
+        and not view.goes_on()
     )
 
 

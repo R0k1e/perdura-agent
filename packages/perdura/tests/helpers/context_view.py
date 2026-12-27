@@ -30,6 +30,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.context.archived_code_run import ArchivedCodeRun
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    INFERENCE_CONTEXT_FULL,
     CodeRunClaim,
     CodeRunId,
     CodeRunRecord,
@@ -606,14 +607,21 @@ class ContextView:
         definitions = context_message_registry()
         return self.ask(lambda rows: entry_wakes(rows, entry, definitions))
 
-    def is_told_of_code(self) -> bool:
-        """Whether the end of some code starts an inference, or is read by one."""
+    def goes_on(self) -> bool:
+        """Whether an inference reads, or is to start for, work begun before it.
+
+        That is the end of some code, or an inference that ran full, whose work
+        goes on after Maintenance.
+        """
 
         active = self.active_inference
         read_by_active = None if active is None else active.origin.input_message_id
         return any(
-            entry.name == CODE_RUN_SETTLED
-            and (entry.message_id == read_by_active or self.wakes(entry.message_id))
+            entry.name == INFERENCE_CONTEXT_FULL
+            or (
+                entry.name == CODE_RUN_SETTLED
+                and (entry.message_id == read_by_active or self.wakes(entry.message_id))
+            )
             for entry in self.open_inputs
         )
 

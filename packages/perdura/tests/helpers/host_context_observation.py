@@ -188,7 +188,8 @@ PARK_PROGRAM = f"None  # {NATIVE_REPORT_RETURN_MARKER}"
 def parked(view: ContextView) -> bool:
     """Whether an inference ended and nothing runs or waits to run since.
 
-    The end of code that outlived its window asks the Agent once more.
+    The end of code that outlived its window asks the Agent once more, and so
+    does an inference that ran full.
     """
 
     return (
@@ -196,7 +197,7 @@ def parked(view: ContextView) -> bool:
         and view.active_inference is None
         and not view.open_code_runs
         and not view.running_code
-        and not view.is_told_of_code()
+        and not view.goes_on()
     )
 
 
