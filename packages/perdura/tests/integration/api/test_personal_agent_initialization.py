@@ -1982,11 +1982,8 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             "This provider response belongs to the killed Host.",
             return_expression(),
         ),
-        # The restarted Host runs the interrupted inference again; the answer
-        # that arrived beside it starts its own inference once it ends.
-        execute_python_turn(
-            "Finish the interrupted continuation.", return_expression()
-        ),
+        # The restarted Host runs the interrupted inference again, which no model
+        # answered yet, so it takes the answer that arrived beside it.
         execute_python_turn(
             "Consume the recovered answer without reconstructing the old Host grant.",
             'try:\n    await workspace.plugins.disable("email")\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nawait me.dashboard.send("answer-report: " + repr({"refused": refused}))\n'
@@ -2062,8 +2059,7 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
                 for row in history.json()["messages"]
                 if row["message_id"] == evidence["response_id"]
             )
-            # The interrupted continuation saw the answer arrive; one later
-            # inference read it.
+            # The interrupted continuation read the answer, and nothing else did.
             readers = {
                 row["read_by_inference_id"]
                 for row in answer["inference_inbox_deliveries"]

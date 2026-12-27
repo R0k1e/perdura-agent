@@ -190,8 +190,8 @@ ContextActor in fixed order:
 
 The claimant is recorded. If an awaiting coroutine was lost to a restart, the
 input passes to the next consumer and is never dropped.
-Input arriving after an inference's admission waits for the next admission.
-The open Inference holds the inputs it claimed when it started.
+An Inference starts when its prompt is built, and holds the inputs it claimed
+until then. Input arriving later waits for the next admission.
 
 An input that nothing took wakes the model; which facts become inputs, and the
 three that wait, are in the [wake table](fact-to-mailbox-notice-pipeline.md#wake-table).
@@ -200,7 +200,15 @@ admitted Skill set. An inference that ended because its context was full goes
 on with the same work in a new inference after Maintenance.
 
 An inference claims every pending input atomically when it starts; input
-arriving during it waits for the next inference. When messages are pending,
+arriving during it waits for the next inference. An Agent's opening is
+admitted at once, and its first message often arrives while the prompt is
+built. Before the first request the dispatcher therefore looks again: if an
+input that wakes the Agent waits that no awaiting call, subscription or other
+Agent takes, it admits the same Inference again with it, and the prompt is
+built anew. So no prompt shows an input that then wakes the Agent a second time.
+An Inference that a model answered already is never admitted again. The second
+admission decides like the first: a message leads the opening or an event, with
+its own request flags. When messages are pending,
 the first message's inference is admitted and claims every other pending
 message, whatever it replies to, and every pending event input with it; its
 input names each claimed message by its id and channel, so each gets its own
@@ -380,7 +388,9 @@ Inbox inputs, continuation origin, model, content-addressed configuration
 reference, request flags, permission goal epoch, responsible endpoint and
 admitted permissions before provider dispatch. The ContextActor claims the
 inputs and materializes the Inference lifecycle in the same transaction, so
-admission and the inputs' scheduling decision commit together. A message, a
+admission and the inputs' scheduling decision commit together. An Inference
+admitted again before its first request records a second `inference.admitted`
+under the same identity, and the last one counts. A message, a
 CodeRun settlement or reminder, a Handle or child result, an external delivery
 outcome, an instructions revision or the Context opening can supply that
 input. The admission's Operation identity addresses this Inference; retained

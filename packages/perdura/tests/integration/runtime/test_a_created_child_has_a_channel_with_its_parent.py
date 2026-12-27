@@ -111,8 +111,8 @@ def _open_after_the_first_message(
 ) -> None:
     """Admit an opening only once a Message waits for the same Context.
 
-    A busy machine reaches this order by itself: the opening's prompt then
-    already shows the Message that the inference after it answers.
+    A busy machine reaches this order by itself: the first inference then
+    answers the Message, and the opening asks for none of its own.
     """
 
     dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
@@ -314,12 +314,15 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 if message.channel_id == activation.channel_id
             } == expected_messages
             assert state.work_items == ()
-        (opening,) = (
+        openings = tuple(
             admission for admission in child.state.inferences if admission != answering
         )
-        assert opening.lifecycle is not None
-        assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
-        assert child.state.code_runs_of(inference_public_id(opening.origin)) == ()
+        # As it comes, the opening may have asked its model before the Message.
+        assert len(openings) <= (0 if activation_waits else 1)
+        for opening in openings:
+            assert opening.lifecycle is not None
+            assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
+            assert child.state.code_runs_of(inference_public_id(opening.origin)) == ()
     assert child.output["parent_messages"] == expected_parent_messages
     assert child.output["operator_channel_id"] != child.output["channel_id"]
     operator_messages = child.output["operator_messages"]

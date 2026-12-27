@@ -68,7 +68,7 @@ from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.failure import InferenceRequestFailed
-from perdura.primitive.identities import ContextId, MessageId, OccurredAt
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt, OperationId
 from returns.result import Failure
 
 
@@ -202,6 +202,7 @@ class ContextCodeInferenceExecutor:
     changed_sources: Callable[[ContextNow], Awaitable[tuple[ChangedSource, ...]]]
     facts: GatherInferenceFacts
     contexts: InferenceContexts
+    take_what_waits: Callable[[ContextId, OperationId], Awaitable[bool]]
     code_windows: CodeWindows = field(default_factory=CodeWindows)
     open_requests: OpenModelRequests = field(default_factory=OpenModelRequests)
 
@@ -329,6 +330,15 @@ class ContextCodeInferenceExecutor:
                 ContextSections(head=sections_head(rows)).wants_budget_request(),
             ),
         )
+        if await self.take_what_waits(context_id, origin.operation_id):
+            # The prompt may show what the Inference had not taken yet.
+            await self(
+                context_id,
+                await self.configurations.inference_execution(
+                    context_id, origin.operation_id
+                ),
+            )
+            return
         if (rendered.omitted or rendered.shortened) and wants_maintenance:
             await request_maintenance(
                 self.writer,

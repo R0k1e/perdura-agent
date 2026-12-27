@@ -135,7 +135,7 @@ assert Path(ack["attachments"][0]["path"]).read_text() == "ack bytes"
             ),
         )
         inference.enqueue_for(_PARENT_GOAL, "The child is created.")
-        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
+        inference.answer_opening(_CHILD_GOAL, "Ready for the parent.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime

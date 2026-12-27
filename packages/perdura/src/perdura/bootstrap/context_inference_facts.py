@@ -85,7 +85,7 @@ from perdura.kernel.execution.inference_prompt import (
 )
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.execution.workdir_listing import WorkdirListing
-from perdura.kernel.inbox.claims import is_opening_input
+from perdura.kernel.inbox.claims import is_opening_input, sound_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import instance_flags
@@ -242,6 +242,7 @@ class ContextInferenceFacts:
                 _held_facts,
                 input_message_id=input_message_id,
                 anchor=None if maintenance else anchor,
+                beside=() if maintenance else inference.admission.additional_input_ids,
                 servers=servers,
                 mcp_descriptions=mcp_descriptions,
                 inference_id=inference.admission.origin.operation_id,
@@ -456,6 +457,7 @@ def _held_facts(
     *,
     input_message_id: MessageId,
     anchor: MessageId | None,
+    beside: tuple[MessageId, ...],
     servers: dict[str, str],
     mcp_descriptions: dict[str, str],
     inference_id: OperationId,
@@ -463,7 +465,7 @@ def _held_facts(
     guides: PluginMessageGuides,
     packages: tuple[PluginPackage, ...],
 ) -> _HeldFacts:
-    messages = _input_messages(rows, input_message_id, anchor)
+    messages = _input_messages(rows, input_message_id, anchor, beside)
     return _HeldFacts(
         attachments=context_attachments(rows),
         images=tuple(
@@ -481,17 +483,26 @@ def _held_facts(
 
 
 def _input_messages(
-    rows: RowReader, input_message_id: MessageId, anchor: MessageId | None
+    rows: RowReader,
+    input_message_id: MessageId,
+    anchor: MessageId | None,
+    beside: tuple[MessageId, ...],
 ) -> tuple[PostedCommunicationMessage, ...]:
-    """The message this inference answers, and the one it took as input.
+    """The message this inference answers, and those it took as input.
 
     Code's settlement brings the conversation it answers with it, so the
     message stays the subject until the conversation ends.
     """
 
+    taken = (sound_input(rows, input_id) for input_id in beside)
+    named = (
+        anchor,
+        input_message_id,
+        *(entry.source_message_id for entry in taken if entry is not None),
+    )
     return tuple(
         message
-        for message_id in dict.fromkeys((anchor, input_message_id))
+        for message_id in dict.fromkeys(named)
         if message_id is not None
         and (message := rows.get(MESSAGE, str(message_id))) is not None
     )

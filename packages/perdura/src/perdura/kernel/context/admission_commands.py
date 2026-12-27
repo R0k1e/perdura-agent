@@ -35,7 +35,9 @@ from perdura.kernel.context.inference_admission import InferenceAdmitted
 from perdura.kernel.context.inference_commands import active_inference, work_input
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.lost_inferences import (
+    has_answered,
     has_begun,
+    held_inputs,
     inference_phase,
     newest_inference,
 )
@@ -73,7 +75,12 @@ from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
 from perdura.kernel.run.runtime_projection import explicit_run_security
-from perdura.primitive.identities import CommandName, EndpointId, MessageId
+from perdura.primitive.identities import (
+    CommandName,
+    EndpointId,
+    MessageId,
+    OperationId,
+)
 
 # What a control of the Context goes on with.
 _CONTINUES = {
@@ -98,7 +105,7 @@ def admission_commands(
             raise ContextCommandRefused(
                 "Conversation input requires atomic conversation admission"
             )
-        _require_no_inference(tx)
+        _make_way(tx, data.invocation.operation_id)
         try:
             endpoint_id = _resolved_responsible(tx, data)
         except ValueError as error:
@@ -123,6 +130,7 @@ def admission_commands(
             or context.lifecycle is not ContextLifecycle.OPEN
         ):
             raise ContextCommandRefused("An Inference requires its open Context")
+        _make_way(tx, data.invocation.operation_id)
         pending = (
             None
             if origin is None
@@ -148,7 +156,6 @@ def admission_commands(
         leaf = data.configuration.lineage[-1]
         if (leaf.context_id, leaf.revision) != (context.context_id, context.revision):
             raise ContextCommandRefused("Conversation configuration is stale")
-        _require_no_inference(tx)
         _require_distinct_inputs(tx, data.claimed_input_ids, pending.message_id)
         if any(
             (entry := tx.get(INPUT, str(input_id))) is None or entry.claimed
@@ -218,7 +225,10 @@ def _admit(
         raise ContextCommandRefused(
             "Maintenance requires its exact committed wake identity"
         )
-    if tx.number(INFERENCE, str(invocation.operation_id)) is not None:
+    active = active_inference(tx)
+    if active is None and (
+        tx.number(INFERENCE, str(invocation.operation_id)) is not None
+    ):
         raise ContextCommandRefused("Inference admission identity is already committed")
     if answered is None:
         raise ContextCommandRefused("Inference admission requires its actual input")
@@ -463,9 +473,19 @@ def _skills(
     )
 
 
-def _require_no_inference(tx: ContextTransaction) -> None:
-    if active_inference(tx) is not None:
+def _make_way(tx: ContextTransaction, operation_id: OperationId) -> None:
+    """Refuse a second Inference; one no model answered may be admitted again.
+
+    It gives back what it took, and the new admission takes that with the rest.
+    """
+
+    active = active_inference(tx)
+    if active is None:
+        return
+    if active.origin.operation_id != operation_id or has_answered(tx, operation_id):
         raise ContextCommandRefused("A Context already owns an active Inference")
+    for entry in held_inputs(tx, str(operation_id)):
+        tx.put(entry.model_copy(update={"claimed_by": None}))
 
 
 def _require_distinct_inputs(

@@ -76,7 +76,11 @@ from perdura.kernel.communication.shared_channels import (
     shown_under,
 )
 from perdura.kernel.config import ExecutionConfig
-from perdura.kernel.context.code_run_state import CodeRunClaim, InferencePhase
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    InferenceAdmission,
+    InferencePhase,
+)
 from perdura.kernel.context.commands import (
     ADMIT_CONVERSATION_INFERENCE,
     ADMIT_INFERENCE,
@@ -133,6 +137,7 @@ from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.next_inference import (
     NextInference,
     forgotten_work,
+    inference_with_what_waits,
     may_start_inference,
     next_inference,
     responsible_endpoint,
@@ -281,6 +286,14 @@ def _conversation_id(
     return OperationId(f"conversation-{identity}")
 
 
+def _admits_again(admission: InferenceAdmission) -> CommandId:
+    return CommandId(
+        derive_intent_digest(
+            "inference.admitted_again", str(admission.admission_message_id)
+        )
+    )
+
+
 def _source(component: str) -> RuntimeMessageSource:
     return RuntimeMessageSource(
         kind=MessageSourceKind.RUNTIME,
@@ -417,6 +430,51 @@ class ContextConversationDispatcher:
         else:
             await self._admit_message(context_id, due, due.message)
 
+    async def take_what_waits(
+        self, context_id: ContextId, inference_id: OperationId
+    ) -> bool:
+        """Admit an Inference again with what arrived since; whether it was.
+
+        Asked by the Inference itself, between its prompt and its first request.
+        What awaiting code, a subscription or another Agent gets, it leaves.
+        """
+
+        definitions = self._definitions(context_id)
+
+        def due(rows: ContextRows) -> NextInference | None:
+            return inference_with_what_waits(rows, definitions, inference_id)
+
+        if await self._contexts.read(context_id, due) is None:
+            return False
+        async with self._coordinator.hold():
+            with self._waiting_for_a_damaged_row(context_id):
+                await self._delegations.route_inputs_held(context_id)
+                await self._delegations.claim_for_subscriptions_held(context_id)
+                try:
+                    await self._configurations.require_context_access_held(context_id)
+                except ContextAccessDenied:
+                    return False
+                taken, admitted = await self._contexts.read(
+                    context_id,
+                    lambda rows: (due(rows), rows.get(INFERENCE, str(inference_id))),
+                )
+                if taken is None or admitted is None:
+                    return False
+                if taken.message is not None:
+                    await self._admit_message(
+                        context_id, taken, taken.message, again=admitted
+                    )
+                elif taken.wake is not None:
+                    await self._admit_wake(
+                        context_id,
+                        taken.wake,
+                        taken.occurred_at,
+                        claimed=taken.claimed,
+                        again=admitted,
+                    )
+                return True
+        return False
+
     async def _release_lost_held(self, context_id: ContextId) -> None:
         """Give back what each lost Inference took and did not answer."""
 
@@ -487,7 +545,12 @@ class ContextConversationDispatcher:
         )
 
     async def _admit_message(
-        self, context_id: ContextId, due: NextInference, lead: InboxEntry
+        self,
+        context_id: ContextId,
+        due: NextInference,
+        lead: InboxEntry,
+        *,
+        again: InferenceAdmission | None = None,
     ) -> None:
         """Admit the Inference that answers a message."""
 
@@ -517,6 +580,8 @@ class ContextConversationDispatcher:
                 lead.message_id, ADMIT_CONVERSATION_INFERENCE
             )
         )
+        if again is not None:
+            inference_id, command_id = again.origin.operation_id, _admits_again(again)
         await self._commands.submit_held(
             context_id,
             Command(
@@ -1043,6 +1108,7 @@ class ContextConversationDispatcher:
         *,
         idle_maintenance: bool = False,
         claimed: tuple[MessageId, ...] = (),
+        again: InferenceAdmission | None = None,
     ) -> None:
         now, responsible = await self._contexts.read(
             context_id, lambda rows: (context_now(rows), responsible_endpoint(rows))
@@ -1062,13 +1128,15 @@ class ContextConversationDispatcher:
                 ),
             ):
                 parts = (*parts, str(inference_id))
+        command_id = CommandId(str(inference_id))
+        if again is not None:
+            inference_id, command_id = again.origin.operation_id, _admits_again(again)
         invocation = InferenceInvocation(
             context_id=context_id,
             operation_id=inference_id,
             wake_message_id=message_id,
             maintenance=idle_maintenance,
         )
-        command_id = CommandId(str(inference_id))
         await self._commands.submit_held(
             context_id,
             Command(

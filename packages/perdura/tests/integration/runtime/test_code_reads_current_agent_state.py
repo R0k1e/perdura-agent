@@ -82,7 +82,7 @@ async def test_code_reads_current_agent_state_without_widening_authority(
         )
     ) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
-        inference.enqueue_for(child_route, "Ready for assigned work.")
+        inference.answer_opening(child_route, "Ready for assigned work.")
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
             runtime = server.services.runtime

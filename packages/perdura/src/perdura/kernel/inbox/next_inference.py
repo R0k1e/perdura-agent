@@ -2,7 +2,8 @@
 
 A Context runs one Inference at a time. When none runs, the next one answers a
 control of a person, a waking event, the opening or a message, and reads every
-other input that waits beside it. The caller holds admission, so nothing else
+other input that waits beside it. What arrives before its prompt is built is
+decided the same way, and the Inference takes that too. The caller holds admission, so nothing else
 starts between this answer and the Command it becomes.
 """
 
@@ -11,7 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -30,6 +30,7 @@ from perdura.kernel.context.idle_rows import (
     control_waits,
     has_not_begun,
 )
+from perdura.kernel.context.lost_inferences import has_answered, held_inputs
 from perdura.kernel.context.maintenance_rows import work_waits, work_waits_for
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
@@ -42,6 +43,7 @@ from perdura.kernel.context.rows import (
     last_ended_turn,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.inbox.claims import goal_revision, sound_input
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.wake_rows import entry_wakes
@@ -49,7 +51,7 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 
@@ -132,13 +134,71 @@ def next_inference(
         not waiting.messages or any(map(_goes_on, waiting.events))
     ):
         return _events(waiting, waiting.waking)
+    if waiting.messages:
+        return _message(rows, waiting)
+    return _opening(rows, waiting) if has_not_begun(rows) else None
+
+
+def inference_with_what_waits(
+    rows: RowReader,
+    definitions: EffectiveMessageDefinitionRegistry,
+    inference_id: OperationId,
+) -> NextInference | None:
+    """This Inference as it is admitted again, or None while nothing asks for it.
+
+    Its prompt shows what arrived after its admission, so it takes that, unless
+    a model answered it already. The lead is the one `next_inference` chooses
+    when all of it waits: a message leads an event or the opening. Work that
+    goes on after an Inference ran full, or for a control, stays the lead.
+    """
+
+    active = active_inference(rows)
     if (
-        waiting.waking is None
-        and has_not_begun(rows)
-        and not (waiting.messages and context_of(rows).layer is AgentRole.WORKSPACE)
+        active is None
+        or active.origin.operation_id != inference_id
+        or active.maintenance
+        or active.goal_revision != goal_revision(rows)
+        or context_of(rows).paused
+        or has_answered(rows, inference_id)
     ):
-        return _opening(rows)
-    return _message(rows, waiting) if waiting.messages else None
+        return None
+    claimed = RowPage(lookup=("claimed_by", str(inference_id)))
+    if any(
+        isinstance(entry, StoredRowInvalid)
+        for _number, entry in rows.readable(INPUT, claimed)
+    ):
+        # A claim on a damaged row cannot be written again.
+        return None
+    lead = sound_input(rows, active.origin.input_message_id)
+    waiting = _waiting(rows, definitions)
+    messages = () if lead is not None and _goes_on(lead) else waiting.messages
+    if not messages and waiting.waking is None:
+        return None
+    wake: MessageId | None = active.request_message_id
+    goes_on = active.continued_from is not None
+    answers = active.communication_origin is not None and not goes_on
+    message = lead if answers else None
+    at = active.admitted_at
+    if messages and message is None and not goes_on:
+        lead = message = messages[0]
+        at = message_row(rows, message.source_message_id).occurred_at
+    if message is not None and wake != context_of(rows).control_message_id:
+        wake = None
+    beside = (
+        *held_inputs(rows, str(inference_id)),
+        *messages,
+        *(entry for entry in waiting.events if not _goes_on(entry)),
+    )
+    return NextInference(
+        message=message,
+        wake=wake,
+        occurred_at=at,
+        claimed=tuple(
+            entry.message_id
+            for entry in sorted(beside, key=lambda entry: int(entry.position))
+            if lead is None or entry.message_id != lead.message_id
+        ),
+    )
 
 
 def forgotten_work(
@@ -321,7 +381,7 @@ def _events(waiting: _Waiting, lead: InboxEntry) -> NextInference:
     )
 
 
-def _opening(rows: RowReader) -> NextInference:
+def _opening(rows: RowReader, waiting: _Waiting) -> NextInference:
     context = context_of(rows)
     if context.responsible_endpoint_id is None:
         raise ContextCommandRefused("Creation requires a responsible endpoint")
@@ -329,6 +389,7 @@ def _opening(rows: RowReader) -> NextInference:
         message=None,
         wake=context.creation_message_id or context.opened_message_id,
         occurred_at=endpoint_row(rows, context.responsible_endpoint_id).registered_at,
+        claimed=tuple(entry.message_id for entry in waiting.events),
     )
 
 
@@ -360,6 +421,7 @@ def _message(rows: RowReader, waiting: _Waiting) -> NextInference:
 __all__ = [
     "NextInference",
     "forgotten_work",
+    "inference_with_what_waits",
     "input_wakes_agent",
     "may_start_inference",
     "next_inference",

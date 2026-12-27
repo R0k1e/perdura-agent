@@ -74,7 +74,9 @@ firings pause their subscription ([Event system](event-system.md)).
 
 At most one inference runs per Context. An inference claims every pending
 Inbox input atomically when it starts; an input arriving during it waits for
-the next inference. Claiming makes an input consumed: it is not offered
+the next inference. It starts when its prompt is built: what arrives between
+its admission and that prompt is [claimed too](context-execution-model.md#inbox-and-wakes).
+Claiming makes an input consumed: it is not offered
 again, whatever kind it is.
 
 ## Delivery outcomes

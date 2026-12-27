@@ -145,7 +145,7 @@ async def test_an_ordinary_host_read_needs_no_grant(
                 )
             )
             inference.enqueue_response("The file was read and the Agent is open.")
-            inference.enqueue_for(child_turns, "Ready to read the report.")
+            inference.answer_opening(child_turns, "Ready to read the report.")
             inference.enqueue_for(
                 child_turns,
                 execute_python_turn(
@@ -392,7 +392,7 @@ child = await agents.create({child_goal!r})""",
                 ),
             )
             inference.enqueue_for(parent_route, "The child is created.")
-            inference.enqueue_for(child_route, "Ready for assigned work.")
+            inference.answer_opening(child_route, "Ready for assigned work.")
             inference.enqueue_for(
                 parent_route,
                 code_tool_turn(

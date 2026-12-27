@@ -98,7 +98,7 @@ async def test_a_child_reply_that_ends_a_window_is_read_by_its_id(
         )
         for text in ("The answer is read.", "Nothing more.", "Nothing more."):
             inference.enqueue_for(_PARENT_GOAL, text)
-        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
+        inference.answer_opening(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
             _CHILD_GOAL,
             code_tool_turn(

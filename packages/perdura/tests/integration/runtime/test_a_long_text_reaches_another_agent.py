@@ -98,7 +98,7 @@ async def test_a_long_message_is_sent_and_its_reply_awaited(
                 wait=600.0,
             ),
         )
-        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
+        inference.answer_opening(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
             _CHILD_GOAL,
             code_tool_turn(

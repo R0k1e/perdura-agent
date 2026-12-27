@@ -154,6 +154,7 @@ def compose_context_scheduler(
             changed_sources=code_runtime_factory.changed_sources,
             facts=ContextInferenceFacts(python_runtime),
             contexts=context.actors,
+            take_what_waits=context.runtime.conversations.take_what_waits,
             code_windows=code_windows,
             open_requests=context.open_requests,
         ),

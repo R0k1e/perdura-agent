@@ -22,6 +22,7 @@ from helpers.row_commands import commit
 from helpers.work_rows import completes, queued_inference, work_item
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -40,12 +41,14 @@ from perdura.kernel.context.code_run_state import (
     InferenceLifecycle,
     InferenceNote,
     InferencePhase,
+    InferenceTurnRecord,
     ReleasedRunState,
 )
 from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     MaintenanceRequest,
 )
+from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     REMIND_IDLE_WORK,
@@ -58,7 +61,13 @@ from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.lost_inferences import has_begun
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
-from perdura.kernel.context.rows import DELEGATION, INFERENCE, INPUT, context_of
+from perdura.kernel.context.rows import (
+    DELEGATION,
+    INFERENCE,
+    INPUT,
+    ContextTransaction,
+    context_of,
+)
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     START_WORK,
@@ -74,6 +83,7 @@ from perdura.kernel.inbox.next_inference import (
     NextInference,
     StoppedAgent,
     forgotten_work,
+    inference_with_what_waits,
     input_wakes_agent,
     next_inference,
     stopped_agent,
@@ -136,6 +146,20 @@ def _full(name: str, position: int, request: str) -> InboxEntry:
             maintenance_request_id=MessageId(request),
             reason="Full",
         ).model_dump(mode="json"),
+    )
+
+
+def _turn(name: str) -> InferenceTurnRecord:
+    """What a model answered this Inference."""
+
+    return InferenceTurnRecord(
+        seq=1,
+        message_id=MessageId(f"{name}-turn"),
+        inference_id=OperationId(name),
+        turn=0,
+        completed_at=OccurredAt(2.0),
+        finish_reason="stop",
+        usages=(),
     )
 
 
@@ -223,15 +247,120 @@ async def test_one_inference_runs_at_a_time(tmp_path: Path) -> None:
     await store.log.close()
 
 
-async def test_a_new_agent_opens_and_a_workspace_answers_first(tmp_path: Path) -> None:
-    store = await _agent(
-        tmp_path, layer=AgentRole.WORKSPACE, instructions="Watch the mail."
-    )
+@pytest.mark.parametrize("layer", [AgentRole.WORKSPACE, AgentRole.CHILD])
+async def test_a_new_agent_opens_unless_a_message_waits(
+    tmp_path: Path, layer: AgentRole
+) -> None:
+    store = await _agent(tmp_path, layer=layer, instructions="Watch the mail.")
     assert await _led_by(store) == ("opened", ())
     await _says(store, "one")
     assert await _led_by(store) == ("one", ())
     await store.step(lambda tx: tx.put(_ended("first")))
     assert await _led_by(store) == ("one", ())
+    await store.log.close()
+
+
+async def _again(store: ContextStore) -> NextInference | None:
+    return await store.read(
+        lambda rows: inference_with_what_waits(rows, _DEFINITIONS, OperationId("first"))
+    )
+
+
+async def _claims(store: ContextStore, name: str) -> None:
+    claim = InputClaim(kind=InputClaimKind.INFERENCE, consumer_id="first")
+
+    def take(tx: ContextTransaction) -> None:
+        entry = tx.get(INPUT, name)
+        assert entry is not None
+        tx.put(entry.model_copy(update={"claimed_by": claim}))
+
+    await store.step(take)
+
+
+async def test_an_inference_no_model_answered_takes_what_arrives(
+    tmp_path: Path,
+) -> None:
+    """A message leads the opening, as if both had waited from the start."""
+
+    opening = queued_inference("first")
+    store = await _agent(tmp_path, opening)
+    assert await _again(store) is None
+    await _says(store, "one", at=2.0)
+    await _says(store, "two", at=3.0)
+    due = await _again(store)
+    assert due is not None
+    assert due.message is not None
+    assert (due.message.message_id, due.wake) == ("one", None)
+    assert (due.occurred_at, due.claimed) == (2.0, ("two",))
+    await store.log.close()
+
+
+async def test_the_message_an_inference_answers_stays_its_lead(tmp_path: Path) -> None:
+    store = await _agent(tmp_path)
+    await _says(store, "one", at=2.0)
+    await store.step(
+        lambda tx: tx.put(
+            queued_inference(
+                "first",
+                origin=ContextInferenceOrigin(
+                    operation_id=OperationId("first"),
+                    input_message_id=MessageId("one"),
+                ),
+                communication_origin=RunCommunicationOrigin(
+                    channel_id=CONVERSATION,
+                    source_context_id=CONTEXT,
+                    message_id=MessageId("one"),
+                ),
+            )
+        )
+    )
+    await _claims(store, "one")
+    assert await _again(store) is None
+    await _says(store, "two", at=3.0)
+    due = await _again(store)
+    assert due is not None
+    assert due.message is not None
+    assert (due.message.message_id, due.claimed) == ("one", ("two",))
+    await store.log.close()
+
+
+@pytest.mark.parametrize(
+    ("row", "context"),
+    [
+        (_turn("first"), {}),
+        (queued_inference("first", maintenance=True), {}),
+        (queued_inference("first", goal_revision=7), {}),
+        (queued_inference("other"), {}),
+        (_ended("first"), {}),
+        (queued_inference("first"), {"paused": True}),
+    ],
+    ids=["answered", "maintenance", "old-goal", "another", "ended", "paused"],
+)
+async def test_such_an_inference_takes_nothing_more(
+    tmp_path: Path, row: BaseModel, context: dict[str, object]
+) -> None:
+    held = () if isinstance(row, InferenceAdmission) else (queued_inference("first"),)
+    store = await _agent(tmp_path, *held, row)
+    await _says(store, "one")
+    await _context(store, **context)
+    assert await _again(store) is None
+    await store.log.close()
+
+
+async def test_work_that_ran_full_takes_no_message(tmp_path: Path) -> None:
+    store = await _agent(
+        tmp_path,
+        queued_inference(
+            "first",
+            origin=ContextInferenceOrigin(
+                operation_id=OperationId("first"), input_message_id=MessageId("full")
+            ),
+        ),
+        _full("full", 1, "asked"),
+    )
+    await _claims(store, "full")
+    await _says(store, "one")
+    assert await _again(store) is None
     await store.log.close()
 
 

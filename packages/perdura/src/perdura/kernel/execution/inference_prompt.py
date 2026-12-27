@@ -663,7 +663,15 @@ def render_inference_prompt(
     # goes before the tail: as much as fits, in order, and the rest named so
     # the model can show it again.
     undelivered = (
-        () if maintenance else undelivered_shown(rows, origin.input_message_id)
+        ()
+        if maintenance
+        else tuple(
+            shown
+            for input_id in dict.fromkeys(
+                (origin.input_message_id, *execution.admission.additional_input_ids)
+            )
+            for shown in undelivered_shown(rows, input_id)
+        )
     )
     delivery = shown_delivery(
         undelivered,

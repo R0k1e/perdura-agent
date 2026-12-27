@@ -54,7 +54,7 @@ async def test_code_replies_to_an_answer_on_the_channel_of_its_child(
             ),
         )
         inference.enqueue_for(_PARENT_GOAL, "The answer is acknowledged.")
-        inference.enqueue_for(_CHILD_GOAL, "Ready for the parent.")
+        inference.answer_opening(_CHILD_GOAL, "Ready for the parent.")
         inference.enqueue_for(
             _CHILD_GOAL,
             code_tool_turn(

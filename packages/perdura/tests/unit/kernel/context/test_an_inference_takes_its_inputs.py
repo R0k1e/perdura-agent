@@ -27,7 +27,11 @@ from perdura.kernel.context.admission_commands import (
     admission_commands,
     resolve_inference_configuration,
 )
-from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
+from perdura.kernel.context.code_run_state import (
+    InferenceAdmission,
+    InferencePhase,
+    InferenceTurnRecord,
+)
 from perdura.kernel.context.commands import (
     ADMIT_INFERENCE,
     AdmitInference,
@@ -242,6 +246,41 @@ async def test_one_context_answers_one_input_at_a_time(tmp_path):
     with pytest.raises(ContextCommandRefused, match="active Inference"):
         await _admit(store, "second")
     assert await store.everything() == before
+    await store.log.close()
+
+
+async def test_an_inference_no_model_answered_is_admitted_again(tmp_path):
+    """It keeps its identity and Skills, and takes what arrived beside its input."""
+
+    store = await _store(tmp_path, "first", "second")
+    first = await _admit(store, "first")
+    more = (await _admission(store, "first", "second")).model_copy(
+        update={"message_id": MessageId("again")}
+    )
+    await store.run(COMMANDS, ADMIT_INFERENCE, more, command_id="again")
+
+    again = await store.read(lambda rows: rows.get(INFERENCE, "answers-first"))
+    assert again is not None
+    assert again.origin == first.origin
+    assert again.additional_input_ids == (MessageId("second"),)
+    assert [pin.name for pin in again.execution_skills] == ["kept"]
+    assert set((await _claims(store)).values()) == {"answers-first"}
+
+    await store.step(
+        lambda tx: tx.put(
+            InferenceTurnRecord(
+                seq=1,
+                message_id=MessageId("turn"),
+                inference_id=OperationId("answers-first"),
+                turn=0,
+                completed_at=OccurredAt(6.0),
+                finish_reason="stop",
+                usages=(),
+            )
+        )
+    )
+    with pytest.raises(ContextCommandRefused, match="active Inference"):
+        await store.run(COMMANDS, ADMIT_INFERENCE, more, command_id="once-more")
     await store.log.close()
 
 

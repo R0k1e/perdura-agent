@@ -18,6 +18,7 @@ from perdura.kernel.context.rows import (
     INFERENCE,
     INPUT,
     MESSAGE,
+    TURN,
     context_of,
 )
 from perdura.kernel.context.section_rows import sections_head
@@ -80,7 +81,7 @@ def damaged_inferences(rows: RowReader) -> tuple[StoredRowInvalid, ...]:
 
 
 def held_inputs(rows: RowReader, inference_id: str) -> tuple[InboxEntry, ...]:
-    """The inputs a lost Inference took that nothing has ended."""
+    """The inputs an Inference took that nothing has ended."""
 
     return tuple(
         entry
@@ -90,6 +91,15 @@ def held_inputs(rows: RowReader, inference_id: str) -> tuple[InboxEntry, ...]:
         if not entry.ended
         and entry.claimed_by is not None
         and entry.claimed_by.kind is InputClaimKind.INFERENCE
+    )
+
+
+def has_answered(rows: RowReader, inference_id: OperationId) -> bool:
+    """Whether a model answered this Inference, so that work of it exists."""
+
+    return bool(
+        rows.keys(TURN, "inference", str(inference_id))
+        or rows.keys(CODE_RUN_RECORD, "inference", str(inference_id))
     )
 
 
@@ -202,6 +212,7 @@ _LAST_TWO = RowPage(limit=2, newest_first=True)
 __all__ = [
     "code_runs_of",
     "damaged_inferences",
+    "has_answered",
     "has_begun",
     "held_inputs",
     "how_code_ended",

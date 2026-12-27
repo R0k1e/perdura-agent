@@ -645,7 +645,7 @@ await me.dashboard.send(json.dumps({
         )
     ) as inference:
         await configure_local_provider(root, inference.port, monkeypatch)
-        inference.enqueue_for(child_route, "Ready for assigned work.")
+        inference.answer_opening(child_route, "Ready for assigned work.")
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
             parent_id = await permitted_personal_context(host)
@@ -900,7 +900,7 @@ await coordination.complete(title='Workspace check', files=[str(me.agentdir / 'w
             ),
         )
         inference.enqueue_for(workspace_route, "Workspace result delivered.")
-        inference.enqueue_for(worker_route, "Ready for assigned work.")
+        inference.answer_opening(worker_route, "Ready for assigned work.")
         inference.enqueue_for(
             worker_route,
             code_tool_turn(

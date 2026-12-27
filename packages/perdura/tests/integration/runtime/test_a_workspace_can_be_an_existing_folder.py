@@ -266,16 +266,20 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
                     if message.channel_id == parent_channel
                 ) == (child_request_id,)
                 assert child_state.work_items == ()
-                (opening,) = (
+                # The opening asks for an inference only before the request came.
+                openings = tuple(
                     admission
                     for admission in child_state.inferences
                     if admission.origin.operation_id != child_inference_id
                 )
-                assert opening.lifecycle is not None
-                assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
-                assert (
-                    child_state.code_runs_of(inference_public_id(opening.origin)) == ()
-                )
+                assert len(openings) <= 1
+                for opening in openings:
+                    assert opening.lifecycle is not None
+                    assert opening.lifecycle.phase is InferencePhase.SUCCEEDED
+                    assert (
+                        child_state.code_runs_of(inference_public_id(opening.origin))
+                        == ()
+                    )
             assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
             assert (folder / ".perdura" / "memory" / "shared.md").is_file()
             assert {path.name for path in folder.iterdir()} == {
