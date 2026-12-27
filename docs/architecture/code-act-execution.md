@@ -41,9 +41,10 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    terminal states, unknown outcomes included. The Host samples the injected
    runtime clock once for that fact; a parent-write retry reuses the same
    Command and never resamples. The model reads the settlement's rendering.
-   For a task that raises, the sandbox checks asyncio's unretrieved exception
-   flag after callbacks and their waiters have had a turn. If the CodeRun still
-   runs, one `code_run.still_running` reminder names the exception and line
+   When a task raises, the sandbox checks its registered completion callbacks
+   before asyncio clears them. A waiter other than the Runtime suppresses the
+   live reminder. If nobody waits and the CodeRun still runs, a
+   `code_run.still_running` reminder names the exception and line
    while the other coroutines continue, subject to `notify`. A later read can
    still take the exception. At settlement the first task failure still unread
    fails an otherwise successful CodeRun with its traceback. Cancellation of

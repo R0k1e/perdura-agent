@@ -34,7 +34,7 @@ broken = asyncio.create_task(produce(1))
 asyncio.create_task(produce(2))
 asyncio.create_task(consume())
 await stop.wait()
-assert isinstance(broken.exception(), ValueError)
+assert isinstance((await asyncio.gather(broken, return_exceptions=True))[0], ValueError)
 """
 
 
@@ -133,30 +133,81 @@ async def test_the_model_hears_of_a_broken_producer_while_the_queue_runs(
 
 
 @pytest.mark.parametrize(
-    "take",
+    ("take", "expected"),
     [
-        """try:
+        (
+            """try:
     async with asyncio.TaskGroup() as group:
         group.create_task(produce(1))
 except* ValueError:
     pass""",
-        """try:
+            "succeeded",
+        ),
+        (
+            """try:
     await asyncio.create_task(produce(1))
 except ValueError:
     pass""",
-        """task = asyncio.create_task(produce(1))
+            "succeeded",
+        ),
+        (
+            """task = asyncio.create_task(produce(1))
 await asyncio.wait([task])
 assert isinstance(task.exception(), ValueError)""",
-        """task = asyncio.create_task(produce(1))
+            "succeeded",
+        ),
+        (
+            """task = asyncio.create_task(produce(1))
 task.add_done_callback(lambda done: done.exception())""",
-        """results = await asyncio.gather(produce(1), asyncio.sleep(0), return_exceptions=True)
+            "succeeded",
+        ),
+        (
+            """tasks = [asyncio.create_task(produce(1))]
+tasks.extend(asyncio.create_task(stop.wait()) for _ in range(49))
+results = await asyncio.gather(*tasks, return_exceptions=True)
 assert isinstance(results[0], ValueError)""",
-        """task = asyncio.create_task(produce(1))
+            "succeeded",
+        ),
+        (
+            """tasks = [asyncio.create_task(produce(1)), asyncio.create_task(stop.wait())]
+done, _ = await asyncio.wait(tasks)
+assert any(isinstance(task.exception(), ValueError) for task in done)""",
+            "succeeded",
+        ),
+        pytest.param(
+            """tasks = [asyncio.create_task(produce(1)), asyncio.create_task(stop.wait())]
+await asyncio.wait(tasks)""",
+            "failed",
+            id="wait-without-retrieval",
+        ),
+        (
+            """tasks = [asyncio.create_task(produce(1)), asyncio.create_task(stop.wait())]
+async for task in asyncio.as_completed(tasks):
+    if task.exception():
+        assert isinstance(task.exception(), ValueError)""",
+            "succeeded",
+        ),
+        (
+            """broken = asyncio.create_task(produce(1))
+broken.add_done_callback(lambda task: None)
+await stop.wait()
+assert isinstance(broken.exception(), ValueError)""",
+            "succeeded",
+        ),
+        (
+            """results = await asyncio.gather(produce(1), asyncio.sleep(0), return_exceptions=True)
+assert isinstance(results[0], ValueError)""",
+            "succeeded",
+        ),
+        (
+            """task = asyncio.create_task(produce(1))
 task.cancel()""",
+            "succeeded",
+        ),
     ],
 )
 async def test_a_taken_exception_or_cancellation_adds_no_notice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, take: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, take: str, expected: str
 ) -> None:
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
@@ -164,11 +215,12 @@ async def test_a_taken_exception_or_cancellation_adds_no_notice(
             "Run the queue",
             _PIPELINE
             + """asyncio.create_task(consume())
-asyncio.create_task(produce(0))
-asyncio.create_task(produce(2))
+async def signal():
+    await asyncio.sleep(0)
+    await queue.put(9)
+asyncio.create_task(signal())
 """
-            + take
-            + "\nawait queue.put(9)",
+            + take,
             background=True,
         )
         script.when("Stop the queue", "stop.set()\nawait queue.put(10)")
@@ -180,5 +232,5 @@ asyncio.create_task(produce(2))
             await person.write(agent, "Stop the queue")
 
             runs = await _settled(person, agent, 2)
-            assert all(row["status"] == "succeeded" for row in runs)
+            assert sorted(row["status"] for row in runs) == [expected, "succeeded"]
             assert not _reminders(script)

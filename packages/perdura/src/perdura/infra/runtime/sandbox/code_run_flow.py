@@ -33,7 +33,6 @@ import traceback
 import types
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from operator import attrgetter
 from pathlib import Path
 from typing import IO, Any, Protocol, Unpack, runtime_checkable
@@ -120,6 +119,7 @@ _LOOP_BEAT_SECONDS = 0.2
 _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
 _TASK_FAILURE = attrgetter("_log_traceback", "_exception")
+_CALLBACKS = attrgetter("_callbacks")
 
 
 def _unretrieved(task: asyncio.Task[object]) -> BaseException | None:
@@ -220,6 +220,7 @@ class CodeRunTask(ContextHolder):
     stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
+    task_ended: asyncio.Event = field(default_factory=asyncio.Event)
     failed_tasks: list[asyncio.Task[object]] = field(default_factory=list)
     # Those of the calls it submitted; the others are its own.
     submitting: set[asyncio.Task[object]] = field(default_factory=set)
@@ -230,6 +231,11 @@ class CodeRunTask(ContextHolder):
     context: CodeRunContext | None = None
     # The MCP servers it connects before its code, by the Handle name.
     connect_mcp: Mapping[str, str] = field(default_factory=dict)
+
+    def release_task(self, task: asyncio.Task[object]) -> None:
+        self.tasks.discard(task)
+        self.submitting.discard(task)
+        self.task_ended.set()
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -321,11 +327,6 @@ class CodeRunHost:
             coroutine: Coroutine[object, object, object],
             **kwargs: Unpack[TaskOptions],
         ) -> asyncio.Future[object]:
-            task: asyncio.Future[object] = (
-                asyncio.Task(coroutine, loop=event_loop, **kwargs)
-                if previous is None
-                else previous(event_loop, coroutine, **kwargs)
-            )
             context = kwargs.get("context")
             scope = (
                 CURRENT_SUBMISSION_SCOPE.get()
@@ -333,16 +334,21 @@ class CodeRunHost:
                 else context.get(CURRENT_SUBMISSION_SCOPE)
             )
             run = None if scope is None else scope.code_run
+            submitting = submits_in(context)
+            if isinstance(run, CodeRunTask) and not submitting:
+                coroutine = self._watch(run, coroutine)
+            task: asyncio.Future[object] = (
+                asyncio.Task(coroutine, loop=event_loop, **kwargs)
+                if previous is None
+                else previous(event_loop, coroutine, **kwargs)
+            )
             if isinstance(run, CodeRunTask) and isinstance(task, asyncio.Task):
                 # So that me.get, me.context and open() ask the Host from here too.
                 greenback.bestow_portal(task)
                 run.tasks.add(task)
-                if submits_in(context):
+                task.add_done_callback(run.release_task)
+                if submitting:
                     run.submitting.add(task)
-                    task.add_done_callback(run.tasks.discard)
-                    task.add_done_callback(run.submitting.discard)
-                else:
-                    task.add_done_callback(partial(self._task_ended, run))
             return task
 
         loop.set_task_factory(create_task)
@@ -376,21 +382,28 @@ class CodeRunHost:
         self.monitor.start()
         self.installed = True
 
-    def _task_ended(self, run: CodeRunTask, task: asyncio.Task[object]) -> None:
-        run.tasks.discard(task)
-        if _unretrieved(task) is None:
-            return
-        run.failed_tasks.append(task)
-        # Let the other callbacks run and the waiters they wake resume.
-        loop = task.get_loop()
-        loop.call_soon(loop.call_soon, partial(self._tell_task_failure, run, task))
+    async def _watch(
+        self, run: CodeRunTask, coroutine: Coroutine[object, object, object]
+    ) -> object:
+        try:
+            return await coroutine
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            task = asyncio.current_task()
+            if task is not None and task is not run.main:
+                run.failed_tasks.append(task)
+                # CPython clears the callbacks before invoking any of them.
+                callbacks = _CALLBACKS(task) or ()
+                if not any(callback != run.release_task for callback, _ in callbacks):
+                    task.get_loop().call_soon(self._tell_task_failure, run, task)
+            raise
 
     def _tell_task_failure(self, run: CodeRunTask, task: asyncio.Task[object]) -> None:
         if self.runs.get(run.token) is not run or run.cancel_requested:
             return
         error = _unretrieved(task)
         if error is None:
-            run.failed_tasks.remove(task)
             return
         _, line = _agent_traceback(error, run)
         failure = CodeRunTaskFailure(
@@ -680,7 +693,8 @@ async def _await_scope(host: CodeRunHost, run: CodeRunTask) -> None:
             write_msg(
                 host.ctx, {"type": CODE_RUN_OWN_END, "submission_token": run.token}
             )
-        await asyncio.wait(own or pending)
+        await run.task_ended.wait()
+        run.task_ended.clear()
 
 
 def _unobserved_failure(run: CodeRunTask) -> BaseException | None:
