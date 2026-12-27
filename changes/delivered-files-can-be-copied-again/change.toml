@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "delivered-files-can-be-copied-again"
+
+[change.source]
+kind = "agent_direction"
+summary = "In v0.1.4 an Agent could list the files an Agent it opened had delivered and copy one into its own files, with AgentHandle.deliveries() and AgentHandle.fetch(). Both methods are gone from the Handle, although the Host still answers both operations. The files of a delegated task reach the delegator by themselves; the files of work a person gave a workspace directly do not, so Personal cannot read or forward them."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner's standing decision is that this consolidation loses no function users have. On 2026-12-27 the coordinating Agent, not the owner, applied it to these two methods and asked for them with the names, arguments and results v0.1.4 had. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Agent lists the files an Agent it opened delivered and copies one into its own files, whoever gave the work."
+acceptance = ["deliveries() and fetch(delivery, to=None) take the arguments and give the results of v0.1.4, and hooks know both calls by their released names.", "A file of work a person gave a workspace directly is listed and copied by the Agent that opened the workspace, on a real Host.", "Only the Agent that opened an Agent may do either; another caller is refused.", "No clock ends either call."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "What a workspace delivered under v0.1.4 can still be listed and copied after the upgrade."
+acceptance = ["A store v0.1.4 wrote, with delivered files, is upgraded and the files are listed and copied."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A delivered file has one record and one way to read it."
+acceptance = ["Taking the files of a delegated task and copying a listed file find the version and its stored bytes through one function."]
+
+[change.contract.autonomy]
+allowed = ["Move the lookup of a delivered file to the module that owns result rows"]
+requires_confirmation = ["Losing any user-visible feature or anything a released store kept", "Removing a name of the Plugin interface"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Show both losses on a real Host, declare the two methods again on the Handle with their manual text and shape, and let the end of a delegated task read delivered files through the same function."
