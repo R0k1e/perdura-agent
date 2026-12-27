@@ -80,6 +80,11 @@ from perdura.kernel.context.work.refusal_sentences import (
     over_long_cancel_note_sentence,
     phase_refusal_sentence,
 )
+from perdura.kernel.context.work.result_rows import (
+    latest_version,
+    store_publication,
+    store_version,
+)
 from perdura.kernel.context.work.returns import WorkReturnRefused, check_work_return
 from perdura.kernel.context.work.runtime_message import message
 from perdura.kernel.context.work.state import (
@@ -91,7 +96,7 @@ from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.context.work.wait_rows import end_waits, wait_ended
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import CommandId, CommandName, MessageId, WorkItemId
 
@@ -410,8 +415,7 @@ def _publish(
     files = {file.path: file for file in data.files}
     for index, file in enumerate(files.values()):
         digest = registered_resource(tx, file.resource.resource_id).digest
-        page = RowPage(lookup=("path", file.path), limit=1, newest_first=True)
-        stored = next((row for _, row in tx.page(RESULT_VERSION, page)), None)
+        stored = latest_version(tx, file.path)
         head = None if stored is None else stored.version
         if (
             stored is not None
@@ -420,11 +424,7 @@ def _publish(
             and registered_resource(tx, head.file.resource.resource_id).digest == digest
         ):
             refs.append(head.ref)
-            if title != stored.title:
-                tx.put(stored.model_copy(update={"retitled": title}))
             continue
-        if stored is not None:
-            tx.put(stored.model_copy(update={"superseded": True}))
         version_id = derive_message_id(CommandId(f"result:{data.message_id}"), index)
         version = PublishedResult(
             ref=ResultVersionRef(
@@ -441,11 +441,13 @@ def _publish(
             work_item_id=data.work_item_id,
         )
         refs.append(version.ref)
-        tx.put(
+        store_version(
+            tx,
             StoredResultVersion(
                 seq=next_number(tx, RESULT_VERSION, lambda row: row.seq),
                 version=version,
-            )
+            ),
+            stored,
         )
         tx.append(
             message(RESULT_VERSION_PUBLISHED, version_id, data.occurred_at, version)
@@ -453,11 +455,12 @@ def _publish(
     publication = ResultPublication(
         refs=tuple(refs), title=title, work_item_id=data.work_item_id
     )
-    tx.put(
+    store_publication(
+        tx,
         StoredResultPublication(
             seq=next_number(tx, RESULT_PUBLICATION, lambda row: row.seq),
             publication=publication,
-        )
+        ),
     )
     return publication
 

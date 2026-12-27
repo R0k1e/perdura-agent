@@ -139,7 +139,7 @@ def _latest_result(rows: RowReader) -> ContextResultObservation | None:
         return ContextResultObservation(
             ref=version.ref,
             at=version.occurred_at,
-            title=row.title or version.ref.name,
+            title=row.attribution.title or version.ref.name,
             resources=(
                 ResourceAttachment(
                     resource_id=version.file.resource.resource_id, name=version.ref.name

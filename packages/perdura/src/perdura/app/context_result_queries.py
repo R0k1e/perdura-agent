@@ -206,8 +206,8 @@ def _files(
         published_result_view(
             row.version,
             registered_resource(rows, row.version.file.resource.resource_id).media_type,
-            title=row.title,
-            work_item_id=row.version.work_item_id,
+            title=row.attribution.title,
+            work_item_id=row.attribution.work_item_id,
         )
         for row in versions
     )

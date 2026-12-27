@@ -32,6 +32,11 @@ from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.rows import ContextTransaction
 from perdura.kernel.context.work.messages import WORK_CANCELLED, WORK_COMPLETED
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
+from perdura.kernel.context.work.result_rows import (
+    latest_version,
+    store_publication,
+    store_version,
+)
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.messaging.rows import RowReader, StoredKind
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -470,12 +475,14 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
         rows.put(kinds.WORK_ITEM, _work_item(record.fields, clocks.get(record.key)))
     for end in _work_ends(connection, ContextId(owner.owner_id)):
         rows.put_row(end)
+    tx = ContextTransaction(SQLiteRows(connection, owner.position), owner.position)
     for body in _results(connection, "result_version"):
-        rows.put(kinds.RESULT_VERSION, body)
+        version = kinds.RESULT_VERSION.parse(json.dumps(body))
+        store_version(tx, version, latest_version(tx, version.version.file.path))
     for body in _results(connection, "result_publication"):
-        rows.put(kinds.RESULT_PUBLICATION, body)
+        store_publication(tx, kinds.RESULT_PUBLICATION.parse(json.dumps(body)))
     write_context_entries(
-        ContextTransaction(SQLiteRows(connection, owner.position), owner.position),
+        tx,
         calls,
         connection,
     )

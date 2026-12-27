@@ -11,14 +11,43 @@ from perdura.kernel.context.rows import (
     RESOURCE,
     RESULT_VERSION,
     WORK_ITEM,
+    ContextTransaction,
 )
 from perdura.kernel.context.work.publications import (
     PublishedResult,
+    StoredResultPublication,
     StoredResultVersion,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId, MessageId, WorkItemId
+
+
+def latest_version(rows: RowReader, path: str) -> StoredResultVersion | None:
+    page = RowPage(lookup=("path", path), limit=1, newest_first=True)
+    return next((row for _, row in rows.page(RESULT_VERSION, page)), None)
+
+
+def store_version(
+    tx: ContextTransaction,
+    version: StoredResultVersion,
+    previous: StoredResultVersion | None,
+) -> None:
+    if previous is not None:
+        tx.put(previous.model_copy(update={"superseded": True}))
+    tx.put(version)
+
+
+def store_publication(tx: ContextTransaction, stored: StoredResultPublication) -> None:
+    publication = stored.publication
+    for ref in publication.refs:
+        version = result_version(tx, ref.version_id)
+        if version is None or version.version.ref != ref:
+            raise LookupError(f"Result version is absent: {ref.version_id}")
+        delivered = version.delivered_by(publication)
+        if delivered is not version:
+            tx.put(delivered)
+    tx.put(stored)
 
 
 def result_version(

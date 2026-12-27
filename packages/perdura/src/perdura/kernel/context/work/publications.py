@@ -19,23 +19,22 @@ def delivery_id(version_id: MessageId) -> str:
     return f"result:{version_id}"
 
 
-class PublishedResult(BaseModel):
+class Attribution(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    title: str | None = None
+    work_item_id: WorkItemId | None = None
+
+
+class PublishedResult(Attribution):
     ref: ResultVersionRef
     file: PublicationFile
     occurred_at: OccurredAt
     run_id: RunId | None
-    title: str | None = None
-    work_item_id: WorkItemId | None = None
 
 
-class ResultPublication(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
+class ResultPublication(Attribution):
     refs: tuple[ResultVersionRef, ...]
-    title: str | None = None
-    work_item_id: WorkItemId | None = None
 
 
 class StoredResultVersion(BaseModel):
@@ -45,14 +44,29 @@ class StoredResultVersion(BaseModel):
 
     seq: int
     version: PublishedResult
-    # The title its WorkItem last delivered it under, once that has changed.
-    retitled: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery: Attribution | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Whether a later version of the same path was delivered.
     superseded: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
-    def title(self) -> str | None:
-        return self.version.title if self.retitled is None else self.retitled
+    def attribution(self) -> Attribution:
+        return self.version if self.delivery is None else self.delivery
+
+    def delivered_by(self, publication: ResultPublication) -> "StoredResultVersion":
+        if (publication.title, publication.work_item_id) == (
+            self.attribution.title,
+            self.attribution.work_item_id,
+        ):
+            return self
+        return self.model_copy(
+            update={
+                "delivery": Attribution(
+                    title=publication.title, work_item_id=publication.work_item_id
+                )
+            }
+        )
 
 
 class ResultFigures(BaseModel):
