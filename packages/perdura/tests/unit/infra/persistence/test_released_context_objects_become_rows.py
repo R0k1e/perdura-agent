@@ -161,7 +161,6 @@ def test_the_work_of_an_agent_is_in_its_context_once_and_in_order(
     head = rows.get(SECTIONS, "singleton")
     assert head is not None
     assert head.seeded
-    assert head.carried_steps == len(worked)
     tables = {
         name
         for (name,) in released.execute("SELECT name FROM sqlite_schema").fetchall()

@@ -175,13 +175,7 @@ def write_context_entries(
         (posted.occurred_at, message_reference(context, posted))
         for posted in tx.all(MESSAGE)
     ]
-    tx.put(
-        ContextSectionsHead(
-            version=version,
-            seeded=True,
-            carried_steps=work[-1][0].seq + 1 if work else 0,
-        )
-    )
+    tx.put(ContextSectionsHead(version=version, seeded=True))
     called = called_with(connection, version=version)
     if called is not None:
         tx.put(

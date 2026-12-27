@@ -1,7 +1,7 @@
 """The fact by which development builds recorded that released Steps were carried.
 
-The upgrade writes the entries of released Steps itself. The name stays readable
-for a log that holds the fact.
+The upgrade writes the entries of released Steps itself. A log of the current format
+that holds the fact does not read without its name.
 """
 
 from __future__ import annotations

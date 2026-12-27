@@ -7,6 +7,7 @@ from perdura.kernel.context.context_sections import (
     StagedMaintenance,
 )
 from perdura.kernel.context.maintenance_effect import measure_maintenance
+from perdura.kernel.context.rows import SECTIONS
 from perdura.primitive.identities import OperationId
 
 
@@ -42,3 +43,9 @@ def test_only_what_the_revision_removed_or_rewrote_is_folded() -> None:
     assert effect.folded_ref_count == 2
     assert effect.before_tokens == (17 + 300 + 300) // 3
     assert effect.after_tokens == (17 + 6 + 1) // 3
+
+
+def test_a_head_of_a_development_build_reads_without_its_count_of_steps() -> None:
+    head = SECTIONS.decode("singleton", '{"version":3,"seeded":true,"carried_steps":9}')
+
+    assert head == ContextSectionsHead(version=3, seeded=True)
