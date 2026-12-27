@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "a-page-asks-each-store-once"
+
+[change.source]
+kind = "human_direction"
+summary = "The first comparison with 0.1.4 on one store of released data shows the pages of the Dashboard slower. Counted on eight Contexts at rest, the activity page opens one store 276 times, the list of applications opens stores 70 times and the list of Workspaces 35 times, where 0.1.4 opened none."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Ordered by the coordinating Agent on 2026-12-27, who approved this scope. The repository owner has not confirmed it separately."
+
+[change.contract]
+version = 1
+approved_base = "f47c767cac6425493acb2b0257371f767911a06b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "One request of a page opens the store of a Context once for all it asks of it."
+acceptance = ["The number of opens grows neither with the entries of a page nor with the questions per Workspace.", "Each question still answers from the last commit, and no answer is kept beside the store.", "A test holds the counts, not the time."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The pages show what they showed."
+acceptance = ["A Context that cannot be read is named as unavailable and takes no other with it.", "A delete touches no store that is being read, and waits for no page."]
+
+[change.contract.autonomy]
+allowed = ["Change how the pages read a Context", "Choose names and wording"]
+requires_confirmation = ["Any relaxed expectation", "Any answer kept beside the store", "Any new stored form"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Hold a store open while a request asks it, and take from what a page has read already what it asked again."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001", "REQ-002"]
+action = "Count opens and statements of each page again, and compare the pages with 0.1.4 on the same store."
