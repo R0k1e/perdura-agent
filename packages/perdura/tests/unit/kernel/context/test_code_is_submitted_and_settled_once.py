@@ -66,6 +66,7 @@ from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.context_sections import (
     ContextEdit,
     ContextEditEntry,
+    ContextEntry,
     ContextSegmentEdit,
 )
 from perdura.kernel.context.control_commands import CONTROL_COMMANDS
@@ -85,7 +86,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     TURN,
 )
-from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.context.section_rows import read_sections, sections_head
 from perdura.kernel.context.source_rows import latest_read_of
 from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.execution.namespace_generation import (
@@ -442,9 +443,17 @@ async def test_a_context_edit_applies_only_when_its_code_finished(
     )
     settled = await _settled(store)
     assert settled.context_edit is None
-    tail = (await store.read(read_sections)).tail
-    assert any(entry.text == "Remember this." for entry in tail) is finished
-    assert bool(settled.context_notes) is not finished
+    pending = (await store.read(sections_head)).pending or ()
+    assert [
+        entry.text
+        for entry in pending
+        if isinstance(entry, ContextEntry) and entry.kind == "note"
+    ] == (["Remember this."] if finished else [])
+    assert settled.context_notes == (
+        ("Your tail edits take effect when the next Maintenance publishes.",)
+        if finished
+        else ("The CodeRun did not finish, so its me.context edits did not apply.",)
+    )
     await store.log.close()
 
 

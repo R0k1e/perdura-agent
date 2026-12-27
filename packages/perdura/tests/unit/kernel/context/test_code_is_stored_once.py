@@ -32,9 +32,10 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     ContextEntryRead,
     ContextSegmentEdit,
+    HeldEntry,
 )
 from perdura.kernel.context.rows import CODE_RUN, SECTION_ENTRY
-from perdura.kernel.context.section_rows import read_sections
+from perdura.kernel.context.section_rows import read_sections, sections_head
 from perdura.kernel.context.submitted_code import code_of, whole_answer
 from perdura.kernel.execution.models import text_sha256
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -139,6 +140,17 @@ async def _stored(context: LivedContext, code_run_id: str) -> ContextEntry | obj
     return held
 
 
+async def _edited(context: LivedContext) -> dict[str, HeldEntry]:
+    """The tail that the next Maintenance publishes, by the code or id it names."""
+
+    head = await context.store.read(sections_head)
+    assert head.pending is not None
+    return {
+        entry.code_run_id if isinstance(entry, CodeEntry) else entry.id: entry
+        for entry in head.pending
+    }
+
+
 async def test_the_context_names_code_until_the_agent_rewrites_it(
     tmp_path: Path,
 ) -> None:
@@ -174,9 +186,11 @@ async def test_the_context_names_code_until_the_agent_rewrites_it(
                 ),
             ),
         )
-        rewritten = await _stored(context, "one")
+        waiting = await _edited(context)
+        rewritten = waiting[edited.id]
         assert isinstance(rewritten, ContextEntry) and rewritten.text == "Counted."
-        assert isinstance(await _stored(context, "two"), CodeEntry)
+        assert isinstance(waiting["two"], CodeEntry)
+        assert isinstance(await _stored(context, "one"), CodeEntry)
         after = (await context.store.read(read_sections)).tail
         assert f'two "Count two"\n{_CODE}' in [entry.text for entry in after]
     finally:
@@ -245,13 +259,10 @@ async def test_an_edit_reads_no_code_it_leaves_as_it_was(tmp_path: Path) -> None
             ),
         )
 
-        after = {
-            row.entry.id: row.entry
-            for row in await context.store.read(lambda rows: rows.all(SECTION_ENTRY))
-        }
-        rewritten = after[said.id]
+        waiting = await _edited(context)
+        rewritten = waiting[said.id]
         assert isinstance(rewritten, ContextEntry) and rewritten.text == "Asked to go."
-        assert isinstance(await _stored(context, "one"), CodeEntry)
+        assert isinstance(waiting["one"], CodeEntry)
         with pytest.raises(ValueError, match="names code this Context does not hold"):
             await context.store.read(read_sections)
     finally:
