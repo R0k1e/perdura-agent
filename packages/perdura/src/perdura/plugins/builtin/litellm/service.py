@@ -1645,11 +1645,6 @@ class LiteLLMService:
                     ):
                         message["reasoning_content"] = item["reasoning_content"]
         if prompt_cache_directive is not None and self.provider == "anthropic":
-            # This route's own declared capability: the routing boundary and
-            # the block before the latest assistant, whose entry the next
-            # request reads because only that assistant replays thinking.
-            # Extended and retained-tail have no recorded live proof on this
-            # route, so they stay unrealized here.
             formatted_messages = list(
                 apply_anthropic_prompt_cache_directive(
                     formatted_messages,
@@ -1657,6 +1652,7 @@ class LiteLLMService:
                     realize=frozenset(
                         {
                             AnthropicCacheBoundaryKind.ROUTING,
+                            AnthropicCacheBoundaryKind.RETAINED_TAIL,
                             AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT,
                         }
                     ),

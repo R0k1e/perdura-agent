@@ -182,7 +182,7 @@ def _segment_cache_prefix(snapshot: AgentPromptSnapshot) -> AgentPromptCachePref
     """The three breakpoints of a five-section inference.
 
     The first user message holds the system section's Context part, the
-    standing context and the work history; the breakpoints end after each.
+    standing context and work history. The final breakpoint ends after the tail.
     The first is the routing boundary, so the cache key stays the same when
     Maintenance publishes new standing context or history.
     """
@@ -203,6 +203,7 @@ def _segment_cache_prefix(snapshot: AgentPromptSnapshot) -> AgentPromptCachePref
 
     routing = len(segments.agent)
     extended = segments.standing_end
+    through = (stable, *segments.tail)
     return AgentPromptCachePrefix(
         directive=PromptCacheDirective(
             message_index=1,
@@ -214,19 +215,21 @@ def _segment_cache_prefix(snapshot: AgentPromptSnapshot) -> AgentPromptCachePref
                 fingerprint=prefix(extended),
             ),
             retained_tail=PromptCacheBoundary(
-                message_index=1,
-                content_characters=len(stable),
+                message_index=len(through),
+                content_characters=len(through[-1]),
                 fingerprint=fingerprint_prompt_cache_retained_tail(
                     system_role=AgentProviderRole.SYSTEM.value,
                     system_content=system,
-                    messages_through_boundary=((AgentProviderRole.USER.value, stable),),
+                    messages_through_boundary=tuple(
+                        (AgentProviderRole.USER.value, text) for text in through
+                    ),
                     transcript_presentation=None,
                 ),
             ),
         ),
         stable_prompt_characters=len(system) + routing,
         extended_prompt_characters=len(system) + extended,
-        retained_tail_prompt_characters=len(system) + len(stable),
+        retained_tail_prompt_characters=len(system) + sum(map(len, through)),
     )
 
 

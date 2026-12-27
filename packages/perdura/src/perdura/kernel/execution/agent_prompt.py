@@ -66,9 +66,8 @@ class ContextSegmentsPrompt(BaseModel):
 
     The system section is the snapshot's static prompt. ``agent`` is the rest
     of the system section that names this Context; with ``standing`` and
-    ``history`` it forms the first user message, whose three ends are the
-    cache breakpoints. ``volatile`` -- the tail, current state and this
-    inference's input -- is the second user message and changes freely.
+    ``history`` it forms the first user message, followed by immutable tail blocks. The last user message carries current
+    state and this inference's input.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -76,6 +75,7 @@ class ContextSegmentsPrompt(BaseModel):
     agent: str = Field(min_length=1)
     standing: str = Field(min_length=1)
     history: str = Field(min_length=1)
+    tail: tuple[str, ...] = ()
     volatile: str = Field(min_length=1)
     # The images this inference's input carries, sent after the volatile text.
     media: tuple[MediaRefBlock, ...] = ()
@@ -226,6 +226,10 @@ def render_agent_provider_messages(
         return (
             *messages,
             AgentProviderMessage(role=AgentProviderRole.USER, content=segments.stable),
+            *(
+                AgentProviderMessage(role=AgentProviderRole.USER, content=block)
+                for block in segments.tail
+            ),
             AgentProviderMessage(
                 role=AgentProviderRole.USER,
                 content=interleaved_user_content(

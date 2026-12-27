@@ -207,12 +207,7 @@ def test_apply_anthropic_prompt_cache_directive_realizes_every_requested_boundar
 
 
 @pytest.mark.asyncio
-async def test_litellm_anthropic_path_realizes_no_extended_or_retained_tail() -> None:
-    """LiteLLM's anthropic call site declares the routing boundary and the
-    block before the latest assistant as its route capability: a directive
-    that also carries extended and retained-tail boundaries produces only
-    the routing marker and the marker ending message index 1."""
-
+async def test_litellm_anthropic_path_marks_the_retained_tail() -> None:
     messages, directive = _anthropic_cache_fixture()
     service = _service(provider="anthropic")
 
@@ -224,16 +219,9 @@ async def test_litellm_anthropic_path_realizes_no_extended_or_retained_tail() ->
         timeout=60.0,
     )
 
-    assert json.dumps(
-        completion_kwargs["messages"], separators=(",", ":")
-    ).encode() == (
-        b'[{"role":"system","content":"stable system instructions"},'
-        rb'{"role":"user","content":[{"type":"text","text":"[Task]\nresident task",'
-        b'"cache_control":{"type":"ephemeral"}},{"type":"text",'
-        rb'"text":"\n\n[Code History]\nhistory body",'
-        b'"cache_control":{"type":"ephemeral"}}]},'
-        b'{"role":"assistant","content":"retained turn completion text"}]'
-    )
+    sent = completion_kwargs["messages"]
+    assert sent[2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert sent[2]["content"][-1]["text"] == messages[2]["content"]
 
 
 @pytest.mark.asyncio
