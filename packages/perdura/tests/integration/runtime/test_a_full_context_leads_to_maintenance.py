@@ -774,3 +774,50 @@ async def test_notes_leave_room_for_the_next_crossing(tmp_path: Path) -> None:
             p for p in server.received_payloads if _MAINTENANCE in _input(p)
         )
         assert "characters" in _input(maintenance)
+
+
+@pytest.mark.parametrize("window, output", [(8000, 300), (64000, 9000)])
+async def test_a_backlog_keeps_its_shown_start_across_restart(
+    tmp_path: Path, window: int, output: int
+) -> None:
+    turns = tuple(
+        code_tool_turn(f"Step {i}", f"print('part {i}', 'x' * {output})")
+        for i in range(32)
+    )
+    with _Pages((*turns, "Finished.", *("Noted." for _ in range(8)))) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Write the parts")
+            for i in range(4):
+                await converse(host, context, f"Read part {i}")
+        async with open_lane_host(tmp_path) as host:
+            for i in range(4, 8):
+                await converse(host, context, f"Read part {i}")
+
+        previous = b""
+        breaks = []
+        oversized = []
+        pages = 0
+        for i, payload in enumerate(server.received_payloads):
+            if _size(payload) > (window - payload["max_tokens"]) * _CHARS_PER_TOKEN:
+                oversized.append((i, _size(payload)))
+            if _MAINTENANCE in _input(payload):
+                previous = b""
+                pages += "[Tail continues:" in str(payload)
+                continue
+            messages = payload["messages"]
+            end = next(
+                j for j, m in enumerate(messages) if "[Current state]" in m["content"]
+            )
+            prefix = b"".join(
+                json.dumps(m, ensure_ascii=False).encode() for m in messages[:end]
+            )
+            if previous and not prefix.startswith(previous):
+                breaks.append(i)
+            previous = prefix
+        assert not server.unserved_turns
+        assert not breaks and not oversized, (breaks, oversized, pages)
+        assert pages >= 2

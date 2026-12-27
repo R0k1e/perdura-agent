@@ -356,6 +356,7 @@ class ContextCodeInferenceExecutor:
                     inference_origin=origin,
                     maintenance=maintenance,
                     budget_chars=room.budget,
+                    input_limit=room.input_limit,
                     progress_limit=self.execution.max_code_runs_without_progress,
                     continues=asked.continues,
                     skill_pins=admission.execution_skills,

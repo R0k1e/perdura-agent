@@ -166,6 +166,7 @@ async def test_first_request_seals_the_retained_tail_even_without_an_arrival(
         ),
         whole_chars=1000,
         through=12,
+        shown_through=12,
         window=10,
         half_budget=10000,
         changes=(),

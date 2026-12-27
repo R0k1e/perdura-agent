@@ -358,11 +358,12 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     "refresh": False,
                     "folded_refs": (),
                     "full": data.full,
+                    "above_budget": head.above_budget and not sending.can_fold,
                     "window": sending.window,
                     "half_budget": sending.half_budget,
-                    "budget_base": sending.budget_base,
-                    "blocks": (*head.blocks, sending.through)
-                    if not head.blocks or sending.through > head.blocks[-1]
+                    "blocks": (*head.blocks, sending.shown_through)
+                    if sending.shown_through is not None
+                    and (not head.blocks or sending.shown_through > head.blocks[-1])
                     else head.blocks,
                 }
             )

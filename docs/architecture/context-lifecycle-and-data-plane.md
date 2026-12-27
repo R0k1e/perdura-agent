@@ -304,7 +304,7 @@ and the budget set by the model's
 `CONTEXT_OVERFLOW` rejection use Maintenance. A size crossing on the first
 request of an inference needs an entry due to leave or notes due to shorten.
 A message named by the input still travels with the work after retirement.
-An inline result can be fitted anew on continuation. More than `observation_window_ceiling` model steps
+An inline result that crosses the mark ends the inference before the next request. More than `observation_window_ceiling` model steps
 (default 40) triggers the same path. A step is one model answer, with or without code. Inputs, code and late
 results add no steps. Work continues after Maintenance, including when the
 crossing occurs inside an inference.
@@ -337,11 +337,8 @@ characters for standing context and history. A failed or interrupted Maintenance
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
-budget request is dropped. When Maintenance ends with a mark still exceeded,
-the next crossing counts new steps or growth in the request from that point.
-After publication or failure, the mark is the larger of the budget and
-the whole size of the first request after Maintenance plus a quarter of
-the budget. The
+budget request is dropped. The high mark stays at the budget. The first request after publication
+reserves a quarter for growth. The
 answer reserves at most half the model window. At the first request and
 publication, the system section lists names and points to `man(target)`
 when the full catalog would crowd out notes or history. A change of layout
@@ -353,9 +350,12 @@ meanwhile wait for the next inference, and running code is not affected.
 
 Idle Maintenance counts only characters due to leave against
 `maintenance_idle_min_tail_chars`. The Agent can request Maintenance
-with `await me.maintain(reason)`. The Runtime omits older entries only
-when the request exceeds the model window less the answer limit. It
-names the omitted entries and `me.history` reads the records.
+with `await me.maintain(reason)`. The first request of a Context and the first after publication choose
+the newest suffix that fits alongside the other sections in three quarters
+of the budget. The start and the line naming earlier entries stay fixed
+across restarts. New blocks follow the sealed ones. Earlier entries remain
+in `me.context.tail` and the next Maintenance shows them first. The budget
+never exceeds the model window less the answer limit.
 
 Entries leave the context at publication, and some CodeRuns
 never had one. After the tail the prompt therefore counts the messages and

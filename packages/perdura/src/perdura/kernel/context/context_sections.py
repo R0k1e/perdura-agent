@@ -214,6 +214,7 @@ class PromptPrefix(BaseModel):
     standing: str
     history: str
     told: tuple[tuple[str, str], ...]
+    tail_start: int | None = None
 
     def after(self, changes: tuple[PromptChange, ...]) -> Self:
         told = dict(self.told)
@@ -233,7 +234,7 @@ class PromptSending(BaseModel):
     through: int
     window: int
     half_budget: int | None
-    budget_base: int | None = None
+    shown_through: int | None = None
     changes: tuple[ContextEntry, ...]
     can_fold: bool = True
     unshown: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -295,11 +296,11 @@ class ContextSectionsHead(BaseModel):
     # The version the latest Maintenance published, 0 before any.
     published_version: int = Field(default=0, ge=0)
     maintenance_end: int = 0
-    budget_base: int | None = 0
     prefix: PromptPrefix | None = None
     refresh: bool = False
     folded_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     full: bool = False
+    above_budget: bool = False
     step_start: int = 1
     blocks: tuple[int, ...] = ()
     steps: tuple[int, ...] = ()

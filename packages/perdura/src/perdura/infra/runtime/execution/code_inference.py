@@ -189,6 +189,7 @@ class RegistryCodeInference:
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance: bool = False,
         budget_chars: int | None = None,
+        input_limit: int | None = None,
         sending: PromptSending | None = None,
         steps_left: int | None = None,
         progress_limit: int = 5,
@@ -201,18 +202,9 @@ class RegistryCodeInference:
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
         # Maintenance is what a full context waits for, so it never waits itself.
         full_origin = None if maintenance or not looping else inference_origin
-        request_chars = (
-            sending.whole_chars
-            if sending is not None
-            else _request_chars(snapshot.provider_messages)
-        )
-        mark = budget_chars
-        if sending is not None and budget_chars is not None:
-            base = sending.budget_base
-            if base is None:
-                base = request_chars
-                sending = sending.model_copy(update={"budget_base": base})
-            mark = max(budget_chars, base + budget_chars // 4)
+        request_chars = _request_chars(snapshot.provider_messages)
+        if sending is not None and not maintenance and sending.can_fold:
+            request_chars = max(request_chars, sending.whole_chars)
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.
@@ -224,7 +216,7 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
-            over_budget = mark is not None and request_chars > mark
+            over_budget = budget_chars is not None and request_chars > budget_chars
             if not turn and sending is not None and not sending.can_fold:
                 over_budget = False
             full = over_budget or (steps_left is not None and turn >= steps_left)
@@ -257,6 +249,18 @@ class RegistryCodeInference:
                         "the observation window or context budget was exceeded",
                         admission_deadline(),
                         progress_limited=not tools_open,
+                    )
+                if input_limit is not None and request_chars > input_limit:
+                    summary = "The request exceeds the model input limit"
+                    raise InferenceRequestFailed(
+                        summary,
+                        agent_sentence=stated_text_sentence(
+                            None,
+                            summary,
+                            FailureClause.DID_NOT_COMPLETE,
+                            subject="This Agent",
+                        ),
+                        model_failure=None,
                     )
                 if self.require_model is not None:
                     self.require_model(model_id)

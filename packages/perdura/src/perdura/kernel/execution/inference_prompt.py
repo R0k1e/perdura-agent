@@ -215,8 +215,6 @@ _HELPER_PROTOCOL = (
     " Workspace, and await child.delegate(task, returns=...) gives it work."
 )
 _OMITTED_ID_LIMIT = 40
-# What the message to answer keeps in a prompt that has no room for it.
-_ANSWERED_LEAST_CHARS = 4_000
 
 
 @dataclass(frozen=True)
@@ -433,7 +431,7 @@ def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
             f"page ({listed}). Read them with me.context.tail in code.]"
         )
     return (
-        f"[{len(omitted)} earlier tail entries omitted to fit the model input limit: "
+        f"[{len(omitted)} earlier tail entries omitted to fit the context budget: "
         f"{listed}. me.context.tail in code holds them whole, and "
         'me.history(refs=entry["sources"]) reads what each was made from.]'
     )
@@ -465,13 +463,13 @@ def _unnamed_records(rows: RowReader, entries: Iterable[ContextEntry]) -> str:
 
 
 def _answered_within(entry: ContextEntry, room: int) -> ContextEntry:
-    """The answered message in this room, and some of it even without room."""
+    """The answered message in the room left by the sealed blocks."""
 
     where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
     overhead = len(entry.id) + len(entry.kind) + 200
     text = fold_text(
         entry.text,
-        limit=max(_ANSWERED_LEAST_CHARS, room - overhead),
+        limit=max(1, room - overhead),
         keep=Keep.START,
         where=where,
     ).text
@@ -515,47 +513,46 @@ def _notes_room(
     )
 
 
-def _fit_tail(
-    tail: tuple[ContextEntry, ...],
-    sizes: tuple[int, ...],
-    *,
-    fixed: int,
-    budget_chars: int | None,
-    maintenance: bool,
-) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
-    """Maintenance keeps the first page, other requests the newest entries."""
+def _tail_start(tail: tuple[ContextEntry, ...], room: int) -> int:
+    """Choose the newest suffix once, when the beginning is frozen."""
 
-    if budget_chars is None:
-        return tail, ()
-    if fixed + sum(sizes) <= budget_chars:
-        return tail, ()
-    room = budget_chars - fixed
-    kept: list[int] = []
-    order = range(len(tail)) if maintenance else range(len(tail) - 1, -1, -1)
-    for index in order:
-        if room - sizes[index] < 0:
-            break
-        room -= sizes[index]
-        kept.append(index)
-    keep = set(kept)
-    shown = tuple(entry for index, entry in enumerate(tail) if index in keep)
-    if maintenance and not shown and tail:
-        entry = tail[0]
-        where = next_call(
-            f"next(e for e in me.context.tail if e['id'] == {entry.id!r})"
-        )
-        limit = (
-            room
-            - (sizes[0] - len(entry.text))
-            - len(omission_line(len(entry.text), where))
-            - 2
-        )
-        if limit > 0:
-            text = fold_text(entry.text, limit=limit, keep=Keep.START, where=where).text
-            shown = (entry.model_copy(update={"text": text}),)
-            keep.add(0)
-    omitted = tuple(entry.id for index, entry in enumerate(tail) if index not in keep)
-    return shown, omitted
+    for index in range(len(tail) - 1, -1, -1):
+        room -= _entry_chars(tail[index])
+        if room < 0:
+            return index + 1
+    return 0
+
+
+def _page(
+    tail: tuple[ContextEntry, ...], room: int, *, sealed: int
+) -> tuple[ContextEntry, ...]:
+    """Keep sealed blocks whole and take new entries in order."""
+
+    for index, entry in enumerate(tail):
+        room -= _entry_chars(entry)
+        if room < 0 and entry.version > sealed:
+            return tail[:index]
+    return tail
+
+
+def _maintenance_page(
+    tail: tuple[ContextEntry, ...], room: int
+) -> tuple[ContextEntry, ...]:
+    page = _page(tail, room, sealed=-1)
+    if page or not tail:
+        return page
+    entry = tail[0]
+    where = next_call(f"next(e for e in me.context.tail if e['id'] == {entry.id!r})")
+    limit = (
+        room
+        - (_entry_chars(entry) - len(entry.text))
+        - len(omission_line(len(entry.text), where))
+        - 2
+    )
+    if limit <= 0:
+        return ()
+    text = fold_text(entry.text, limit=limit, keep=Keep.START, where=where).text
+    return (entry.model_copy(update={"text": text}),)
 
 
 def is_first_inference(
@@ -596,8 +593,8 @@ def render_inference_prompt(
 ) -> RenderedInference:
     """Render the frozen beginning, sealed blocks and current state.
 
-    The budget governs Maintenance and the room for state. The model input
-    limit governs the last-resort page of the tail.
+    A publication opens a new prefix. The first request chooses its tail
+    start, and subsequent requests seal only newly shown entries.
     """
 
     view = read_sections(rows)
@@ -668,12 +665,26 @@ def render_inference_prompt(
     room = budget_chars
     if budget_chars is not None and publishing:
         room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
+        if sum(map(_entry_chars, tail)) <= budget_chars // 2:
+            room = budget_chars * 3 // 4 - fixed_prefix - len(state_text) - len(current)
     elif budget_chars is not None and view.head.prefix is None:
         room = budget_chars - fixed_prefix - len(state_text) - len(current) - asked
     if room is not None and notes:
         room -= len(_render_entries(notes))
     system, catalog = _system_text(facts, room)
     fixed_prefix += len(system)
+    if window_chars is not None and (view.head.prefix is None or view.head.refresh):
+        available = (
+            window_chars
+            - fixed_prefix
+            - len(state_text)
+            - len(current)
+            - min(asked, window_chars // 4)
+        )
+        if available < 0:
+            before = len(instructions.text)
+            instructions = _answered_within(instructions, before + available)
+            fixed_prefix += len(instructions.text) - before
     notes_room = None
     if budget_chars is not None and publishing:
         notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
@@ -743,13 +754,22 @@ def render_inference_prompt(
     )
     if view.head.folded_refs and not maintenance:
         room = (
-            max(0, window_chars - fixed - asked - _LAYOUT_CHARS)
-            if window_chars is not None
+            max(
+                0,
+                budget_chars * 3 // 4
+                - fixed
+                - asked
+                - len(_render_entries(shown_notes))
+                - 100,
+            )
+            if budget_chars is not None
             else sum(len(ref) + 1 for ref in view.head.folded_refs)
         )
         tail_size = sum(map(_entry_chars, tail))
         if tail_size <= room:
-            room = max(0, room - tail_size - len(_render_entries(shown_notes)) - 100)
+            room -= tail_size
+        elif budget_chars is not None:
+            room = min(room, budget_chars // 8)
         refs, left = keep_rows(view.head.folded_refs, char_limit=room)
         folded = "[Folded records]\n" + "\n".join(refs)
         if left:
@@ -772,13 +792,19 @@ def render_inference_prompt(
     )
     tail = (*tail, *changes)
     fixed = (
-        len(prefix.system)
-        + len(prefix.agent)
+        len(prefix.agent)
         + len(prefix.standing)
         + len(prefix.history)
         + sum(map(len, changing))
         + len(facts.media) * MEDIA_CHARS
     )
+    if (
+        not maintenance
+        or window_chars is None
+        or fixed + len(prefix.system) + _LAYOUT_CHARS < window_chars
+    ):
+        system = prefix.system
+    fixed += len(system)
     # What code showed that the input brings and no answered request carried
     # goes with the input: as much as fits, in order, and the rest named so
     # the model can show it again.
@@ -804,8 +830,31 @@ def render_inference_prompt(
         shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
         changing = (*changing, shown_text)
         fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
-    sizes = tuple(map(_entry_chars, tail))
-    whole_chars = fixed + _LAYOUT_CHARS + sum(sizes)
+    fixed += _LAYOUT_CHARS
+    limit = window_chars if window_chars is not None else budget_chars
+    room = None if limit is None else limit - fixed
+    if maintenance:
+        shown = (
+            tail
+            if limit is None
+            else _maintenance_page(tail, limit - fixed - limit // 16)
+        )
+        measured = shown
+        omitted = tuple(entry.id for entry in tail[len(shown) :])
+    else:
+        start = prefix.tail_start
+        if start is None:
+            start = 0
+            if window_chars is not None:
+                target = window_chars if budget_chars is None else budget_chars * 3 // 4
+                start = _tail_start(tail, target - fixed)
+            prefix = prefix.model_copy(update={"tail_start": start})
+        omitted = tuple(entry.id for entry in tail[:start])
+        candidates = tail[start:]
+        sealed = view.head.blocks[-1] if view.head.blocks else -1
+        shown = candidates if room is None else _page(candidates, room, sealed=sealed)
+        measured = tail if not head.maintenance_end else candidates
+    whole_chars = fixed + sum(map(_entry_chars, measured))
     if state != current_state:
         whole_chars += len(_render_state(state)) - len(_render_state(current_state))
     if notes != shown_notes and not view.head.refresh:
@@ -815,13 +864,6 @@ def render_inference_prompt(
             MEDIA_CHARS if item.media is not None else len(item.text or "")
             for item in delivery.left_out
         )
-    shown, omitted = _fit_tail(
-        tail,
-        sizes,
-        fixed=fixed + _LAYOUT_CHARS,
-        budget_chars=window_chars,
-        maintenance=maintenance,
-    )
     visible = {entry.id for entry in shown}
     if maintenance_body is not None:
         leaving = tuple(entry_id for entry_id in leaving if entry_id in visible)
@@ -842,24 +884,22 @@ def render_inference_prompt(
         entry for entry in named.entries.values() if entry.id not in visible
     )
     if missing:
-        omitted_ids = set(omitted)
+        present = {entry.id for entry in measured}
         whole_chars += sum(
-            _entry_chars(entry) for entry in missing if entry.id not in omitted_ids
+            _entry_chars(entry) for entry in missing if entry.id not in present
         )
     can_fold = True
     if not maintenance and budget_chars is not None and whole_chars > budget_chars:
         _, departing = retirement(rows, head)
         inputs = {entry.id for entry in named.entries.values()}
         leaving_ids = {row.entry.id for row in departing}
-        room = _notes_room(budget_chars, fixed_prefix, tail, leaving_ids)
-        can_fold = (
-            bool(leaving_ids - inputs) or len(_render_entries(shown_notes)) > room
+        notes_limit = _notes_room(budget_chars, fixed_prefix, tail, leaving_ids)
+        can_fold = not head.above_budget and (
+            bool(leaving_ids - inputs)
+            or len(_render_entries(shown_notes)) > notes_limit
         )
-    room = (
-        None
-        if window_chars is None
-        else window_chars - fixed - _LAYOUT_CHARS - sum(map(_entry_chars, shown))
-    )
+    if room is not None:
+        room -= sum(map(_entry_chars, shown))
     carried = (
         missing
         if room is None
@@ -881,6 +921,9 @@ def render_inference_prompt(
     if blocks:
         blocks = ("[Tail]\n" + blocks[0], *blocks[1:])
     line = _omission_line(omitted, maintenance=maintenance) if omitted else ""
+    if line and not maintenance:
+        blocks = (line, *blocks)
+        line = ""
     unnamed = _unnamed_records(rows, (*shown_notes, *shown))
     segments = ContextSegmentsPrompt(
         agent=prefix.agent,
@@ -892,7 +935,7 @@ def render_inference_prompt(
     )
     snapshot = AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
-        static_prompt_content=prefix.system,
+        static_prompt_content=system,
         context_prefix=ContextPrefix(sections=()),
         current_state=None,
         retained_turns=(),
@@ -926,7 +969,7 @@ def render_inference_prompt(
             kept_steps=keep,
             window=observation_window,
             half_budget=half_budget,
-            budget_base=view.head.budget_base,
+            shown_through=shown[-1].version if shown and not maintenance else None,
             can_fold=can_fold,
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
