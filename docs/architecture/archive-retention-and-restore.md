@@ -76,7 +76,8 @@ their latest snapshots.
 A close in which a step fails, such as a driver that does not release in time,
 leaves the Context CLOSING. The residency tries it again at the next log advance
 and otherwise after `TRY_AGAIN_SECONDS`, until it is CLOSED, and records the same
-failure of one close once.
+failure of one close once. A Context whose execution failed for good closes the
+same way.
 
 Every actionable message to a workspace or an automatically closed child Agent
 reaches it through one entry,

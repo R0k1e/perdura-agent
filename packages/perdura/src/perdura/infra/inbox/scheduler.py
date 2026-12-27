@@ -614,7 +614,14 @@ class ContextLanes:
             await discard_staged_download(
                 self._instance_root, self.context_id, operation.operation_id
             )
-            await self._submit_retry(decision.command)
+            await self._submit_end(
+                decision.command,
+                lambda rows: (
+                    (now := rows.get(OPERATION, str(operation.operation_id)))
+                    is not None
+                    and now.outcome is not None
+                ),
+            )
 
     async def _submit(self, command: Command) -> AppendReceipt:
         return await self._contexts.submit(
@@ -645,6 +652,21 @@ class ContextLanes:
             raise RuntimeError("The command retry budget did not execute")
         raise first_error
 
+    async def _submit_end(
+        self, command: Command, has_ended: Callable[[ContextRows], bool]
+    ) -> None:
+        """End what the lane found open, unless something else ended it since.
+
+        A close, a control or the work itself may end it between the read and
+        this command. Whoever ended it has decided how.
+        """
+
+        try:
+            await self._submit_retry(command)
+        except ValueError:
+            if not await self._read(has_ended):
+                raise
+
     async def _terminate_inference(
         self,
         admission: InferenceAdmission,
@@ -655,20 +677,25 @@ class ContextLanes:
         failure: RunFailure | None = None,
     ) -> None:
         command_id = derive_downstream_command_id(anchor, TERMINATE_INFERENCE)
-        await self._submit_retry(
+        inference_id = admission.origin.operation_id
+        await self._submit_end(
             Command(
                 command_id=command_id,
                 name=TERMINATE_INFERENCE,
                 data=TerminateInference(
                     context_id=self.context_id,
-                    inference_id=admission.origin.operation_id,
+                    inference_id=inference_id,
                     phase=phase,
                     failure=failure,
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=occurred_at,
                     source=_SOURCE,
                 ),
-            )
+            ),
+            lambda rows: (
+                (active := active_inference(rows)) is None
+                or active.origin.operation_id != inference_id
+            ),
         )
 
     async def _fail_inference(
@@ -2464,26 +2491,24 @@ class ContextScheduler:
             self._lifetime = None
 
     async def start(self, context_id: ContextId) -> None:
+        """Run the Context's lanes, unless they failed past the restart bound.
+
+        A closing Context starts no new work, and its close needs what is still
+        open ended. An earlier failure does not keep that from being tried.
+        """
+
         group = self._group
         if group is None:
             raise RuntimeError("Context scheduler lifetime is not open")
         lock = self._locks.setdefault(context_id, anyio.Lock())
         async with lock:
-            fault = self._faults.get(context_id)
-            if fault is not None:
-                raise RuntimeError(
-                    f"Context execution is unavailable: {context_id}"
-                ) from fault
+            await self._require_startable(context_id)
             existing = self._lanes.get(context_id)
             if existing is not None and not existing._stopping:
                 return
             if existing is not None:
                 await existing.stop()
-                fault = self._faults.get(context_id)
-                if fault is not None:
-                    raise RuntimeError(
-                        f"Context execution is unavailable: {context_id}"
-                    ) from fault
+                await self._require_startable(context_id)
                 if self._lanes.get(context_id) is existing:
                     self._lanes.pop(context_id)
             lanes = self._new_lanes(context_id)
@@ -2492,6 +2517,17 @@ class ContextScheduler:
             except BaseException:
                 self._lanes.pop(context_id, None)
                 raise
+
+    async def _require_startable(self, context_id: ContextId) -> None:
+        fault = self._faults.get(context_id)
+        if fault is None:
+            return
+        now = await self._contexts.now(context_id)
+        if now.record.lifecycle is not ContextLifecycle.CLOSING:
+            raise RuntimeError(
+                f"Context execution is unavailable: {context_id}"
+            ) from fault
+        del self._faults[context_id]
 
     def _new_lanes(self, context_id: ContextId) -> ContextLanes:
         lanes = ContextLanes(

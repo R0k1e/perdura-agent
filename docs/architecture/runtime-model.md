@@ -109,7 +109,10 @@ loop: a loop that fails after it started publishes one
 replaced after the doubling delay, its reconciliation recovering from committed
 state; past the ceiling, or a failure before its first start, the Context's
 execution stays unavailable until the Host restarts and other Contexts are
-unaffected. Resident-content
+unaffected. Its close does not wait for that restart: each attempt of a close
+starts a new loop, which ends what the rows say is still open. When a loop's
+command to end a turn or a call is refused because something else ended it
+since, that end stands and is no failure of the loop. Resident-content
 declaration reads join the sole Plugin materializer before reading an execution view.
 This is one startup operation, without a background setup watcher; later
 Instance defaults resolve through the normal Context configuration authority.
