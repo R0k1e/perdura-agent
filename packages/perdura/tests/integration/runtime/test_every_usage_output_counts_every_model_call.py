@@ -11,6 +11,7 @@ from helpers.conversation_runs import (
     permitted_workspace_context,
     personal_context_id,
 )
+from helpers.first_prompt import prompts_wait_for_messages
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     CutAfterUsageTurn,
@@ -299,7 +300,9 @@ await second.complete(result="Index done.")
 
 
 async def test_priced_and_unpriced_contexts_agree_across_every_usage_output(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One mixed history agrees across Context, Inference, receipt, observability, Instance and CLI."""
     root = tmp_path / "instance"
@@ -319,6 +322,7 @@ async def test_priced_and_unpriced_contexts_agree_across_every_usage_output(
             (PricedModel(), ScriptedModel(model_id="unpriced-model")),
         )
         async with open_lane_host(root) as host:
+            prompts_wait_for_messages(host, monkeypatch)
             priced = await permitted_workspace_context(host)
             created = await host.http.post(
                 "/api/v1/contexts",

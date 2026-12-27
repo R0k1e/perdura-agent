@@ -17,6 +17,7 @@ import pytest
 from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.delegated_work import DelegatedWorkInference
+from helpers.first_prompt import prompts_wait_for_messages
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -30,9 +31,6 @@ from helpers.queued_inference import (
     instructed_with,
 )
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
-from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
-from perdura.kernel.execution.inference_prompt import InferenceFacts
-from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -139,24 +137,7 @@ def _give_while_the_first_prompt_is_built(
 
     after_the_admission("send_from_code_operation")
     after_the_admission("delegate_from_code_operation")
-    gather = ContextInferenceFacts.__call__
-
-    async def gather_after_the_task(
-        self: ContextInferenceFacts, context_id: ContextId, *args, **kwargs
-    ) -> InferenceFacts:
-        if str(context_id) != personal:
-            await wait_for_context_state(
-                server,
-                context_id=context_id,
-                predicate=lambda state: (
-                    sum(entry.channel_id is not None for entry in state.inputs)
-                    >= messages
-                ),
-                what="what the Agent is given",
-            )
-        return await gather(self, context_id, *args, **kwargs)
-
-    monkeypatch.setattr(ContextInferenceFacts, "__call__", gather_after_the_task)
+    prompts_wait_for_messages(host, monkeypatch, messages=messages, except_in=personal)
 
 
 @pytest.mark.parametrize("arrives", ["as-it-comes", "while-the-prompt-is-built"])

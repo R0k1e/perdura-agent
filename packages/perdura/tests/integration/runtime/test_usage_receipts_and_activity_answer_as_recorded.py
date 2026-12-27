@@ -7,6 +7,7 @@ from typing import cast
 
 import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context
+from helpers.first_prompt import prompts_wait_for_messages
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     CutAfterUsageTurn,
@@ -104,7 +105,9 @@ async def _work_outputs(host: LaneHost, context_id: str) -> dict[str, Output]:
 
 @pytest.mark.usefixtures("recorded_zone")
 async def test_every_output_answers_as_recorded(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "instance"
     root.mkdir()
@@ -123,6 +126,7 @@ async def test_every_output_answers_as_recorded(
             root, inference.port, (PricedModel(), ScriptedModel(model_id=_UNPRICED))
         )
         async with open_lane_host(root) as host:
+            prompts_wait_for_messages(host, monkeypatch)
             workspace = await permitted_workspace_context(host)
             unpriced = await _unpriced_context(host)
             await converse(host, workspace, "Write the report and its index")

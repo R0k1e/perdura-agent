@@ -484,6 +484,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
             hold_turn=3,
             hold_until=release_held_turn.wait,
         )
+        inference.note_alone("call_settled", "work.idle_reminded")
         async with a_started_run(
             tmp_path / "instance",
             monkeypatch,
@@ -537,8 +538,7 @@ async def test_a_connect_is_submitted_by_code_that_ends_before_the_servers_greet
                     is not None,
                     what="the independent shell Handle to end",
                 )
-                # A Handle's end does not wake the Agent; the person asks it to
-                # collect while connect is still running.
+                # The person asks it to collect while connect is still running.
                 collect = await _client.channels.send_message(
                     ContextId(started.context_id),
                     ChannelId(started.channel_id),

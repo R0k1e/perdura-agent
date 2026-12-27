@@ -16,6 +16,7 @@ from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
+    input_text,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -424,6 +425,7 @@ async def test_a_v0_1_4_guide_reads_the_work_and_the_handles_of_its_agent(
         ) as inference,
         open_lane_host(store_root) as host,
     ):
+        inference.note_alone("work.idle_reminded")
         created = (
             await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -440,7 +442,11 @@ async def test_a_v0_1_4_guide_reads_the_work_and_the_handles_of_its_agent(
         await first_turn_ends(host, str(created.context_id))
         await converse(host, str(created.context_id), "Begin the work.")
         await converse(host, str(created.context_id), "Go on.")
-    read = json.dumps(inference.received_payloads[-1]["messages"][-1])
+    (read,) = (
+        json.dumps(payload["messages"][-1])
+        for payload in inference.received_payloads
+        if "Go on." in input_text(payload)
+    )
     assert "GUIDE communication.message_posted" in read, read
     assert "work_item_goals=1" in read, read
     assert "handle_names=" in read, read

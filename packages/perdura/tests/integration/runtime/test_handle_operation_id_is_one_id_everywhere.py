@@ -98,7 +98,7 @@ async def test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
     )
     # Current state is sent when an inference starts: the next message starts
     # one while slow_job is bound.
-    lane_inference.load((_FINISH_PROGRAM,))
+    lane_inference.load((_FINISH_PROGRAM,)).note_alone("call_settled")
     await converse(host, str(run.context_id), "Report the slow command's id.")
 
     report = await host.read(

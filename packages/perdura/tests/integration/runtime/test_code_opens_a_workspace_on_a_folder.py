@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers.context_view import ContextView
 from helpers.conversation_runs import personal_context_id, post_directed_message
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
@@ -25,6 +25,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -229,13 +230,10 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
         (
             code_tool_turn("Open the folder.", opening, background=True),
             "I asked about the folder.",
-            "The folder still waits for your answer.",
-            "It is open.",
-            # The approval may join the inference the interruption woke or
-            # start the next one.
-            "It stays open.",
         ),
     ) as inference:
+        # The end of the approved call may join the end of the interrupted code.
+        inference.note_alone("code_run_settled", "call_settled")
         inference.answer_when(_OPENING, "I keep the notes.")
         async with open_lane_host(instance) as host:
             personal_id = await personal_context_id(host)
@@ -254,11 +252,15 @@ async def test_an_approved_folder_opens_after_a_host_restart_ended_its_code(
             settled = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.inference_facts) == 3
-                and all(
-                    fact.phase is RunPhase.SUCCEEDED for fact in state.inference_facts
+                predicate=lambda state: parked(state)
+                and any(
+                    entry.name in CALL_END_MESSAGE_NAMES and entry.ended
+                    for entry in state.inputs
                 ),
                 what="the Agent to hear that the approved folder is open",
+            )
+            assert all(
+                fact.phase is RunPhase.SUCCEEDED for fact in settled.inference_facts
             )
             (interrupted,) = settled.code_run_ends
             assert interrupted.outcome is CodeRunOutcome.INTERRUPTED

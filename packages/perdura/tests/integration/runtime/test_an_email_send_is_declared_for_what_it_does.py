@@ -159,7 +159,7 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 _configure_mailbox_then_stop(imap_port=imap.port, smtp_port=smtp.port),
                 _SEND_PROGRAM,
             )
-        )
+        ).note_alone("communication.delivery_succeeded")
         async with a_started_run(
             tmp_path / "instance",
             monkeypatch,

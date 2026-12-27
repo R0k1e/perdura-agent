@@ -104,7 +104,8 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
 ) -> None:
     instance = tmp_path / "instance"
     clock = ShutdownClock()
-    async with scripted_inference(instance, monkeypatch, turns()):
+    async with scripted_inference(instance, monkeypatch, turns()) as inference:
+        inference.note_alone("instructions_revision")
         async with open_lane_host(
             instance, shutdown_clock=clock, shutdown_deadline=30
         ) as host:

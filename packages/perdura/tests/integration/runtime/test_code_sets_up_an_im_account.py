@@ -65,7 +65,8 @@ async def test_a_setup_code_starts_ends_when_the_person_scans(
         code_tool_turn("Read how the setup ended.", _READ),
         "Feishu is connected.",
     )
-    async with scripted_inference(tmp_path, monkeypatch, script):
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        inference.note_alone("call_settled")
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Connect my Feishu")
@@ -122,7 +123,8 @@ async def test_a_setup_that_waits_through_a_host_restart_ends(
         code_tool_turn("Read how the setup ended.", _READ_AFTER_RESTART),
         "Here is how the setup ended.",
     )
-    async with scripted_inference(tmp_path, monkeypatch, script):
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        inference.note_alone("call_settled")
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Connect my Feishu")

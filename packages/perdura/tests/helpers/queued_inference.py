@@ -905,25 +905,46 @@ def _wakes_for_reports_alone(payload: object) -> bool:
     request in the script: that one needs an answer of its own.
     """
 
+    inputs = _new_inputs(payload)
+    if not inputs:
+        return False
     asked = _prompt_texts(payload, ("user",))
-    if not asked or not _ends_with_a_user_message(payload):
-        return False
-    _, _, woken_by = asked[-1].rpartition("[Input]\n")
-    try:
-        current, _ = json.JSONDecoder().raw_decode(woken_by.lstrip())
-    except ValueError:
-        return False
-    if not isinstance(current, dict):
-        return False
     reports = {
         body.partition("\n")[0]
         for header, body in _entries("\n\n".join(asked))
         if header.endswith(" code]") and NATIVE_REPORT_RETURN_MARKER in body
     }
-    return all(
-        isinstance(item, dict) and item.get("code_run_settled") in reports
-        for item in (current, *current.get("claimed", ()))
-    )
+    return all(item.get("code_run_settled") in reports for item in inputs)
+
+
+def _new_inputs(payload: object) -> list[dict[str, object]]:
+    """Each input a request brings: the one that leads it and those beside it.
+
+    None for a request that goes on after a tool result.
+    """
+
+    asked = _prompt_texts(payload, ("user",))
+    if not asked or not _ends_with_a_user_message(payload):
+        return []
+    _, _, woken_by = asked[-1].rpartition("[Input]\n")
+    try:
+        current, _ = json.JSONDecoder().raw_decode(woken_by.lstrip())
+    except ValueError:
+        return []
+    if not isinstance(current, dict):
+        return []
+    return [current, *current.get("claimed", ())]
+
+
+def _brought(payload: object) -> set[str]:
+    """What a request brings, by the kind each input names."""
+
+    return {
+        str(fact["kind"])
+        if isinstance(fact := item.get("input"), dict)
+        else next(iter(item))
+        for item in _new_inputs(payload)
+    }
 
 
 def _ends_with_a_user_message(payload: object) -> bool:
@@ -1019,6 +1040,7 @@ class QueuedInferenceServer:
         self._responses: deque[ScriptedTurn] = deque(responses)
         self._marked_answers: list[tuple[str, ScriptedTurn]] = []
         self._marked_answers_lock = threading.Lock()
+        self._noted_alone: frozenset[str] = frozenset()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1542,7 +1564,11 @@ class QueuedInferenceServer:
             request.payload
         ):
             return NATIVE_REPORT_RETURN_REPLY
-        return self._marked_answer(request.payload)
+        marked = self._marked_answer(request.payload)
+        if marked is not None:
+            return marked
+        brought = _brought(request.payload)
+        return "Noted." if brought and brought <= self._noted_alone else None
 
     def _marked_answer(self, payload: object) -> ScriptedTurn | None:
         """Spend the first marked answer this request's input names."""
@@ -1570,6 +1596,18 @@ class QueuedInferenceServer:
 
         with self._marked_answers_lock:
             self._marked_answers.append((marker, turn))
+        return self
+
+    def note_alone(self, *kinds: str) -> QueuedInferenceServer:
+        """Answer with a remark each request that brings nothing but these.
+
+        What opens an Agent, ends or falls due asks the Agent by itself or
+        beside a message, as time decides. A script that notes it here holds
+        only the turns for messages. A kind is named as an input names it, such
+        as `opening`, `call_settled` or `work.idle_reminded`. `load` drops them.
+        """
+
+        self._noted_alone |= frozenset(kinds)
         return self
 
     def input_tokens(self, request_payload: object) -> int:
@@ -1642,6 +1680,7 @@ class QueuedInferenceServer:
         self._responses = deque(responses)
         with self._marked_answers_lock:
             self._marked_answers.clear()
+        self._noted_alone = frozenset()
         self.loaded_turns = len(self._responses)
         return self
 

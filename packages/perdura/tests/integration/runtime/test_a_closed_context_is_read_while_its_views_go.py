@@ -123,7 +123,8 @@ async def test_a_closed_context_is_read_while_its_views_are_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    async with scripted_inference(root, monkeypatch, ("Kept.",)):
+    async with scripted_inference(root, monkeypatch, ("Kept.",)) as model:
+        model.note_alone("opening")
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(

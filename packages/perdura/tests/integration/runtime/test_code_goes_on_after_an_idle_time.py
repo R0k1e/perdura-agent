@@ -217,7 +217,8 @@ async def test_a_call_that_outlives_its_code_records_its_outcome(
         code_tool_turn("Read it.", 'assert (await slow)["stdout"] == "late"'),
         *(["Noted."] * 6),
     )
-    async with scripted_inference(tmp_path, monkeypatch, turns):
+    async with scripted_inference(tmp_path, monkeypatch, turns) as inference:
+        inference.note_alone("call_settled")
         async with open_lane_host(tmp_path) as host:
             context_id = await permitted_workspace_context(host)
             await post_directed_message(host, context_id, "Start it")

@@ -271,7 +271,7 @@ async def _follow_the_handles(
             # Loading a script clears what the server received before it.
             inference.load(
                 (program,) if program is _FINISH_PROGRAM else (program, "Done.")
-            )
+            ).note_alone("call_settled")
             request = f"Run the {label} program."
             async with anyio.create_task_group() as group:
                 group.start_soon(converse, host, str(context_id), request)

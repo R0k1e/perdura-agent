@@ -1206,6 +1206,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
     async with scripted_inference(
         store_root, monkeypatch, (_BEGIN_SETUP,)
     ) as inference:
+        inference.note_alone("call_settled")
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
             state = host_server_state(app)

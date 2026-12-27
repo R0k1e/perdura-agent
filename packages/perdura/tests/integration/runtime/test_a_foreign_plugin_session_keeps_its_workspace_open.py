@@ -268,12 +268,15 @@ async def test_only_a_plugin_that_may_hold_something_keeps_its_workspace_open(
         async with open_lane_host(store) as host:
             await residency.started()
             assert not residency.opened[silent] and not residency.opened[listing]
+            rested: dict[ContextId, int] = {}
             for context_id, name in ((silent, "silent"), (listing, "listing")):
                 inference.answer_when(
                     f"use-the-{name}-one",
                     execute_python_turn("Start it.", "await keeper_start()"),
                 )
                 await answer(host, context_id, f"use-the-{name}-one")
+                # It may have rested between its opening and the message.
+                rested[context_id] = residency.closed[context_id]
             await residency.rests(host, listing)
             assert told("listing-keeper") == ["started", "closed"]
 
@@ -286,5 +289,5 @@ async def test_only_a_plugin_that_may_hold_something_keeps_its_workspace_open(
             )
             await answer(host, silent, "look-again")
             await residency.keeps(silent)
-            assert residency.closed[silent] == 0
+            assert residency.closed[silent] == rested[silent]
             assert told("silent-keeper") == ["started", "running"]

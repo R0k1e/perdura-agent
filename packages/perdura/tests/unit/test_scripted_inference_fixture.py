@@ -395,6 +395,42 @@ def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
         assert server.unserved_turns == (1 if answered_off_the_script else 0)
 
 
+@pytest.mark.parametrize(
+    ("current", "noted"),
+    [
+        ({"opening": {"message_id": "m_1"}}, True),
+        ({"input": {"kind": "work.idle_reminded"}}, True),
+        (
+            {
+                "opening": {"message_id": "m_1"},
+                "claimed": [{"input": {"kind": "work.idle_reminded"}}],
+            },
+            True,
+        ),
+        ({"call_settled": {"name": "email.connect"}}, False),
+        (
+            {
+                "message_id": "m_2",
+                "channel_id": "c_1",
+                "claimed": [{"opening": {"message_id": "m_1"}}],
+            },
+            False,
+        ),
+    ],
+    ids=["opening", "reminder", "both", "another-kind", "beside-a-message"],
+)
+def test_what_a_script_notes_alone_spends_none_of_its_turns(
+    current: dict[str, object], noted: bool
+) -> None:
+    """Whether it came by itself or beside a message is decided by time."""
+
+    with QueuedInferenceServer(("for the message",)) as server:
+        server.note_alone("opening", "work.idle_reminded")
+        status, _ = _post_turn(server.port, f"[Input]\n{json.dumps(current)}")
+        assert status == 200
+        assert server.unserved_turns == (1 if noted else 0)
+
+
 def _stated(turn: ExecutePythonTurn) -> dict[str, object]:
     """The arguments the product reads in the call a scripted turn is sent as."""
 

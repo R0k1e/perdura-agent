@@ -165,6 +165,7 @@ async def test_a_package_with_a_message_of_its_own_installs_and_its_results_are_
         ) as inference,
         open_lane_host(store_root) as host,
     ):
+        inference.note_alone("opening")
         created = (
             await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -179,7 +180,7 @@ async def test_a_package_with_a_message_of_its_own_installs_and_its_results_are_
         context_id = str(created.context_id)
         run_id = await converse(host, context_id, "Go on.")
         [shown] = await run_steps(host, context_id, run_id)
-    told = json.loads(inference.received_payloads[1]["messages"][-1]["content"])
+    told = json.loads(inference.received_payloads[-1]["messages"][-1]["content"])
     assert told["outcome"] == "succeeded", told
     assert "{'configured': False}" in json.dumps(told), told
     assert [

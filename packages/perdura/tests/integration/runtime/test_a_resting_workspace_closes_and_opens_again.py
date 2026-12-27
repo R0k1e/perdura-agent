@@ -93,6 +93,8 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
             }
             told, timed = ids["Keep told"], ids["Keep timed"]
             await answer(host, timed, "start-the-timer")
+            # It may have rested before the message that starts its timer.
+            rested = residency.closed[timed]
 
             await until(host, told, returned, "the end of its opening")
             await residency.closes(told, 1)
@@ -104,7 +106,7 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
 
             await residency.keeps(timed)
             assert residency.resident(host, timed)
-            assert residency.closed[timed] == 0
+            assert residency.closed[timed] == rested
             subscribed = await inferences(host, timed)
             clock.move_to(await _next_firing(host, timed))
             await _answered_once_more(host, timed, subscribed, "its timer")
@@ -113,7 +115,7 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
                 return not rows.where(SUBSCRIPTION, "live", "1")
 
             await until(host, timed, timer_is_over, "the last firing")
-            await residency.closes(timed, 1)
+            await residency.closes(timed, rested + 1)
             assert not residency.resident(host, timed)
 
             # Personal is the person's way in and never closes.

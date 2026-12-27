@@ -154,7 +154,8 @@ async def test_context_release_during_package_install_records_unknown_outcome(
             ),
             "Checked.",
         ),
-    ):
+    ) as inference:
+        inference.note_alone("call_settled")
         async with open_lane_host(root) as host:
             created = await host.http.post(
                 "/api/v1/contexts",
@@ -243,7 +244,8 @@ async def test_context_release_during_email_connect_records_unknown_outcome(
                 ),
                 "Checked.",
             ),
-        ):
+        ) as inference:
+            inference.note_alone("call_settled")
             async with open_lane_host(root) as host:
                 created = await host.http.post(
                     "/ui-api/v1/contexts",

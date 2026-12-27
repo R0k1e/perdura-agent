@@ -9,7 +9,7 @@ import pytest
 from helpers.conversation_runs import converse
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.plugin_validation import validate_plugin
-from helpers.queued_inference import SCRIPTED_MODEL_ID, scripted_inference
+from helpers.queued_inference import SCRIPTED_MODEL_ID, input_text, scripted_inference
 from perdura.app.plugin_host.validation.model import RuleId, RuleSeverity
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 
@@ -102,6 +102,7 @@ async def test_a_guide_on_a_message_is_read_with_it_and_a_broken_one_costs_nothi
         ) as inference,
         open_lane_host(store_root) as host,
     ):
+        inference.note_alone("opening")
         created = (
             await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -122,6 +123,7 @@ async def test_a_guide_on_a_message_is_read_with_it_and_a_broken_one_costs_nothi
     first, second = (
         str(payload["messages"][-1]["content"])
         for payload in inference.received_payloads
+        if any(said in input_text(payload) for said in ("seven chairs", "two tables"))
     )
     for prompt, said in ((first, "seven chairs"), (second, "two tables")):
         assert prompt.index("[Input]") < prompt.index(f"orders: ORDER-GUIDE {said}")
