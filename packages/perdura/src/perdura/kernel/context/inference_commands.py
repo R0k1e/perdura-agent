@@ -358,7 +358,6 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     "refresh": False,
                     "folded_refs": (),
                     "full": data.full,
-                    "above_budget": head.above_budget and not sending.can_fold,
                     "window": sending.window,
                     "half_budget": sending.half_budget,
                     "blocks": (*head.blocks, sending.shown_through)

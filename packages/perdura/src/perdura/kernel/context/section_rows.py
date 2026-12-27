@@ -230,7 +230,6 @@ def close_maintenance(
     head = after.head.model_copy(
         update={
             "maintenance_end": after.head.version,
-            "above_budget": True,
         }
     )
     write_sections(tx, before, after.model_copy(update={"head": head}))

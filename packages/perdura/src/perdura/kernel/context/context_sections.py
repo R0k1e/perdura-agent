@@ -215,6 +215,7 @@ class PromptPrefix(BaseModel):
     history: str
     told: tuple[tuple[str, str], ...]
     tail_start: int | None = None
+    skipped: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     def after(self, changes: tuple[PromptChange, ...]) -> Self:
         told = dict(self.told)
@@ -300,7 +301,6 @@ class ContextSectionsHead(BaseModel):
     refresh: bool = False
     folded_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     full: bool = False
-    above_budget: bool = False
     step_start: int = 1
     blocks: tuple[int, ...] = ()
     steps: tuple[int, ...] = ()

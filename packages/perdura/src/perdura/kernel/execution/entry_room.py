@@ -101,7 +101,7 @@ def entries_within(
     `place` is what holds them whole in code.
     """
 
-    if room is None or _size(entries) <= room:
+    if not entries or room is None or _size(entries) <= room:
         return entries
     shortened = entries
     for share in _SHARES:

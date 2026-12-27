@@ -856,3 +856,97 @@ async def test_state_growth_leaves_room_for_the_answer(tmp_path: Path) -> None:
         assert not _maintenance_runs(state)
         assert all(_size(p) <= 12000 for p in server.received_payloads)
         assert "me.context.state" in "".join(_texts(server.received_payloads[-1]))
+
+
+class _RefuseOnce(_Pages):
+    refused = False
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if not self.refused and _MAINTENANCE in _input(request.payload):
+            self.refused = True
+            return _OVERFLOW
+        return super()._answer_outside_the_script(request)
+
+
+async def test_work_after_a_refused_page_is_visible_and_crosses_again(
+    tmp_path: Path,
+) -> None:
+    turns: list[ScriptedTurn] = ["Ready.", "Read."]
+    for i in range(5):
+        turns.extend(
+            (
+                code_tool_turn(f"Part {i}", f"print('result {i}')\n# " + "x" * 6500),
+                f"Done {i}.",
+            )
+        )
+    with _RefuseOnce(tuple(turns)) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=64000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Begin")
+            await converse(host, context, "Pasted log " + "p" * 199989)
+            resumed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "Read." for note in state.notes
+                ),
+                what="the answer to the paste",
+            )
+            paste = next(e for e in resumed.sections.tail if "Pasted log" in e.text)
+            for i in range(5):
+                await converse(host, context, f"Check {i}")
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state, i=i: any(
+                        note.text == f"Done {i}." for note in state.notes
+                    ),
+                    what="the answer to the check",
+                )
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="the last answer",
+            )
+        pages = [
+            i
+            for i, p in enumerate(server.received_payloads)
+            if _MAINTENANCE in _input(p)
+        ]
+        assert pages
+        after = server.received_payloads[
+            pages[0] + 1 : pages[-1] if len(pages) > 1 else None
+        ]
+        requests = ["\n".join(_texts(p)) for p in after]
+        assert not server.unserved_turns
+        assert all(_size(p) <= 96000 for p in server.received_payloads)
+        assert "".join(_texts(server.received_payloads[1])).count("Pasted log") == 1
+        assert any(
+            "result 0" in text.split("[Current state]")[0] and "Check 1" in text
+            for text in requests
+        ), (pages, [len(text) for text in requests], _maintenance_runs(state))
+        assert _maintenance_runs(state) == [RunPhase.FAILED, RunPhase.SUCCEEDED]
+        assert len(after) == 8
+        for payload in after:
+            volatile = next(t for t in _texts(payload) if "[Current state]" in t)
+            assert paste.id in volatile and "me.context.tail" in volatile
+            assert paste.id not in _texts(payload)[: _texts(payload).index(volatile)]
+        for i in range(5):
+            first = next(
+                p
+                for p in server.received_payloads
+                if f"Check {i}" in input_text(p) and _MAINTENANCE not in _input(p)
+            )
+            assert "".join(_texts(first)).count(f"Check {i}") == 1
+        assert any(note.text == "Done 4." for note in state.notes)
+        for before, later in pairwise(after):
+            prefix = _texts(before)
+            end = next(i for i, text in enumerate(prefix) if "[Current state]" in text)
+            assert prefix[:end] == _texts(later)[:end]

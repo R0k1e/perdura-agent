@@ -337,8 +337,10 @@ characters for standing context and history. A failed or interrupted Maintenance
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
-budget request is dropped. The high mark stays at the budget. The first request after publication
-reserves a quarter for growth. The
+budget request is dropped. The high mark stays at the budget. A new size
+crossing after either outcome needs at least a quarter of the budget in
+entries added since Maintenance ended. The first request after publication
+reserves that quarter for growth. The
 answer reserves at most half the model window. At the first request and
 publication, the system section lists names and points to `man(target)`
 when the full catalog would crowd out notes or history. A change of layout
@@ -353,7 +355,10 @@ Idle Maintenance counts only characters due to leave against
 with `await me.maintain(reason)`. The first request of a Context and the first after publication choose
 the newest suffix that fits alongside the other sections in three quarters
 of the budget. The start and the line naming earlier entries stay fixed
-across restarts. New blocks follow the sealed ones. Earlier entries remain
+across restarts. New blocks follow the sealed ones. An entry too large for
+the remaining room leaves space for later entries. The current state names
+the gaps and the call to read those entries. A gap inside a sealed block
+stays there until publication. Earlier entries remain
 in `me.context.tail` and the next Maintenance shows them first. The budget
 never exceeds the model window less the answer limit.
 
