@@ -7,12 +7,13 @@ import sqlite3
 import zlib
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from functools import cached_property
+from itertools import chain
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, NamedTuple
 
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import CONTEXT_ROW_KIND, RowPage, StoredRow
+from perdura.kernel.messaging.rows import RowPage, StoredRow
 from perdura.kernel.resource.errors import ResourceCorrupt
 from perdura.primitive.identities import LogPosition
 
@@ -57,9 +58,9 @@ CREATE TABLE object_lookup (
 
 _MAX_NUMBER = 2**63 - 1
 _KIND_PAGE_SQL: Final[str] = """
-SELECT number, key, body, checksum FROM object
-WHERE kind = ? AND number > ? AND number < ?
-ORDER BY number {order} LIMIT ?
+SELECT o.number, o.key, o.body, o.checksum FROM object AS o
+WHERE o.kind = ? AND o.number > ? AND o.number < ?{besides}
+ORDER BY o.number {order} LIMIT ?
 """
 # CROSS JOIN reads each wanted row by its key.
 _NAMED_SQL: Final[str] = """
@@ -68,19 +69,27 @@ FROM json_each(?) AS wanted CROSS JOIN object AS o
 ON o.kind = ? AND o.key = wanted.value
 """
 _KINDS_SQL: Final[str] = (
-    "SELECT number, kind, key, body, checksum FROM object WHERE kind IN ({places})"
+    "SELECT kind, number, key, body, checksum FROM object WHERE kind IN ({places})"
 )
 # CROSS JOIN fixes the order: the lookup's index bounds what is read.
 _LOOKUP_PAGE_SQL: Final[str] = """
 SELECT o.number, o.key, o.body, o.checksum
 FROM object_lookup AS l CROSS JOIN object AS o ON o.number = l.number
 WHERE l.kind = ? AND l.name = ? AND l.value = ? AND l.number > ? AND l.number < ?
+    {besides}
 ORDER BY l.number {order} LIMIT ?
 """
 _LOOKUP_COUNT_SQL: Final[str] = """
-SELECT count(*) FROM object_lookup
-WHERE kind = ? AND name = ? AND value = ? AND number > ?
+SELECT count(*) FROM object_lookup AS l
+WHERE l.kind = ? AND l.name = ? AND l.value = ? AND l.number > ?{besides}
 """
+# The primary key of the lookups says whether a row has one.
+_BESIDES_SQL: Final[str] = """
+    AND NOT EXISTS (
+        SELECT 1 FROM object_lookup AS b
+        WHERE b.kind = {row}.kind AND b.name = ? AND b.value = ?
+            AND b.number = {row}.number
+    )"""
 _LOOKUP_KEYS_SQL: Final[str] = """
 SELECT o.number, o.key
 FROM object_lookup AS l CROSS JOIN object AS o ON o.number = l.number
@@ -116,6 +125,8 @@ _LOOKUP_DELETE_SQL: Final[str] = (
 )
 
 type _Identity = tuple[str, str]
+# A row of a kind as its columns hold it: number, key, body and checksum.
+type RawRow = tuple[int, str, object, int]
 _NO_LOOKUPS: Final = frozenset[tuple[str, str]]()
 _NOTHING_READ: Final[Mapping[_Identity, StoredRow | None]] = MappingProxyType({})
 
@@ -196,14 +207,11 @@ class SQLiteRows:
         changed: LogPosition,
         *,
         owner_database: Path | None = None,
-        context_row: StoredRow | None = None,
     ) -> None:
         self._connection = connection
         # The store's file, where the caller knows it: a scratch copy names the
         # store it was made of, whose files stay beside that one.
         self._owner_database = owner_database
-        # The Context row already read when opening a read-only snapshot.
-        self._context_row = context_row
         # What a row written here says of when it last changed.
         self._changed = int(changed)
 
@@ -223,59 +231,60 @@ class SQLiteRows:
             )
         )
 
+    def _read_row(self, kind: str, raw: RawRow) -> StoredRow:
+        number, key, body, checksum = raw
+        return read_stored_row(number, kind, key, body, checksum, self._database)
+
     def get(self, kind: str, key: str) -> StoredRow | None:
-        if kind == CONTEXT_ROW_KIND and self._context_row is not None:
-            return self._context_row if key == self._context_row.key else None
-        row = self._connection.execute(
-            "SELECT number, body, checksum FROM object WHERE kind = ? AND key = ?",
-            (kind, key),
-        ).fetchone()
-        if row is None:
-            return None
-        return read_stored_row(row[0], kind, key, row[1], row[2], self._database)
+        raw = self._raw(kind, key)
+        return None if raw is None else self._read_row(kind, raw)
 
     def named(self, kind: str, keys: Sequence[str]) -> Iterable[StoredRow]:
-        for number, key, body, checksum in self._connection.execute(
-            _NAMED_SQL, (json.dumps(keys), kind)
-        ).fetchall():
-            yield read_stored_row(number, kind, key, body, checksum, self._database)
+        return (self._read_row(kind, raw) for raw in self._raw_named(kind, keys))
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
-        if (
-            kind == CONTEXT_ROW_KIND
-            and self._context_row is not None
-            and page == RowPage()
-        ):
-            yield self._context_row
-            return
-        order = "DESC" if page.newest_first else "ASC"
-        bounds = (
-            0 if page.after is None else page.after,
-            _MAX_NUMBER if page.before is None else page.before,
-            -1 if page.limit is None else page.limit,
-        )
-        if page.lookup is None:
-            sql, values = _KIND_PAGE_SQL, (kind, *bounds)
-        else:
-            sql, values = _LOOKUP_PAGE_SQL, (kind, *page.lookup, *bounds)
-        for number, key, body, checksum in self._connection.execute(
-            sql.format(order=order), values
-        ).fetchall():
-            yield read_stored_row(number, kind, key, body, checksum, self._database)
+        return (self._read_row(kind, raw) for raw in self._raw_page(kind, page))
 
     def select_kinds(self, kinds: tuple[str, ...]) -> Iterable[StoredRow]:
+        return (self._read_row(kind, raw) for kind, raw in self._raw_kinds(kinds))
+
+    def _raw(self, kind: str, key: str) -> RawRow | None:
+        return self._connection.execute(
+            "SELECT number, key, body, checksum FROM object WHERE kind = ? AND key = ?",
+            (kind, key),
+        ).fetchone()
+
+    def _raw_named(self, kind: str, keys: Sequence[str]) -> Sequence[RawRow]:
+        return self._connection.execute(_NAMED_SQL, (json.dumps(keys), kind)).fetchall()
+
+    def _raw_page(self, kind: str, page: RowPage) -> Sequence[RawRow]:
+        by_lookup = page.lookup is not None
+        return self._connection.execute(
+            (_LOOKUP_PAGE_SQL if by_lookup else _KIND_PAGE_SQL).format(
+                order="DESC" if page.newest_first else "ASC",
+                besides=_BESIDES_SQL.format(row="l" if by_lookup else "o")
+                * len(page.besides),
+            ),
+            (
+                kind,
+                *(page.lookup or ()),
+                0 if page.after is None else page.after,
+                _MAX_NUMBER if page.before is None else page.before,
+                *chain.from_iterable(page.besides),
+                -1 if page.limit is None else page.limit,
+            ),
+        ).fetchall()
+
+    def _raw_kinds(self, kinds: tuple[str, ...]) -> Iterable[tuple[str, RawRow]]:
         if not kinds:
-            return
-        if self._context_row is not None and CONTEXT_ROW_KIND in kinds:
-            yield self._context_row
-            kinds = tuple(kind for kind in kinds if kind != CONTEXT_ROW_KIND)
-            if not kinds:
-                return
+            return ()
         places = ", ".join("?" for _ in kinds)
-        for number, kind, key, body, checksum in self._connection.execute(
-            _KINDS_SQL.format(places=places), kinds
-        ).fetchall():
-            yield read_stored_row(number, kind, key, body, checksum, self._database)
+        return [
+            (kind, (number, key, body, checksum))
+            for kind, number, key, body, checksum in self._connection.execute(
+                _KINDS_SQL.format(places=places), kinds
+            )
+        ]
 
     def kinds(self) -> Iterator[str]:
         for (kind,) in self._connection.execute("SELECT DISTINCT kind FROM object"):
@@ -295,8 +304,15 @@ class SQLiteRows:
         ):
             yield key
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
-        found = self._connection.execute(_LOOKUP_COUNT_SQL, (kind, *lookup, after))
+    def count(self, kind: str, page: RowPage) -> int:
+        if page.lookup is None:
+            raise ValueError("Only rows found by a lookup are counted")
+        found = self._connection.execute(
+            _LOOKUP_COUNT_SQL.format(
+                besides=_BESIDES_SQL.format(row="l") * len(page.besides)
+            ),
+            (kind, *page.lookup, page.after or 0, *chain.from_iterable(page.besides)),
+        )
         return int(found.fetchone()[0])
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterator[tuple[int, str]]:
@@ -500,9 +516,9 @@ class CommandRows(SQLiteRows):
         self._write_kind(kind)
         return super().identities(kind)
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+    def count(self, kind: str, page: RowPage) -> int:
         self._write_kind(kind)
-        return super().count(kind, lookup, after)
+        return super().count(kind, page)
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterator[tuple[int, str]]:
         self._write_kind(kind)
@@ -542,6 +558,7 @@ __all__ = [
     "OBJECT_TABLE",
     "OBJECT_TABLES",
     "CommandRows",
+    "RawRow",
     "SQLiteRows",
     "lookup_damage_on",
     "read_stored_row",

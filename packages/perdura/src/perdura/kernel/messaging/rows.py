@@ -213,6 +213,20 @@ class RowPage(NamedTuple):
     before: int | None = None
     limit: int | None = None
     newest_first: bool = False
+    # Rows found by one of these are left out.
+    besides: tuple[tuple[str, str], ...] = ()
+
+
+class RowSet(NamedTuple):
+    """The rows a question is about to ask for, named as it will ask for them."""
+
+    # Every row of a kind.
+    kinds: tuple[StoredKind[BaseModel], ...] = ()
+    # The rows with this lookup value, and those of which only the key is asked.
+    lookups: tuple[tuple[StoredKind[BaseModel], str, str], ...] = ()
+    keys: tuple[tuple[StoredKind[BaseModel], str, str], ...] = ()
+    # One row by its key.
+    rows: tuple[tuple[StoredKind[BaseModel], str], ...] = ()
 
 
 class RowWrites(Protocol):
@@ -248,7 +262,7 @@ class RowStore(RowWrites, Protocol):
         """The key of every row of a kind, without its body."""
         ...
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int: ...
+    def count(self, kind: str, page: RowPage) -> int: ...
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]: ...
 
@@ -269,22 +283,6 @@ def decode_stored[RowT: BaseModel](kind: StoredKind[RowT], stored: StoredRow) ->
             reason=f"{type(error).__name__}: {error}",
             number=stored.number,
         ) from error
-
-
-def _found[RowT: BaseModel](
-    kind: StoredKind[RowT], stored: StoredRow, lookup: tuple[str, str] | None
-) -> RowT:
-    """The object of a row found by a lookup, which must say the asked value."""
-
-    row = decode_stored(kind, stored)
-    if lookup is not None and kind.found_by(row, lookup[0]) != lookup[1]:
-        raise StoredRowInvalid(
-            kind=kind.name,
-            key=stored.key,
-            reason=f"Found by {lookup[0]}={lookup[1]!r}, which it does not say",
-            number=stored.number,
-        )
-    return row
 
 
 class AskedRows:
@@ -322,9 +320,12 @@ class RowReader:
     def __init__(self, store: RowStore, asked: set[str] | None = None) -> None:
         self._rows = AskedRows(store, asked)
 
+    def read_ahead(self, wanted: RowSet) -> None:
+        """Whoever can answer all of it at once does; every read answers the same."""
+
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         stored = self._rows.of(kind.name).get(kind.name, row_key(*key))
-        return None if stored is None else decode_stored(kind, stored)
+        return None if stored is None else self._decode(kind, stored)
 
     def named[RowT: BaseModel](
         self, kind: StoredKind[RowT], names: Iterable[str]
@@ -335,7 +336,7 @@ class RowReader:
         if not keys:
             return {}
         found = self._rows.of(kind.name).named(kind.name, tuple(keys))
-        return {keys[stored.key]: decode_stored(kind, stored) for stored in found}
+        return {keys[stored.key]: self._decode(kind, stored) for stored in found}
 
     def number[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> int | None:
         """The order in which this row was first put, also when it is damaged."""
@@ -402,11 +403,13 @@ class RowReader:
         value: str,
         *,
         after: int | None = None,
+        besides: tuple[tuple[str, str], ...] = (),
     ) -> int:
         """How many rows have this lookup value. It reads no row."""
 
         self._require_lookup(kind, lookup)
-        return self._rows.of(kind.name).count(kind.name, (lookup, value), after or 0)
+        page = RowPage(lookup=(lookup, value), after=after, besides=besides)
+        return self._rows.of(kind.name).count(kind.name, page)
 
     def counts[RowT: BaseModel](
         self, kind: StoredKind[RowT], lookup: str
@@ -435,6 +438,26 @@ class RowReader:
         self._require_lookup(kind, lookup)
         return dict(self._rows.of(kind.name).lookups(kind.name, number)).get(lookup)
 
+    def _decode[RowT: BaseModel](
+        self, kind: StoredKind[RowT], stored: StoredRow
+    ) -> RowT:
+        return decode_stored(kind, stored)
+
+    def _found[RowT: BaseModel](
+        self, kind: StoredKind[RowT], stored: StoredRow, lookup: tuple[str, str] | None
+    ) -> RowT:
+        """The object of a row found by a lookup, which must say the asked value."""
+
+        row = self._decode(kind, stored)
+        if lookup is not None and kind.found_by(row, lookup[0]) != lookup[1]:
+            raise StoredRowInvalid(
+                kind=kind.name,
+                key=stored.key,
+                reason=f"Found by {lookup[0]}={lookup[1]!r}, which it does not say",
+                number=stored.number,
+            )
+        return row
+
     @staticmethod
     def _require_lookup[RowT: BaseModel](kind: StoredKind[RowT], lookup: str) -> None:
         if lookup not in kind.lookups:
@@ -446,7 +469,7 @@ class RowReader:
         """One bounded page of rows, each with the number to continue from."""
 
         return tuple(
-            (stored.number, _found(kind, stored, page.lookup))
+            (stored.number, self._found(kind, stored, page.lookup))
             for stored in self._rows.of(kind.name).select(kind.name, page)
         )
 
@@ -608,6 +631,7 @@ __all__ = [
     "RowKind",
     "RowPage",
     "RowReader",
+    "RowSet",
     "RowStore",
     "StoredKind",
     "StoredRow",

@@ -18,7 +18,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.rows import ENDPOINT, MESSAGE, context_of
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowReader, RowSet
 from perdura.primitive.identities import EndpointId, MessageId
 
 _DASHBOARD = "dashboard"
@@ -52,9 +52,15 @@ def dashboard_endpoints(rows: RowReader) -> frozenset[EndpointId]:
 def unanswered_requests(rows: RowReader) -> tuple[PostedCommunicationMessage, ...]:
     """The cards here that wait for the person, whoever sees them, oldest first."""
 
+    cards = rows.where(MESSAGE, "request", "1")
+    rows.read_ahead(
+        RowSet(
+            lookups=tuple((MESSAGE, "reply_to", str(card.message_id)) for card in cards)
+        )
+    )
     return tuple(
         posted
-        for posted in rows.where(MESSAGE, "request", "1")
+        for posted in cards
         if isinstance(content := posted.content, InteractionRequestContent)
         # A card that waits for nobody only explains a refusal.
         and not (

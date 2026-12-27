@@ -16,7 +16,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.primitive.identities import LogPosition
 
-_CONTEXT_NOW_KINDS = (*CONTEXT_DECLARATION_KINDS, WORKSPACE_GRANTS, RECLAIM_ARCHIVE)
+CONTEXT_NOW_KINDS = (*CONTEXT_DECLARATION_KINDS, WORKSPACE_GRANTS, RECLAIM_ARCHIVE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +42,7 @@ def _declared(
     """All of it but the position, so that it outlives most commits."""
 
     metadata = rows.context
-    by_kind = rows.stored_by_kind(*_CONTEXT_NOW_KINDS)
+    by_kind = rows.stored_by_kind(*CONTEXT_NOW_KINDS)
     grants = singleton(WORKSPACE_GRANTS, by_kind[WORKSPACE_GRANTS.name])
     archive = singleton(RECLAIM_ARCHIVE, by_kind[RECLAIM_ARCHIVE.name])
     return (
@@ -63,4 +63,4 @@ def context_now(rows: ContextRows) -> ContextNow:
     )
 
 
-__all__ = ["ContextNow", "context_now"]
+__all__ = ["CONTEXT_NOW_KINDS", "ContextNow", "context_now"]

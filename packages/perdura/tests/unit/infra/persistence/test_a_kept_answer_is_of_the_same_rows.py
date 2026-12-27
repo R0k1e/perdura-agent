@@ -112,8 +112,8 @@ class _WithoutSettings:
     def identities(self, kind: str) -> Iterable[str]:
         return self._stored.identities(kind)
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
-        return self._stored.count(kind, lookup, after)
+    def count(self, kind: str, page: RowPage) -> int:
+        return self._stored.count(kind, page)
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]:
         return self._stored.keys(kind, lookup)

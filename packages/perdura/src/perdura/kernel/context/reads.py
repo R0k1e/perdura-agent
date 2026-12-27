@@ -29,8 +29,10 @@ from perdura.kernel.messaging.rows import (
     RowKind,
     RowPage,
     RowReader,
+    RowSet,
     RowStore,
     StoredKind,
+    StoredRow,
 )
 from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 from pydantic import BaseModel
@@ -71,8 +73,10 @@ class ContextRows(RowReader):
         answers: StandingAnswers | None = None,
         besides: str | None = None,
         facts: ContextFacts | None = None,
+        read_ahead: Callable[[RowSet], None] | None = None,
     ) -> None:
         super().__init__(store, asked)
+        self._read_ahead = read_ahead
         self._facts = facts
         self._position = position
         # Only answers of this very position are of these rows.
@@ -82,6 +86,22 @@ class ContextRows(RowReader):
         # The kind that a view shows otherwise than the store.
         self._besides = besides
         self._context: ContextMetadata | None = None
+        self._decoded: dict[tuple[str, str], tuple[StoredRow, BaseModel]] = {}
+
+    def _decode[RowT: BaseModel](
+        self, kind: StoredKind[RowT], stored: StoredRow
+    ) -> RowT:
+        """A row that the store hands out again is decoded once."""
+
+        before, row = self._decoded.get((stored.kind, stored.key), (None, None))
+        if before is not stored or not isinstance(row, kind.models):
+            row = super()._decode(kind, stored)
+            self._decoded[stored.kind, stored.key] = stored, row
+        return row
+
+    def read_ahead(self, wanted: RowSet) -> None:
+        if self._read_ahead is not None:
+            self._read_ahead(wanted)
 
     def get[RowT: BaseModel](self, kind: StoredKind[RowT], *key: str) -> RowT | None:
         with self._meeting_damage():
@@ -121,6 +141,7 @@ class ContextRows(RowReader):
             answers=None if kind is None else self._answers,
             besides=kind,
             facts=self._facts,
+            read_ahead=self._read_ahead,
         )
 
     @property

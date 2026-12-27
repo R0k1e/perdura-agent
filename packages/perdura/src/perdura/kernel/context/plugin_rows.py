@@ -487,7 +487,7 @@ class _DraftRows:
     def identities(self, kind: str) -> Iterable[str]:
         raise ValueError("Declarations are read whole")
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
+    def count(self, kind: str, page: RowPage) -> int:
         raise ValueError("Declarations are read whole")
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]:

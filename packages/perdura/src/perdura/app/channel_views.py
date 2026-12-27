@@ -37,6 +37,7 @@ from perdura.app.interaction_use_cases import agent_interaction_request_lifecycl
 from perdura.app.message_deliveries import InferencesAtArrival, message_deliveries
 from perdura.contracts.public.channels.views import Channel, ChannelParticipant
 from perdura.kernel.communication.channel_reads import (
+    replies_to,
     reply_count,
     shown_channels,
     unread_messages,
@@ -72,12 +73,15 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
     CODE_RUN_RECORD,
+    ENDPOINT,
+    INPUT,
     MESSAGE,
     active_inference,
 )
 from perdura.kernel.execution.agent_projection import message_preview
-from perdura.kernel.inbox.damaged_inputs import lost_input_of
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.inbox.damaged_inputs import lost_inputs_of
+from perdura.kernel.messaging.message_log import StoredRowInvalid
+from perdura.kernel.messaging.rows import RowPage, RowReader, RowSet
 from perdura.kernel.resource.context_rows import registered_resource
 from perdura.primitive.identities import (
     ChannelId,
@@ -90,9 +94,6 @@ from pydantic import TypeAdapter
 _ADDRESSABLE_DATA: TypeAdapter[AddressableChannelMessageData] = TypeAdapter(
     AddressableChannelMessageData
 )
-
-# The interaction requests of a Context, each with the number of its row.
-_NumberedCards = tuple[tuple[int, PostedCommunicationMessage], ...]
 
 
 def channel_reader(rows: RowReader, channel_id: ChannelId) -> EndpointId:
@@ -149,7 +150,7 @@ def channel_list(rows: ContextRows, pending: frozenset[MessageId]) -> list[Chann
 
     shown = shown_channels(rows)
     readers = dashboard_endpoints(rows)
-    cards = rows.page(MESSAGE, RowPage(lookup=("request", "1")))
+    cards = rows.where(MESSAGE, "request", "1")
     return [
         _channel(rows, channel, readers, cards, pending)
         for channel in rows.all(CHANNEL)
@@ -161,7 +162,7 @@ def _channel(
     rows: ContextRows,
     channel: ChannelProjection,
     readers: frozenset[EndpointId],
-    cards: _NumberedCards,
+    cards: tuple[PostedCommunicationMessage, ...],
     pending: frozenset[MessageId],
 ) -> Channel:
     channel_id = channel.definition.channel_id
@@ -173,7 +174,7 @@ def _channel(
         for identity in identities
         if identity.endpoint_kind == "context" and identity.context_id is not None
     ]
-    unread = unread_messages(rows, channel_id, readers, cards)
+    unread = unread_messages(rows, channel_id, readers)
     newest = rows.page(
         MESSAGE,
         RowPage(lookup=("channel", str(channel_id)), limit=1, newest_first=True),
@@ -200,10 +201,12 @@ def _channel(
         is_default=rows.context.context_id in source_context_ids,
         source_context_ids=source_context_ids,
         unread_count=unread.count,
-        first_unread_message_id=unread.first,
+        first_unread_message_id=None
+        if unread.first is None
+        else unread.first[1].message_id,
         pending_request_count=sum(
             card.channel_id == channel_id and card.message_id in pending
-            for _number, card in cards
+            for card in cards
         ),
         last_message=None
         if last is None
@@ -221,14 +224,37 @@ def message_views(
 ) -> list[ChannelMessageView]:
     """These Messages as a Channel shows them."""
 
+    rows.read_ahead(
+        RowSet(
+            rows=(
+                *((ENDPOINT, str(item.sender_endpoint_id)) for item in messages),
+                *((INPUT, str(item.message_id)) for item in messages),
+                *((MESSAGE, str(item.reply_to)) for item in messages if item.reply_to),
+                *(
+                    (CODE_RUN_RECORD, item.code_run_id)
+                    for item in messages
+                    if item.code_run_id is not None
+                ),
+            ),
+        )
+    )
+    # Only the Message that began a thread counts its replies.
+    rows.read_ahead(
+        replies_to(item.message_id for item in messages if item.reply_to is None)
+    )
     arrivals = InferencesAtArrival(rows, messages)
-    return [_message_view(rows, message, arrivals) for message in messages]
+    lost = lost_inputs_of(rows, tuple(item.message_id for item in messages))
+    return [
+        _message_view(rows, message, arrivals, lost.get(message.message_id))
+        for message in messages
+    ]
 
 
 def _message_view(
     rows: ContextRows,
     message: PostedCommunicationMessage,
     arrivals: InferencesAtArrival,
+    lost: StoredRowInvalid | None,
 ) -> ChannelMessageView:
     return ChannelMessageView(
         message_id=message.message_id,
@@ -246,7 +272,7 @@ def _message_view(
         ],
         inference_inbox_deliveries=message_deliveries(rows, message, arrivals),
         unreadable=None
-        if (lost := lost_input_of(rows, message.message_id)) is None
+        if lost is None
         else UnreadableRecord(kind=lost.kind, key=lost.key),
         created_at=float(message.occurred_at),
     )
@@ -291,7 +317,6 @@ def _sender(
 def _meta(rows: ContextRows, message: PostedCommunicationMessage) -> ChannelMessageMeta:
     sender = _sender(rows, message)
     parent = None if message.reply_to is None else message_row(rows, message.reply_to)
-    # Only the Message that began a thread counts its replies.
     replies = 0 if parent is not None else reply_count(rows, message.message_id)
     return ChannelMessageMeta(
         name="communication.message_posted",

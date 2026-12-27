@@ -33,7 +33,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.inbox.claims import sound_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader, RowSet
 from perdura.primitive.identities import (
     ContextId,
     InferenceAddress,
@@ -46,7 +46,7 @@ _PAGE = 20
 
 
 class InferencesAtArrival:
-    """The Inferences that ran while the Messages of one page arrived.
+    """The Inferences around the Messages of one page, read once for all of them.
 
     The rows of a kind are numbered in the order of their times, so the first
     one is found by halving, and the page reads only what ran in its own time.
@@ -58,6 +58,51 @@ class InferencesAtArrival:
         times = tuple(message.occurred_at for message in messages)
         self._ran = (
             tuple(_running_between(rows, min(times), max(times))) if times else ()
+        )
+        self.received = {
+            message.message_id: sound_input(rows, message.message_id)
+            for message in messages
+        }
+        received = [entry for entry in self.received.values() if entry is not None]
+        holders = {
+            entry.claimed_by.consumer_id
+            for entry in received
+            if entry.claimed_by is not None
+            and entry.claimed_by.kind is InputClaimKind.INFERENCE
+        }
+        rows.read_ahead(
+            RowSet(
+                rows=tuple((INFERENCE, holder) for holder in holders),
+                lookups=tuple(
+                    (INFERENCE, "input", str(input_id))
+                    for entry in received
+                    for input_id in _input_ids(entry)
+                ),
+            )
+        )
+        numbers = [
+            number
+            for holder in holders
+            if (number := rows.number(INFERENCE, holder)) is not None
+        ]
+        self._before: list[tuple[int, InferenceAdmission]] = []
+        for number, admission in (
+            _admitted_before(rows, max(numbers)) if numbers else ()
+        ):
+            if admission.admitted_at < min(times):
+                break
+            self._before.append((number, admission))
+
+    def before(self, number: int | None) -> Iterator[InferenceAdmission]:
+        """Those admitted before one that took a Message of the page, newest first.
+
+        None was admitted before the first of these Messages arrived.
+        """
+
+        return (
+            admission
+            for earlier, admission in self._before
+            if number is not None and earlier < number
         )
 
     def beside(
@@ -87,7 +132,7 @@ def message_deliveries(
 ) -> list[ChannelInferenceInboxDeliveryView]:
     """Each Inference the Message reached, in the order they were admitted."""
 
-    received = sound_input(rows, message.message_id)
+    received = arrivals.received[message.message_id]
     if received is None:
         return []
     context_id = context_of(rows).context_id
@@ -124,7 +169,7 @@ def message_deliveries(
             )
         )
     known = {delivery.inference_id for delivery in shown}
-    for admission in _readers(rows, message, received, holder):
+    for admission in _readers(rows, message, received, holder, arrivals):
         address = inference_public_id(admission.origin)
         if admission.lifecycle is None or address in known:
             continue
@@ -208,6 +253,7 @@ def _readers(
     message: PostedCommunicationMessage,
     received: InboxEntry,
     holder: InferenceAdmission | None,
+    arrivals: InferencesAtArrival,
 ) -> tuple[InferenceAdmission, ...]:
     """Every Inference that took the input, in the order they were admitted.
 
@@ -217,13 +263,13 @@ def _readers(
 
     took = {
         str(admission.origin.operation_id): admission
-        for input_id in {received.message_id, received.source_message_id}
+        for input_id in _input_ids(received)
         for admission in rows.sound_where(INFERENCE, "input", str(input_id))
     }
     if holder is not None:
         identity = str(holder.origin.operation_id)
         took[identity] = holder
-        for admission in _admitted_before(rows, rows.number(INFERENCE, identity)):
+        for admission in arrivals.before(rows.number(INFERENCE, identity)):
             if admission.admitted_at < message.occurred_at:
                 break
             if _took(admission, received):
@@ -232,9 +278,15 @@ def _readers(
 
 
 def _took(admission: InferenceAdmission, received: InboxEntry) -> bool:
-    return not {received.message_id, received.source_message_id}.isdisjoint(
+    return not _input_ids(received).isdisjoint(
         (admission.origin.input_message_id, *admission.additional_input_ids)
     )
+
+
+def _input_ids(received: InboxEntry) -> frozenset[MessageId]:
+    """The id of an input, and the one it was sent under."""
+
+    return frozenset((received.message_id, received.source_message_id))
 
 
 def _failed(admission: InferenceAdmission) -> bool:
@@ -251,15 +303,14 @@ def _ended_before(admission: InferenceAdmission, at: OccurredAt) -> bool:
 
 def _admitted_before(
     rows: RowReader, number: int | None
-) -> Iterator[InferenceAdmission]:
+) -> Iterator[tuple[int, InferenceAdmission]]:
     """The Inferences before a row's number, or all of them, newest first."""
 
     while True:
         page = rows.sound(
             INFERENCE, RowPage(before=number, limit=_PAGE, newest_first=True)
         )
-        for _number, admission in page:
-            yield admission
+        yield from page
         if len(page) < _PAGE:
             return
         number = page[-1][0]
@@ -272,7 +323,7 @@ def _running_between(
 
     first = _first_admitted_at(rows, since)
     before: list[InferenceAdmission] = []
-    for item in _admitted_before(rows, first):
+    for _number, item in _admitted_before(rows, first):
         if item.maintenance:
             continue
         if item.lifecycle is None or _ended_before(item, since):

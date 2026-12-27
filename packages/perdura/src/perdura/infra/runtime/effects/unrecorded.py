@@ -50,11 +50,7 @@ class _WithCall:
 
     def select(self, kind: str, page: RowPage) -> Iterable[StoredRow]:
         rows = tuple(self._stored.select(kind, page))
-        if (
-            kind != self._row.kind
-            or page.before is not None
-            or (page.lookup is not None and page.lookup not in self._lookups)
-        ):
+        if kind != self._row.kind or page.before is not None or not self._is_on(page):
             return rows
         ordered = (self._row, *rows) if page.newest_first else (*rows, self._row)
         return ordered[: page.limit]
@@ -79,14 +75,15 @@ class _WithCall:
         own = (self._row.key,) if kind == self._row.kind else ()
         return (*self._stored.identities(kind), *own)
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
-        return self._stored.count(kind, lookup, after) + self._has(kind, lookup)
+    def count(self, kind: str, page: RowPage) -> int:
+        own = kind == self._row.kind and self._is_on(page)
+        return self._stored.count(kind, page) + own
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> Iterable[tuple[int, str]]:
         own = ((self._row.number, self._row.key),)
         return (
             *self._stored.keys(kind, lookup),
-            *(own if self._has(kind, lookup) else ()),
+            *(own if kind == self._row.kind and lookup in self._lookups else ()),
         )
 
     def lookups(self, kind: str, number: int) -> Iterable[tuple[str, str]]:
@@ -94,8 +91,10 @@ class _WithCall:
             return self._lookups
         return self._stored.lookups(kind, number)
 
-    def _has(self, kind: str, lookup: tuple[str, str]) -> bool:
-        return kind == self._row.kind and lookup in self._lookups
+    def _is_on(self, page: RowPage) -> bool:
+        return (page.lookup is None or page.lookup in self._lookups) and not any(
+            lookup in self._lookups for lookup in page.besides
+        )
 
     def put(
         self, kind: str, key: str, body: str, lookups: tuple[tuple[str, str], ...]

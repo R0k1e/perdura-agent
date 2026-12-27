@@ -9,15 +9,12 @@ from pathlib import Path
 from threading import Lock
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.infra.persistence.message_log.object_rows import (
-    SQLiteRows,
-    read_stored_row,
-)
 from perdura.infra.persistence.message_log.operation import translate_sqlite_errors
 from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     require_no_earlier_format,
 )
+from perdura.infra.persistence.message_log.snapshot_rows import SnapshotRows
 from perdura.infra.persistence.message_log.stored_facts import StoredFacts
 from perdura.infra.process.exhausted_resource import require_free_descriptors
 from perdura.kernel.context.reads import ContextRows, StandingAnswers
@@ -131,18 +128,17 @@ class ContextRowReader:
             )
         high_water, number, key, body, checksum = owners[0]
         position = LogPosition(int(high_water))
-        rows = SQLiteRows(
+        rows = SnapshotRows(
             connection,
             position,
             owner_database=self._database,
-            context_row=read_stored_row(
-                number, CONTEXT_ROW_KIND, key, body, checksum, self._database
-            ),
+            context_row=(number, key, body, checksum),
         )
         return ContextRows(
             rows,
             position,
             answers=answers,
+            read_ahead=rows.read_ahead,
             facts=None
             if self._definitions is None
             else StoredFacts(

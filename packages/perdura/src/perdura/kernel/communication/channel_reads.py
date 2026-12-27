@@ -7,26 +7,22 @@ shows; the rest of a thread is known by its keys.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from perdura.kernel.communication.channel_rows import message_row
 from perdura.kernel.communication.models import (
-    InteractionRequestContent,
     MessageContentKind,
     PostedCommunicationMessage,
 )
 from perdura.kernel.communication.pending_requests import dashboard_endpoints
 from perdura.kernel.context.rows import MEMBERSHIP, MESSAGE, READ_CURSOR
-from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
+from perdura.kernel.messaging.rows import RowPage, RowReader, RowSet, row_key
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
 
 
 class CommunicationQueryError(ValueError):
     """A query cursor or selected communication identity is invalid."""
-
-
-# How many rows are looked at a time for the first unread Message.
-_UNREAD_PAGE = 20
 
 
 class ChannelSlice(NamedTuple):
@@ -48,10 +44,11 @@ class ReplyThread(NamedTuple):
 
 
 class Unread(NamedTuple):
-    """The Messages a person has not read in one Channel. A card is not one."""
+    """The Messages a person has not read in one Channel."""
 
     count: int
-    first: MessageId | None
+    # With the number of its row.
+    first: tuple[int, PostedCommunicationMessage] | None
 
 
 def read_through(
@@ -164,46 +161,33 @@ def reply_thread(
     )
 
 
-def unread_messages(
-    rows: RowReader,
-    channel_id: ChannelId,
-    readers: frozenset[EndpointId],
-    cards: tuple[tuple[int, PostedCommunicationMessage], ...],
-) -> Unread:
+def _unread_through(
+    rows: RowReader, channel_id: ChannelId, readers: frozenset[EndpointId]
+) -> RowPage:
     """What came after the person's furthest cursor and is not their own.
 
-    `cards` are the numbered interaction requests of the Context, which wait
-    for an answer and not for a reader.
+    A card is left out: it waits for an answer and not for a reader.
     """
 
-    after = read_through(rows, channel_id, readers)
-    count = (
-        rows.count(MESSAGE, "channel", str(channel_id), after=after)
-        - sum(
-            rows.count(MESSAGE, "sender", row_key(channel_id, reader), after=after)
-            for reader in readers
-        )
-        - sum(
-            card.channel_id == channel_id
-            and card.sender_endpoint_id not in readers
-            and (after is None or number > after)
-            for number, card in cards
-        )
+    return RowPage(
+        lookup=("channel", str(channel_id)),
+        after=read_through(rows, channel_id, readers),
+        besides=(
+            ("request", "1"),
+            *(("sender", row_key(channel_id, reader)) for reader in sorted(readers)),
+        ),
     )
-    while count:
-        page = rows.page(
-            MESSAGE,
-            RowPage(
-                lookup=("channel", str(channel_id)), after=after, limit=_UNREAD_PAGE
-            ),
-        )
-        for number, message in page:
-            after = number
-            if message.sender_endpoint_id not in readers and not isinstance(
-                message.content, InteractionRequestContent
-            ):
-                return Unread(count, message.message_id)
-    return Unread(0, None)
+
+
+def unread_messages(
+    rows: RowReader, channel_id: ChannelId, readers: frozenset[EndpointId]
+) -> Unread:
+    unread = _unread_through(rows, channel_id, readers)
+    count = rows.count(
+        MESSAGE, "channel", str(channel_id), after=unread.after, besides=unread.besides
+    )
+    first = rows.page(MESSAGE, unread._replace(limit=1)) if count else ()
+    return Unread(count, first[0] if first else None)
 
 
 def last_unread(
@@ -211,25 +195,9 @@ def last_unread(
 ) -> tuple[int, PostedCommunicationMessage] | None:
     """The newest Message here the person has not read, and its number."""
 
-    after = read_through(rows, channel_id, readers)
-    before: int | None = None
-    while page := rows.page(
-        MESSAGE,
-        RowPage(
-            lookup=("channel", str(channel_id)),
-            after=after,
-            before=before,
-            limit=_UNREAD_PAGE,
-            newest_first=True,
-        ),
-    ):
-        for number, message in page:
-            before = number
-            if message.sender_endpoint_id not in readers and not isinstance(
-                message.content, InteractionRequestContent
-            ):
-                return number, message
-    return None
+    page = _unread_through(rows, channel_id, readers)
+    last = rows.page(MESSAGE, page._replace(limit=1, newest_first=True))
+    return last[0] if last else None
 
 
 def unread_alerts(
@@ -259,12 +227,21 @@ def _replies_below(rows: RowReader, root_id: MessageId) -> tuple[MessageId, ...]
     """Every direct and indirect reply, in the order they were posted."""
 
     found: list[tuple[int, MessageId]] = []
-    pending = [root_id]
-    while pending:
-        for number, (reply,) in rows.keys(MESSAGE, "reply_to", str(pending.pop())):
-            found.append((number, MessageId(reply)))
-            pending.append(MessageId(reply))
+    answered = [root_id]
+    while answered:
+        rows.read_ahead(replies_to(answered))
+        below = [
+            (number, MessageId(reply))
+            for message_id in answered
+            for number, (reply,) in rows.keys(MESSAGE, "reply_to", str(message_id))
+        ]
+        found += below
+        answered = [reply for _number, reply in below]
     return tuple(reply for _number, reply in sorted(found))
+
+
+def replies_to(messages: Iterable[MessageId]) -> RowSet:
+    return RowSet(keys=tuple((MESSAGE, "reply_to", str(item)) for item in messages))
 
 
 def _number_in(rows: RowReader, channel_id: ChannelId, message_id: MessageId) -> int:
@@ -297,6 +274,7 @@ __all__ = [
     "channel_messages",
     "last_unread",
     "read_through",
+    "replies_to",
     "reply_count",
     "reply_thread",
     "shown_channels",

@@ -48,13 +48,18 @@ from perdura.kernel.context.code_run_state import InferencePhase, inference_publ
 from perdura.kernel.context.events.projections import next_agent_timer_fire_at
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.models import ContextMetadata
-from perdura.kernel.context.now import ContextNow, context_now
+from perdura.kernel.context.now import CONTEXT_NOW_KINDS, ContextNow, context_now
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
+    ENDPOINT,
     INFERENCE,
+    INPUT,
     MESSAGE,
+    OPERATION,
+    RESULT_VERSION,
+    SUBSCRIPTION,
     WORK_ITEM,
     last_inference,
     latest,
@@ -63,7 +68,7 @@ from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.delivery.send_rows import unread_failed_sends
 from perdura.kernel.delivery.sends import Send
 from perdura.kernel.execution.agent_projection import message_preview
-from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader, RowSet
 from perdura.primitive.identities import OccurredAt, WorkItemId
 
 
@@ -90,7 +95,22 @@ class DirectoryFacts(NamedTuple):
     latest_activity_at: OccurredAt | None
 
 
+# What a directory row asks of its Context whatever the Context did.
+_DIRECTORY_ROWS = RowSet(
+    kinds=(*CONTEXT_NOW_KINDS, ENDPOINT),
+    lookups=(
+        *((kind, *kind.unfinished) for kind in (INFERENCE, SUBSCRIPTION)),
+        *((kind, *kind.unfinished) for kind in (CODE_RUN_RECORD, WORK_ITEM)),
+        (WORK_ITEM, "result", "1"),
+        (RESULT_VERSION, "current", "1"),
+        (INPUT, "unclaimed", "1"),
+        (OPERATION, "failed_unread", "1"),
+    ),
+)
+
+
 def directory_facts(rows: ContextRows, *, redact: Redact) -> DirectoryFacts:
+    rows.read_ahead(_DIRECTORY_ROWS)
     last = last_inference(rows)
     shown = None if last is None or last.lifecycle is None else last
     return DirectoryFacts(
@@ -130,29 +150,30 @@ def responsible(rows: ContextRows) -> DashboardResponsibleBindingView | None:
 
 def _unread(rows: ContextRows) -> UnreadMessages:
     readers = dashboard_endpoints(rows)
-    cards = rows.page(MESSAGE, RowPage(lookup=("request", "1")))
-    count = 0
-    first: tuple[int, DashboardUnreadLocationView] | None = None
-    last: tuple[int, PostedCommunicationMessage] | None = None
-    for channel_id in shown_channels(rows):
-        unread = unread_messages(rows, channel_id, readers, cards)
-        count += unread.count
-        if unread.first is None:
-            continue
-        number = rows.number(MESSAGE, str(unread.first)) or 0
-        if first is None or number < first[0]:
-            first = (
-                number,
-                DashboardUnreadLocationView(
-                    channel_id=channel_id, message_id=unread.first
-                ),
-            )
-        newest = last_unread(rows, channel_id, readers)
-        if newest is not None and (last is None or newest[0] > last[0]):
-            last = newest
+    unread = {
+        channel_id: found
+        for channel_id in shown_channels(rows)
+        if (found := unread_messages(rows, channel_id, readers)).count
+    }
+    first = min(
+        (found.first for found in unread.values() if found.first is not None),
+        default=None,
+    )
+    last = max(
+        (
+            newest
+            for channel_id in unread
+            if (newest := last_unread(rows, channel_id, readers)) is not None
+        ),
+        default=None,
+    )
     return UnreadMessages(
-        count,
-        None if first is None else first[1],
+        sum(found.count for found in unread.values()),
+        None
+        if first is None
+        else DashboardUnreadLocationView(
+            channel_id=first[1].channel_id, message_id=first[1].message_id
+        ),
         None if last is None else message_start(last[1]),
     )
 

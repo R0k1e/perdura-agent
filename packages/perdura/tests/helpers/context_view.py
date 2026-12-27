@@ -174,6 +174,7 @@ class _StoredRows:
             if (page.after is None or row.number > page.after)
             and (page.before is None or row.number < page.before)
             and (page.lookup is None or page.lookup in _lookups(row))
+            and not any(lookup in _lookups(row) for lookup in page.besides)
         )
         ordered = tuple(reversed(rows)) if page.newest_first else rows
         return ordered[: page.limit]
@@ -195,8 +196,8 @@ class _StoredRows:
             if name == lookup
         )
 
-    def count(self, kind: str, lookup: tuple[str, str], after: int) -> int:
-        return len(self.select(kind, RowPage(lookup=lookup, after=after)))
+    def count(self, kind: str, page: RowPage) -> int:
+        return len(self.select(kind, page))
 
     def keys(self, kind: str, lookup: tuple[str, str]) -> tuple[tuple[int, str], ...]:
         return tuple(

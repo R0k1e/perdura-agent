@@ -39,7 +39,6 @@ from perdura.kernel.communication.read_cursor_commands import (
     AdvanceChannelReadCursor,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.rows import MESSAGE
 from perdura.primitive.identities import ChannelId, MessageId, OccurredAt
 
 _CONTEXT = CONTEXT
@@ -127,15 +126,11 @@ def _names(messages: Iterable[PostedCommunicationMessage]) -> list[str]:
 
 
 def _unread(rows: HeldContext, channel: ChannelId) -> tuple[int, str | None]:
-    def asked(held):
-        cards = tuple(
-            (number, card)
-            for card in unanswered_requests(held)
-            if (number := held.number(MESSAGE, str(card.message_id))) is not None
-        )
-        return unread_messages(held, channel, _READERS, cards)
-
-    return tuple(rows.ask(asked))
+    unread = rows.ask(lambda held: unread_messages(held, channel, _READERS))
+    return (
+        unread.count,
+        None if unread.first is None else str(unread.first[1].message_id),
+    )
 
 
 def test_a_thread_is_the_same_from_every_reply_and_pages_oldest_first() -> None:

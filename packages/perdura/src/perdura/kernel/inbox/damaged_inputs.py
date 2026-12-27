@@ -50,11 +50,17 @@ def _keys(rows: RowReader, lookup: str, value: str) -> set[str]:
     return {key for _number, (key,) in rows.keys(INPUT, lookup, value)}
 
 
-def lost_input_of(rows: RowReader, message_id: MessageId) -> StoredRowInvalid | None:
-    """The damaged input a Message brought, when nothing answered it."""
+def lost_inputs_of(
+    rows: RowReader, message_ids: tuple[MessageId, ...]
+) -> dict[MessageId, StoredRowInvalid]:
+    """The damaged input that each of these Messages brought and nothing answered."""
 
-    brought = _keys(rows, "source", str(message_id))
-    return next((item for item in lost_inputs(rows) if item.key in brought), None)
+    lost = {damage.key: damage for damage in lost_inputs(rows)}
+    return {
+        message_id: lost[key]
+        for message_id in (message_ids if lost else ())
+        for key in _keys(rows, "source", str(message_id)) & lost.keys()
+    }
 
 
 def channel_of_lost_input(
@@ -90,7 +96,7 @@ __all__ = [
     "answers_lost_input",
     "channel_of_lost_input",
     "is_message_of_this_context",
-    "lost_input_of",
     "lost_inputs",
+    "lost_inputs_of",
     "sound_inputs",
 ]
