@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "scripts-answer-what-is-asked"
+
+[change.source]
+kind = "human_direction"
+summary = "An Inference takes what arrives before its first request, so a change, a reminder and a message may be asked in one request or in several. Test scripts that answer such requests by their number fail when the machine is slow."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the core closure this change belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair of tests."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A scripted model answers a request that brings a message, a reminder, a change or an opening by what it asks, wherever time decides how many requests there are."
+acceptance = ["Every integration test with a scripted model passes when the time between a prompt and its request is widened, and without that.", "No assertion about the product is weakened."]
+
+[change.contract.autonomy]
+allowed = ["Choose the marker that names a request", "Extend the shared test helpers"]
+requires_confirmation = ["Changing product code"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Run the scripted tests with a widened window, and let each script that fails there answer by what is asked."
