@@ -349,6 +349,9 @@ while (number := await requests.get()) is not None:
 
             await attempt(0)
             assert len(_reminders(script)) == 1
+            first = _reminders(script)[0]
+            assert member(first, "stopped_at")["line"] == 5
+            assert "in job" in str(first["note"])
             await attempt(1)
             await attempt(2)
             assert len(_reminders(script)) == 1

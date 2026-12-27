@@ -33,6 +33,7 @@ import traceback
 import types
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from operator import attrgetter
 from pathlib import Path
 from typing import IO, Any, Protocol, Unpack, runtime_checkable
@@ -58,6 +59,7 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CodeRunTaskFailure,
 )
 from perdura.infra.runtime.sandbox.code_task_scope import (
+    CodeTask,
     TaskFactory,
     TaskOptions,
     bind_submitted_handles,
@@ -119,7 +121,6 @@ _LOOP_BEAT_SECONDS = 0.2
 _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
 _TASK_FAILURE = attrgetter("_log_traceback", "_exception")
-_CALLBACKS = attrgetter("_callbacks")
 
 
 def _unretrieved(task: asyncio.Task[object]) -> BaseException | None:
@@ -337,7 +338,11 @@ class CodeRunHost:
             run = None if scope is None else scope.code_run
             submitting = submits_in(context)
             if isinstance(run, CodeRunTask) and not submitting:
-                coroutine = self._watch(run, coroutine)
+                child = CodeTask(coroutine, loop=event_loop, **kwargs)
+                greenback.bestow_portal(child)
+                run.tasks.add(child)
+                asyncio.Task.add_done_callback(child, partial(self._task_ended, run))
+                return child
             task: asyncio.Future[object] = (
                 asyncio.Task(coroutine, loop=event_loop, **kwargs)
                 if previous is None
@@ -383,24 +388,15 @@ class CodeRunHost:
         self.monitor.start()
         self.installed = True
 
-    async def _watch(
-        self, run: CodeRunTask, coroutine: Coroutine[object, object, object]
-    ) -> object:
-        try:
-            return await coroutine
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            task = asyncio.current_task()
-            if task is not None and task is not run.main:
-                run.failed_tasks.append(task)
-                # CPython clears the callbacks before invoking any of them.
-                callbacks = _CALLBACKS(task) or ()
-                if not any(callback != run.release_task for callback, _ in callbacks):
-                    if not run.unwatched:
-                        task.get_loop().call_soon(self._tell_task_failures, run)
-                    run.unwatched.append(task)
-            raise
+    def _task_ended(self, run: CodeRunTask, task: CodeTask) -> None:
+        run.release_task(task)
+        if task is run.main or _unretrieved(task) is None:
+            return
+        run.failed_tasks.append(task)
+        if not task.waited_for:
+            if not run.unwatched:
+                task.get_loop().call_soon(self._tell_task_failures, run)
+            run.unwatched.append(task)
 
     def _tell_task_failures(self, run: CodeRunTask) -> None:
         batch, run.unwatched = run.unwatched, []
