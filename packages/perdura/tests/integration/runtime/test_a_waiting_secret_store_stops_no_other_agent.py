@@ -20,7 +20,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.waiting_secret_store import WaitingStore
+from helpers.waiting_secret_store import WaitingStore, reached
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -159,7 +159,7 @@ async def test_another_agent_is_created_while_the_store_waits(
             try:
                 async with anyio.create_task_group() as group:
                     group.start_soon(written)
-                    await store.reaches(store.asked)
+                    await reached(store.asked)
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await _create(host, "other")
                     store.released.set()
@@ -186,7 +186,7 @@ async def test_a_value_no_commit_names_is_deleted_while_the_host_runs(
             try:
                 async with anyio.create_task_group() as group:
                     group.start_soon(written)
-                    await store.reaches(store.asked)
+                    await reached(store.asked)
                     if left == "refused":
                         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                             disabled = await host.http.patch(
@@ -204,7 +204,7 @@ async def test_a_value_no_commit_names_is_deleted_while_the_host_runs(
             finally:
                 store.released.set()
             # The store takes the value only now, after its caller left.
-            await store.reaches(store.taken)
+            await reached(store.taken)
             await _until_deleted(tmp_path)
             assert [answer.status_code for answer in answers] == (
                 [409] if left == "refused" else []

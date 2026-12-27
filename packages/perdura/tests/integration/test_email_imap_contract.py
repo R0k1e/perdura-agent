@@ -50,6 +50,7 @@ from helpers.scripted_mail_servers import (
     ScriptedIMAPServer,
     ScriptedSMTPServer,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.execution.network import (
     NetworkStreamPolicy,
 )
@@ -162,19 +163,20 @@ class _MailAcquisition:
             secret_bindings=self.bindings,
         )
 
-    def materialize(self) -> MaterializedEmailTransport:
-        def read(name):
-            key, revision = self.revisions[name]
-            return self.backend.resolve(key, revision)
-
+    async def materialize(self) -> MaterializedEmailTransport:
+        values = {
+            name: await stored_secret(self.backend, key, revision)
+            for name, (key, revision) in self.revisions.items()
+        }
         return MaterializedEmailTransport(
-            self.selection, SecretResolver(read, binding_metadata=self.bindings.get)
+            self.selection,
+            SecretResolver(values.get, binding_metadata=self.bindings.get),
         )
 
     async def retained(self, connection) -> MaterializedEmailTransport:
         assert connection.credential_selection == self.selection.secret_selection
         assert connection.certificate_selection is None
-        return self.materialize()
+        return await self.materialize()
 
 
 def _mail_factory() -> StandardEmailAdapterFactory:
@@ -575,7 +577,7 @@ async def test_mail_ingress_retries_an_unaccepted_uid_before_the_next_one(
                 "shared",
                 context,
                 acquisition_id=OperationId("mail-ingress-connect"),
-                transport=acquisition.materialize(),
+                transport=await acquisition.materialize(),
             )
             if failure == "unbound":
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -1647,13 +1649,13 @@ async def test_two_runs_of_an_inherited_account_own_distinct_socket_leases(
                 "shared",
                 contexts[0],
                 acquisition_id=OperationId("email-acquire"),
-                transport=acquisition.materialize(),
+                transport=await acquisition.materialize(),
             )
             second = await port.connect(
                 "shared",
                 contexts[1],
                 acquisition_id=OperationId("email-acquire"),
-                transport=acquisition.materialize(),
+                transport=await acquisition.materialize(),
             )
             assert first.connection.connection_id != second.connection.connection_id
             await port.disconnect(first.connection, contexts[0])

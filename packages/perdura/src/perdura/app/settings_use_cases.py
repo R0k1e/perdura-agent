@@ -175,12 +175,7 @@ class SettingsUseCases:
             config_service=config,
             instance_settings=runtime.state.settings,
             secret_field_state=build_instance_secret_field_state(
-                {
-                    str(binding.name): self._require_instance_secret(
-                        runtime, str(binding.name)
-                    )
-                    for binding in runtime.state.settings.secret_bindings
-                }
+                str(binding.name) for binding in runtime.state.settings.secret_bindings
             ),
         )
 

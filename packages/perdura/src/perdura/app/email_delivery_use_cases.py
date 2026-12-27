@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 
 from perdura.abi.plugin.email import (
@@ -39,6 +39,7 @@ from perdura.app.secret_materialization import (
     select_messaging_secret_bindings,
 )
 from perdura.app.secret_operations import SecretOperationPort
+from perdura.app.secret_reads import read_secrets
 from perdura.kernel.communication.messages import EmailDeliveryTarget
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ResolvedContext
@@ -60,14 +61,17 @@ class EmailDeliveryUseCases:
         message: EmailOutboundMessage,
         native_delivery: SendAttempt | None = None,
     ) -> MaterializedEmailTransport:
-        async with self._admission(
-            native_delivery=native_delivery,
-            route=route,
-            account=account,
-            credential_selection=credential_selection,
-            message=message,
-        ) as (_selection, resolve):
-            return await resolve()
+        async def attempt() -> MaterializedEmailTransport:
+            async with self._admission(
+                native_delivery=native_delivery,
+                route=route,
+                account=account,
+                credential_selection=credential_selection,
+                message=message,
+            ) as (_selection, resolve):
+                return await resolve()
+
+        return await read_secrets(nullcontext, attempt)
 
     async def authorize(
         self,

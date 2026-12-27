@@ -64,7 +64,7 @@ from perdura.infra.coderun.execution_authorities import (
     ContextExecutionAuthorities,
     compose_context_execution_authorities,
 )
-from perdura.infra.diagnostics.redaction import redact_instance_text
+from perdura.infra.diagnostics.redaction import instance_text_mask
 from perdura.infra.persistence.context.layout import (
     context_app_data_dir,
     context_resources_root,
@@ -409,7 +409,7 @@ def compose_context_services(
             work_handoffs=library.conversations.personal_request_delegations,
             activity_queries=activity,
             observers_stopped=observer_quarantine.reason,
-            redact_failure=partial(redact_instance_text, host.instance_root),
+            failure_mask=partial(instance_text_mask, host.instance_root),
             dashboard_seen=lambda: runtime.state.dashboard_seen,
             read_model_prices=lambda: read_configured_model_prices(
                 runtime.state.settings, host.registry.resolve_provider_capability

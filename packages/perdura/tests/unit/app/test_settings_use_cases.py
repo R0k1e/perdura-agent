@@ -11,6 +11,7 @@ from helpers.runtime_registries import (
     build_test_provider_registry,
     probe_builtin_plugin_registry,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
@@ -138,7 +139,8 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
     )
     assert secret_plaintext not in command.model_dump_json()
     assert (
-        backend.resolve(
+        await stored_secret(
+            backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=owner,
@@ -146,8 +148,7 @@ async def test_context_secret_commits_only_opaque_revision_and_retries_idempoten
             ),
             binding.revision,
         )
-        == secret_plaintext
-    )
+    ) == secret_plaintext
     second = await service.decide_secret(
         call, context_id, SecretName("API_KEY"), request
     )

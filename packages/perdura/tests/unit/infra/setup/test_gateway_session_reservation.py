@@ -394,7 +394,7 @@ async def test_operator_smoke_masks_the_exact_resolved_value_without_rereading(
     assert unused in result.message
     assert "provider refused" in result.message
     assert "***" in result.message
-    assert calls == ["catalog", "used"]
+    assert calls == ["used"]
 
 
 @pytest.mark.anyio
@@ -571,7 +571,7 @@ async def test_operator_smoke_masks_values_resolved_before_a_later_reference_fai
     assert quote(credential, safe="") not in result.message
     assert unused in result.message
     assert "***" in result.message
-    assert calls == ["catalog", "used", "failing"]
+    assert calls == ["used", "failing"]
 
 
 class _FailingTeardownProvider(_Provider):

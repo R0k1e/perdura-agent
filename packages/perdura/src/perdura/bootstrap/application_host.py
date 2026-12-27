@@ -101,6 +101,7 @@ from perdura.app.provider_configuration_service import ProviderConfigurationServ
 from perdura.app.provider_request import ContextDeliveryResourceReader
 from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.app.schedule_executor import DurableScheduleExecutor
+from perdura.app.secret_reads import secrets_at_hand
 from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookUseCases
@@ -151,6 +152,7 @@ from perdura.infra.config.paths import (
     PerduraPaths,
     build_instance_paths,
     instance_mcp_oauth_state_path,
+    instance_secrets_dir,
     instance_secrets_operations_path,
 )
 from perdura.infra.config.sdk_environment import configure_host_sdk_environment
@@ -182,6 +184,7 @@ from perdura.infra.persistence.instance.store_readiness import (
 from perdura.infra.persistence.security.mcp_oauth_state import (
     JsonFileMcpOAuthStateStore,
 )
+from perdura.infra.persistence.security.secrets.factory import stored_secret_values
 from perdura.infra.plugin.asset_grants import SignedPluginAssetGrantAuthority
 from perdura.infra.plugin.declaration_store import (
     PLUGIN_DECLARATIONS_AREA,
@@ -1653,7 +1656,11 @@ async def _build_application_services(
                     host.instance_root, context_id, inference_id, output
                 )
 
-        await to_thread.run_sync(write)
+        # What must be masked is read before the store of the Context is held.
+        async with secrets_at_hand(
+            partial(stored_secret_values, instance_secrets_dir(host.instance_root))
+        ):
+            await to_thread.run_sync(write)
 
     return ApplicationServices(
         activity=ContextActivityUseCases(context.activity),

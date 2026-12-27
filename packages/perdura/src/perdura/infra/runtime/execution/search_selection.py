@@ -54,6 +54,7 @@ from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
 )
+from perdura.app.secret_reads import read_secrets
 from perdura.infra.runtime.execution.call_secrets import CallSecrets
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.search_services import (
@@ -289,7 +290,7 @@ class SearchSelection:
     async def running_search_secrets(
         self, admission: SearchAdmission
     ) -> SecretResolverPort:
-        async with self.call.coordinator.hold():
+        async def attempt() -> SecretResolverPort:
             state = await self._running_search_held(admission)
 
             async def authorize(
@@ -310,6 +311,8 @@ class SearchSelection:
                 state,
                 authorize,
             )
+
+        return await read_secrets(self.call.coordinator.hold, attempt)
 
     async def prepare_provider_search(
         self,

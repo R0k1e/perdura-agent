@@ -113,7 +113,9 @@ class _MessagePluginConfigService:
         return self.config.secret_backend_kind()
 
     def secret_configured(self, name: str) -> bool:
-        return self.settings.resolve_instance_secret(self.runtime, name) is not None
+        return any(
+            item.name == name for item in self.runtime.state.settings.secret_bindings
+        )
 
 
 class InstancePluginConfigCommands:

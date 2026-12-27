@@ -32,6 +32,7 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.stored_secret import stored_secret
 from helpers.tool_sandbox_lane_support import observed_once, read_written_json_object
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.process_boundary import SandboxMode
@@ -770,7 +771,8 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                     ),
                 )
                 assert (
-                    secret_backend.resolve(
+                    await stored_secret(
+                        secret_backend,
                         SecretBindingKey(
                             owner_kind=SecretBindingOwnerKind.CONTEXT,
                             owner_id=str(context_id),
@@ -778,8 +780,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
                         ),
                         binding.revision,
                     )
-                    == "controlled-weixin-secret"
-                )
+                ) == "controlled-weixin-secret"
                 assert controlled_qr_login.started.is_set()
                 assert final_lifecycle.request.arguments["permission_requirement"] == (
                     im_setup_permission(

@@ -2,8 +2,9 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from types import TracebackType
-from typing import NamedTuple, Protocol, Self, runtime_checkable
+from typing import Final, NamedTuple, Protocol, Self, runtime_checkable
 from uuid import uuid4
 
 import anyio
@@ -91,6 +92,7 @@ from perdura.app.prepared_communication_targets import (
     approval_review_notice,
 )
 from perdura.app.provider_request import SendAttempt
+from perdura.app.secret_reads import with_secrets
 from perdura.app.source_retries import SourceNotices
 from perdura.app.source_supervision import SupervisedSource
 from perdura.infra.plugin.validation_rules import check_python_dependencies
@@ -339,9 +341,13 @@ class RestoredIMAdapterBuilder(IMAdapterBuilder):
         return self.config.credential_fingerprint(profile)
 
 
+# How long the Host or a Context opens with a saved account before it goes on.
+_OPENER_WAIT_SECONDS: Final = 5.0
+
+
 @dataclass(frozen=True)
 class _Reconnect:
-    """One background reconnect of a connection that failed as a whole."""
+    """One start of a saved connection, or its reconnect after it failed as a whole."""
 
     profile: GatewayProfile
     settings: object
@@ -498,7 +504,9 @@ class IMAdapterRuntime(IMTransportControlPort):
         """Start a saved account that the Host or its Context opens with.
 
         A failure is stated on the account and left to the background
-        reconnect, so it holds back neither the opener nor other accounts. An
+        reconnect, so it holds back neither the opener nor other accounts. One
+        that takes longer than ``_OPENER_WAIT_SECONDS``, as when its credential
+        is in a store that asks a person, goes on without the opener. An
         account that was disconnected stays so while its settings are the same.
         """
 
@@ -510,6 +518,48 @@ class IMAdapterRuntime(IMTransportControlPort):
                 return
             # A person changed what is saved; it is tried without the delay.
             self._stop_reconnect(profile.profile_id)
+        started = _Reconnect(
+            profile=profile,
+            settings=self._saved_settings(profile),
+            cancel_scope=anyio.CancelScope(),
+        )
+        self._reconnects[profile.profile_id] = started
+        ended = anyio.Event()
+        errors: list[Exception] = []
+        opener_left = False
+
+        async def go_on() -> None:
+            try:
+                with started.cancel_scope, ends_with_provider_stop():
+                    await self._restore_now(profile)
+            except Exception as error:
+                errors.append(error)
+                if opener_left:
+                    logger.exception(
+                        "[gateway-runtime] account not restored platform={!r} "
+                        "profile={!r}",
+                        profile.platform,
+                        profile.connection_name,
+                    )
+            finally:
+                if self._reconnects.get(profile.profile_id) is started:
+                    del self._reconnects[profile.profile_id]
+                ended.set()
+
+        self._require_task_group().start_soon(go_on)
+        try:
+            with anyio.move_on_after(_OPENER_WAIT_SECONDS):
+                await ended.wait()
+        except anyio.get_cancelled_exc_class():
+            started.cancel_scope.cancel()
+            with anyio.CancelScope(shield=True):
+                await ended.wait()
+            raise
+        opener_left = not ended.is_set()
+        if errors:
+            raise errors[0]
+
+    async def _restore_now(self, profile: GatewayProfile) -> None:
         try:
             async with self._profile_lock(profile.platform, profile.connection_name):
                 if profile.profile_id in self._disconnected:
@@ -625,7 +675,7 @@ class IMAdapterRuntime(IMTransportControlPort):
             )
             activity = IMInboundActivityRecorder()
             for attempt in range(1, attempts + 1):
-                built = self._builder.build(profile)
+                built = await with_secrets(partial(self._builder.build, profile))
                 if isinstance(built, InboundActivityAdapter):
                     built.record_inbound_activity(activity)
                 try:

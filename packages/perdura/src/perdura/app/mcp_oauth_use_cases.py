@@ -8,6 +8,7 @@ import secrets
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from enum import StrEnum, unique
+from functools import partial
 from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -29,6 +30,7 @@ from perdura.app.mcp_oauth_protocol import (
     validate_callback_issuer,
 )
 from perdura.app.plugin.catalog import PluginCatalogRuntime
+from perdura.app.secret_reads import with_secrets
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import CommandId, ContextId, PluginName
@@ -616,12 +618,16 @@ class McpOAuthApplicationService:
         if grant is None or grant.access_token.name not in secret_names:
             return None
         ends = grant.renews_at is not None and self._clock() >= grant.renews_at
-        if not refused and not ends and self._newest(runtime, connect_id) == token:
+        if (
+            not refused
+            and not ends
+            and await self._newest(runtime, connect_id) == token
+        ):
             return None
         if not await self._access_tokens.reaches(grant.access_token.name, context_id):
             return None
         async with self._changing(connect_id):
-            newest = self._newest(runtime, connect_id)
+            newest = await self._newest(runtime, connect_id)
             if newest is not None and newest != token:
                 return newest
             if not refused and not ends:
@@ -638,11 +644,17 @@ class McpOAuthApplicationService:
                 return None
             if renewed.status is not McpOAuthStatus.AUTHORIZED:
                 return None
-            return self._newest(runtime, connect_id)
+            return await self._newest(runtime, connect_id)
 
-    def _newest(self, runtime: PluginCatalogRuntime, connect_id: str) -> str | None:
-        return self._secrets.resolve_instance_secret(
-            runtime, _newest_secret_name(connect_id)
+    async def _newest(
+        self, runtime: PluginCatalogRuntime, connect_id: str
+    ) -> str | None:
+        return await with_secrets(
+            partial(
+                self._secrets.resolve_instance_secret,
+                runtime,
+                _newest_secret_name(connect_id),
+            )
         )
 
     async def _keep_newest(
@@ -679,9 +691,12 @@ class McpOAuthApplicationService:
                 scopes=() if grant is None else grant.scopes,
                 issuer=None if grant is None else grant.issuer,
             )
-        refresh_token = self._secrets.resolve_instance_secret(
-            runtime,
-            grant.refresh_token.name,
+        refresh_token = await with_secrets(
+            partial(
+                self._secrets.resolve_instance_secret,
+                runtime,
+                grant.refresh_token.name,
+            )
         )
         if refresh_token is None:
             return McpOAuthCallbackView(

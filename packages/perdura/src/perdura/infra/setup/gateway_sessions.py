@@ -6,6 +6,7 @@ import shutil
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from time import time
 from typing import Protocol
@@ -59,6 +60,7 @@ from perdura.app.gateway_session_use_cases import (
 )
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
+from perdura.app.secret_reads import with_secrets
 from perdura.app.setup_dashboard_service import IMProfileSnapshot, SetupDashboardPort
 from perdura.contracts.dashboard.plugins import (
     IMSetupRequest,
@@ -96,8 +98,6 @@ class GatewaySetupConfigurationPort(SetupDashboardPort, Protocol):
         *,
         owner: IMProfileOwner,
     ) -> IMProfileSnapshot | None: ...
-
-    def read_secret_values(self) -> dict[str, str]: ...
 
     def resolve_secret_value(self, name: str | None) -> str | None: ...
 
@@ -824,7 +824,7 @@ class GatewaySetupCoordinator:
             )
         mask = secret_mask(())
         try:
-            fields, mask = self._resolved_gateway_setup_fields(request)
+            fields, mask = await self._resolved_gateway_setup_fields(request)
             self._startup_args_from_gateway_fields(request, fields)
         except Exception as exc:
             return IMTestResponse(
@@ -1735,21 +1735,18 @@ class GatewaySetupCoordinator:
             if key in names and isinstance(value, str)
         )
 
-    def _resolved_gateway_setup_fields(
+    async def _resolved_gateway_setup_fields(
         self, request: IMSetupRequest
     ) -> tuple[dict[str, str], SecretMask]:
         fields = dict(request.fields)
         used = list(self._setup_fields_mask(request.platform.strip(), fields).forms)
         try:
-            secrets = self._configuration.read_secret_values()
             for field_name, secret_name in request.secret_refs.items():
                 if fields.get(field_name):
                     continue
-                stored_value = (
-                    self._configuration.resolve_secret_value(secret_name) or ""
+                stored_value = await with_secrets(
+                    partial(self._configuration.resolve_secret_value, secret_name)
                 )
-                if not stored_value:
-                    stored_value = secrets.get(secret_name)
                 if stored_value:
                     fields[field_name] = stored_value
                     used.append(stored_value)

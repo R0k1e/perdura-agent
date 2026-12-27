@@ -12,6 +12,7 @@ from helpers.file_watch_authority import file_watch_authority
 from helpers.instance_rows import after_commands, instance_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.stored_context import StoredContext
+from helpers.stored_secret import stored_secret
 from helpers.waiting_secret_store import left_behind
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
@@ -780,7 +781,7 @@ async def test_webhook_secret_adapter_uses_real_prepared_context_backend(
         owner_id=str(context.context_id),
         name=name,
     )
-    value = backend.resolve(address, command.data.binding.revision)
+    value = await stored_secret(backend, address, command.data.binding.revision)
     assert isinstance(value, str) and len(value) >= 32
     same_binding, current_identity, replay = await adapter.creation_binding(
         name, command_id, intent
@@ -828,7 +829,7 @@ async def test_a_webhook_secret_no_commit_binds_goes_to_the_owner_of_the_store(
     await adapter.create(binding, expected, command_id, replay)
     (bound,) = context.state.record.declarations.secret_bindings
     assert bound.revision == revision
-    assert backend.resolve(address, revision)
+    assert await stored_secret(backend, address, revision)
 
 
 _FOREIGN_OWNER = ContextId("context-someone-else")

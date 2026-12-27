@@ -1,7 +1,7 @@
 """Run one Context-owned shell command through the registered persistent shell."""
 
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -52,6 +52,7 @@ from perdura.app.secret_materialization import (
     materialize_current_secrets,
 )
 from perdura.app.secret_operations import SecretOperationPort
+from perdura.app.secret_reads import read_secrets
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.context_live_permissions import (
     ContextOwnedPermissions,
@@ -208,13 +209,16 @@ class ContextShellExecutor:
             ),
         )
 
-        async def authorize_open() -> ResolvedSecretArguments | None:
+        async def admitted_open() -> ResolvedSecretArguments | None:
             async with current_file_policy() as policy:
                 require_unstarted()
                 configuration = self._configurations.resolve_lineage(policy.lineage)
                 resolved = await self._resolve_secrets(call, configuration, policy)
                 await entry.start(None)
                 return resolved
+
+        async def authorize_open() -> ResolvedSecretArguments | None:
+            return await read_secrets(nullcontext, admitted_open)
 
         async with self._launch.acquire(
             owner=origin,

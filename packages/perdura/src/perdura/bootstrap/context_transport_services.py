@@ -59,6 +59,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.plugin_host.secret_resolver import SecretResolver
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.webhook_ingress_saga import CommittedIMIngressEnricher
 from perdura.bootstrap.context_services import ContextServices
@@ -336,9 +337,12 @@ def compose_im_services(
             raise TypeError(
                 "Committed Telegram enrichment must implement its callable port"
             )
-        token = configuration.secret_resolver.resolve_persisted_secret_arg(
-            _SECRET_ARG.validate_python(
-                configuration.restored_config(profile).get("token")
+        token = await with_secrets(
+            partial(
+                configuration.secret_resolver.resolve_persisted_secret_arg,
+                _SECRET_ARG.validate_python(
+                    configuration.restored_config(profile).get("token")
+                ),
             )
         )
         return await enrich(event, egress=host.egress, token=token)

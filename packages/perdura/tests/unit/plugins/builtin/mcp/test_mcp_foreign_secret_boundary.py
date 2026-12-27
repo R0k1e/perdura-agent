@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ from perdura.app.plugin_host.context_secrets import (
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.app.plugin_host.secret_resolver import SecretResolver
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_permissions import (
     ContextPermissionsPatchRequest,
@@ -206,7 +208,8 @@ async def _foreign_boundary(
                 raise PermissionError("Admitted secret value is unavailable")
             return value
 
-        return SecretResolver(read, binding_metadata=binding_metadata)
+        values = await with_secrets(lambda: {name: read(name) for name in stored})
+        return SecretResolver(values.get, binding_metadata=binding_metadata)
 
     context = SimpleNamespace(
         instance_id=InstanceId("isolated-instance"),
@@ -398,15 +401,24 @@ async def _actual_lifetime(root: Path):
     assert (
         resolver.binding_metadata("api").binding_identity == original.binding_identity
     )
-    materialized = resolve_prepared_mcp_runtime_server(
-        server,
-        (),
-        endpoint=prepared,
-        secret_resolver=_current_context_resolver(runtime, backend),
+    materialized = await with_secrets(
+        partial(
+            resolve_prepared_mcp_runtime_server,
+            server,
+            (),
+            endpoint=prepared,
+            secret_resolver=_current_context_resolver(runtime, backend),
+        )
     )
     assert "rotated-lifetime-value" in materialized.credentials
-    frozen_materialized = resolve_prepared_mcp_runtime_server(
-        server, (), endpoint=prepared, secret_resolver=resolver
+    frozen_materialized = await with_secrets(
+        partial(
+            resolve_prepared_mcp_runtime_server,
+            server,
+            (),
+            endpoint=prepared,
+            secret_resolver=resolver,
+        )
     )
     assert "rotated-lifetime-value" in frozen_materialized.credentials
 

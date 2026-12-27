@@ -22,6 +22,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.stored_secret import stored_secret
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
@@ -102,7 +103,8 @@ async def test_timer_file_and_webhook_actions_wake_no_inference(
                 for item in state.record.declarations.secret_bindings
                 if item.name == endpoint["secret"]["name"]
             )
-            secret = build_test_secret_backend(tmp_path).resolve(
+            secret = await stored_secret(
+                build_test_secret_backend(tmp_path),
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.CONTEXT,
                     owner_id=context,

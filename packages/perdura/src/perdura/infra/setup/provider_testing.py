@@ -27,6 +27,7 @@ from perdura.app.config.derive import project_model_entry
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.provider_configuration_service import provider_accepts_api_base
+from perdura.app.secret_reads import with_secrets
 from perdura.contracts.config.models import ModelEntryPatch, ModelSettingsView
 from perdura.contracts.dashboard.model_failure import DashboardModelFailureView
 from perdura.contracts.dashboard.setup import (
@@ -116,10 +117,11 @@ class ProviderSmokeTester:
             )
         api_key = model_entry.api_key
         if provider_capability.requires_api_key and not api_key:
+            stored = await with_secrets(self._read_secret_values)
             if model_entry.api_key_ref:
-                api_key = self._read_secret_values().get(model_entry.api_key_ref)
+                api_key = stored.get(model_entry.api_key_ref)
             if not api_key:
-                api_key = self._read_secret_values().get(MODEL_API_KEY)
+                api_key = stored.get(MODEL_API_KEY)
         if provider_capability.requires_api_key and not api_key:
             return ProviderTestResponse(
                 ok=False,
@@ -285,7 +287,7 @@ class ProviderSmokeTester:
         config = _connection_test_config(
             configured, str(model_entry.model_id), model_config
         )
-        secret_values = self._read_secret_values()
+        secret_values = await with_secrets(self._read_secret_values)
         if api_key:
             secret_values[credential_ref] = api_key
         try:

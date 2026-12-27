@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 
 from anyio import to_thread
@@ -43,6 +44,7 @@ from perdura.app.plugin_host.status import (
     PluginStatus,
 )
 from perdura.app.runtime_availability import InstanceRootUnavailableError
+from perdura.app.secret_reads import with_secrets
 from perdura.contracts.config.models import (
     ModelEntryPatch,
     ModelEntryView,
@@ -89,7 +91,7 @@ class ResolvedModelHealthConfig:
     provider: str
     model_name: str
     api_base: str | None
-    api_key: str | None
+    has_api_key: bool
     api_key_ref: str | None
     auth_mode: ProviderCredentialMode
     requires_api_key: bool
@@ -393,7 +395,7 @@ class HealthService:
                 guide="Restore the local subscription login or save the required auth artifact.",
                 details={"protocol": model.provider, "model": model.model_name},
             )
-        if model.requires_api_key and model.api_key is None:
+        if model.requires_api_key and not model.has_api_key:
             return HealthItem(
                 id="model.connectivity",
                 title="Model connectivity",
@@ -411,11 +413,16 @@ class HealthService:
                 message="Model configuration is present but has not been tested.",
                 guide="Run the model health check.",
             )
+        api_key = (
+            await with_secrets(
+                partial(self._setup_service.resolve_secret_value, model.api_key_ref)
+            )
+            if model.requires_api_key
+            else None
+        )
         result = await self._setup_service.test_provider(
             ProviderTestRequest(
-                model_entry=model.model_entry.model_copy(
-                    update={"api_key": model.api_key}
-                ),
+                model_entry=model.model_entry.model_copy(update={"api_key": api_key}),
                 auth_mode=model.auth_mode,
             )
         )
@@ -694,7 +701,7 @@ class HealthService:
                 message="No model is configured.",
                 guide="Choose a default model in Settings.",
             )
-        if model.requires_api_key and model.api_key is None:
+        if model.requires_api_key and not model.has_api_key:
             return HealthItem(
                 id="model.config",
                 title="Model configuration",
@@ -773,9 +780,6 @@ class HealthService:
             self._setup_service.plugin_registry,
         )
         api_key_ref = model_entry.api_key_ref.strip() or None
-        api_key = None
-        if requires_api_key:
-            api_key = self._resolve_secret_value(api_key_ref)
         auth_file = self._string_arg(model_entry.args.get("auth_file"))
         auth_state, auth_state_message = self._resolve_model_auth_state(
             provider=provider,
@@ -790,7 +794,8 @@ class HealthService:
             provider=provider,
             model_name=model_entry.model_name,
             api_base=model_entry.api_base.strip() or None,
-            api_key=api_key,
+            has_api_key=api_key_ref is not None
+            and self._setup_service.secret_configured(api_key_ref),
             api_key_ref=api_key_ref,
             auth_mode=auth_mode,
             requires_api_key=requires_api_key,
@@ -816,9 +821,6 @@ class HealthService:
             ProviderCredentialMode(capability.credential_mode.value),
             requires_api_key,
         )
-
-    def _resolve_secret_value(self, secret_name: str | None) -> str | None:
-        return self._setup_service.resolve_secret_value(secret_name)
 
     def _resolve_model_auth_state(
         self,

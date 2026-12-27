@@ -12,6 +12,7 @@ InstanceIMAdapterConfig and SecretResolver.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.app.config.service import resolve_instance_secret_value
 from perdura.app.plugin_host.runtime_config_binding import InstanceIMAdapterConfig
 from perdura.app.plugin_host.secret_resolver import SecretResolver
+from perdura.app.secret_reads import with_secrets
 from perdura.contracts.dashboard.setup import (
     ModelEntryPatch,
     ModelSettingsPatch,
@@ -288,7 +290,8 @@ async def test_restore_config_exposes_secret_as_resolvable_reference(
     assert restored["app_id"] == "cli_app"
     assert restored["brand"] == "lark"
     assert isinstance(restored["app_secret"], dict)
-    assert config.secret_resolver.resolve_secret_arg(restored["app_secret"]) == "s3cret"
+    read = partial(config.secret_resolver.resolve_secret_arg, restored["app_secret"])
+    assert await with_secrets(read) == "s3cret"
 
 
 @pytest.mark.anyio
@@ -308,13 +311,16 @@ async def test_building_restored_feishu_adapter_no_longer_requires_missing_secre
     config = _restore_config(harness, "feishu", "work")
     restored = config.restored_config(_profile("feishu", "work"))
 
-    adapter = build_restored_im_adapter(
-        harness.registry,
-        "feishu",
-        restored,
-        secret_resolver=config.secret_resolver,
-        ingress_queues=IngressQueuesConfig(),
-        connection_name="work",
+    adapter = await with_secrets(
+        partial(
+            build_restored_im_adapter,
+            harness.registry,
+            "feishu",
+            restored,
+            secret_resolver=config.secret_resolver,
+            ingress_queues=IngressQueuesConfig(),
+            connection_name="work",
+        )
     )
     assert adapter is not None
 
@@ -333,15 +339,19 @@ async def test_restore_is_provider_agnostic_for_weixin(tmp_path: Path) -> None:
 
     config = _restore_config(harness, "weixin", "work")
     restored = config.restored_config(_profile("weixin", "work"))
-    assert config.secret_resolver.resolve_secret_arg(restored["token"]) == "bot-token"
+    read = partial(config.secret_resolver.resolve_secret_arg, restored["token"])
+    assert await with_secrets(read) == "bot-token"
 
-    adapter = build_restored_im_adapter(
-        harness.registry,
-        "weixin",
-        restored,
-        secret_resolver=config.secret_resolver,
-        ingress_queues=IngressQueuesConfig(),
-        connection_name="work",
+    adapter = await with_secrets(
+        partial(
+            build_restored_im_adapter,
+            harness.registry,
+            "weixin",
+            restored,
+            secret_resolver=config.secret_resolver,
+            ingress_queues=IngressQueuesConfig(),
+            connection_name="work",
+        )
     )
     assert adapter is not None
 

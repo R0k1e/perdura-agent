@@ -40,6 +40,7 @@ from perdura.app.secret_materialization import (
     select_messaging_secret_bindings,
 )
 from perdura.app.secret_operations import SecretOperationPort
+from perdura.app.secret_reads import read_secrets
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.search_services import search_service_credentials
 from perdura.kernel.context.now import ContextNow
@@ -170,10 +171,12 @@ class CallSecrets:
                 disclosure=disclosure,
             )
 
-        async with self.call.coordinator.held():
+        async def attempt() -> SecretResolverPort:
             return await self.materialize_held(
                 request, await self.call.live_held(), authorize
             )
+
+        return await read_secrets(self.call.coordinator.hold, attempt)
 
     async def materialize_held(
         self,

@@ -175,7 +175,7 @@ class PluginContext:
             secret_service=self._secrets,
             egress_factory=self._egress,
             shell_service=self._shell_runtime,
-            context_secret_resolver_factory=self._context_secret_resolver_factory,
+            secret_resolvers=self._context_secret_resolver_factory,
             llm_registry=self._llm_registry,
             mcp_sign_in=self._mcp_sign_in,
         )

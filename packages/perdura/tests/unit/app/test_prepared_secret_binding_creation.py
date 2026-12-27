@@ -31,6 +31,7 @@ from helpers.recorded_call_operations import recorded_call_operations, with_call
 from helpers.requester_approval import UnexpectedRequesterApprovalTargets
 from helpers.run_operation_services import file_watch_authority
 from helpers.setup_service import FakeInstanceActorRef
+from helpers.stored_secret import stored_secret
 from perdura.abi.context_resources import (
     ContextResourceGrant,
     ResourceAudience,
@@ -424,8 +425,10 @@ async def _fixture(
             return actual_set(command_id, binding, value)
 
         def record_resolve(binding, revision):
+            # An attempt that waits for the store ends here and asks again.
+            value = actual_resolve(binding, revision)
             reads.append(binding)
-            return actual_resolve(binding, revision)
+            return value
 
         patch.setattr(backend, "set", record_set)
         patch.setattr(backend, "resolve", record_resolve)
@@ -538,7 +541,9 @@ async def _creation(root: Path, race: bool):
                 owner_id=str(caller.context_id),
                 name="api",
             )
-            assert backend.resolve(key, current.revision) == "occupant-value"
+            assert (
+                await stored_secret(backend, key, current.revision)
+            ) == "occupant-value"
         else:
             assert await prepared.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
                 mode="json"
@@ -574,8 +579,10 @@ async def _creation(root: Path, race: bool):
                 owner_id=str(caller.context_id),
                 name="api",
             )
-            assert backend.resolve(key, rotated.revision) == "rotated-value"
-            assert backend.resolve(key, current.revision) is None
+            assert (
+                await stored_secret(backend, key, rotated.revision)
+            ) == "rotated-value"
+            assert (await stored_secret(backend, key, current.revision)) is None
 
 
 async def _denied(root: Path, level: PermissionLevel | None, new: bool):

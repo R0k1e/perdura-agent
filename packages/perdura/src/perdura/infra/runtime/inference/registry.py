@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 
 from perdura.abi.plugin.ownership import ContributionOwnerChain, IMProfileOwner
 from perdura.abi.plugin.provider import (
@@ -20,6 +21,7 @@ from perdura.app.plugin_host.deferred_bindings import DeferredLLMService
 from perdura.app.plugin_host.provider_registry import (
     ProviderRegistry,
 )
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.runtime.inference.reliability import SingleCallInferenceService
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
@@ -90,7 +92,7 @@ class LLMRegistry:
         chain: ContributionOwnerChain,
     ) -> SingleCallInferenceService:
         """Acquire the selected provider before minting its request deadline."""
-        entry = self._entry(model_name, chain=chain)
+        entry = await with_secrets(partial(self._entry, model_name, chain=chain))
         if isinstance(entry.provider, DeferredLLMService):
             await entry.provider.prepare()
         return entry.service

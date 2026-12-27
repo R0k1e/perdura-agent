@@ -6,10 +6,12 @@ import hmac
 import secrets
 from collections import Counter, deque
 from collections.abc import Callable
+from functools import partial
 from hashlib import sha256
 from threading import Lock, RLock
 
 from perdura.app.secret_operations import SecretBindingKey
+from perdura.app.secret_reads import from_store
 from perdura.infra.persistence.security.secrets.backend import ISecretBackend
 from perdura.primitive.identities import CommandId, SecretRevision
 from perdura.primitive.json import dump_json
@@ -61,7 +63,13 @@ class SecretOperationBackend:
     def resolve(
         self, binding: SecretBindingKey, revision: SecretRevision
     ) -> str | None:
-        return self._backend.get(_backend_name(binding, revision))
+        name = _backend_name(binding, revision)
+        stored = from_store(name, partial(self._stored, name))
+        return stored[0] if stored else None
+
+    def _stored(self, name: str) -> tuple[str, ...]:
+        value = self._backend.get(name)
+        return () if value is None else (value,)
 
     def delete(self, binding: SecretBindingKey, revision: SecretRevision) -> None:
         """Delete a value whose revision committed state has superseded."""

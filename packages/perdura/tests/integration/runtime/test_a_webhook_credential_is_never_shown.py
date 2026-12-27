@@ -27,6 +27,7 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.stored_secret import stored_secret
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     patch_context_permission_rules,
@@ -158,7 +159,8 @@ report = {"endpoint": endpoint, "listed": listed}
             for item in context_state.record.declarations.secret_bindings
             if item.name == secret_name
         )
-        secret = build_test_secret_backend(store_root).resolve(
+        secret = await stored_secret(
+            build_test_secret_backend(store_root),
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=str(context_id),
@@ -239,7 +241,8 @@ async def test_ingress_limits_failed_auth_and_preserves_delivery_receipt_idempot
             for item in state.record.declarations.secret_bindings
             if item.name == endpoint["secret"]["name"]
         )
-        secret = build_test_secret_backend(store_root).resolve(
+        secret = await stored_secret(
+            build_test_secret_backend(store_root),
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=str(context_id),
@@ -378,7 +381,8 @@ async def test_a_webhook_accepts_no_delivery_while_a_rule_forbids_it(
             for item in state.record.declarations.secret_bindings
             if item.name == endpoint["secret"]["name"]
         )
-        secret = build_test_secret_backend(store_root).resolve(
+        secret = await stored_secret(
+            build_test_secret_backend(store_root),
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=str(context_id),

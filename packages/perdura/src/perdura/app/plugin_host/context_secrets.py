@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.plugin.ownership import IMProfileOwner
@@ -92,6 +93,18 @@ class ConfiguredContextSecretResolvers:
     configuration: ResolvedContext
     backend: SecretOperationPort
     same_run_writes: SameRunSecretWrites | None = None
+
+    def secret_reads(self) -> tuple[Callable[[], object], ...]:
+        """A read of each value that a resolver of this Context may be asked for."""
+
+        resolver = self(
+            context_id=self.configuration.lineage[-1].context_id, run_id=None
+        )
+        return tuple(
+            partial(resolver.resolve, str(item.name))
+            for item in self.configuration.secrets
+            if item.binding is not None
+        )
 
     def __call__(
         self, *, context_id: ContextId, run_id: RunId | None

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
@@ -13,7 +15,6 @@ from threading import Lock
 from typing import Protocol, runtime_checkable
 
 import anyio
-from anyio.to_thread import run_sync
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.handle_work import (
@@ -103,6 +104,13 @@ from perdura.abi.plugin.security import SecretBindingMetadataReader
 from perdura.abi.plugin.ui import PluginUiResolver
 from perdura.abi.plugin.web_search_configuration import project_web_search_config_values
 from perdura.abi.tool.handle_status import SessionState
+from perdura.app.plugin_host.runtime_context import PluginRuntimeContext
+from perdura.app.secret_reads import (
+    keeping_secrets,
+    off_the_event_loop,
+    secrets_at_hand,
+    with_secrets,
+)
 from perdura.kernel.execution.handle_authorities import (
     HeldObjectAuthority,
     HeldSessionAuthority,
@@ -131,11 +139,24 @@ class _ReferenceCallable(Protocol):
     def __call__(self, *args: object, **kwargs: object) -> object: ...
 
 
+type SecretReads = Callable[[], tuple[Callable[[], object], ...]]
+"""What a package reads of the secret store, one read for each value."""
+
+
+def with_its_secrets(work: HandleWork) -> HandleWork:
+    """The same work, which goes on with the secrets its start had at hand."""
+
+    return replace(work, run=keeping_secrets(work.run))
+
+
 class _OnceValue[Runtime]:
     """One resource-owned synchronous attempt with success publication and retry."""
 
-    def __init__(self, create: Callable[[], Runtime]) -> None:
+    def __init__(
+        self, create: Callable[[], Runtime], *, secret_reads: SecretReads
+    ) -> None:
         self._create = create
+        self.secret_reads = secret_reads
         self._lock = Lock()
         self._attempt: Future[Runtime] | None = None
         self._value: Runtime | None = None
@@ -167,6 +188,20 @@ class _OnceValue[Runtime]:
         attempt.set_result(value)
         return value
 
+    @asynccontextmanager
+    async def entered(self) -> AsyncIterator[Runtime]:
+        """Give the value to one call, with the secrets its package reads at hand."""
+
+        with self._lock:
+            attempt = self._attempt
+        if attempt is not None:
+            # Another thread creates it, which may take as long as a person does.
+            with suppress(Exception):
+                await asyncio.shield(asyncio.wrap_future(attempt))
+        runtime = await with_secrets(self.get)
+        async with secrets_at_hand(*self.secret_reads()):
+            yield runtime
+
 
 class DeferredRuntime[Runtime](_OnceValue[Runtime]):
     """Resolve one admitted factory and retain its owner-scoped runtime object."""
@@ -175,7 +210,7 @@ class DeferredRuntime[Runtime](_OnceValue[Runtime]):
         self,
         package: PluginModulePackage,
         reference: PluginCallableReference,
-        context: object,
+        context: PluginRuntimeContext,
         expected: type[Runtime],
         resolve_reference: Callable[
             [PluginModulePackage, PluginCallableReference], object
@@ -199,18 +234,20 @@ class DeferredRuntime[Runtime](_OnceValue[Runtime]):
                 )
             return value
 
-        super().__init__(create)
+        super().__init__(create, secret_reads=context.secret_reads)
 
 
 class DeferredLLMService:
     """Prepare one provider off-loop before its inference deadline starts."""
 
-    def __init__(self, create: Callable[[], ILLMService]) -> None:
-        self._service = _OnceValue(create)
+    def __init__(
+        self, create: Callable[[], ILLMService], *, secret_reads: SecretReads
+    ) -> None:
+        self._service = _OnceValue(create, secret_reads=secret_reads)
 
     async def prepare(self) -> None:
         if self._service.acquired is None:
-            await run_sync(self._service.get)
+            await off_the_event_loop(self._service.get)
 
     async def complete(
         self,
@@ -225,20 +262,19 @@ class DeferredLLMService:
         run_id: RunId | None = None,
         step_id: StepId | None = None,
     ) -> Result[ModelCompletion, ProviderError]:
-        service = self._service.acquired
-        if service is None:
-            service = await run_sync(self._service.get)
-        return await service.complete(
-            messages,
-            deadline=deadline,
-            stream_idle_timeout_seconds=stream_idle_timeout_seconds,
-            model_name=model_name,
-            temperature=temperature,
-            request_kwargs=request_kwargs,
-            context_id=context_id,
-            run_id=run_id,
-            step_id=step_id,
-        )
+        await self.prepare()
+        async with self._service.entered() as service:
+            return await service.complete(
+                messages,
+                deadline=deadline,
+                stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                model_name=model_name,
+                temperature=temperature,
+                request_kwargs=request_kwargs,
+                context_id=context_id,
+                run_id=run_id,
+                step_id=step_id,
+            )
 
 
 class _DeferredProviderFactory:
@@ -247,7 +283,8 @@ class _DeferredProviderFactory:
 
     def __call__(self, config: ProviderInferenceConfig, model_name: str) -> ILLMService:
         return DeferredLLMService(
-            lambda: self._runtime.get().factory(config, model_name)
+            lambda: self._runtime.get().factory(config, model_name),
+            secret_reads=self._runtime.secret_reads,
         )
 
 
@@ -325,12 +362,14 @@ class DeferredHook:
         self._runtime = runtime
 
     async def run(self, hook_input: HookInput, /) -> HookResult:
-        return await self._runtime.get().run(hook_input)
+        async with self._runtime.entered() as hook:
+            return await hook.run(hook_input)
 
 
 @dataclass(frozen=True)
 class _ScopedPreparedEffect:
     prepared: PreparedEffectPort
+    entered: Callable[[], AbstractAsyncContextManager[object]]
     open_scopes: Callable[[], Awaitable[None]]
 
     @property
@@ -366,8 +405,9 @@ class _ScopedPreparedEffect:
         return self.prepared.target_evidence
 
     async def invoke(self, ctx: StepKernelCtx) -> SyscallResult | JsonValue:
-        await self.open_scopes()
-        return await self.prepared.invoke(ctx)
+        async with self.entered():
+            await self.open_scopes()
+            return await self.prepared.invoke(ctx)
 
     def close(self) -> None:
         self.prepared.close()
@@ -438,8 +478,9 @@ class DeferredRegistrar:
         self, declaration: PluginOperationDocument
     ) -> KernelOperationRegistration:
         async def invoke(*args: object, **kwargs: object) -> object:
-            await self._open_scopes()
-            return await self._operation(declaration.name).provider(*args, **kwargs)
+            async with self._runtime.entered():
+                await self._open_scopes()
+                return await self._operation(declaration.name).provider(*args, **kwargs)
 
         def admission(context: object) -> None:
             callback = self._operation(declaration.name).admission
@@ -452,6 +493,12 @@ class DeferredRegistrar:
         async def prepare(
             arguments: JsonObject, context: StepKernelCtx
         ) -> PreparedEffectPort:
+            async with self._runtime.entered():
+                return await prepared_effect(arguments, context)
+
+        async def prepared_effect(
+            arguments: JsonObject, context: StepKernelCtx
+        ) -> PreparedEffectPort:
             callback = self._operation(declaration.name).prepare
             if callback is None:
                 raise ValueError(
@@ -461,7 +508,9 @@ class DeferredRegistrar:
             prepared = await callback(arguments, context)
             if isinstance(prepared, PreparedHandleWork):
                 return self._opened_first(prepared)
-            return _ScopedPreparedEffect(prepared, self._open_scopes)
+            return _ScopedPreparedEffect(
+                prepared, self._runtime.entered, self._open_scopes
+            )
 
         return KernelOperationRegistration(
             name=declaration.name,
@@ -480,15 +529,17 @@ class DeferredRegistrar:
         if (queue := work.queue) is not None:
 
             async def queued(ctx: StepKernelCtx, depart: EffectDeparture) -> HandleWork:
-                await self._open_scopes()
-                return await queue(ctx, depart)
+                async with self._runtime.entered():
+                    await self._open_scopes()
+                    return with_its_secrets(await queue(ctx, depart))
 
             return replace(work, queue=queued)
         if (begin := work.begin) is not None:
 
             async def begun(ctx: StepKernelCtx) -> HandleWork:
-                await self._open_scopes()
-                return await begin(ctx)
+                async with self._runtime.entered():
+                    await self._open_scopes()
+                    return with_its_secrets(await begin(ctx))
 
             return replace(work, begin=begun)
         return work
@@ -802,7 +853,10 @@ class DeferredMemory:
     def with_filesystem(self, filesystem: MemoryFilesystemPort) -> MemoryRuntime:
         return DeferredMemory(
             self._declaration,
-            _OnceValue(lambda: self._runtime.get().with_filesystem(filesystem)),
+            _OnceValue(
+                lambda: self._runtime.get().with_filesystem(filesystem),
+                secret_reads=self._runtime.secret_reads,
+            ),
             root=self._root,
         )
 
@@ -810,7 +864,10 @@ class DeferredMemory:
         captured = deepcopy(dict(values))
         return DeferredMemory(
             self._declaration,
-            _OnceValue(lambda: self._runtime.get().with_plugin_configuration(captured)),
+            _OnceValue(
+                lambda: self._runtime.get().with_plugin_configuration(captured),
+                secret_reads=self._runtime.secret_reads,
+            ),
             root=self._root,
         )
 
@@ -820,16 +877,17 @@ class DeferredMemory:
             _OnceValue(
                 lambda: self._runtime.get().bind_runtime(
                     root=root, context_id=context_id
-                )
+                ),
+                secret_reads=self._runtime.secret_reads,
             ),
             root=root,
         )
 
     async def initialize(self) -> None:
-        runtime = self._runtime.acquired
-        if runtime is None:
-            runtime = await run_sync(self._runtime.get)
-        await runtime.initialize()
+        if self._runtime.acquired is None:
+            await off_the_event_loop(self._runtime.get)
+        async with self._runtime.entered() as runtime:
+            await runtime.initialize()
 
     async def shutdown(self) -> None:
         runtime = self._runtime.acquired
@@ -837,13 +895,16 @@ class DeferredMemory:
             await runtime.shutdown()
 
     async def upsert(self, record: MemoryRecord) -> str:
-        return await self._runtime.get().upsert(record)
+        async with self._runtime.entered() as runtime:
+            return await runtime.upsert(record)
 
     async def get(self, path: str) -> MemoryRecord:
-        return await self._runtime.get().get(path)
+        async with self._runtime.entered() as runtime:
+            return await runtime.get(path)
 
     async def delete(self, path: str) -> bool:
-        return await self._runtime.get().delete(path)
+        async with self._runtime.entered() as runtime:
+            return await runtime.delete(path)
 
     async def search(
         self,
@@ -853,12 +914,14 @@ class DeferredMemory:
         limit: int = 10,
         offset: int = 0,
     ) -> list[MemorySearchHit]:
-        return await self._runtime.get().search(
-            query, filters=filters, limit=limit, offset=offset
-        )
+        async with self._runtime.entered() as runtime:
+            return await runtime.search(
+                query, filters=filters, limit=limit, offset=offset
+            )
 
     async def build_context_snapshot(self) -> MemoryContextSnapshot:
-        return await self._runtime.get().build_context_snapshot()
+        async with self._runtime.entered() as runtime:
+            return await runtime.build_context_snapshot()
 
     def shown_root_index_grant(self) -> tuple[str, str] | None:
         runtime = self._runtime.acquired
@@ -882,7 +945,8 @@ class DeferredPort:
         self._runtime = runtime
 
     async def invoke(self, context: PluginPortContext) -> BaseModel:
-        return await self._runtime.get().invoke(context)
+        async with self._runtime.entered() as port:
+            return await port.invoke(context)
 
 
 class DeferredContent:

@@ -50,7 +50,9 @@ class SecretOperationPort(Protocol):
 
     def resolve(
         self, binding: SecretBindingKey, revision: SecretRevision
-    ) -> str | None: ...
+    ) -> str | None:
+        """The value, for a use that ``read_secrets`` or a worker thread runs."""
+        ...
 
     def delete(self, binding: SecretBindingKey, revision: SecretRevision) -> None: ...
 

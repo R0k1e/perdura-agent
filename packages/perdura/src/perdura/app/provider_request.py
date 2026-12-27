@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import NamedTuple, Protocol
 
 from perdura.abi.json import JsonObject
@@ -20,6 +21,7 @@ from perdura.abi.plugin.security import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.app.secret_reads import with_secrets
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.messages import EmailDeliveryTarget, ProviderTarget
 from perdura.kernel.communication.models import (
@@ -249,9 +251,9 @@ async def _filled_content(
         return content
     resolver = await secret_resolvers(now)
     sent: JsonObject = {"text": content.text}
-    filled = fill_secret_leaves(
-        sent, declared_secret_leaves(sent, CHANNEL_SEND_SECRET_INPUTS), resolver
-    ).arguments["text"]
+    leaves = declared_secret_leaves(sent, CHANNEL_SEND_SECRET_INPUTS)
+    resolved = await with_secrets(partial(fill_secret_leaves, sent, leaves, resolver))
+    filled = resolved.arguments["text"]
     if not isinstance(filled, str) or not filled:
         raise TypeError(
             f"im.send.text must fill to text; got {type(filled).__qualname__!r}"

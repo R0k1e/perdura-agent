@@ -10,6 +10,7 @@ an opaque reference.
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -34,6 +35,7 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.app.plugin_host.runtime_config_binding import opaque_secret_names
 from perdura.app.secret_operations import resolve_context_secrets
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginConfigPatchRequest,
@@ -185,10 +187,13 @@ class _ContextWrite:
         configuration = await self.runtime.configuration_for(
             self.runtime.states[ContextId("leaf")]
         )
-        return resolve_context_secrets(
-            backend=self.backend,
-            configuration=configuration,
-            names=opaque_secret_names(self.config_values),
+        return await with_secrets(
+            partial(
+                resolve_context_secrets,
+                backend=self.backend,
+                configuration=configuration,
+                names=opaque_secret_names(self.config_values),
+            )
         )
 
 
@@ -324,7 +329,9 @@ async def _write_instance_profile(
     )
     committed = commands.read(runtime, str(_PLATFORM))
     stored = {
-        name: settings.resolve_instance_secret(runtime, name)
+        name: await with_secrets(
+            partial(settings.resolve_instance_secret, runtime, name)
+        )
         for name in opaque_secret_names(committed)
     }
     return committed, stored

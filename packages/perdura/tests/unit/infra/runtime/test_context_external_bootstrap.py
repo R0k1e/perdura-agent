@@ -6,6 +6,7 @@ from helpers.context_view import view_context
 from helpers.external_context_bootstrap import (
     bootstrap_harness,
 )
+from helpers.stored_secret import stored_secret
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
 from perdura.abi.plugin.runtime_settings import MCPServerConfig, MCPSettingsView
@@ -124,7 +125,8 @@ async def test_im_plaintext_uses_real_normalizer_secret_backend_and_replays_orig
     secrets = state.record.declarations.secret_bindings
     assert len(secrets) == 1
     assert (
-        backend.resolve(
+        await stored_secret(
+            backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id="leaf",
@@ -132,8 +134,7 @@ async def test_im_plaintext_uses_real_normalizer_secret_backend_and_replays_orig
             ),
             secrets[0].revision,
         )
-        == "bootstrap-token"
-    )
+    ) == "bootstrap-token"
     count = len(runtime.commands)
     repeated = await bootstrap.prepare(
         call, _request(), ContextId("leaf"), im_profile=profile

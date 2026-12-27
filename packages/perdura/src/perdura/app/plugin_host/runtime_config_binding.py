@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
 from perdura.abi.context import ContextRevision
@@ -44,6 +44,7 @@ from perdura.app.secret_operations import (
     effective_secret_bindings,
     resolve_context_secrets,
 )
+from perdura.app.secret_reads import with_secrets
 from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.models import ContextPluginConfiguration
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -654,6 +655,19 @@ def project_context_runtime_config(
             name, configuration
         ),
     )
+
+
+async def with_values_at_hand(
+    config: ProjectedRuntimeConfigService,
+) -> ProjectedRuntimeConfigService:
+    """The configuration of one call, for code that cannot wait for a value."""
+
+    try:
+        values = await with_secrets(config.read_secret_values)
+    except PermissionError:
+        # The rule that forbids them says so to whoever reads them.
+        return config
+    return replace(config, secret_value_reader=lambda: values)
 
 
 def _runtime_plugin_binding(

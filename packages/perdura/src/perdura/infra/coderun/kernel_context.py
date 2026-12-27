@@ -27,6 +27,7 @@ from perdura.app.context_memory_access import NativeMemoryCaller
 from perdura.app.plugin_host.code_run_tool_surface import code_run_tool_docs
 from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
+    with_values_at_hand,
 )
 from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.persistence.context.layout import (
@@ -207,15 +208,21 @@ async def code_run_kernel_context(
             constructs_process_home=publication_only or private_view,
         )
 
+    # Its code reads values where it cannot wait. The drivers of Perdura read none.
+    foreign = selected.driver_registry.is_operation_of_foreign_package(
+        str(request.name), chain=chain
+    )
+
     async def runtime_config(plugin_name: str) -> ToolRuntimeConfigServicePort:
         await runtime.configurations.require_context_access(context_id)
-        return project_context_runtime_config(
+        config = project_context_runtime_config(
             PluginName(plugin_name),
             configuration=configuration,
             registry=selected.registry,
             secret_backend=runtime.secret_backend,
             lineage=partial(runtime.configurations.resident_lineage, context_id),
         )
+        return await with_values_at_hand(config) if foreign else config
 
     async def package_mcp_servers() -> tuple[PackageMcpServer, ...]:
         await runtime.configurations.require_context_access(context_id)
@@ -232,9 +239,7 @@ async def code_run_kernel_context(
         await runtime.contexts.read(
             context_id, partial(code_of_call, operation_id=call.operation_id)
         )
-        if selected.driver_registry.is_operation_of_foreign_package(
-            str(request.name), chain=chain
-        )
+        if foreign
         else None
     )
     model_id = configuration.settings.default_model_id

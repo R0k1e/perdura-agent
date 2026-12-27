@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol
 
 from loguru import logger
@@ -39,6 +40,7 @@ from perdura.app.secret_materialization import select_secret_materialization
 from perdura.app.secret_operations import (
     SecretOperationPort,
 )
+from perdura.app.secret_reads import with_secrets
 from perdura.app.webhook_use_cases import (
     AuthorizedWebhookIngress,
     WebhookRuntime,
@@ -516,7 +518,9 @@ class ConfiguredWebhookIngressAuthenticator:
             )
         except PermissionError:
             return None
-        return self.secret_backend.resolve(selected.address, selected.revision)
+        return await with_secrets(
+            partial(self.secret_backend.resolve, selected.address, selected.revision)
+        )
 
 
 def _boundary_error(error: WebhookIngressError) -> BoundaryError:

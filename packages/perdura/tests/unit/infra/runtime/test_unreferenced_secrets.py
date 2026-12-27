@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from helpers.instance_state import build_empty_instance_state
+from helpers.stored_secret import stored_secret
 from loguru import logger
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
@@ -96,12 +97,12 @@ async def test_values_of_the_retired_backend_resolve_and_its_leftovers_go(
         "fake-profile",
     }
     assert (
-        SecretOperationBackend(store).resolve(
+        await stored_secret(
+            SecretOperationBackend(store),
             SecretBindingKey(owner_kind=context, owner_id="owner", name="API_KEY"),
             SecretRevision("bound"),
         )
-        == "fake-bound"
-    )
+    ) == "fake-bound"
     assert not (tmp_path / "operations.json").exists()
 
 

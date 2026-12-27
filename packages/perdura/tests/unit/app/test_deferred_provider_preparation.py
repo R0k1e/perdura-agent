@@ -33,13 +33,13 @@ async def test_an_acquired_provider_needs_no_more_worker_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _Provider()
-    service = DeferredLLMService(lambda: provider)
+    service = DeferredLLMService(lambda: provider, secret_reads=tuple)
     await service.prepare()
 
     async def forbidden(*args, **kwargs):
         raise AssertionError("an acquired provider scheduled another worker")
 
-    monkeypatch.setattr(deferred_bindings, "run_sync", forbidden)
+    monkeypatch.setattr(deferred_bindings, "off_the_event_loop", forbidden)
     deadline = create_local_deadline(30.0)
     for _ in range(2):
         await service.prepare()
@@ -66,7 +66,7 @@ async def test_failed_provider_preparation_can_be_retried() -> None:
             raise ValueError("first preparation failed")
         return provider
 
-    service = DeferredLLMService(create)
+    service = DeferredLLMService(create, secret_reads=tuple)
     with pytest.raises(ValueError, match="first preparation failed"):
         await service.prepare()
     await service.prepare()

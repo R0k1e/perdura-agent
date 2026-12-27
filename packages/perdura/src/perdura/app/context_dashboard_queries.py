@@ -63,7 +63,7 @@ from perdura.app.directory_rows import (
     progress,
     responsible,
 )
-from perdura.app.inference_views import inference_detail, inference_list
+from perdura.app.inference_views import Redact, inference_detail, inference_list
 from perdura.app.receipt_rows import (
     ReceiptDirectory,
     ReceiptGround,
@@ -363,6 +363,10 @@ def _of_one_context[**P, AnswerT](
     return read
 
 
+async def _no_mask() -> Redact:
+    return lambda text: text
+
+
 class ContextDashboardQueries:
     def __init__(
         self,
@@ -382,7 +386,7 @@ class ContextDashboardQueries:
             [], InstanceDashboardSeenState
         ] = InstanceDashboardSeenState,
         read_model_prices: Callable[[], ModelPrices] = ModelPrices,
-        redact_failure: Callable[[str], str] = lambda text: text,
+        failure_mask: Callable[[], Awaitable[Redact]] = _no_mask,
         inference_diagnostic: Callable[
             [ContextId, OperationId], RuntimeDiagnosticRecord | None
         ] = lambda _context, _inference: None,
@@ -395,7 +399,7 @@ class ContextDashboardQueries:
         self._observers_stopped = observers_stopped
         self._dashboard_seen = dashboard_seen
         self._read_model_prices = read_model_prices
-        self._redact_failure = redact_failure
+        self._failure_mask = failure_mask
         self._inference_diagnostic = inference_diagnostic
         self._closed_children = closed_children
 
@@ -474,13 +478,15 @@ class ContextDashboardQueries:
         try:
             async with self._port.reading(owner):
                 cards = await self._port.pending_requests(call, owner)
-                facts, opened_at, more = await self._ask(
+                facts, opened_at, more = await self._ask_masked(
                     call,
                     owner,
-                    lambda rows: (
-                        directory_facts(rows, redact=self._redact_failure),
-                        rows.opened_at,
-                        also(rows),
+                    lambda redact: (
+                        lambda rows: (
+                            directory_facts(rows, redact=redact),
+                            rows.opened_at,
+                            also(rows),
+                        )
                     ),
                 )
                 return self._row(facts, opened_at, cards, more)
@@ -1103,14 +1109,11 @@ class ContextDashboardQueries:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardContextProgressView:
         cards = await self._port.pending_requests(call, context_id)
-        view, live = await self._ask(
+        view, live = await self._ask_masked(
             call,
             context_id,
-            partial(
-                progress,
-                cards=cards,
-                redact=self._redact_failure,
-                observed_at=self._clock(),
+            lambda redact: partial(
+                progress, cards=cards, redact=redact, observed_at=self._clock()
             ),
         )
         retry = self._provider_retry(context_id, live)
@@ -1336,14 +1339,14 @@ class ContextDashboardQueries:
             high_water=page.position,
         )
         cut_times = tuple(sorted(OccurredAt(fact.recorded_at) for fact in base_facts))
-        served = await self._ask(
+        served = await self._ask_masked(
             call,
             context_id,
-            partial(
+            lambda redact: partial(
                 served_code_runs,
                 work_item_id=None if directory.opening_item == item_id else item_id,
                 stopped=item.outcome is DashboardReceiptOutcome.NOT_FINISHED,
-                redact=self._redact_failure,
+                redact=redact,
                 firing_limit=self._receipt_activity.candidate_budget,
                 cut_times=cut_times,
             ),
@@ -1480,11 +1483,11 @@ class ContextDashboardQueries:
     async def inferences(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> DashboardInferenceListView:
-        return await self._ask(
+        return await self._ask_masked(
             call,
             context_id,
-            partial(
-                inference_list, redact=self._redact_failure, observed_at=self._clock()
+            lambda redact: partial(
+                inference_list, redact=redact, observed_at=self._clock()
             ),
         )
 
@@ -1494,13 +1497,13 @@ class ContextDashboardQueries:
         context_id: ContextId,
         inference_id: InferenceAddress,
     ) -> DashboardInferenceDetailView:
-        return await self._ask(
+        return await self._ask_masked(
             call,
             context_id,
-            partial(
+            lambda redact: partial(
                 inference_detail,
                 inference_id=inference_id,
-                redact=self._redact_failure,
+                redact=redact,
                 observed_at=self._clock(),
             ),
         )
@@ -1622,6 +1625,30 @@ class ContextDashboardQueries:
             )
             for application in applications
         )
+
+    async def _ask_masked[AnswerT](
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        question: Callable[[Redact], Callable[[ContextRows], AnswerT]],
+    ) -> AnswerT:
+        """Ask what may show a failure, which is masked before it is shown.
+
+        What to mask is read only for rows that hold a failure, and not while
+        they are read: the secret store may wait for a person.
+        """
+
+        failed = False
+
+        def noted(_text: str) -> str:
+            nonlocal failed
+            failed = True
+            return ""
+
+        answer = await self._ask(call, context_id, question(noted))
+        if not failed:
+            return answer
+        return await self._ask(call, context_id, question(await self._failure_mask()))
 
     async def _ask[AnswerT](
         self,

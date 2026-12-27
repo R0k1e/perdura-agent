@@ -30,6 +30,7 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.power_loss import Drive
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.stored_secret import stored_secret
 from perdura.abi.execution.sandbox_policy import EscalationKind
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
@@ -221,7 +222,8 @@ async def _deliver(
         for item in state.record.declarations.secret_bindings
         if item.name == endpoint["secret"]["name"]
     )
-    secret = build_test_secret_backend(root).resolve(
+    secret = await stored_secret(
+        build_test_secret_backend(root),
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
             owner_id=context,

@@ -12,6 +12,7 @@ from helpers.context_store import CONTEXT
 from helpers.conversation_rows import CONVERSATION, PERSON
 from helpers.instance_with_entries import InstanceWithEntries
 from helpers.stored_cards import StoredCards, open_cards, operator_call
+from helpers.stored_secret import stored_secret
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
@@ -520,7 +521,7 @@ async def test_a_secret_answer_binds_the_context_and_records_no_value(
                 (SecretBindingOwnerKind.INSTANCE, "local", None),
             ):
                 key = SecretBindingKey(owner_kind=kind, owner_id=owner, name=name)
-                assert backend.resolve(key, bound[name]) == value
+                assert (await stored_secret(backend, key, bound[name])) == value
         stated = repr(await cards.asking.store.everything()) + "".join(
             command.model_dump_json() for _, command in cards.submitted
         )

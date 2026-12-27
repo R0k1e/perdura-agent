@@ -11,6 +11,7 @@ from perdura.abi.plugin.context import PluginRuntimeContext as RuntimeCapabiliti
 from perdura.abi.plugin.declaration_document import gateway_metadata
 from perdura.abi.plugin.gateway import IMProviderSpec
 from perdura.abi.plugin.host_ports import PluginKernelOpRegistrar
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.plugin_host.host_services import SetupPluginSecretService
 from perdura.app.plugin_host.implementation import PluginImplementations
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -92,6 +93,9 @@ async def test_example_configuration_is_read_from_its_runtime_owner(
                 if name is not None and self.secret_configured(name)
                 else None
             )
+
+        def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
+            return {}
 
         def secret_configured(self, name: str) -> bool:
             return self._configured and name == "EXAMPLE_API_KEY"

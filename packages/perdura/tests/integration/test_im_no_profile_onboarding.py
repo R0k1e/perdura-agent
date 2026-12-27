@@ -30,6 +30,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer
+from helpers.stored_secret import stored_secret
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.plugin.email_credentials import (
@@ -697,7 +698,8 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                         if str(item.name) == name
                     )
                     assert (
-                        secrets.resolve(
+                        await stored_secret(
+                            secrets,
                             SecretBindingKey(
                                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                                 owner_id=started.context_id,
@@ -705,8 +707,7 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                             ),
                             binding.revision,
                         )
-                        == expected
-                    )
+                    ) == expected
                 parent_id = snapshot.record.parent_context_id
                 assert parent_id is not None
                 parent = await view_context(runtime, parent_id)
@@ -1345,14 +1346,15 @@ setup_handle = comms.email.setup.refresh(setup_handle.session_id)
         LocalSecretBackend(instance_secrets_dir(store_root) / "secrets.json"),
     )
 
-    def resolve(field: str) -> str:
+    async def resolve(field: str) -> str:
         (reference,) = (
             item.binding for item in admission.credentials if item.field_name == field
         )
         (binding,) = (
             item for item in declarations.secret_bindings if item.name == reference.name
         )
-        value = secrets.resolve(
+        value = await stored_secret(
+            secrets,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.CONTEXT,
                 owner_id=context_id,
@@ -1363,6 +1365,8 @@ setup_handle = comms.email.setup.refresh(setup_handle.session_id)
         assert value is not None
         return value
 
-    assert resolve(MICROSOFT_REFRESH_FIELD) == rotated
-    record = MicrosoftSignInRecord.model_validate_json(resolve(MICROSOFT_SIGN_IN_FIELD))
+    assert await resolve(MICROSOFT_REFRESH_FIELD) == rotated
+    record = MicrosoftSignInRecord.model_validate_json(
+        await resolve(MICROSOFT_SIGN_IN_FIELD)
+    )
     assert str(record.tenant_id) == tenant

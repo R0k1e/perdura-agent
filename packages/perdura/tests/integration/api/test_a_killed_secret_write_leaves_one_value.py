@@ -19,6 +19,7 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.stored_secret import stored_secret
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.config.paths import (
     instance_secrets_dir,
@@ -99,9 +100,10 @@ async def _committed_value(host: LaneHost, root: Path, context_id: ContextId) ->
         host_server_state(host.app).services.runtime.contexts, context_id
     )
     (binding,) = state.record.declarations.secret_bindings
-    value = SecretOperationBackend(
-        LocalSecretBackend(instance_secrets_dir(root) / "secrets.json")
-    ).resolve(
+    value = await stored_secret(
+        SecretOperationBackend(
+            LocalSecretBackend(instance_secrets_dir(root) / "secrets.json")
+        ),
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
             owner_id=str(context_id),

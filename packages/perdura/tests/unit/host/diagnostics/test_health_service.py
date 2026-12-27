@@ -86,6 +86,9 @@ class _SetupServiceStub:
     def resolve_secret_value(self, name: str | None) -> str | None:
         return self._secret_values.get(name or "")
 
+    def secret_configured(self, name: str) -> bool:
+        return name in self._secret_values
+
     async def test_provider(self, request: ProviderTestRequest) -> ProviderTestResponse:
         self.last_test_request = request
         if self._test_response is None:

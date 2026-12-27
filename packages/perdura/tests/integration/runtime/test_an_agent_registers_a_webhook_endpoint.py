@@ -32,6 +32,7 @@ from helpers.runtime_budgets import (
     FILE_NOTIFICATION_BACKSTOP_SECONDS,
     RUNTIME_OBSERVATION_BUDGET_SECONDS,
 )
+from helpers.stored_secret import stored_secret
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
     execute_agent_program,
@@ -511,7 +512,8 @@ async def _plaintext_secret(
         for item in context.record.declarations.secret_bindings
         if item.name == name
     )
-    value = build_test_secret_backend(store_root).resolve(
+    value = await stored_secret(
+        build_test_secret_backend(store_root),
         SecretBindingKey(
             owner_kind=SecretBindingOwnerKind.CONTEXT,
             owner_id=str(context_id),
@@ -867,8 +869,10 @@ if report["registered"]:
         assert binding is not None
         assert secret_fact[2].data.binding.binding_identity == binding.binding_identity
         assert address.name == binding.name
-        assert build_test_secret_backend(store_root).resolve(
-            address, secret_fact[2].data.binding.revision
+        assert await stored_secret(
+            build_test_secret_backend(store_root),
+            address,
+            secret_fact[2].data.binding.revision,
         )
         snapshot = await view_context(runtime, context_id)
         assert [

@@ -43,7 +43,7 @@ async def test_the_diagnosis_of_an_inference_begins_with_its_admission(
             run_id=str(inference_public_id(asked.origin)),
         )
     )
-    write_diagnostic_bundle(bundle, output)
+    await to_thread.run_sync(write_diagnostic_bundle, bundle, output)
     with ZipFile(output) as archive:
         told = [
             json.loads(line)["message"]

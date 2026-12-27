@@ -5,10 +5,12 @@ from __future__ import annotations
 import getpass
 import os
 import re
-from functools import lru_cache
+from collections.abc import Callable
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import NamedTuple
 
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.config.paths import instance_secrets_dir
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.persistence.security.secrets.factory import stored_secret_values
@@ -489,12 +491,17 @@ def redact_text_value(
     return _redact_string(value, replacements)
 
 
-def redact_instance_text(store_root: Path, value: str) -> str:
+async def instance_text_mask(store_root: Path) -> Callable[[str], str]:
+    """Read what must be masked now; the answer masks any number of texts."""
+
     try:
-        replacements = load_registered_secret_replacements(store_root)
+        replacements = await with_secrets(
+            partial(load_registered_secret_replacements, store_root)
+        )
     except SecretsUnreadable as error:
-        return f"This text is withheld. {error}"
-    return redact_text_value(value, replacements)
+        withheld = f"This text is withheld. {error}"
+        return lambda _value: withheld
+    return partial(redact_text_value, replacements=replacements)
 
 
 __all__ = [

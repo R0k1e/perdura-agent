@@ -1,10 +1,10 @@
 """Stand-ins for a keychain that answers only after a person did."""
 
+import asyncio
 from threading import Event, get_ident
 
 import anyio
 import pytest
-from anyio import from_thread
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.secret_operations import SecretBindingKey
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
@@ -14,6 +14,12 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.primitive.identities import SecretRevision
 
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+
+
+async def reached(moment: Event) -> None:
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while not moment.is_set():
+            await anyio.sleep(0.01)
 
 
 class WaitingStore:
@@ -33,11 +39,36 @@ class WaitingStore:
 
         monkeypatch.setattr(LocalSecretBackend, "set", waited)
 
-    @staticmethod
-    async def reaches(moment: Event) -> None:
-        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-            while not moment.is_set():
-                await anyio.sleep(0.01)
+
+class WaitingReads:
+    """Gives a value that contains ``word`` only once released.
+
+    It is made on the event loop, which it never holds longer than
+    ``LOOP_HELD_SECONDS``: a read on that thread is counted in ``on_loop``.
+    """
+
+    LOOP_HELD_SECONDS = 1.0
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, word: str) -> None:
+        self.asked, self.released, self.given = Event(), Event(), Event()
+        self.on_loop = 0
+        loop_thread = get_ident()
+        read = LocalSecretBackend.get
+
+        def waited(store: LocalSecretBackend, name: str) -> str | None:
+            value = read(store, name)
+            if value is None or word not in value:
+                return value
+            self.asked.set()
+            if get_ident() == loop_thread:
+                self.on_loop += 1
+                self.released.wait(self.LOOP_HELD_SECONDS)
+            else:
+                self.released.wait()
+            self.given.set()
+            return value
+
+        monkeypatch.setattr(LocalSecretBackend, "get", waited)
 
 
 def store_needs_the_admission(
@@ -56,6 +87,11 @@ def store_needs_the_admission(
                 taken.append(call)
 
     loop_thread = get_ident()
+    loop = asyncio.get_running_loop()
+
+    def needed(call: str) -> None:
+        asyncio.run_coroutine_threadsafe(take(call), loop).result()
+
     read, write, delete = (
         LocalSecretBackend.get,
         LocalSecretBackend.set,
@@ -64,15 +100,15 @@ def store_needs_the_admission(
 
     def was_read(store: LocalSecretBackend, name: str) -> str | None:
         if get_ident() != loop_thread:
-            from_thread.run(take, "get")
+            needed("get")
         return read(store, name)
 
     def written(store: LocalSecretBackend, name: str, value: str) -> None:
-        from_thread.run(take, "set")
+        needed("set")
         write(store, name, value)
 
     def deleted(store: LocalSecretBackend, name: str) -> None:
-        from_thread.run(take, "delete")
+        needed("delete")
         delete(store, name)
 
     monkeypatch.setattr(LocalSecretBackend, "get", was_read)
@@ -92,4 +128,10 @@ def left_behind(
     return left
 
 
-__all__ = ["WaitingStore", "left_behind", "store_needs_the_admission"]
+__all__ = [
+    "WaitingReads",
+    "WaitingStore",
+    "left_behind",
+    "reached",
+    "store_needs_the_admission",
+]

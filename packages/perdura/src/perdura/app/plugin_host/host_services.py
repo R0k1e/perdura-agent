@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Protocol
+
+from perdura.abi.plugin.security import SecretBindingMetadata
 
 
 class SecretReadServicePort(Protocol):
     def resolve_secret_value(self, name: str | None) -> str | None: ...
 
     def secret_configured(self, name: str) -> bool: ...
+
+    def read_secret_bindings(self) -> Mapping[str, SecretBindingMetadata]: ...
 
 
 class SetupPluginSecretService:
@@ -26,6 +32,14 @@ class SetupPluginSecretService:
             return value
         raise KeyError(
             f"SetupPluginSecretService.read: secret {name!r} is not configured"
+        )
+
+    def secret_reads(self) -> tuple[Callable[[], object], ...]:
+        """A read of each value that ``read`` may be asked for."""
+
+        return tuple(
+            partial(self._service.resolve_secret_value, name)
+            for name in self._service.read_secret_bindings()
         )
 
     def configured(self, name: str) -> bool:

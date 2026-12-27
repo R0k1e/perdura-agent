@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass
+from functools import partial
 
 from perdura.abi.plugin.email import (
     EmailBinding,
@@ -32,6 +33,7 @@ from perdura.app.secret_materialization import (
     select_messaging_secret_bindings,
 )
 from perdura.app.secret_operations import SecretOperationPort
+from perdura.app.secret_reads import read_secrets
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.instance.gateways import (
     REGISTER_EMAIL_CONNECTION,
@@ -66,6 +68,23 @@ class EmailConnectionUseCases:
     ) -> MaterializedEmailTransport:
         """Resume only a current native acquisition, without inventing a new Run."""
 
+        return await read_secrets(
+            nullcontext,
+            partial(
+                self._retained_transport,
+                connection,
+                configurations=configurations,
+                backend=backend,
+            ),
+        )
+
+    async def _retained_transport(
+        self,
+        connection: EmailConnection,
+        *,
+        configurations: ContextRuntimeQueries,
+        backend: SecretOperationPort,
+    ) -> MaterializedEmailTransport:
         def require_acquisition() -> None:
             current = self.runtime.state.gateways.email_connection(
                 connection.connection_id

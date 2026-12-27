@@ -50,6 +50,7 @@ from perdura.abi.plugin.provider import (
     ProviderAccountUsageRequest,
     ProviderInferenceConfig,
 )
+from perdura.abi.plugin.security import SecretBindingMetadata
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.host_services import SetupPluginSecretService
 from perdura.app.plugin_host.implementation import PluginImplementations
@@ -614,6 +615,9 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
         def secret_configured(self, name: str) -> bool:
             del name
             return False
+
+        def read_secret_bindings(self) -> dict[str, SecretBindingMetadata]:
+            return {}
 
     class _RecordedDrivers:
         def __init__(self) -> None:

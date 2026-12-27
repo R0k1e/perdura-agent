@@ -21,7 +21,10 @@ from perdura.abi.plugin.provider import (
     ProviderError,
     ProviderErrorCode,
 )
-from perdura.abi.plugin.provider_stream_liveness import ProviderRequestStopped
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    ends_with_provider_stop,
+)
 from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionReceipt,
@@ -56,6 +59,7 @@ from perdura.app.code_tool_loop import (
 from perdura.app.code_windows import CodeWindows
 from perdura.app.inference_prompt_record import record_inference_prompt
 from perdura.app.open_model_requests import OpenModelRequests
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.runtime.execution.model_request import (
     snapshot_request_kwargs,
     to_llm_message,
@@ -241,7 +245,9 @@ class RegistryCodeInference:
                 if self.require_model is not None:
                     self.require_model(model_id)
                 if service is None:
-                    service = self.registry.get(model_id, chain=self.chain)
+                    service = await _until_host_stop(
+                        partial(self.registry.get, model_id, chain=self.chain)
+                    )
                 requested_at = self.clock()
                 if inference_origin is not None:
                     await record_inference_prompt(
@@ -254,7 +260,7 @@ class RegistryCodeInference:
                         model_id=model_id,
                         messages=messages,
                         tools=code_tools() if offered else (),
-                        secret_values=self.secret_values(),
+                        secret_values=await _until_host_stop(self.secret_values),
                         requested_at=requested_at,
                         deadline=admission_deadline(),
                     )
@@ -581,6 +587,16 @@ class RegistryCodeInference:
             admission_deadline=admission_deadline,
         )
         return Success(CodeInferenceCompletion(completion=None, receipt=None))
+
+
+async def _until_host_stop[T](attempt: Callable[[], T]) -> T:
+    """Read what a request needs. A stop ends the wait, as it ends a request."""
+
+    with ends_with_provider_stop():
+        return await with_secrets(attempt)
+    raise ProviderRequestStopped(
+        "the host stop ended the inference request before its secrets were read"
+    )
 
 
 def _with_media_history(

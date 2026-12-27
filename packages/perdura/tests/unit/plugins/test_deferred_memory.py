@@ -12,6 +12,7 @@ from helpers.memory_authority import (
     memory_contexts,
     memory_runtimes,
 )
+from helpers.plugin_runtime_context import bare_runtime_context
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.plugin.declaration_document import PluginMemorySurfaceDocument
 from perdura.abi.plugin.memory_provider import (
@@ -137,6 +138,11 @@ def _deferred(
                 raise TimeoutError("Memory first use did not release its module gate")
         return lambda context: _Memory(events)
 
+    modules = PluginModulePackage(
+        name=PluginName(package.manifest.name),
+        content_digest=package.content_digest,
+        root=package.root,
+    )
     return DeferredMemory(
         PluginMemorySurfaceDocument(
             factory=reference,
@@ -144,13 +150,9 @@ def _deferred(
             injection_rule="Read memory when needed.",
         ),
         DeferredRuntime(
-            PluginModulePackage(
-                name=PluginName(package.manifest.name),
-                content_digest=package.content_digest,
-                root=package.root,
-            ),
+            modules,
             reference,
-            None,
+            bare_runtime_context(modules),
             MemoryRuntime,
             resolve,
         ),

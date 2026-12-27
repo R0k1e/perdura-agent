@@ -40,14 +40,14 @@ async def test_setup_prepares_the_selected_provider_before_its_request_deadline(
     original_init = DeferredLLMService.__init__
     original_deadline = provider_testing.create_local_deadline
 
-    def deferred(self, create):
+    def deferred(self, create, *, secret_reads):
         def prepare():
             nonlocal prepared
             service = create()
             prepared = True
             return service
 
-        original_init(self, prepare)
+        original_init(self, prepare, secret_reads=secret_reads)
 
     def deadline(seconds):
         minted.append(prepared)

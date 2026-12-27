@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -12,7 +13,9 @@ from helpers.context_view import view_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.stored_secret import stored_secret
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.app.secret_reads import with_secrets
 from perdura.infra.config.paths import (
     instance_secrets_dir,
     instance_secrets_operations_path,
@@ -66,7 +69,8 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
         state = await view_context(runtime.contexts, context_id)
         (bound,) = state.record.declarations.secret_bindings
         assert (
-            SecretOperationBackend(store).resolve(
+            await stored_secret(
+                SecretOperationBackend(store),
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.CONTEXT,
                     owner_id=str(context_id),
@@ -74,9 +78,12 @@ async def test_the_upgraded_host_keeps_bound_secrets_and_opens_no_context_for_it
                 ),
                 bound.revision,
             )
-            == "fixture-context"
-        )
+        ) == "fixture-context"
         assert (
-            services.settings.resolve_instance_secret(runtime, "SHARED_TOKEN")
+            await with_secrets(
+                partial(
+                    services.settings.resolve_instance_secret, runtime, "SHARED_TOKEN"
+                )
+            )
             == "fixture-instance"
         )

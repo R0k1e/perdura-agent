@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from helpers.plugin_runtime_context import bare_runtime_context
 from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.plugin.declaration_document import kernel_registrar_document
 from perdura.abi.plugin.host_ports import (
@@ -38,18 +39,19 @@ def _deferred(
         calls.append(owner)
         return provider
 
+    modules = PluginModulePackage(
+        name=PluginName(owner),
+        content_digest=PluginContentDigest("a" * 64),
+        root=Path("."),
+    )
     return DeferredRegistrar(
         kernel_registrar_document(
             reference, provider.ops(), held_handle_types=held_handle_types
         ),
         DeferredRuntime(
-            PluginModulePackage(
-                name=PluginName(owner),
-                content_digest=PluginContentDigest("a" * 64),
-                root=Path("."),
-            ),
+            modules,
             reference,
-            object(),
+            bare_runtime_context(modules),
             PluginKernelOpRegistrar,
             lambda package, reference: factory,
         ),

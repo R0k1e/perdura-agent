@@ -13,6 +13,7 @@ from helpers.context_view import view_context
 from helpers.dashboard_queries import dashboard_queries
 from helpers.native_active_run import native_active_run
 from helpers.native_external_runs import native_external_runs
+from helpers.stored_secret import stored_secret
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
@@ -691,7 +692,8 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
         elif kind == "secret":
             stored = row["data"]["response"]["answers"][0]
             assert (
-                opened.secret_backend.resolve(
+                await stored_secret(
+                    opened.secret_backend,
                     SecretBindingKey(
                         owner_kind=SecretBindingOwnerKind.CONTEXT,
                         owner_id=str(context_id),
@@ -699,8 +701,7 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
                     ),
                     stored["secret_revision"],
                 )
-                == plaintext
-            )
+            ) == plaintext
         else:
             assert row["data"]["response"]["rejected"] is True
             assert row["data"]["response"]["answers"] == []

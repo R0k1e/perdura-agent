@@ -2,6 +2,7 @@
 
 import pytest
 from helpers.native_external_runs import native_external_runs
+from helpers.stored_secret import stored_secret
 from helpers.waiting_secret_store import store_needs_the_admission
 from perdura.abi.execution.context_creation import (
     ContextCreationIMProfile,
@@ -229,7 +230,8 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
         assert preparation is not None
         profile = preparation.profile
         assert profile is not None
-        plaintext = opened.secret_backend.resolve(
+        plaintext = await stored_secret(
+            opened.secret_backend,
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.INSTANCE,
                 owner_id=str(LOCAL_INSTANCE_ID),

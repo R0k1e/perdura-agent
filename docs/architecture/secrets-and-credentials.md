@@ -307,6 +307,27 @@ is the one way a command binds new values: it checks under the admission, gives
 it back while the values are stored, and runs every check again under the
 admission that commits.
 
+A read may wait for a person as well, so no read of the store runs on the event
+loop of the Host.
+[`perdura.app.secret_reads`](../../packages/perdura/src/perdura/app/secret_reads.py)
+is the one way to a value. The store asks it for every read. On the event loop a
+read happens only inside an attempt of `read_secrets`: the attempt ends where it
+needs a value, gives back its hold, a thread of its own asks the store, and the
+attempt runs again from its first check. An attempt therefore asks before its
+first effect. A read on the event loop outside an attempt is refused before it
+reaches the store. Only the use that needs the value waits; a use that is
+cancelled leaves the answer to nobody, and a process ends without waiting for
+it. A value stays with the use that read it and ends with that use.
+
+A Plugin reads secrets with a call that answers at once. Before the Host calls a
+package that took `secrets` or a Context secret resolver, it reads what that
+package may ask for and keeps it for this call and the work this call starts. A
+package that took neither waits for nothing. Other code of a package, such as a
+task it started by itself, reads in a worker thread.
+
+What only states whether a secret is there, such as the settings page and the
+quick health check, reads committed bindings and asks the store nothing.
+
 A write uses each value until it ends. A write that ends without having seen
 committed state name its value, because it was refused, failed or cancelled,
 gives the value to the Host, also when the store answers only after the caller

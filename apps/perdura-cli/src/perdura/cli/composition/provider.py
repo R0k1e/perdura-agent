@@ -13,6 +13,7 @@ from perdura.app.config.derive import (
 )
 from perdura.app.config.service import ConfigService
 from perdura.app.provider_configuration_service import build_provider_list_result
+from perdura.app.secret_reads import with_secrets
 from perdura.cli.composition.state_snapshot import read_instance_state
 from perdura.cli.context import CliProviderDependencies
 from perdura.infra.config.bootstrap_reader import read_merged_final_bootstrap_config
@@ -136,7 +137,7 @@ def build_cli_provider_dependencies(
             return await smoke_tester.test_saved_default_model(
                 project_model_settings_view(settings),
                 temperature=settings.temperature,
-                secret_values=config_service.read_secret_values(),
+                secret_values=await with_secrets(config_service.read_secret_values),
             )
 
         yield CliProviderDependencies(

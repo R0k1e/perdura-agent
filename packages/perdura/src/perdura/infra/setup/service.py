@@ -35,6 +35,7 @@ from perdura.app.gateway_session_use_cases import (
 from perdura.app.messaging_credential_admission import VerifiedMessagingProfile
 from perdura.app.operator_im_setup import OperatorIMSetupAdmission
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.config.models import (
@@ -321,6 +322,12 @@ class SetupService:
     def resolve_secret_value(self, name: str | None) -> str | None:
         return self._settings.resolve_instance_secret(self._settings_runtime, name)
 
+    def secret_configured(self, name: str) -> bool:
+        return any(
+            item.name == name
+            for item in self._settings_runtime.state.settings.secret_bindings
+        )
+
     def read_model_settings(self) -> ModelSettingsView:
         return self._settings.read_instance_models(self._settings_runtime)
 
@@ -344,7 +351,7 @@ class SetupService:
                     message="Setup is already complete.",
                 )
             settings = self.read_model_settings()
-            secret_values = self.read_secret_values()
+            secret_values = await with_secrets(self.read_secret_values)
             if self._instance_state().log_position != state.log_position:
                 raise SetupConfigurationChanged(
                     "Instance settings changed while setup was preparing the default model probe."

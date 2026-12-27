@@ -23,6 +23,7 @@ import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -88,6 +89,7 @@ from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.context_permission_rules import materialize_permission_rules
 from perdura.app.plugin_host.secret_resolver import SecretResolver
+from perdura.app.secret_reads import with_secrets
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
@@ -661,8 +663,9 @@ async def test_one_shot_process_failure_masks_the_credentials_it_used(
             "justification": "Exercise the isolated process failure boundary",
             "env": {"API_TOKEN": _TOKEN_REF},
         }
+        filled = await with_secrets(partial(_boundary, call, resolver))
         with (
-            bound_secret_arguments(_boundary(call, resolver)),
+            bound_secret_arguments(filled),
             pytest.raises(SecretMaskedError) as caught,
         ):
             await operations.call(
@@ -1106,7 +1109,8 @@ async def test_public_prepared_spawn_masks_a_committed_secret_from_real_bash(
                         "timeout": 10,
                         "env": {"API_TOKEN": _TOKEN_REF},
                     }
-                    with bound_secret_arguments(_boundary(call, resolver)):
+                    filled = await with_secrets(partial(_boundary, call, resolver))
+                    with bound_secret_arguments(filled):
                         submitted = await operations.call(
                             driver.prepare_spawn,
                             "shell.spawn",

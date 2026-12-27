@@ -8,9 +8,11 @@ import anyio
 import keyring
 import pytest
 from helpers.context_plugin_services import _harness
+from helpers.stored_secret import stored_secret
 from helpers.waiting_secret_store import (
     WaitingStore,
     left_behind,
+    reached,
     store_needs_the_admission,
 )
 from perdura.abi.execution.deadline import LocalDeadline
@@ -99,8 +101,10 @@ async def test_the_owner_of_the_store_deletes_only_what_state_does_not_name(
         )
         bound = await write("committed-fake-value", commits=True)
         lost = await write("refused-fake-value", commits=False)
-        await _until(lambda: backend.resolve(_BINDING, lost) is None)
-        assert backend.resolve(_BINDING, bound) == "committed-fake-value"
+        with anyio.fail_after(30):
+            while await stored_secret(backend, _BINDING, lost) is not None:
+                await anyio.sleep(0)
+        assert (await stored_secret(backend, _BINDING, bound)) == "committed-fake-value"
         host.cancel_scope.cancel()
 
 
@@ -140,7 +144,9 @@ async def test_a_value_another_write_of_the_command_uses_is_kept(
             writes.start_soon(fail)
             writes.start_soon(write_secrets, backend, nullcontext, committing)
         assert instance.bound is not None
-        assert backend.resolve(_BINDING, instance.bound) == "shared-fake-value"
+        assert (
+            await stored_secret(backend, _BINDING, instance.bound)
+        ) == "shared-fake-value"
         host.cancel_scope.cancel()
 
 
@@ -157,7 +163,7 @@ async def test_a_value_used_again_since_it_was_looked_up_is_kept(
     backend.set(_COMMAND, _BINDING, "fake-value")
     backend.release(_BINDING, revision)
     backend.delete_unused(_BINDING, revision, mark)
-    assert backend.resolve(_BINDING, revision) == "fake-value"
+    assert (await stored_secret(backend, _BINDING, revision)) == "fake-value"
 
 
 async def test_a_store_that_fails_after_it_kept_the_value_leaves_it(
@@ -194,7 +200,7 @@ async def test_a_value_stored_after_its_caller_left_is_left(
     try:
         async with anyio.create_task_group() as group:
             group.start_soon(write_secrets, backend, nullcontext, attempt)
-            await store.reaches(store.asked)
+            await reached(store.asked)
             group.cancel_scope.cancel()
         assert left_behind(backend) == []
     finally:
@@ -246,7 +252,9 @@ async def test_a_personal_secret_is_written_while_others_have_the_admission(
     address = SecretBindingKey(
         owner_kind=SecretBindingOwnerKind.CONTEXT, owner_id="leaf", name="token"
     )
-    assert backend.resolve(address, bound.revision) == "second-fake-value"
+    assert (
+        await stored_secret(backend, address, bound.revision)
+    ) == "second-fake-value"
 
 
 async def test_a_keyring_value_is_listed_before_it_is_stored(
