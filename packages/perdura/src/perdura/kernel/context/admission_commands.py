@@ -215,13 +215,13 @@ def _admit(
 ) -> None:
     context, invocation = tx.context, data.invocation
     wake, answered = invocation.wake_message_id, invocation.input_message_id
-    maintenance = (
+    idle_maintenance = (
         wake is not None
         and invocation.communication_origin is None
         and invocation.operation_id
         == idle_maintenance_inference_id(context.context_id, wake)
     )
-    if invocation.maintenance != maintenance:
+    if invocation.maintenance != idle_maintenance:
         raise ContextCommandRefused(
             "Maintenance requires its exact committed wake identity"
         )
@@ -241,6 +241,7 @@ def _admit(
         if invocation.communication_origin is None and not keeps_lead
         else None
     )
+    maintenance = idle_maintenance or (previous is not None and previous.maintenance)
     led_by = again if again is not None and keeps_lead else previous
     input_id = answered if led_by is None else led_by.origin.input_message_id
     entry = find_input(tx, input_id)

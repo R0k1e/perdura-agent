@@ -364,6 +364,19 @@ async def test_work_that_ran_full_takes_no_message(tmp_path: Path) -> None:
     await store.log.close()
 
 
+async def test_an_event_an_inference_does_not_take_never_admits_it_again(
+    tmp_path: Path,
+) -> None:
+    store = await _agent(tmp_path, queued_inference("first"), _full("full", 1, "asked"))
+    # It wakes the Agent for an Inference of its own, after this one.
+    assert await _again(store) is None
+    await _says(store, "one")
+    again = await _again(store)
+    assert again is not None and again.message is not None
+    assert (again.message.message_id, again.claimed) == ("one", ())
+    await store.log.close()
+
+
 @pytest.mark.parametrize(
     ("action", "phase"),
     [

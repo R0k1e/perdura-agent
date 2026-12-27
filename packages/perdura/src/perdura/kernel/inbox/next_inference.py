@@ -149,7 +149,8 @@ def inference_with_what_waits(
     Its prompt shows what arrived after its admission, so it takes that, unless
     a model answered it already. The lead is the one `next_inference` chooses
     when all of it waits: a message leads an event or the opening. Work that
-    goes on after an Inference ran full, or for a control, stays the lead.
+    goes on after an Inference ran full, or for a control, stays the lead. Only
+    what it then takes asks for it, so it is never admitted twice for one input.
     """
 
     active = active_inference(rows)
@@ -172,7 +173,10 @@ def inference_with_what_waits(
     lead = sound_input(rows, active.origin.input_message_id)
     waiting = _waiting(rows, definitions)
     messages = () if lead is not None and _goes_on(lead) else waiting.messages
-    if not messages and waiting.waking is None:
+    events = tuple(entry for entry in waiting.events if not _goes_on(entry))
+    if not messages and not any(
+        entry_wakes(rows, entry, definitions) for entry in events
+    ):
         return None
     wake: MessageId | None = active.request_message_id
     goes_on = active.continued_from is not None
@@ -187,7 +191,7 @@ def inference_with_what_waits(
     beside = (
         *held_inputs(rows, str(inference_id)),
         *messages,
-        *(entry for entry in waiting.events if not _goes_on(entry)),
+        *events,
     )
     return NextInference(
         message=message,
