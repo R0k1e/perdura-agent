@@ -225,19 +225,24 @@ def _admit(
         raise ContextCommandRefused(
             "Maintenance requires its exact committed wake identity"
         )
-    active = active_inference(tx)
-    if active is None and (
+    again = active_inference(tx)
+    if again is None and (
         tx.number(INFERENCE, str(invocation.operation_id)) is not None
     ):
         raise ContextCommandRefused("Inference admission identity is already committed")
     if answered is None:
         raise ContextCommandRefused("Inference admission requires its actual input")
+    keeps_lead = again is not None and invocation.communication_origin in (
+        None,
+        again.communication_origin,
+    )
     previous = (
         _controlled_predecessor(tx, answered)
-        if invocation.communication_origin is None
+        if invocation.communication_origin is None and not keeps_lead
         else None
     )
-    input_id = answered if previous is None else previous.origin.input_message_id
+    led_by = again if again is not None and keeps_lead else previous
+    input_id = answered if led_by is None else led_by.origin.input_message_id
     entry = find_input(tx, input_id)
     if entry is None and not (
         maintenance
@@ -251,7 +256,7 @@ def _admit(
     extra = tuple(
         dict.fromkeys((*taken, *_answers_code_left(tx, entry, input_id), *left))
     )
-    admission = InferenceAdmission(
+    admission = asked = InferenceAdmission(
         context_id=context.context_id,
         origin=ContextInferenceOrigin(
             operation_id=invocation.operation_id, input_message_id=input_id
@@ -275,20 +280,54 @@ def _admit(
         responsible_endpoint_id=endpoint_id,
         maintenance=maintenance,
         execution_skills=skills,
+        lifecycle=InferenceLifecycle(),
     )
+    if again is not None:
+        admission = again.model_copy(update={"additional_input_ids": extra})
+        if not keeps_lead:
+            admission = _led_by_message(admission, asked)
     _claim(tx, admission, entry, extra, handed_on=frozenset(left))
-    keep_configuration(tx, data.configuration)
-    tx.put(admission.model_copy(update={"lifecycle": InferenceLifecycle()}))
+    configuration = None if keeps_lead else data.configuration
+    if configuration is not None:
+        keep_configuration(tx, configuration)
+    tx.put(admission)
+    fact = admission.model_copy(
+        update={"lifecycle": None, "current_execution_skills": None}
+    )
     tx.fact(
         data.message_id,
         INFERENCE_ADMITTED,
-        InferenceAdmitted(admission=admission, configuration=data.configuration),
+        InferenceAdmitted(admission=fact, configuration=configuration),
         at=data.occurred_at,
         source=data.source,
     )
     if maintenance:
         open_maintenance(tx, invocation.operation_id)
     end_inputs(tx)
+
+
+def _led_by_message(
+    admission: InferenceAdmission, asked: InferenceAdmission
+) -> InferenceAdmission:
+    """The Inference once a message leads it: what it answers, when and how.
+
+    The message brings its own request flags, and with them a configuration.
+    """
+
+    return admission.model_copy(
+        update={
+            "origin": admission.origin.model_copy(
+                update={"input_message_id": asked.origin.input_message_id}
+            ),
+            "request_message_id": asked.request_message_id,
+            "communication_origin": asked.communication_origin,
+            "admitted_at": asked.admitted_at,
+            "configuration_ref": asked.configuration_ref,
+            "request_flags": asked.request_flags,
+            "model_id": asked.model_id,
+            "interaction_mode": asked.interaction_mode,
+        }
+    )
 
 
 def _claim(
@@ -476,7 +515,8 @@ def _skills(
 def _make_way(tx: ContextTransaction, operation_id: OperationId) -> None:
     """Refuse a second Inference; one no model answered may be admitted again.
 
-    It gives back what it took, and the new admission takes that with the rest.
+    It gives back what it took, and takes that again with the rest. Its record
+    stays the one of its first admission, with these inputs.
     """
 
     active = active_inference(tx)

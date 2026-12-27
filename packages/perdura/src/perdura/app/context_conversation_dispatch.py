@@ -286,10 +286,14 @@ def _conversation_id(
     return OperationId(f"conversation-{identity}")
 
 
-def _admits_again(admission: InferenceAdmission) -> CommandId:
+def _admits_again(admission: InferenceAdmission, *input_ids: MessageId) -> CommandId:
+    """Each time it takes more, so its inputs tell one time from another."""
+
     return CommandId(
         derive_intent_digest(
-            "inference.admitted_again", str(admission.admission_message_id)
+            "inference.admitted_again",
+            str(admission.origin.operation_id),
+            *map(str, input_ids),
         )
     )
 
@@ -581,7 +585,8 @@ class ContextConversationDispatcher:
             )
         )
         if again is not None:
-            inference_id, command_id = again.origin.operation_id, _admits_again(again)
+            inference_id = again.origin.operation_id
+            command_id = _admits_again(again, lead.message_id, *due.claimed)
         await self._commands.submit_held(
             context_id,
             Command(
@@ -1130,7 +1135,8 @@ class ContextConversationDispatcher:
                 parts = (*parts, str(inference_id))
         command_id = CommandId(str(inference_id))
         if again is not None:
-            inference_id, command_id = again.origin.operation_id, _admits_again(again)
+            inference_id = again.origin.operation_id
+            command_id = _admits_again(again, message_id, *claimed)
         invocation = InferenceInvocation(
             context_id=context_id,
             operation_id=inference_id,

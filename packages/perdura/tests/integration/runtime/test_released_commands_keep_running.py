@@ -19,7 +19,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from helpers.context_view import ContextView
+from helpers.context_view import ContextView, view_context
+from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -31,11 +32,14 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
     SubscriptionId,
 )
+from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
 from perdura.kernel.context.code_run_state import CodeRunRecord, InferencePhase
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.rows import INPUT
+from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.inbox.said_rows import what_input_says
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -186,6 +190,74 @@ async def test_a_paused_command_says_which_failures_paused_it(
     # No CodeRun is made up for them, so none counts toward the next pause.
     assert not _runs(opened)
     assert len(opened.inferences) == 3
+
+
+@pytest.mark.parametrize("scenario", ["paused_trigger", "used_up_command"])
+async def test_a_released_run_keeps_its_record_when_messages_join_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
+) -> None:
+    """A released Run that goes on takes what a person says before it asks a model.
+
+    One message comes while its prompt is built, and another while the prompt
+    with the first one is.
+    """
+
+    root, context_id = _released(tmp_path, scenario)
+    unsaid = ["And the taxes?", "And the rent?"]
+    said: list[str] = []
+    found: list[ContextView] = []
+    gather = ContextInferenceFacts.__call__
+    async with scripted_inference(root, monkeypatch, ["Seen."] * 4) as inference:
+        async with open_lane_host(root) as host:
+
+            async def gather_and_hear(
+                self: ContextInferenceFacts, asked_in: ContextId, *args, **kwargs
+            ) -> InferenceFacts:
+                facts = await gather(self, asked_in, *args, **kwargs)
+                if str(asked_in) == context_id and unsaid:
+                    found.append(
+                        await view_context(
+                            host_server_state(host.app).services.runtime, asked_in
+                        )
+                    )
+                    said.append(
+                        await post_directed_message(host, context_id, unsaid.pop(0))
+                    )
+                return facts
+
+            monkeypatch.setattr(ContextInferenceFacts, "__call__", gather_and_hear)
+            rested = await _reached(
+                host,
+                context_id,
+                lambda view: len(said) == 2 and parked(view),
+                "the released Run to answer both messages",
+            )
+        assert inference.request_count == 1
+    before, after = found[0].inferences[-1], rested.inferences[-1]
+    assert before.origin.run_id is not None
+    assert after.origin == before.origin.model_copy(
+        update={"input_message_id": said[0]}
+    )
+    assert set(after.additional_input_ids) == {
+        before.origin.input_message_id,
+        *before.additional_input_ids,
+        said[1],
+    }
+    # The first message leads the Run now, with its own time and request flags.
+    assert {
+        name
+        for name in type(before).model_fields
+        if getattr(after, name) != getattr(before, name)
+    } <= {
+        "origin",
+        "request_message_id",
+        "communication_origin",
+        "additional_input_ids",
+        "admitted_at",
+        "configuration_ref",
+        "request_flags",
+        "lifecycle",
+    }
 
 
 async def test_a_live_command_runs_once_at_each_of_its_times(

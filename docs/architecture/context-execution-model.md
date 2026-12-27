@@ -389,8 +389,12 @@ reference, request flags, permission goal epoch, responsible endpoint and
 admitted permissions before provider dispatch. The ContextActor claims the
 inputs and materializes the Inference lifecycle in the same transaction, so
 admission and the inputs' scheduling decision commit together. An Inference
-admitted again before its first request records a second `inference.admitted`
-under the same identity, and the last one counts. A message, a
+admitted again before its first request records a second `inference.admitted`,
+and the last one counts: the stored record with its inputs changed. A message
+that now leads also brings its time, request flags and configuration. All else
+stays, such as the released Run it was. Its `admission_message_id` stays the
+first one, which its Skill activations name, so no Skill is activated twice for
+one Inference. A message, a
 CodeRun settlement or reminder, a Handle or child result, an external delivery
 outcome, an instructions revision or the Context opening can supply that
 input. The admission's Operation identity addresses this Inference; retained

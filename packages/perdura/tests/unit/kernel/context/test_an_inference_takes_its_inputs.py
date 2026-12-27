@@ -11,6 +11,7 @@ from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.execution.run_name import RunNameSource
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, RequestFlags
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.ownership import OwnerScopeKind
@@ -21,6 +22,7 @@ from perdura.abi.plugin.permission import (
     PermissionRuleLifetime,
     PermissionRuleProvenance,
 )
+from perdura.abi.plugin.provider import UsageMetrics
 from perdura.kernel.communication.channel_records import EndpointProjection
 from perdura.kernel.communication.models import CommunicationEndpoint
 from perdura.kernel.context.admission_commands import (
@@ -31,6 +33,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
     InferenceTurnRecord,
+    ReleasedRunState,
 )
 from perdura.kernel.context.commands import (
     ADMIT_INFERENCE,
@@ -65,12 +68,14 @@ from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.instance.settings_models import ResolvedSettings
 from perdura.kernel.run.failure import RunFailure
 from perdura.kernel.run.maintenance_round import idle_maintenance_inference_id
+from perdura.kernel.run.name_record import RunNameRecord
 from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
     PluginName,
+    RunId,
 )
 
 RESPONSIBLE = responsible_descriptor(CONTEXT)
@@ -250,20 +255,41 @@ async def test_one_context_answers_one_input_at_a_time(tmp_path):
 
 
 async def test_an_inference_no_model_answered_is_admitted_again(tmp_path):
-    """It keeps its identity and Skills, and takes what arrived beside its input."""
+    """It takes what arrived beside its input, and its record stays the same.
+
+    The record is one an upgrade wrote, so that it holds what no admission of
+    this build could write again.
+    """
 
     store = await _store(tmp_path, "first", "second")
     first = await _admit(store, "first")
+    released = first.model_copy(
+        update={
+            "origin": first.origin.model_copy(update={"run_id": RunId("released")}),
+            "at_upgrade": ReleasedRunState.GOES_ON,
+            "released_started_at": OccurredAt(4.0),
+            "name": RunNameRecord(
+                name="Balance the ledger",
+                source=RunNameSource.AUTO,
+                model_id="namer",
+                usage=UsageMetrics(),
+            ),
+        }
+    )
+    await store.step(lambda tx: tx.put(released))
     more = (await _admission(store, "first", "second")).model_copy(
         update={"message_id": MessageId("again")}
     )
     await store.run(COMMANDS, ADMIT_INFERENCE, more, command_id="again")
 
     again = await store.read(lambda rows: rows.get(INFERENCE, "answers-first"))
-    assert again is not None
-    assert again.origin == first.origin
-    assert again.additional_input_ids == (MessageId("second"),)
-    assert [pin.name for pin in again.execution_skills] == ["kept"]
+    assert again == released.model_copy(
+        update={"additional_input_ids": (MessageId("second"),)}
+    )
+    # Its Skill was activated once, by its first admission.
+    assert [pin.activation_message_id for pin in again.execution_skills] == [
+        first.admission_message_id
+    ]
     assert set((await _claims(store)).values()) == {"answers-first"}
 
     await store.step(
