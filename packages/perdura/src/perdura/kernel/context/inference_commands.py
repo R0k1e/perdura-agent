@@ -335,7 +335,6 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
         for change in sending.changes:
             append_to_tail(tx, change)
         current = sections_head(tx)
-        start = (head.blocks[-1] if head.blocks else head.published_version) + 1
         if request.purpose is InferencePromptPurpose.MAINTENANCE:
             staged = current.maintenance
             if staged is not None:
@@ -359,7 +358,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     "half_budget": sending.half_budget,
                     "budget_base": sending.budget_base,
                     "blocks": (*head.blocks, sending.through)
-                    if sending.through >= start
+                    if not head.blocks or sending.through > head.blocks[-1]
                     else head.blocks,
                 }
             )

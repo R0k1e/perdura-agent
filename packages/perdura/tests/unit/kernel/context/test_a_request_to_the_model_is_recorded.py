@@ -17,7 +17,10 @@ from perdura.kernel.context.context_editing import (
 )
 from perdura.kernel.context.context_sections import (
     MAINTENANCE_REQUEST_LIMIT,
+    ContextSectionsHead,
     MaintenanceRequest,
+    PromptPrefix,
+    PromptSending,
 )
 from perdura.kernel.context.inference_commands import INFERENCE_COMMANDS
 from perdura.kernel.context.inference_prompt_record import (
@@ -144,4 +147,34 @@ async def test_maintenance_is_asked_for_once_per_request_within_a_bound(
             _request(99, message_id="another"),
             command_id="misnamed",
         )
+    await store.log.close()
+
+
+async def test_first_request_seals_the_retained_tail_even_without_an_arrival(
+    tmp_path,
+) -> None:
+    head = ContextSectionsHead(version=12, published_version=12, refresh=True)
+    store = await open_context_store(tmp_path / "domain.db", ACTIVE, head)
+    sending = PromptSending(
+        prefix=PromptPrefix(
+            program="v1",
+            system="System",
+            agent="Agent",
+            standing="",
+            history="",
+            told=(),
+        ),
+        whole_chars=1000,
+        through=12,
+        window=10,
+        half_budget=10000,
+        changes=(),
+    )
+    await store.run(
+        INFERENCE_COMMANDS,
+        RECORD_INFERENCE_PROMPT,
+        _prompt().model_copy(update={"sending": sending}),
+        command_id="prompt",
+    )
+    assert (await store.read(sections_head)).blocks == (12,)
     await store.log.close()
