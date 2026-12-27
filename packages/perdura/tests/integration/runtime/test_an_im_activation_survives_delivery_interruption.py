@@ -559,9 +559,10 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CANCEL),
+        (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT),
     ) as inference:
-        inference.note_alone("work.idle_reminded")
+        # A reminder of the open work may be asked first.
+        inference.answer_when("Cancel this activation.", _CANCEL)
         async with open_lane_host(root) as host:
             try:
                 context_id = await _start_parked_activation(host, gate)
@@ -766,11 +767,11 @@ async def test_discovery_admission_observes_its_pending_activation(
         _SETUP,
         _STAGE,
         _ACTIVATE,
-        _CANCEL if cancel_before_admission else _RETAINED_INPUT,
+        *(() if cancel_before_admission else (_RETAINED_INPUT,)),
         _CLOSE,
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
-        inference.note_alone("work.idle_reminded")
+        inference.answer_when("Cancel the pending connection.", _CANCEL)
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
 

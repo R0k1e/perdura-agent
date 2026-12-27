@@ -273,7 +273,8 @@ async def test_only_a_trigger_that_keeps_failing_pauses_until_it_is_resumed(
             await person.told(context, "Watching.")
             door = await pauses(0)
             assert door["pause_reason"] == "consecutive_failures"
-            assert "the door is stuck at 2" in str(door["pause_error"])
+            # The firings run beside each other, so either may be the last to fail.
+            assert "the door is stuck at " in str(door["pause_error"])
             await person.change(
                 "POST",
                 f"/ui-api/v1/contexts/{context}/events/{door['event_id']}/resume",
