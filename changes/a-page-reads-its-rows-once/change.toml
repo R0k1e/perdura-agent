@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "a-page-reads-its-rows-once"
+
+[change.source]
+kind = "agent_direction"
+summary = "A page that shows a failure reads all its rows again once it knows what to mask, so the detail of a failed Inference reads its configuration twice. On Linux two groups of tests fail as well: peers of the sandbox process lack the attribute by which a call tells its place, and the check of the last released request compares the time zone and the confinement of the machine it runs on with those of the machine the release ran on."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: repair the product where it reads twice, and the tests where they depend on the machine or lag behind the process. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A page reads its rows once, also when it shows a failure, and masks what it read afterwards."
+acceptance = ["The detail of a failed Inference reads one configuration.", "What to mask is still asked for after the texts were read, once for a page, and only when it shows a failure."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The tests of the sandbox calls and of the last released request pass on every supported machine."
+acceptance = ["Each peer that stands for the sandbox process states that it has no place to give back.", "The last released request finds its places in another time zone and under another confinement."]
+
+[change.contract.autonomy]
+allowed = ["Share the fixture that holds the time zone of the recordings"]
+requires_confirmation = ["Telling an upgraded Agent less than the release did"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let each read return what shows its rows once the mask is known, then hold the tests to the recorded machine and complete the peers."
