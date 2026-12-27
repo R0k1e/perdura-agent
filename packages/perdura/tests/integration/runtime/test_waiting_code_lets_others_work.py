@@ -11,11 +11,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 import pytest
 import yaml
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.person_at_the_host import AgentScript, Person
+from helpers.person_at_the_host import AgentScript, Person, member
 from helpers.queued_inference import (
     ScriptedTurn,
     configure_local_provider,
@@ -31,6 +32,7 @@ pytestmark = pytest.mark.anyio
 
 _MARK = 'mark = shell.external(["/usr/bin/true"], justification="Leave a mark.")\n'
 _ASKS = _MARK + "await mark\nawait me.dashboard.send('Marked')"
+_GOES_ON_SECONDS = 2.0
 # Code at work until the test lets it go.
 _WORKS = (
     "import asyncio\n"
@@ -240,11 +242,19 @@ async def test_waiting_code_ends_while_others_keep_the_place(
     _places(tmp_path, 1)
     with AgentScript() as script:
         await configure_local_provider(tmp_path, script.port, monkeypatch)
+        # A lock cannot be saved: only the process that made it has it.
+        script.when("Get ready", "import threading\nlock = threading.Lock()")
         script.when("Leave a mark", _ASKS)
         script.when("Work on", _WORKS)
-        script.when("Say so", "await me.dashboard.send('It ran')")
+        script.when(
+            "Say so", "with lock:\n    await me.dashboard.send('The same process')"
+        )
+        script.when("Speak up", "await me.dashboard.send('It ran')")
         async with _at_the_host(tmp_path) as person:
             waiting, working = [await person.workspace(name) for name in ("One", "Two")]
+            await person.write(waiting, "Get ready")
+            await _status(person, waiting, "succeeded")
+            await person.rests(waiting)
             await person.write(waiting, "Leave a mark")
             [card] = await person.asked(waiting)
             await person.write(working, "Work on")
@@ -253,11 +263,22 @@ async def test_waiting_code_ends_while_others_keep_the_place(
                 await person.approve(waiting, card)
 
                 async def answered() -> bool | None:
-                    [run] = await person.code_runs(waiting)
-                    assert run["status"] == "running", run
+                    [run] = [
+                        run
+                        for run in await person.code_runs(waiting)
+                        if run["status"] != "succeeded"
+                    ]
                     return "'succeeded'" in str(run["calls"]) or None
 
                 await person.until(answered, "the answer to the call")
+                # Nothing tells that code does not go on: let it have the time.
+                await anyio.sleep(_GOES_ON_SECONDS)
+                assert not [
+                    row
+                    for row in await person.messages(waiting)
+                    if "Marked" in str(member(row, "data").get("text"))
+                ]
+                await _status(person, waiting, "succeeded", "running")
             if ends == "cancelled":
                 state = await person.view(f"/ui-api/v1/contexts/{waiting}/state")
                 await person.change(
@@ -265,7 +286,7 @@ async def test_waiting_code_ends_while_others_keep_the_place(
                     f"/ui-api/v1/contexts/{waiting}:cancel",
                     {"expected_revision": state["control_revision"]},
                 )
-                await _status(person, waiting, "cancelled")
+                await _status(person, waiting, "succeeded", "cancelled")
             elif ends == "closed":
                 state = await person.view(f"/api/v1/workspaces/{waiting}/lifecycle")
                 await person.change(
@@ -283,11 +304,12 @@ async def test_waiting_code_ends_while_others_keep_the_place(
                 await _status(person, working, "running")
                 (context_shared_root(tmp_path, ContextId(working)) / "go").touch()
                 await person.told(working, "Finished")
+            if ends == "cancelled":
+                # The code ended by itself, and not with its process.
+                await person.write(waiting, "Say so")
+                await person.told(waiting, "The same process")
         if ends == "closed":
             return
         async with _at_the_host(tmp_path) as person:
-            [run] = await person.code_runs(waiting)
-            assert run["status"] != "succeeded", run
-            person.may_fail = str(run["title"])
-            await person.write(waiting, "Say so")
+            await person.write(waiting, "Speak up")
             await person.told(waiting, "It ran")
