@@ -164,7 +164,9 @@ decide before going on, raise NeedsDecision(reason).
 
 Your context follows: standing context, work history, the tail (messages, \
 code and settlements since your last Maintenance, oldest first) and current \
-state; the input at the end names what to handle now. The context is yours to \
+state; the input at the end names what to handle now. An update entry replaces \
+the earlier text of the same section and name. The latest counts, and \
+"withdrawn" means it no longer holds. The context is yours to \
 edit: in code, me.context.standing, .history, .tail and .state are plain lists \
 of {"id", "kind", "text", "sources"} dicts, with the ids shown in brackets. \
 Remove or reorder entries, change their text, or append a dict without an id; \

@@ -137,6 +137,12 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             await converse(host, context, "Second")
             system, stable, _ = _last(inference)
             assert "Quote every price in yen." in "".join(_last(inference))
+            assert "latest" in system and "withdrawn" in system and "update" in system
+            assert re.search(
+                r" update\]\n\[Instructions\].*?AGENTS\.md\nQuote every price in yen\.",
+                _last(inference)[2],
+                re.S,
+            )
             assert stable == first_stable
             # The edit leaves what the first cache breakpoint covers as it was.
             assert system == first_system
@@ -146,11 +152,33 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price in yen." in "".join(_last(inference))
-            assert "withdrawn" in "".join(_last(inference))
+            assert "[Instructions] #1 withdrawn" in _last(inference)[2]
             state = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
             )
             assert not state.subscriptions
+
+
+async def test_revoked_write_permission_replaces_the_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(tmp_path, monkeypatch, ("One.", "Two.")) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "First")
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"sandbox": "read-only", "approval": "never"}},
+                headers=headers("revoke", "revoke"),
+            )
+            assert changed.status_code == 200, changed.text
+            await converse(host, context, "Second")
+    system, stable, tail = _last(inference)
+    assert "me.workspace allowed" in stable
+    assert re.search(
+        r" update\]\n\[Permissions\]\n# write: me.workspace refused", tail
+    ), tail
+    assert "update" in system and "replaces" in system and "latest" in system
 
 
 async def test_an_active_skill_is_in_the_request(
