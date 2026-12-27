@@ -89,6 +89,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
     project_context_runtime_config,
 )
 from perdura.app.secret_operations import SecretOperationPort, effective_secret_bindings
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.app.setup_dashboard_service import IMProfileSnapshot
 from perdura.contracts.dashboard.context_plugins import (
@@ -120,7 +121,6 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
-    derive_secret_binding_id,
     stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
@@ -494,7 +494,9 @@ class ContextPluginUseCases:
         request: ContextPluginConfigPatchRequest,
     ) -> Result[DashboardContextPluginConfigView, BoundaryError]:
         async def operation():
-            async with self._runtime.hold():
+            async def attempt(
+                secrets: SecretValues,
+            ) -> DashboardContextPluginConfigView:
                 state = await self._runtime.now(call.call, context_id)
                 configuration = await self._queries.configuration_for_held(state)
 
@@ -502,6 +504,7 @@ class ContextPluginUseCases:
                     return await self._runtime.submit(call, context_id, command)
 
                 await self._write_held(
+                    secrets,
                     state,
                     configuration,
                     name,
@@ -532,6 +535,10 @@ class ContextPluginUseCases:
                     None,
                 )
 
+            return await self._settings.write_context_secrets(
+                self._runtime.hold, attempt
+            )
+
         return await boundary_result(operation)
 
     async def configure_agent(
@@ -544,7 +551,7 @@ class ContextPluginUseCases:
         idempotency_key: IdempotencyKey,
         secret_inputs: Mapping[str, SecretArg] | None = None,
     ) -> DashboardContextPluginConfigView:
-        async with self._runtime.hold():
+        async def attempt(secrets: SecretValues) -> DashboardContextPluginConfigView:
             await self._agent.now(caller)
             state = await self._agent.target(
                 caller, target_context_id, FileAccess.READ_WRITE
@@ -557,6 +564,7 @@ class ContextPluginUseCases:
                 )
 
             await self._write_held(
+                secrets,
                 state,
                 configuration,
                 name,
@@ -588,6 +596,8 @@ class ContextPluginUseCases:
                 None,
             )
 
+        return await self._settings.write_context_secrets(self._runtime.hold, attempt)
+
     async def register_agent_mcp_server(
         self,
         caller: ContextCaller,
@@ -606,7 +616,8 @@ class ContextPluginUseCases:
             raise ValueError("Registered MCP server requires an HTTP endpoint")
         plugin = PluginName(MCP_PLUGIN_NAME)
         registration = McpServerRegistration(connect_id=server.name, url=server.url)
-        async with self._runtime.hold():
+
+        async def attempt(secrets: SecretValues) -> McpServerRegistration:
             await self._agent.now(caller)
             state = await self._agent.target(
                 caller, caller.context_id, FileAccess.READ_WRITE
@@ -665,6 +676,7 @@ class ContextPluginUseCases:
                 )
 
             await self._write_held(
+                secrets,
                 state,
                 configuration,
                 plugin,
@@ -682,7 +694,9 @@ class ContextPluginUseCases:
                 agent=False,
                 replay=False,
             )
-        return registration
+            return registration
+
+        return await self._settings.write_context_secrets(self._runtime.hold, attempt)
 
     async def admit_operator_im_setup(
         self,
@@ -739,7 +753,8 @@ class ContextPluginUseCases:
         authenticated_profile: VerifiedMessagingProfile | None,
     ) -> None:
         authorize_operator_call(admission.call.call)
-        async with self._runtime.hold():
+
+        async def attempt(secrets: SecretValues) -> None:
             state = await self._runtime.now(admission.call.call, admission.context_id)
             configuration = await self._queries.configuration_for_held(state)
             self._require_operator_setup_current(
@@ -755,6 +770,7 @@ class ContextPluginUseCases:
                 )
 
             await self._write_held(
+                secrets,
                 state,
                 configuration,
                 admission.binding.name,
@@ -773,6 +789,8 @@ class ContextPluginUseCases:
                 operator_setup_admission=admission,
                 authenticated_profile=authenticated_profile,
             )
+
+        await self._settings.write_context_secrets(self._runtime.hold, attempt)
 
     def _require_operator_setup_current(
         self,
@@ -825,8 +843,8 @@ class ContextPluginUseCases:
         key = IdempotencyKey(f"im-setup-lifecycle:{lifecycle_operation_id}")
         command_name = CommandName("context.configure_plugin")
         command_id = derive_ingress_command_id(key, command_name)
-        async with self._runtime.hold():
 
+        async def attempt(secrets: SecretValues) -> None:
             async def commit_once() -> None:
                 receipt = await self._agent.read_im_setup_continuation_receipt(
                     context_id,
@@ -846,6 +864,7 @@ class ContextPluginUseCases:
                         )
                     )
                     await self._replay_im_setup_configuration(
+                        secrets,
                         context_id=context_id,
                         plugin_name=plugin_name,
                         command_id=command_id,
@@ -974,6 +993,7 @@ class ContextPluginUseCases:
                     )
 
                 await self._write_held(
+                    secrets,
                     state,
                     configuration,
                     admitted_binding.name,
@@ -1010,8 +1030,11 @@ class ContextPluginUseCases:
                     ):
                         raise
 
+        await self._settings.write_context_secrets(self._runtime.hold, attempt)
+
     async def _replay_im_setup_configuration(
         self,
+        secrets: SecretValues,
         *,
         context_id: ContextId,
         plugin_name: str,
@@ -1197,23 +1220,10 @@ class ContextPluginUseCases:
                 "IM setup retry changed its original configuration fact"
             )
         if fields:
-            prepared = await self._settings.prepare_context_secret_batch(
-                context_id=context_id,
-                command_id=command_id,
-                fields=fields,
-                binding_identities=tuple(
-                    (
-                        SecretName(name),
-                        original_bindings[SecretName(name)].binding_identity,
-                    )
-                    for name, _value in fields
-                ),
-            )
+            state = await self._queries.now(context_id)
             if any(
-                item.binding_identity
-                != original_bindings[SecretName(item.name)].binding_identity
-                or item.revision != original_bindings[SecretName(item.name)].revision
-                for item in prepared
+                item.revision != original_bindings[SecretName(item.name)].revision
+                for item in secrets.bind_context(state.record, command_id, *fields)
             ):
                 raise ContextAccessDenied(
                     "IM setup retry changed its original secret revisions"
@@ -1221,6 +1231,7 @@ class ContextPluginUseCases:
 
     async def _write_held(
         self,
+        secrets: SecretValues,
         state: ContextNow,
         configuration: BuiltContext,
         name: PluginName,
@@ -1344,31 +1355,7 @@ class ContextPluginUseCases:
         if fields:
             # No secret is written for a Context that cannot commit its binding.
             await self._runtime.require_owner(state.record.context_id)
-        prepared = (
-            await self._settings.prepare_context_secret_batch(
-                context_id=state.record.context_id,
-                command_id=command_id,
-                fields=fields,
-                binding_identities=tuple(
-                    (
-                        SecretName(secret_name),
-                        next(
-                            (
-                                item.binding_identity
-                                for item in state.record.declarations.secret_bindings
-                                if item.name == secret_name
-                            ),
-                            derive_secret_binding_id(
-                                command_id, SecretName(secret_name)
-                            ),
-                        ),
-                    )
-                    for secret_name, _value in fields
-                ),
-            )
-            if fields
-            else ()
-        )
+        prepared = secrets.bind_context(state.record, command_id, *fields)
         payload = normalized.payload
         if normalized.credentials:
             provider = registry.plugin_config_provider_for_owner(name, owner)
@@ -1492,9 +1479,7 @@ class ContextPluginUseCases:
         await submit(Command(command_id=command_id, name=command_name, data=edit))
         if prepared:
             settled = await self._queries.now(state.record.context_id)
-            await self._settings.finalize_secret_batch(
-                prepared, before=state.record, after=settled.record
-            )
+            secrets.committed_context(settled.record)
 
     async def binding(
         self,

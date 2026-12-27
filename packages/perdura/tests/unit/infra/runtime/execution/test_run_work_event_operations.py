@@ -12,6 +12,7 @@ from helpers.file_watch_authority import file_watch_authority
 from helpers.instance_rows import after_commands, instance_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.stored_context import StoredContext
+from helpers.waiting_secret_store import left_behind
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
     WebhookRemoveRequest,
@@ -55,7 +56,7 @@ from perdura.abi.plugin.webhook import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.secret_materialization import materialized_secret_resolver
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
-from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.runtime.execution.run_event_operations import (
     ContextWebhookSecrets,
@@ -105,7 +106,6 @@ from perdura.primitive.identities import (
     OperationId,
     SecretBindingId,
     SecretName,
-    SecretRevision,
     WorkItemId,
 )
 
@@ -384,11 +384,8 @@ class UnusedWebhookPorts:
     async def prepare(self, name):
         raise AssertionError(f"unexpected secret write: {name}")
 
-    async def bind(self, prepared):
-        raise AssertionError("unexpected secret bind")
-
-    async def finish(self, prepared):
-        raise AssertionError("unexpected secret finalization")
+    async def create(self, binding, expected, command_id, replay):
+        raise AssertionError("unexpected secret creation")
 
     async def remove(self, name):
         raise AssertionError(f"unexpected secret removal: {name}")
@@ -509,8 +506,7 @@ class WebhookPorts:
     )
     commands: list[Command] = field(default_factory=list)
     values: dict[str, str] = field(default_factory=dict)
-    bound: tuple[PreparedSecretBinding, ...] = ()
-    finalized: tuple[PreparedSecretBinding, ...] = ()
+    created: list[SecretBindingMetadata] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     owner: ContextId = field(default_factory=lambda: ContextId("fixture-webhook-owner"))
     bindings: dict[str, SecretBindingMetadata] = field(default_factory=dict)
@@ -544,17 +540,10 @@ class WebhookPorts:
         if self.binding_metadata(str(binding.name)) != binding:
             raise PermissionError("Recorded binding lifetime changed")
 
-    async def prepare_generated(self, binding, expected, command_id, replay):
+    async def create(self, binding, expected, command_id, replay):
         self.values[str(binding.name)] = "generated-test-credential"
         self.bindings[str(binding.name)] = binding
-        return (
-            PreparedSecretBinding(
-                binding_identity=binding.binding_identity,
-                command_id=command_id,
-                name=str(binding.name),
-                revision=SecretRevision("opaque-revision"),
-            ),
-        )
+        self.created.append(binding)
 
     async def read_instance_command_receipt(self, command_id):
         return None
@@ -572,12 +561,6 @@ class WebhookPorts:
                 )
             )
         return materialized_secret_resolver(MaterializedSecretBindings(tuple(values)))
-
-    async def bind(self, prepared):
-        self.bound = prepared
-
-    async def finish(self, prepared):
-        self.finalized = prepared
 
     async def remove(self, binding):
         self.removed.append(str(binding.name))
@@ -629,7 +612,7 @@ async def test_webhook_preflight_and_commit_use_real_instance_command_and_contex
         WebhookRegisterRequest(name="notify"), execution, webhook_context_write(context)
     )
     assert ports.commands == []
-    assert ports.bound == ()
+    assert ports.created == []
     assert ports.values == {}
     result = await prepared.invoke(execution)
     command = ports.commands[0]
@@ -642,18 +625,13 @@ async def test_webhook_preflight_and_commit_use_real_instance_command_and_contex
         config.deliver_only,
     ) == (context.context_id, "wh-native-call", 23, True)
     assert config.credential_ref == "webhook.wh-native-call"
-    assert len(ports.bound) == 1
-    assert (
-        ports.bound[0].binding_identity
-        == prepared.provider_input.binding.binding_identity
-    )
+    assert ports.created == [prepared.provider_input.binding]
     assert result["url"] == build_webhook_ingress_url(
         "https://example.test", config.endpoint_id
     )
     assert result["secret"] == OpaqueSecretRef(
         name=str(config.credential_ref)
     ).model_dump(mode="json")
-    assert ports.finalized == ports.bound
 
 
 @pytest.mark.anyio
@@ -787,36 +765,31 @@ async def test_webhook_secret_adapter_uses_real_prepared_context_backend(
     command_id = CommandId("fixture-webhook-credential-creation")
     intent = derive_intent_digest("fixture.webhook.intent", "initial creation")
     binding, expected, replay = await adapter.creation_binding(name, command_id, intent)
-    prepared = await adapter.prepare_generated(binding, expected, command_id, replay)
-    assert context.commands == []
     revision = context.state.record.revision
-    await adapter.bind(prepared)
-    command = context.commands[0]
+    await adapter.create(binding, expected, command_id, replay)
+    (command,) = context.commands
     assert isinstance(command.data, ChangeContextSecret)
     assert (
         command.data.context_id,
         command.data.expected_revision,
         command.data.decision,
     ) == (context.context_id, revision, SecretLocalDecision.BIND)
-    assert command.data.binding.revision == prepared[0].revision
-    await adapter.finish(prepared)
+    assert command.data.binding.binding_identity == binding.binding_identity
     address = SecretBindingKey(
         owner_kind=SecretBindingOwnerKind.CONTEXT,
         owner_id=str(context.context_id),
         name=name,
     )
-    value = backend.resolve(address, prepared[0].revision)
+    value = backend.resolve(address, command.data.binding.revision)
     assert isinstance(value, str) and len(value) >= 32
     same_binding, current_identity, replay = await adapter.creation_binding(
         name, command_id, intent
     )
     assert same_binding == binding
-    assert (
-        await adapter.prepare_generated(
-            same_binding, current_identity, command_id, replay
-        )
-        == prepared
-    )
+    created = context.state
+    await adapter.create(same_binding, current_identity, command_id, replay)
+    assert context.state == created
+    assert left_behind(backend) == []
     with pytest.raises(WebhookSecretUnresolved):
         adapter.binding_metadata(name)
     await adapter.remove(binding)
@@ -825,8 +798,8 @@ async def test_webhook_secret_adapter_uses_real_prepared_context_backend(
 
 
 @pytest.mark.anyio
-async def test_webhook_secret_finish_without_a_context_commit_keeps_the_prepared_value(
-    tmp_path,
+async def test_a_webhook_secret_no_commit_binds_goes_to_the_owner_of_the_store(
+    tmp_path, monkeypatch
 ):
     _, runtime, backend, _ = _harness(tmp_path, agent=True)
     context = WebhookNativeContext(runtime)
@@ -841,75 +814,21 @@ async def test_webhook_secret_finish_without_a_context_commit_keeps_the_prepared
     binding, expected, replay = await adapter.creation_binding(
         f"webhook.wh-{context.operation_id}", command_id, intent
     )
-    prepared = await adapter.prepare_generated(binding, expected, command_id, replay)
-    await adapter.finish(prepared)
-    address = SecretBindingKey(
-        owner_kind=SecretBindingOwnerKind.CONTEXT,
-        owner_id=str(context.context_id),
-        name=prepared[0].name,
-    )
-    assert backend.resolve(address, prepared[0].revision)
 
+    async def refuse(command):
+        raise PermissionError("The Context takes no command now")
 
-@pytest.mark.anyio
-async def test_webhook_secret_bind_retry_keeps_the_original_domain_fact(tmp_path):
-    _, runtime, backend, _ = _harness(tmp_path, agent=True)
-    context = WebhookNativeContext(runtime)
-    adapter = ContextWebhookSecrets(
-        context,
-        settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
-        bindings=NamedSecretBindings({}),
-        secrets=context,
-    )
-    command_id = CommandId("fixture-webhook-credential-creation")
-    intent = derive_intent_digest("fixture.webhook.intent", "initial creation")
-    binding, expected, replay = await adapter.creation_binding(
-        f"webhook.wh-{context.operation_id}", command_id, intent
-    )
-    prepared = await adapter.prepare_generated(binding, expected, command_id, replay)
-    await adapter.bind(prepared)
-    first_state = context.state
-    adapter = ContextWebhookSecrets(
-        context,
-        settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
-        bindings=NamedSecretBindings({}),
-        secrets=context,
-    )
-    await adapter.bind(prepared)
-    assert context.state == first_state
-    assert len(context.commands) == 1
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("action", ["bind", "finish"])
-async def test_webhook_secret_retry_cannot_replace_the_committed_revision(
-    tmp_path, action
-):
-    _, runtime, backend, _ = _harness(tmp_path, agent=True)
-    context = WebhookNativeContext(runtime)
-    adapter = ContextWebhookSecrets(
-        context,
-        settings=SettingsUseCases(backend, build_test_config_service(tmp_path)),
-        bindings=NamedSecretBindings({}),
-        secrets=context,
-    )
-    command_id = CommandId("fixture-webhook-credential-creation")
-    intent = derive_intent_digest("fixture.webhook.intent", "initial creation")
-    binding, expected, replay = await adapter.creation_binding(
-        f"webhook.wh-{context.operation_id}", command_id, intent
-    )
-    prepared = await adapter.prepare_generated(binding, expected, command_id, replay)
-    await adapter.bind(prepared)
-    committed = context.state
-    changed = (
-        prepared[0].model_copy(update={"revision": SecretRevision("foreign-revision")}),
-    )
-    with pytest.raises(ValueError):
-        if action == "bind":
-            await adapter.bind(changed)
-        else:
-            await adapter.finish(changed)
-    assert context.state == committed
+    with monkeypatch.context() as refused:
+        refused.setattr(context, "submit", refuse)
+        with pytest.raises(PermissionError):
+            await adapter.create(binding, expected, command_id, replay)
+    ((address, revision),) = left_behind(backend)
+    assert address.name == binding.name
+    # The same creation is tried again and binds the value it stored then.
+    await adapter.create(binding, expected, command_id, replay)
+    (bound,) = context.state.record.declarations.secret_bindings
+    assert bound.revision == revision
+    assert backend.resolve(address, revision)
 
 
 _FOREIGN_OWNER = ContextId("context-someone-else")
@@ -993,7 +912,7 @@ async def test_webhook_registration_refusals_commit_nothing(tmp_path):
         )
 
     assert ports.commands == []
-    assert ports.bound == ()
+    assert ports.created == []
 
 
 @pytest.mark.anyio

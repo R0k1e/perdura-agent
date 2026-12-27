@@ -416,12 +416,8 @@ async def _fixture(
             im_operations=MagicMock(),
             deadline=actor_test_deadline(),
         )
-        writes, reads, batches = [], [], []
-        actual_set, actual_resolve, actual_prepare = (
-            backend.set,
-            backend.resolve,
-            settings.prepare_context_secret_batch,
-        )
+        writes, reads = [], []
+        actual_set, actual_resolve = backend.set, backend.resolve
 
         def record_set(command_id, binding, value):
             writes.append(binding)
@@ -431,18 +427,8 @@ async def _fixture(
             reads.append(binding)
             return actual_resolve(binding, revision)
 
-        async def record_prepare(*, context_id, command_id, fields, binding_identities):
-            batches.append(command_id)
-            return await actual_prepare(
-                context_id=context_id,
-                command_id=command_id,
-                fields=fields,
-                binding_identities=binding_identities,
-            )
-
         patch.setattr(backend, "set", record_set)
         patch.setattr(backend, "resolve", record_resolve)
-        patch.setattr(settings, "prepare_context_secret_batch", record_prepare)
         if profile_setup is not None:
             plugins = PluginUseCases(
                 registry,
@@ -480,7 +466,6 @@ async def _fixture(
             request,
             writes,
             reads,
-            batches,
             access,
         )
 
@@ -517,11 +502,10 @@ async def _creation(root: Path, race: bool):
         request,
         writes,
         reads,
-        batches,
         _access,
     ):
         prepared = await _prepare(host, ctx, caller, request)
-        assert writes == reads == batches == []
+        assert writes == reads == []
         await ctx.require_permissions(
             prepared.requirements, ownership=prepared.ownership
         )
@@ -533,10 +517,10 @@ async def _creation(root: Path, race: bool):
                 "racing-operator-create",
                 "occupant-value",
             )
-            before = (len(writes), len(reads), len(batches))
+            before = (len(writes), len(reads))
             with pytest.raises(PermissionError):
                 await prepared.invoke(ctx)
-            assert (len(writes), len(reads), len(batches)) == before
+            assert (len(writes), len(reads)) == before
             current = next(
                 item
                 for item in runtime.states[
@@ -570,7 +554,7 @@ async def _creation(root: Path, race: bool):
                 current.binding_identity
                 == prepared.provider_input.binding.binding_identity
             )
-            assert len(writes) == len(batches) == 1
+            assert len(writes) == 1
 
             repeated = await _prepare(host, ctx, caller, request)
             assert await repeated.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
@@ -605,7 +589,6 @@ async def _denied(root: Path, level: PermissionLevel | None, new: bool):
         request,
         writes,
         reads,
-        batches,
         _access,
     ):
         if not new:
@@ -630,11 +613,11 @@ async def _denied(root: Path, level: PermissionLevel | None, new: bool):
                 ),
             )
             assert isinstance(result, Success), result
-        before = (len(writes), len(reads), len(batches))
+        before = (len(writes), len(reads))
         if level is PermissionLevel.NONE:
             with pytest.raises(PermissionError):
                 await prepared.invoke(ctx)
-            assert (len(writes), len(reads), len(batches)) == before
+            assert (len(writes), len(reads)) == before
             return
         assert await prepared.invoke(ctx) == OpaqueSecretRef(name="api").model_dump(
             mode="json"
@@ -653,7 +636,6 @@ async def _foreign(root: Path):
         request,
         writes,
         reads,
-        batches,
         access,
     ):
         target = request.context_id
@@ -678,7 +660,7 @@ async def _foreign(root: Path):
             await access.target(caller, target, FileAccess.READ_WRITE)
         with pytest.raises(PermissionError):
             await _prepare(host, ctx, caller, request)
-        assert writes == reads == batches == []
+        assert writes == reads == []
 
 
 @pytest.fixture
@@ -842,7 +824,6 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
             _request,
             writes,
             reads,
-            batches,
             _access,
         ) = data
         before_record = runtime.states[caller.context_id].record
@@ -899,7 +880,6 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
         before = (
             len(writes),
             len(reads),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -912,7 +892,6 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
         assert (
             len(writes),
             len(reads),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before
@@ -920,8 +899,8 @@ async def test_stale_authenticated_account_cannot_borrow_secret_read_authority(
         resolved = await ctx.run_owned_operations.materialize_secrets(ordinary)
         assert resolved.resolve(str(metadata.name)) == "latest-materialization-value"
         assert len(reads) == before[1] + 1
-        assert len(runtime.commands) == before[3]
-        assert _messages(runtime, caller.context_id) == before[4]
+        assert len(runtime.commands) == before[2]
+        assert _messages(runtime, caller.context_id) == before[3]
         result = await operator.patch_permissions(
             _call("materialization-none"),
             caller.context_id,
@@ -1116,7 +1095,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             _request,
             writes,
             reads,
-            batches,
             _access,
         ) = data
         instance, commands, settings = selected[0]
@@ -1153,7 +1131,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
         before_metadata = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1162,7 +1139,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before_metadata
@@ -1233,7 +1209,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             before = (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
@@ -1242,7 +1217,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             assert (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             ) == before
@@ -1253,10 +1227,10 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             allowed = await ctx.run_owned_operations.materialize_secrets(requested)
             assert allowed.resolve(str(metadata.name)) == initial_value
             await permissions(PermissionLevel.NONE)
-            before = (len(reads), len(writes), len(batches))
+            before = (len(reads), len(writes))
             with pytest.raises(PermissionError):
                 await ctx.run_owned_operations.materialize_secrets(requested)
-            assert (len(reads), len(writes), len(batches)) == before
+            assert (len(reads), len(writes)) == before
         elif scenario in {"service", "profile"}:
             if scenario == "service":
                 bad_account = account.model_copy(
@@ -1288,7 +1262,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             before = (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
@@ -1314,7 +1287,6 @@ async def test_instance_messaging_binding_keeps_its_actual_owner_and_authority(
             assert (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             ) == before
@@ -1401,7 +1373,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
             _request,
             writes,
             reads,
-            batches,
             _access,
         ) = data
         parent = runtime.states[parent_id].record
@@ -1425,7 +1396,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         before = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1438,7 +1408,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before
@@ -1506,7 +1475,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         before_child_none = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1515,7 +1483,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == (before_child_none[0] + 1, *before_child_none[1:])
@@ -1550,7 +1517,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         before_none = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1562,7 +1528,6 @@ async def test_inherited_messaging_profile_keeps_its_declaring_context_binding(
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == (before_none[0] + 1, *before_none[1:])
@@ -1694,14 +1659,12 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             _request,
             writes,
             reads,
-            batches,
             _access,
         ) = data
         instance, commands, settings, version = selected_instance[0]
         before = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1714,7 +1677,6 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before
@@ -1778,19 +1740,18 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
             ("service-only", PermissionLevel.READ, None),
         ):
             await grant(key, service_level, secret_level)
-            before_partial = (len(reads), len(writes), len(batches))
+            before_partial = (len(reads), len(writes))
             partial = await ctx.run_owned_operations.materialize_secrets(request)
             assert (
                 partial.resolve(str(actual.name))
                 == "isolated-instance-search-TAVILY_API_KEY"
             )
             assert len(reads) == before_partial[0] + 1
-            assert (len(writes), len(batches)) == before_partial[1:]
+            assert (len(writes),) == before_partial[1:]
         await grant("service-and-secret", PermissionLevel.READ, PermissionLevel.READ)
         before_positive = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1802,7 +1763,6 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == (before_positive[0] + 1, *before_positive[1:])
@@ -1816,10 +1776,10 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
                 if scenario == "service-none"
                 else PermissionLevel.NONE,
             )
-            before_none = (len(reads), len(writes), len(batches))
+            before_none = (len(reads), len(writes))
             with pytest.raises(PermissionError):
                 await ctx.run_owned_operations.materialize_secrets(request)
-            assert (len(reads), len(writes), len(batches)) == before_none
+            assert (len(reads), len(writes)) == before_none
             return
         expected_error = PermissionError
         if scenario == "recreate":
@@ -1863,7 +1823,6 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
         before_refusal = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -1872,7 +1831,6 @@ async def test_configured_service_materialization_requires_its_exact_current_aut
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before_refusal
@@ -2067,7 +2025,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             _request,
             writes,
             reads,
-            batches,
             _access,
         ) = data
         instance, _commands, settings, _version = captured[0]
@@ -2096,11 +2053,11 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             assert model_id is not None
             model = selected_provider_model_metadata(runtime.state.settings, model_id)
             assert model is not None and model.api_key_binding is not None
-            before = (len(reads), len(writes), len(batches))
+            before = (len(reads), len(writes))
             prepared_search = await operations.search.prepare_provider_search(
                 model, host_configured_egress
             )
-            assert (len(reads), len(writes), len(batches)) == before
+            assert (len(reads), len(writes)) == before
             target = prepared_search.target
             binding = model.api_key_binding
         secret = secret_binding_object(ctx.instance_id, binding)
@@ -2139,7 +2096,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             if change == "continuing-parent-settled"
             else PermissionRuleLifetime.TASK,
         )
-        before_prepare = (len(reads), len(writes), len(batches))
+        before_prepare = (len(reads), len(writes))
         if route == "keyed":
             admission = await operations.search.prepare_search_service(
                 WebSearchProvider.TAVILY
@@ -2149,7 +2106,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 model, host_configured_egress
             )
             admission = port.host_admission
-        assert (len(reads), len(writes), len(batches)) == before_prepare
+        assert (len(reads), len(writes)) == before_prepare
         operation_id = source_id
         recorded = _operation(runtime, caller.context_id, operation_id)
         assert recorded is not None
@@ -2183,7 +2140,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             before_retained = (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
@@ -2193,14 +2149,12 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             assert (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             ) == (expected_reads, *before_retained[1:])
             before_new = (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             )
@@ -2216,7 +2170,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             assert (
                 len(reads),
                 len(writes),
-                len(batches),
                 len(runtime.commands),
                 _messages(runtime, caller.context_id),
             ) == before_new
@@ -2225,10 +2178,10 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                 PermissionLevel.NONE,
                 PermissionLevel.READ,
             )
-            before_none = (len(reads), len(writes), len(batches))
+            before_none = (len(reads), len(writes))
             with pytest.raises(PermissionError):
                 await operations.search.running_search_secrets(admission)
-            assert (len(reads), len(writes), len(batches)) == before_none
+            assert (len(reads), len(writes)) == before_none
             return
         if change == "rotation":
             changed = await settings.dashboard_write_instance_secret(
@@ -2334,11 +2287,11 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             assert source is not None and source.phase is OperationPhase.EXECUTING
             assert source.context_id == foreign_id and source.run_id is None
             # The same live source passes the ordinary materializer's source check.
-            before_empty = (len(reads), len(writes), len(batches))
+            before_empty = (len(reads), len(writes))
             await operations.materialize_secrets(
                 SecretMaterializationRequest(bindings=())
             )
-            assert (len(reads), len(writes), len(batches)) == before_empty
+            assert (len(reads), len(writes)) == before_empty
             # But it cannot act for a search of this Context.
             operations = with_call(operations, operation_id=source_id)
         else:
@@ -2346,7 +2299,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         before_refusal = (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         )
@@ -2360,7 +2312,6 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
         assert (
             len(reads),
             len(writes),
-            len(batches),
             len(runtime.commands),
             _messages(runtime, caller.context_id),
         ) == before_refusal

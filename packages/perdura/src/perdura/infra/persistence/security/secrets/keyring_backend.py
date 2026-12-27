@@ -55,10 +55,11 @@ class KeyringSecretBackend:
         return self._read_index()
 
     def set(self, name: str, value: str) -> None:
-        keyring.set_password(KEYRING_SERVICE, name, value)
+        # Listed first: a value the keyring holds unlisted would never be found.
         names = set(self._read_index())
         names.add(name)
         self._write_index(sorted(names))
+        keyring.set_password(KEYRING_SERVICE, name, value)
 
     def delete(self, name: str) -> None:
         if keyring.get_password(KEYRING_SERVICE, name) is not None:

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-import anyio
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context import StepKernelCtx
@@ -88,7 +88,8 @@ from perdura.abi.plugin.webhook import (
     first_delivery_scheme_names,
 )
 from perdura.abi.tool.control_status import ControlState, control_status
-from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
+from perdura.app.secret_writes import SecretValues
+from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.runtime.execution.call_secrets import CallSecrets
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.infra.runtime.execution.run_work_operations import _required_text
@@ -184,15 +185,13 @@ class WebhookSecrets(Protocol):
         self, name: str, command_id: CommandId, intent_digest: str
     ) -> tuple[SecretBindingMetadata, SecretBindingId | None, Command | None]: ...
     def require_current(self, binding: SecretBindingMetadata) -> None: ...
-    async def prepare_generated(
+    async def create(
         self,
         binding: SecretBindingMetadata,
         expected_binding_identity: SecretBindingId | None,
         command_id: CommandId,
         replay: Command | None,
-    ) -> tuple[PreparedSecretBinding, ...]: ...
-    async def bind(self, prepared: tuple[PreparedSecretBinding, ...]) -> None: ...
-    async def finish(self, prepared: tuple[PreparedSecretBinding, ...]) -> None: ...
+    ) -> None: ...
     async def remove(self, binding: SecretBindingMetadata) -> None: ...
 
 
@@ -914,31 +913,22 @@ class RunWebhookOperations:
             # A prior generated creation fixes this proposal's intent too.
             # The positively known native receipt rejects changing to a supplied ref.
             await self.context.submit(prepared.secret_replay)
-        backend_prepared: tuple[PreparedSecretBinding, ...] = ()
-        try:
-            if config.secret_generated:
-                backend_prepared = await self.secrets.prepare_generated(
-                    prepared.binding,
-                    prepared.expected_binding_identity,
-                    prepared.secret_command_id,
-                    prepared.secret_replay,
-                )
-                await self.secrets.bind(backend_prepared)
-            else:
-                resolver = await self.secrets.materialize(
-                    SecretMaterializationRequest(
-                        bindings=(prepared.binding,), account=None
-                    )
-                )
-                value = resolver.resolve(str(prepared.binding.name))
-                if value.strip().lower() in _WEAK_SECRET_VALUES:
-                    raise WebhookSecretWeak(str(prepared.binding.name))
-            await self.plugin_agent.submit_instance(prepared.command)
-            return self._view(config, subscriptions=0)
-        finally:
-            if backend_prepared:
-                with anyio.CancelScope(shield=True):
-                    await self.secrets.finish(backend_prepared)
+        if config.secret_generated:
+            await self.secrets.create(
+                prepared.binding,
+                prepared.expected_binding_identity,
+                prepared.secret_command_id,
+                prepared.secret_replay,
+            )
+        else:
+            resolver = await self.secrets.materialize(
+                SecretMaterializationRequest(bindings=(prepared.binding,), account=None)
+            )
+            value = resolver.resolve(str(prepared.binding.name))
+            if value.strip().lower() in _WEAK_SECRET_VALUES:
+                raise WebhookSecretWeak(str(prepared.binding.name))
+        await self.plugin_agent.submit_instance(prepared.command)
+        return self._view(config, subscriptions=0)
 
     def prepare_remove(
         self,
@@ -1183,89 +1173,54 @@ class ContextWebhookSecrets:
         ):
             raise PermissionError("Generated webhook binding changed before its effect")
 
-    async def prepare_generated(
+    async def create(
         self,
         binding: SecretBindingMetadata,
         expected_binding_identity: SecretBindingId | None,
         command_id: CommandId,
         replay: Command | None,
-    ) -> tuple[PreparedSecretBinding, ...]:
+    ) -> None:
+        """Generate the credential of a new webhook and bind it to the Context."""
+
         if binding.owner != IMProfileOwner.context(self.context.context_id):
             raise PermissionError(
                 "Generated webhook binding belongs to another Context"
             )
-        current = self._declared(binding.name)
-        actual = None if current is None else current.binding_identity
-        if actual != expected_binding_identity:
-            raise PermissionError(
-                "Generated webhook binding changed before backend preparation"
-            )
-        if replay is not None:
-            await self.context.submit(replay)
-            if (
-                not isinstance(replay.data, ChangeContextSecret)
-                or replay.data.binding is None
-            ):
-                raise ValueError(
-                    "Prepared webhook credential replay lacks its actual revision"
+
+        async def attempt(values: SecretValues) -> None:
+            current = self._declared(binding.name)
+            actual = None if current is None else current.binding_identity
+            if actual != expected_binding_identity:
+                raise PermissionError(
+                    "Generated webhook binding changed before its credential was stored"
                 )
-            return (
-                PreparedSecretBinding(
-                    command_id=command_id,
-                    name=str(binding.name),
-                    revision=replay.data.binding.revision,
-                    binding_identity=binding.binding_identity,
+            if replay is not None:
+                await self.context.submit(replay)
+                return
+            if current is not None:
+                raise PermissionError(
+                    "Generated webhook cannot replace a binding lifetime"
+                )
+            (prepared,) = values.bind_context(
+                await self.context.read(context_record),
+                command_id,
+                (str(binding.name), None),
+                binding_identity=binding.binding_identity,
+            )
+            await self._change(
+                prepared.name,
+                SecretLocalDecision.BIND,
+                InstanceSecretBinding(
+                    name=SecretName(prepared.name),
+                    revision=prepared.revision,
+                    binding_identity=prepared.binding_identity,
                 ),
+                command_id=command_id,
             )
-        if current is not None:
-            raise PermissionError("Generated webhook cannot replace a binding lifetime")
-        return await self.settings.prepare_generated_context_secret(
-            context_id=self.context.context_id,
-            command_id=command_id,
-            name=str(binding.name),
-            binding_identity=binding.binding_identity,
-        )
+            values.committed_context(await self.context.read(context_record))
 
-    async def bind(self, prepared: tuple[PreparedSecretBinding, ...]) -> None:
-        if len(prepared) != 1:
-            raise ValueError("A generated webhook requires one prepared credential")
-        selected = prepared[0]
-        await self._change(
-            selected.name,
-            SecretLocalDecision.BIND,
-            InstanceSecretBinding(
-                name=SecretName(selected.name),
-                revision=selected.revision,
-                binding_identity=selected.binding_identity,
-            ),
-            command_id=selected.command_id,
-        )
-
-    async def finish(self, prepared: tuple[PreparedSecretBinding, ...]) -> None:
-        committed: list[PreparedSecretBinding] = []
-        for item in prepared:
-            fact = await self.context.contexts.get_message(
-                self.context.context_id, derive_message_id(item.command_id, 0)
-            )
-            if fact is None:
-                continue
-            payload = fact[2].data
-            if (
-                not isinstance(payload, ContextSecretChanged)
-                or payload.context_id != self.context.context_id
-                or payload.name != item.name
-                or payload.decision is not SecretLocalDecision.BIND
-                or payload.binding is None
-                or payload.binding.revision != item.revision
-                or payload.binding.binding_identity != item.binding_identity
-            ):
-                raise ValueError(
-                    "Prepared webhook credential has a different domain fact"
-                )
-            committed.append(item)
-        await self.settings.finalize_secret_batch(
-            tuple(committed), before=None, after=await self.context.read(context_record)
-        )
+        # Its command takes the admission itself, once the value is stored.
+        await self.settings.write_context_secrets(nullcontext, attempt)
 
     async def remove(self, binding: SecretBindingMetadata) -> None:
         self.require_current(binding)

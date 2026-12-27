@@ -1,7 +1,7 @@
 """Native writers, rather than profile JSON, establish credential admissions."""
 
 from dataclasses import replace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 from helpers.config_service import build_test_config_service
@@ -374,8 +374,8 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         plugin_registry=materializer.registry,
     )
     settings = SettingsUseCases(backend, config)
-    prepare = AsyncMock(wraps=settings.prepare_context_secret_batch)
-    monkeypatch.setattr(settings, "prepare_context_secret_batch", prepare)
+    store = MagicMock(wraps=backend.set)
+    monkeypatch.setattr(backend, "set", store)
 
     class ReplayAccess:
         async def read_im_setup_continuation_receipt(
@@ -430,11 +430,9 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
         )
 
     await replay(values)
-    assert prepare.await_count == 1
-    assert prepare.call_args.kwargs["command_id"] == original_command.command_id
-    assert prepare.call_args.kwargs["binding_identities"] == (
-        (original_binding.name, original_binding.binding_identity),
-    )
+    assert store.call_count == 1
+    assert store.call_args.args[0] == original_command.command_id
+    assert store.call_args.args[1].name == original_binding.name
     assert runtime.states[context_id] == newer_state
     assert tuple(runtime.commands) == writes
 
@@ -449,7 +447,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(values, proof)
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     public_profile = (
         IMPluginConfig.model_validate(values)
         .profiles[0]
@@ -464,7 +462,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(IMPluginConfig(profiles=(public_profile,)).model_dump(mode="json"))
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     extra_profile = (
         IMPluginConfig.model_validate(values)
         .profiles[0]
@@ -479,7 +477,7 @@ async def test_settled_replay_keeps_original_binding_intent_and_newer_state(
     )
     with pytest.raises(PermissionError):
         await replay(IMPluginConfig(profiles=(extra_profile,)).model_dump(mode="json"))
-    assert prepare.await_count == 1
+    assert store.call_count == 1
     changed_bytes = (
         IMPluginConfig.model_validate(values)
         .profiles[0]

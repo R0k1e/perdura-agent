@@ -21,6 +21,7 @@ from helpers.conversation_rows import (
 from helpers.network_egress import configured_transport_egress
 from helpers.outbound_sends import no_secrets
 from helpers.scripted_mail_servers import ScriptedSMTPServer
+from helpers.waiting_secret_store import store_needs_the_admission
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.plugin.delivery import DeliveryErrorCategory, DeliveryPolicy
@@ -520,7 +521,9 @@ def sent_as(host, owner, queued):
     "change",
     ["renewed", "sign_in_record_changed", "signed_in_again", "signed_out", "revoked"],
 )
-async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, change):
+async def test_retained_email_authority_follows_the_microsoft_sign_in(
+    tmp_path, monkeypatch, change
+):
     def sign_in_record(generation: int) -> str:
         return MicrosoftSignInRecord(
             account="test-account",
@@ -679,7 +682,9 @@ async def test_retained_email_authority_follows_the_microsoft_sign_in(tmp_path, 
         )
         try:
             if change == "renewed":
+                taken = store_needs_the_admission(monkeypatch, host.coordinator)
                 await source.access(MicrosoftMailResource.OUTLOOK)
+                assert {"get", "set", "delete"} <= set(taken)
                 assert await grant.load() == "fixture-rotated-grant"
                 assert verified_revisions() == verified
                 await authorize_retained()

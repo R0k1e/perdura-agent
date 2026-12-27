@@ -54,6 +54,14 @@ class SecretOperationPort(Protocol):
 
     def delete(self, binding: SecretBindingKey, revision: SecretRevision) -> None: ...
 
+    def release(self, binding: SecretBindingKey, revision: SecretRevision) -> None:
+        """End one use of a value; each ``set`` begins one. Never waits."""
+        ...
+
+    def leave(self, binding: SecretBindingKey, revision: SecretRevision) -> None:
+        """Give a value that may be bound nowhere to the store's owner. Never waits."""
+        ...
+
 
 def effective_secret_bindings(
     configuration: ResolvedContext,

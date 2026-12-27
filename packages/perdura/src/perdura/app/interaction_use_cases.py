@@ -56,6 +56,7 @@ from perdura.app.reclaimed_workspace_reopening import (
     deliver_to_workspace,
     reaching,
 )
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.messaging.interactions import InteractionResponseReceipt
 from perdura.contracts.public.interaction.responses import (
@@ -102,7 +103,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,
     derive_message_id,
-    derive_secret_binding_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -118,7 +118,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    SecretName,
 )
 from returns.result import Result
 
@@ -724,138 +723,106 @@ class SecretInteractionUseCases:
         *,
         call_context: MutationCallContext,
     ) -> Result[InteractionResponseReceipt, BoundaryError]:
-        async def execute() -> InteractionResponseReceipt:
-            async with self._runtime.hold():
-                await self._runtime.require_context_access_held(context_id)
-                now, content, sender, existing = await self._runtime.read(
-                    call_context.call,
-                    context_id,
-                    lambda rows: _card(
-                        rows, reply.channel_id, reply.reply_to_message_id
-                    ),
-                )
-                request = content.request
-                if not isinstance(request, CollectSecretRequest):
-                    raise ValueError("Secret response requires a secret request")
-                command_id = derive_ingress_command_id(
-                    call_context.idempotency_key, RESOLVE_INTERACTION
-                )
-                response_message_id = derive_message_id(command_id, 0)
-                if existing is not None and existing.message_id != response_message_id:
-                    raise ContextCommandRefused(
-                        "Secret interaction is already answered"
-                    )
-                if (
-                    existing is None
-                    and now.record.lifecycle is not ContextLifecycle.OPEN
-                ):
-                    raise ContextCommandRefused("Interaction Context is not open")
-                fields = {field.key: field for field in request.fields}
-                answers = {answer.field_key: answer for answer in reply.answers}
-                if answers.keys() - fields.keys() or (
-                    not reply.rejected
-                    and any(
-                        field.required and field.key not in answers
-                        for field in request.fields
-                    )
-                ):
-                    raise ValueError("Secret answers do not match the requested fields")
-                ordered_fields = tuple(
-                    (field.key, answers[field.key].value.get_secret_value())
+        async def attempt(values: SecretValues) -> InteractionResponseReceipt:
+            await self._runtime.require_context_access_held(context_id)
+            now, content, sender, existing = await self._runtime.read(
+                call_context.call,
+                context_id,
+                lambda rows: _card(rows, reply.channel_id, reply.reply_to_message_id),
+            )
+            request = content.request
+            if not isinstance(request, CollectSecretRequest):
+                raise ValueError("Secret response requires a secret request")
+            command_id = derive_ingress_command_id(
+                call_context.idempotency_key, RESOLVE_INTERACTION
+            )
+            response_message_id = derive_message_id(command_id, 0)
+            if existing is not None and existing.message_id != response_message_id:
+                raise ContextCommandRefused("Secret interaction is already answered")
+            if existing is None and now.record.lifecycle is not ContextLifecycle.OPEN:
+                raise ContextCommandRefused("Interaction Context is not open")
+            fields = {field.key: field for field in request.fields}
+            answers = {answer.field_key: answer for answer in reply.answers}
+            if answers.keys() - fields.keys() or (
+                not reply.rejected
+                and any(
+                    field.required and field.key not in answers
                     for field in request.fields
-                    if field.key in answers
                 )
-                prepared = (
-                    ()
-                    if not ordered_fields
-                    else await self._settings.prepare_context_secret_batch(
+            ):
+                raise ValueError("Secret answers do not match the requested fields")
+            ordered_fields = tuple(
+                (field.key, answers[field.key].value.get_secret_value())
+                for field in request.fields
+                if field.key in answers
+            )
+            prepared = values.bind_context(now.record, command_id, *ordered_fields)
+            response = CollectSecretResponse(
+                intent=InteractionIntent.COLLECT_SECRET,
+                answers=tuple(
+                    SecretReferenceAnswer(
+                        field_key=item.name,
+                        secret_name=item.name,
+                        secret_revision=str(item.revision),
+                    )
+                    for item in prepared
+                ),
+                scope=reply.scope,
+                rejected=reply.rejected,
+                comment=reply.comment,
+            )
+            response_message_id = derive_message_id(command_id, 0)
+            await self._runtime.submit(
+                call_context,
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=RESOLVE_INTERACTION,
+                    data=ResolveInteraction(
                         context_id=context_id,
-                        command_id=command_id,
-                        fields=ordered_fields,
-                        binding_identities=tuple(
-                            (
-                                SecretName(name),
-                                next(
-                                    (
-                                        item.binding_identity
-                                        for item in now.record.declarations.secret_bindings
-                                        if item.name == name
-                                    ),
-                                    derive_secret_binding_id(
-                                        command_id, SecretName(name)
-                                    ),
-                                ),
+                        run_id=content.run_id,
+                        channel_id=reply.channel_id,
+                        sender_endpoint_id=sender,
+                        request_message_id=reply.reply_to_message_id,
+                        response_message_id=response_message_id,
+                        response=response,
+                        policy_message_ids=tuple(
+                            derive_message_id(command_id, index + 1)
+                            for index in range(len(prepared))
+                        ),
+                        secret_bindings=tuple(
+                            InteractionSecretBinding(
+                                name=item.name,
+                                revision=item.revision,
+                                binding_identity=item.binding_identity,
                             )
-                            for name, _value in ordered_fields
+                            for item in prepared
                         ),
-                    )
-                )
-                response = CollectSecretResponse(
-                    intent=InteractionIntent.COLLECT_SECRET,
-                    answers=tuple(
-                        SecretReferenceAnswer(
-                            field_key=item.name,
-                            secret_name=item.name,
-                            secret_revision=str(item.revision),
-                        )
-                        for item in prepared
+                        occurred_at=self._runtime.command_time(),
                     ),
-                    scope=reply.scope,
-                    rejected=reply.rejected,
-                    comment=reply.comment,
+                ),
+            )
+            await _read_through_request(
+                self._runtime,
+                call_context,
+                context_id,
+                reply.channel_id,
+                sender,
+                reply.reply_to_message_id,
+                response_message_id,
+            )
+            if prepared:
+                settled = await self._runtime.read(
+                    call_context.call, context_id, context_now
                 )
-                response_message_id = derive_message_id(command_id, 0)
-                await self._runtime.submit(
-                    call_context,
-                    context_id,
-                    Command(
-                        command_id=command_id,
-                        name=RESOLVE_INTERACTION,
-                        data=ResolveInteraction(
-                            context_id=context_id,
-                            run_id=content.run_id,
-                            channel_id=reply.channel_id,
-                            sender_endpoint_id=sender,
-                            request_message_id=reply.reply_to_message_id,
-                            response_message_id=response_message_id,
-                            response=response,
-                            policy_message_ids=tuple(
-                                derive_message_id(command_id, index + 1)
-                                for index in range(len(prepared))
-                            ),
-                            secret_bindings=tuple(
-                                InteractionSecretBinding(
-                                    name=item.name,
-                                    revision=item.revision,
-                                    binding_identity=item.binding_identity,
-                                )
-                                for item in prepared
-                            ),
-                            occurred_at=self._runtime.command_time(),
-                        ),
-                    ),
-                )
-                await _read_through_request(
-                    self._runtime,
-                    call_context,
-                    context_id,
-                    reply.channel_id,
-                    sender,
-                    reply.reply_to_message_id,
-                    response_message_id,
-                )
-                if prepared:
-                    settled = await self._runtime.read(
-                        call_context.call, context_id, context_now
-                    )
-                    await self._settings.finalize_secret_batch(
-                        prepared, before=now.record, after=settled.record
-                    )
-                return _result(
-                    context_id=context_id,
-                    run_id=content.run_id,
-                    message_id=response_message_id,
-                    response=response,
-                )
+                values.committed_context(settled.record)
+            return _result(
+                context_id=context_id,
+                run_id=content.run_id,
+                message_id=response_message_id,
+                response=response,
+            )
 
-        return await boundary_result(execute)
+        return await boundary_result(
+            lambda: self._settings.write_context_secrets(self._runtime.hold, attempt)
+        )

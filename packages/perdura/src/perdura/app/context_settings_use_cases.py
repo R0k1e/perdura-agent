@@ -47,6 +47,7 @@ from perdura.app.context_permission_rules import (
     rule_without_effect,
 )
 from perdura.app.context_row_reads import OperatorRowReads
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
     SettingsConfig,
@@ -108,7 +109,6 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,
     derive_message_id,
-    derive_secret_binding_id,
     stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
@@ -398,7 +398,8 @@ class ContextSettingsUseCases:
                 raise ValueError("Secret binding requires a non-empty name")
             command_name = CommandName("context.change_secret")
             command_id = derive_ingress_command_id(call.idempotency_key, command_name)
-            async with self._runtime.hold():
+
+            async def attempt(values: SecretValues) -> None:
                 state = await self._runtime.now(call.call, context_id)
                 receipt = await self._runtime.read_command_receipt(
                     call.call, context_id, command_id
@@ -407,37 +408,19 @@ class ContextSettingsUseCases:
                     await self._runtime.require_context_access_held(context_id)
                     if state.record.revision != request.expected_revision:
                         raise ContextCommandRefused("Context secret revision is stale")
-                prepared = ()
                 binding = None
                 if request.decision is SecretLocalDecision.BIND:
                     if request.value is None:
                         raise ValueError("Secret bind is missing its value")
-                    prepared = await self._settings.prepare_context_secret_batch(
-                        context_id=context_id,
-                        command_id=command_id,
-                        fields=(
-                            (str(canonical_name), request.value.get_secret_value()),
-                        ),
-                        binding_identities=(
-                            (
-                                canonical_name,
-                                next(
-                                    (
-                                        item.binding_identity
-                                        for item in state.record.declarations.secret_bindings
-                                        if item.name == canonical_name
-                                    ),
-                                    derive_secret_binding_id(
-                                        command_id, canonical_name
-                                    ),
-                                ),
-                            ),
-                        ),
+                    (prepared,) = values.bind_context(
+                        state.record,
+                        command_id,
+                        (str(canonical_name), request.value.get_secret_value()),
                     )
                     binding = InstanceSecretBinding(
                         name=canonical_name,
-                        revision=prepared[0].revision,
-                        binding_identity=prepared[0].binding_identity,
+                        revision=prepared.revision,
+                        binding_identity=prepared.binding_identity,
                     )
                 await self._runtime.submit(
                     call,
@@ -457,11 +440,12 @@ class ContextSettingsUseCases:
                         ),
                     ),
                 )
-                if prepared:
-                    settled = await self._runtime.now(call.call, context_id)
-                    await self._settings.finalize_secret_batch(
-                        prepared, before=state.record, after=settled.record
+                if binding is not None:
+                    values.committed_context(
+                        (await self._runtime.now(call.call, context_id)).record
                     )
+
+            await self._settings.write_context_secrets(self._runtime.hold, attempt)
             return await self.read(call.call, context_id)
 
         return await boundary_result_passthrough(operation)

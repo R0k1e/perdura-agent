@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hmac
 import secrets
+from collections import Counter, deque
+from collections.abc import Callable
 from hashlib import sha256
-from threading import RLock
+from threading import Lock, RLock
 
 from perdura.app.secret_operations import SecretBindingKey
 from perdura.infra.persistence.security.secrets.backend import ISecretBackend
@@ -28,16 +30,22 @@ class SecretOperationBackend:
 
     def __init__(self, backend: ISecretBackend) -> None:
         self._backend = backend
+        # Held while the store answers, which may take as long as a person does.
         self._lock = RLock()
-        # Values this process wrote may still await their commit.
-        self._written: set[str] = set()
+        # Guards what follows, and is never held while the store answers.
+        self._uses_lock = Lock()
+        # How often this process wrote each value, and how many writes use it.
+        self._written: Counter[str] = Counter()
+        self._in_use: Counter[str] = Counter()
+        self._left: deque[tuple[SecretBindingKey, SecretRevision]] = deque()
+        self._tell: Callable[[], None] | None = None
 
     def set(
         self, command_id: CommandId, binding: SecretBindingKey, plaintext: str
     ) -> SecretRevision:
         with self._lock:
             revision = self._revision("set", command_id, binding, plaintext)
-            self._write(_backend_name(binding, revision), plaintext)
+            self._write(binding, revision, plaintext)
             return revision
 
     def set_generated(
@@ -46,8 +54,8 @@ class SecretOperationBackend:
         """Generate a value once; a retry returns the revision already stored."""
         with self._lock:
             revision = self._revision("generated", command_id, binding, "")
-            name = _backend_name(binding, revision)
-            self._write(name, self._backend.get(name) or secrets.token_urlsafe(32))
+            stored = self._backend.get(_backend_name(binding, revision))
+            self._write(binding, revision, stored or secrets.token_urlsafe(32))
             return revision
 
     def resolve(
@@ -60,6 +68,42 @@ class SecretOperationBackend:
         with self._lock:
             self._backend.delete(_backend_name(binding, revision))
 
+    def release(self, binding: SecretBindingKey, revision: SecretRevision) -> None:
+        with self._uses_lock:
+            self._in_use[_backend_name(binding, revision)] -= 1
+
+    def leave(self, binding: SecretBindingKey, revision: SecretRevision) -> None:
+        with self._uses_lock:
+            self._left.append((binding, revision))
+            if self._tell is not None:
+                self._tell()
+
+    def tell_of_left(self, tell: Callable[[], None] | None) -> None:
+        """Call ``tell`` from any thread whenever a value is left; None ends that."""
+
+        with self._uses_lock:
+            self._tell = tell
+
+    def next_left(self) -> tuple[SecretBindingKey, SecretRevision] | None:
+        with self._uses_lock:
+            return self._left.popleft() if self._left else None
+
+    def unused(self, binding: SecretBindingKey, revision: SecretRevision) -> int | None:
+        """A mark for ``delete_unused``, or None while a write uses the value."""
+
+        name = _backend_name(binding, revision)
+        with self._uses_lock:
+            return None if self._in_use[name] else self._written[name]
+
+    def delete_unused(
+        self, binding: SecretBindingKey, revision: SecretRevision, mark: int
+    ) -> None:
+        """Delete the value unless a write used it since ``mark`` was taken."""
+
+        with self._lock:
+            if self.unused(binding, revision) == mark:
+                self._backend.delete(_backend_name(binding, revision))
+
     def delete_unreferenced(
         self, referenced: frozenset[tuple[SecretBindingKey, SecretRevision]]
     ) -> None:
@@ -70,13 +114,28 @@ class SecretOperationBackend:
                 if (
                     name.startswith(_VALUE_PREFIX)
                     and name not in kept
-                    and name not in self._written
+                    and not self._was_written(name)
                 ):
                     self._backend.delete(name)
 
-    def _write(self, name: str, plaintext: str) -> None:
-        self._written.add(name)
-        self._backend.set(name, plaintext)
+    def _was_written(self, name: str) -> bool:
+        with self._uses_lock:
+            return self._written[name] > 0
+
+    def _write(
+        self, binding: SecretBindingKey, revision: SecretRevision, plaintext: str
+    ) -> None:
+        name = _backend_name(binding, revision)
+        with self._uses_lock:
+            self._written[name] += 1
+            self._in_use[name] += 1
+        try:
+            self._backend.set(name, plaintext)
+        except BaseException:
+            # The store may have kept the value although it reports a failure.
+            self.release(binding, revision)
+            self.leave(binding, revision)
+            raise
 
     def _revision(
         self, kind: str, command_id: CommandId, binding: SecretBindingKey, value: str

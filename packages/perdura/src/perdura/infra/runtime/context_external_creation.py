@@ -52,6 +52,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_writes import SecretValues, write_secrets
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.context_creation import (
@@ -113,6 +114,7 @@ from perdura.primitive.identities import (
     PrincipalId,
     RequestId,
     RuntimeComponentId,
+    SecretRevision,
 )
 from returns.result import Failure, Result, Success
 
@@ -181,7 +183,11 @@ class LocalExternalContextCreation:
                     separators=(",", ":"),
                 ),
             )
-            async with self.coordinator.hold():
+
+            async def attempt(
+                values: SecretValues,
+            ) -> Result[ContextProvisioningIntent, BoundaryError]:
+                named: dict[SecretBindingKey, SecretRevision] = {}
                 directory = await self.reads.directory(call.call)
                 source_identity = (None, None, OperationId(identity))
                 context_id = directory.mint_context_id(identity, source_identity)
@@ -223,12 +229,11 @@ class LocalExternalContextCreation:
                 if retained is None and im_profile is not None:
                     command_id = context_provisioning_command_id(intent)
                     binding = creation_profile_binding(intent)
-                    revision = await to_thread.run_sync(
-                        self.secrets.set,
-                        command_id,
-                        binding,
-                        im_profile.model_dump_json(),
+                    (revision,) = values.stored(
+                        command_id, (binding, im_profile.model_dump_json())
                     )
+                    # The intent committed below names it.
+                    named[binding] = revision
                     preparation = intent.creation_preparation
                     if preparation is None:
                         raise ValueError(
@@ -246,7 +251,13 @@ class LocalExternalContextCreation:
                         }
                     )
                 await self.provisioning.create_held(intent)
-            return await self._finish(call, intent, request)
+                values.committed(named)
+                return Success(intent)
+
+            created = await write_secrets(self.secrets, self.coordinator.hold, attempt)
+            if isinstance(created, Failure):
+                return Failure(created.failure())
+            return await self._finish(call, created.unwrap(), request)
 
         return await boundary_result_passthrough(operation)
 

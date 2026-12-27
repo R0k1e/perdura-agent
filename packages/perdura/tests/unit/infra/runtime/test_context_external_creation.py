@@ -2,6 +2,7 @@
 
 import pytest
 from helpers.native_external_runs import native_external_runs
+from helpers.waiting_secret_store import store_needs_the_admission
 from perdura.abi.execution.context_creation import (
     ContextCreationIMProfile,
     ContextCreationInput,
@@ -196,7 +197,7 @@ async def test_full_access_creation_does_not_require_a_capability(
 
 @pytest.mark.anyio
 async def test_local_profile_credentials_are_retained_only_by_the_secret_authority(
-    tmp_path,
+    tmp_path, monkeypatch
 ):
     credential = "creation-private-token"
     async with native_external_runs(tmp_path) as opened:
@@ -210,6 +211,7 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
             ),
             idempotency_key=IdempotencyKey("profile-create"),
         )
+        taken = store_needs_the_admission(monkeypatch, opened.coordinator)
         await opened.services.context_creation.create(
             call,
             _request(),
@@ -217,6 +219,7 @@ async def test_local_profile_credentials_are_retained_only_by_the_secret_authori
                 platform="telegram", fields={"token": credential}
             ),
         )
+        assert "set" in taken
         (child,) = [
             entry
             for entry in opened.instance.state.contexts.entries

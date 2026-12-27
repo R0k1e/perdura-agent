@@ -26,8 +26,8 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.app import context_conversation_dispatch
+from perdura.app.context_agent_secrets import ContextAgentSecrets
 from perdura.app.secret_operations import SecretBindingKey
-from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
@@ -110,9 +110,7 @@ async def test_the_agent_reads_the_result_of_slow_local_work(
     _note_the_end(
         monkeypatch, ends_at, context_conversation_dispatch, "deliver_to_workspace"
     )
-    _note_the_end(
-        monkeypatch, ends_at, SettingsUseCases, "prepare_context_secret_batch"
-    )
+    _note_the_end(monkeypatch, ends_at, ContextAgentSecrets, "store")
     with DelegatedWorkInference(
         execute_python_turn("Work.", _PROGRAM), *("Noted.",) * 12, tasks={}
     ) as inference:
@@ -140,7 +138,7 @@ async def test_the_agent_reads_the_result_of_slow_local_work(
     assert ends_at == [
         ("deliver_to_workspace", math.inf),
         ("deliver_to_workspace", math.inf),
-        ("prepare_context_secret_batch", math.inf),
+        ("store", math.inf),
     ]
 
 

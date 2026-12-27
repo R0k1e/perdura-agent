@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Protocol
 
-from anyio import to_thread
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.security import SecretLocalDecision
@@ -40,6 +40,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_writes import SecretValues, write_secrets
 from perdura.contracts.config.models import (
     ModelEntryPatch,
     ModelSettingsView,
@@ -50,7 +51,6 @@ from perdura.contracts.dashboard.scopes import (
     DashboardScopedSettingsDocumentView,
 )
 from perdura.contracts.dashboard.settings import ProviderOptionsCatalogView
-from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.instance.rows import InstanceRows
 from perdura.kernel.instance.settings_models import (
     CHANGE_INSTANCE_SETTINGS_NAME,
@@ -73,26 +73,11 @@ from perdura.kernel.messaging.idempotency import (
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
-    CommandId,
-    ContextId,
     OccurredAt,
-    SecretBindingId,
     SecretName,
-    SecretRevision,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 from returns.result import Result
-
-
-class PreparedSecretBinding(BaseModel):
-    """Volatile opaque evidence for one prepared backend revision."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    command_id: CommandId
-    name: str
-    revision: SecretRevision
-    binding_identity: SecretBindingId = Field(min_length=1)
 
 
 class InstanceSettingsRuntime(Protocol):
@@ -104,18 +89,6 @@ class InstanceSettingsRuntime(Protocol):
     async def submit_instance(self, command: Command) -> AppendReceipt: ...
 
 
-async def _await_secret_backend[T](
-    operation: Callable[..., T], *arguments: object
-) -> T:
-    """Run one secret-backend call so that cancelled code can stop waiting.
-
-    The default to_thread wait ignores cancellation until the worker finishes,
-    and a keychain may answer only after a person did.
-    """
-
-    return await to_thread.run_sync(operation, *arguments, abandon_on_cancel=True)
-
-
 class SettingsUseCases:
     """Commit opaque scoped secret bindings after idempotent backend operations."""
 
@@ -123,149 +96,14 @@ class SettingsUseCases:
         self._backend = backend
         self._config = config
 
-    async def prepare_context_secret_batch(
+    async def write_context_secrets[T](
         self,
-        *,
-        context_id: ContextId,
-        command_id: CommandId,
-        fields: tuple[tuple[str, str], ...],
-        binding_identities: tuple[tuple[SecretName, SecretBindingId], ...],
-    ) -> tuple[PreparedSecretBinding, ...]:
-        """Prepare bytes after the caller's Context admission, before its commit."""
-        return await self._prepare_secret_batch(
-            owner_kind=SecretBindingOwnerKind.CONTEXT,
-            owner_id=str(context_id),
-            command_id=command_id,
-            fields=fields,
-            binding_identities=binding_identities,
-        )
+        hold: Callable[[], AbstractAsyncContextManager[None]],
+        attempt: Callable[[SecretValues], Awaitable[T]],
+    ) -> T:
+        """Commit a Context command that binds values; see ``write_secrets``."""
 
-    async def prepare_generated_context_secret(
-        self,
-        *,
-        context_id: ContextId,
-        command_id: CommandId,
-        name: str,
-        binding_identity: SecretBindingId,
-    ) -> tuple[PreparedSecretBinding, ...]:
-        """Prepare an automatically generated credential without exporting plaintext."""
-        if not name or name != name.strip() or not str(binding_identity).strip():
-            raise ValueError(
-                "Generated secret requires a canonical name and actual binding identity"
-            )
-        binding = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.CONTEXT,
-            owner_id=str(context_id),
-            name=name,
-        )
-        revision = await to_thread.run_sync(
-            self._backend.set_generated, command_id, binding
-        )
-        return (
-            PreparedSecretBinding(
-                command_id=command_id,
-                name=name,
-                revision=revision,
-                binding_identity=binding_identity,
-            ),
-        )
-
-    async def finalize_secret_batch(
-        self,
-        prepared: tuple[PreparedSecretBinding, ...],
-        *,
-        before: ContextRecord | None,
-        after: ContextRecord,
-    ) -> None:
-        """Delete the values this commit superseded.
-
-        ``after`` is read once the owning command has committed. The prepared
-        revision and the one bound before it were each in force at some time,
-        so either one that ``after`` no longer binds never returns.
-        """
-
-        superseded_by = _bound_revisions(after)
-        earlier = {} if before is None else _bound_revisions(before)
-        for item in prepared:
-            name = SecretName(item.name)
-            await self._delete_superseded(
-                SecretBindingKey(
-                    owner_kind=SecretBindingOwnerKind.CONTEXT,
-                    owner_id=str(after.context_id),
-                    name=item.name,
-                ),
-                candidates=(item.revision, earlier.get(name)),
-                current=superseded_by.get(name),
-            )
-
-    async def _delete_superseded(
-        self,
-        binding: SecretBindingKey,
-        *,
-        candidates: tuple[SecretRevision | None, ...],
-        current: SecretRevision | None,
-    ) -> None:
-        for revision in candidates:
-            if revision is not None and revision != current:
-                await _await_secret_backend(self._backend.delete, binding, revision)
-
-    async def _prepare_secret_batch(
-        self,
-        *,
-        owner_kind: SecretBindingOwnerKind,
-        owner_id: str,
-        command_id: CommandId,
-        fields: tuple[tuple[str, str], ...],
-        binding_identities: tuple[tuple[SecretName, SecretBindingId], ...],
-    ) -> tuple[PreparedSecretBinding, ...]:
-        if not fields:
-            raise ValueError(
-                "SettingsUseCases._prepare_secret_batch: at least one field is required; "
-                f"owner_kind={owner_kind.value!r} owner_id={owner_id!r}"
-            )
-        requested_names = tuple(name for name, _value in fields)
-        identities = dict(binding_identities)
-        if (
-            len(identities) != len(binding_identities)
-            or len(set(requested_names)) != len(requested_names)
-            or set(identities) != set(requested_names)
-        ):
-            raise ValueError(
-                "Prepared secret bindings require one exact identity for every field"
-            )
-        if any(not name or name != name.strip() for name in requested_names) or any(
-            not str(identity).strip() for identity in identities.values()
-        ):
-            raise ValueError(
-                "Prepared secret bindings require canonical names and non-empty identities"
-            )
-        requests = tuple(
-            (
-                SecretBindingKey(
-                    owner_kind=owner_kind,
-                    owner_id=owner_id,
-                    name=name,
-                ),
-                plaintext,
-            )
-            for name, plaintext in fields
-        )
-        prepared: list[PreparedSecretBinding] = []
-        for (name, _plaintext), (binding, plaintext) in zip(
-            fields, requests, strict=True
-        ):
-            revision = await _await_secret_backend(
-                self._backend.set, command_id, binding, plaintext
-            )
-            prepared.append(
-                PreparedSecretBinding(
-                    command_id=command_id,
-                    name=name,
-                    revision=revision,
-                    binding_identity=identities[SecretName(name)],
-                )
-            )
-        return tuple(prepared)
+        return await write_secrets(self._backend, hold, attempt)
 
     async def dashboard_options(
         self, context: BoundaryCallContext
@@ -452,11 +290,7 @@ class SettingsUseCases:
             if str(item.name) == name
         )
         value = self._backend.resolve(
-            SecretBindingKey(
-                owner_kind=SecretBindingOwnerKind.INSTANCE,
-                owner_id="local",
-                name=name,
-            ),
+            _instance_binding(name),
             binding.revision,
         )
         if value is None:
@@ -490,28 +324,35 @@ class SettingsUseCases:
                         model.model_id,
                     )
                 )
-                await self._set_instance_secret(
-                    runtime,
-                    name=secret_ref,
-                    plaintext=model.api_key,
-                    idempotency_key=operation_key,
+                await self._write_instance_secret(
+                    runtime, secret_ref, model.api_key, operation_key
                 )
             bound.append(instance_model_settings(model, api_key_ref=secret_ref))
         return tuple(bound)
 
-    async def _set_instance_secret(
+    async def change_instance_secret(
         self,
         runtime: InstanceSettingsRuntime,
-        *,
+        values: SecretValues,
         name: str,
-        plaintext: str,
+        plaintext: str | None,
         idempotency_key: IdempotencyKey,
     ) -> None:
-        command_id = derive_ingress_command_id(
-            idempotency_key,
-            SET_INSTANCE_SECRET_BINDING_NAME,
+        """Bind a value to the Instance, or remove the binding when there is none."""
+
+        command_name = (
+            REMOVE_INSTANCE_SECRET_BINDING_NAME
+            if plaintext is None
+            else SET_INSTANCE_SECRET_BINDING_NAME
         )
+        command_id = derive_ingress_command_id(idempotency_key, command_name)
         canonical_name = SecretName(name.strip())
+        binding = _instance_binding(name)
+        revision = (
+            None
+            if plaintext is None
+            else values.stored(command_id, (binding, plaintext))[0]
+        )
         existing = next(
             (
                 item
@@ -520,37 +361,54 @@ class SettingsUseCases:
             ),
             None,
         )
-        binding_identity = (
-            existing.binding_identity
-            if existing is not None
-            else derive_secret_binding_id(command_id, canonical_name)
-        )
-        binding = SecretBindingKey(
-            owner_kind=SecretBindingOwnerKind.INSTANCE,
-            owner_id="local",
-            name=name,
-        )
-        revision = await _await_secret_backend(
-            self._backend.set, command_id, binding, plaintext
-        )
+        if existing is not None:
+            values.replaces(binding, existing.revision)
+        message_id = derive_message_id(command_id, 0)
         await runtime.submit_instance(
             Command(
                 command_id=command_id,
-                name=SET_INSTANCE_SECRET_BINDING_NAME,
-                data=SetInstanceSecretBinding(
+                name=command_name,
+                data=RemoveInstanceSecretBinding(
+                    name=canonical_name,
+                    message_id=message_id,
+                    occurred_at=runtime.command_time(),
+                    caused_by=None,
+                )
+                if revision is None
+                else SetInstanceSecretBinding(
                     name=canonical_name,
                     secret_revision=revision,
-                    binding_identity=binding_identity,
-                    message_id=derive_message_id(command_id, 0),
+                    binding_identity=derive_secret_binding_id(
+                        command_id, canonical_name
+                    )
+                    if existing is None
+                    else existing.binding_identity,
+                    message_id=message_id,
                     occurred_at=runtime.command_time(),
                     caused_by=None,
                 ),
             )
         )
-        await self._delete_superseded(
-            binding,
-            candidates=(revision, None if existing is None else existing.revision),
-            current=_instance_revision(runtime, canonical_name),
+        values.committed(
+            {
+                _instance_binding(str(item.name)): item.revision
+                for item in runtime.state.settings.secret_bindings
+            }
+        )
+
+    async def _write_instance_secret(
+        self,
+        runtime: InstanceSettingsRuntime,
+        name: str,
+        plaintext: str | None,
+        idempotency_key: IdempotencyKey,
+    ) -> None:
+        await write_secrets(
+            self._backend,
+            nullcontext,
+            lambda values: self.change_instance_secret(
+                runtime, values, name, plaintext, idempotency_key
+            ),
         )
 
     async def write_instance_secret(
@@ -560,12 +418,7 @@ class SettingsUseCases:
         plaintext: str,
         idempotency_key: IdempotencyKey,
     ) -> SecretLocatorView:
-        await self._set_instance_secret(
-            runtime,
-            name=name,
-            plaintext=plaintext,
-            idempotency_key=idempotency_key,
-        )
+        await self._write_instance_secret(runtime, name, plaintext, idempotency_key)
         return SecretLocatorView(
             key=name,
             configured=True,
@@ -580,48 +433,12 @@ class SettingsUseCases:
         name: str,
         idempotency_key: IdempotencyKey,
     ) -> None:
-        command_id = derive_ingress_command_id(
-            idempotency_key,
-            REMOVE_INSTANCE_SECRET_BINDING_NAME,
-        )
-        removed = _instance_revision(runtime, SecretName(name))
-        await runtime.submit_instance(
-            Command(
-                command_id=command_id,
-                name=REMOVE_INSTANCE_SECRET_BINDING_NAME,
-                data=RemoveInstanceSecretBinding(
-                    name=SecretName(name),
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=runtime.command_time(),
-                    caused_by=None,
-                ),
-            )
-        )
-        await self._delete_superseded(
-            SecretBindingKey(
-                owner_kind=SecretBindingOwnerKind.INSTANCE,
-                owner_id="local",
-                name=name,
-            ),
-            candidates=(removed,),
-            current=_instance_revision(runtime, SecretName(name)),
-        )
+        await self._write_instance_secret(runtime, name, None, idempotency_key)
 
 
-def _bound_revisions(record: ContextRecord) -> dict[SecretName, SecretRevision]:
-    return {item.name: item.revision for item in record.declarations.secret_bindings}
-
-
-def _instance_revision(
-    runtime: InstanceSettingsRuntime, name: SecretName
-) -> SecretRevision | None:
-    return next(
-        (
-            item.revision
-            for item in runtime.state.settings.secret_bindings
-            if item.name == name
-        ),
-        None,
+def _instance_binding(name: str) -> SecretBindingKey:
+    return SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind.INSTANCE, owner_id="local", name=name
     )
 
 

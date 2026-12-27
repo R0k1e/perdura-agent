@@ -288,7 +288,10 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_PROCESS_HOME_CEILING_SECONDS,
 )
 from perdura.infra.runtime.tree_discard import TreeDiscard
-from perdura.infra.runtime.unreferenced_secrets import delete_unreferenced_secrets_once
+from perdura.infra.runtime.unreferenced_secrets import (
+    delete_left_secrets,
+    delete_unreferenced_secrets_once,
+)
 from perdura.infra.setup.playwright_runtime_probe import (
     PlaywrightProbeResult,
 )
@@ -1435,6 +1438,14 @@ async def _open_live_host(
 
                     await run_closing.repair_closed_ancestors(lifecycle)
                     context_tasks.start_soon(residencies.run)
+                    context_tasks.start_soon(
+                        partial(
+                            delete_left_secrets,
+                            host.secret_backend,
+                            instance=runtime,
+                            contexts=context.actors,
+                        )
+                    )
                     # A version switch may still return to the version before,
                     # which reads what this would delete.
                     if not instance_upgrade_snapshot_root(host.instance_root).exists():

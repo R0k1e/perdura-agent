@@ -24,6 +24,7 @@ from perdura.abi.plugin.security import (
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.security_commands import ChangeContextSecret
@@ -165,8 +166,8 @@ class ContextAgentSecrets:
     ) -> OpaqueSecretRef:
         command_id = context_secret_write_command_id(caller, context_id)
 
-        async def admitted_target() -> ContextNow:
-            return await self._store_target_held(
+        async def attempt(values: SecretValues) -> bool:
+            target = await self._store_target_held(
                 caller,
                 context_id,
                 name,
@@ -175,20 +176,12 @@ class ContextAgentSecrets:
                 expected_binding_identity=expected_binding_identity,
                 ctx=ctx,
             )
-
-        async with self._coordinator.hold():
-            await admitted_target()
-        # The store may answer only after a person did, so nobody waits for it
-        # here. It names every value anew: this one replaces none, and is in
-        # force only once the command below commits against the same binding.
-        prepared = await self._settings.prepare_context_secret_batch(
-            context_id=context_id,
-            command_id=command_id,
-            fields=((str(name), secret_value),),
-            binding_identities=((name, binding.binding_identity),),
-        )
-        async with self._coordinator.hold():
-            target = await admitted_target()
+            (prepared,) = values.bind_context(
+                target.record,
+                command_id,
+                (str(name), secret_value),
+                binding_identity=binding.binding_identity,
+            )
             receipt = await self._access.read_target_command_receipt(
                 caller, context_id, command_id
             )
@@ -206,8 +199,8 @@ class ContextAgentSecrets:
                             decision=SecretLocalDecision.BIND,
                             binding=InstanceSecretBinding(
                                 name=name,
-                                revision=prepared[0].revision,
-                                binding_identity=binding.binding_identity,
+                                revision=prepared.revision,
+                                binding_identity=prepared.binding_identity,
                             ),
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=self._clock(),
@@ -218,16 +211,17 @@ class ContextAgentSecrets:
                         ),
                     ),
                 )
-            settled = await self._access.target(
-                caller, context_id, FileAccess.READ_WRITE
+            settled = (
+                await self._access.target(caller, context_id, FileAccess.READ_WRITE)
+            ).record
+            values.committed_context(settled)
+            return any(
+                item.revision == prepared.revision
+                for item in settled.declarations.secret_bindings
             )
-        # Whoever holds the admission from here on reads the new revision.
-        await self._settings.finalize_secret_batch(
-            prepared, before=target.record, after=settled.record
-        )
-        if all(
-            item.revision != prepared[0].revision
-            for item in settled.record.declarations.secret_bindings
+
+        if not await self._settings.write_context_secrets(
+            self._coordinator.hold, attempt
         ):
             # Only a repeated write reaches this: its command committed
             # another value, or a later write replaced it.

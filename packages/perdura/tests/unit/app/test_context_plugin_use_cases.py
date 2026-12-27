@@ -3,6 +3,7 @@
 import pytest
 from fastapi import FastAPI, Request
 from helpers.context_plugin_services import _call, _harness
+from helpers.waiting_secret_store import left_behind
 from httpx import ASGITransport, AsyncClient
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller
@@ -15,7 +16,6 @@ from perdura.abi.plugin.security import OpaqueSecretRef, secret_placeholder
 from perdura.api.http.dashboard.context_plugins import router
 from perdura.api.http.deps import get_application_services
 from perdura.app.application_boundary import NotFoundBoundaryError
-from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.contracts.dashboard.context_plugins import (
     ContextPluginBindingDecision,
     ContextPluginBindingRequest,
@@ -321,36 +321,39 @@ async def test_a_retry_after_an_interrupted_deletion_keeps_the_committed_credent
     tmp_path, monkeypatch
 ):
     service, runtime, backend, materializer = _harness(tmp_path)
-    original = SettingsUseCases.finalize_secret_batch
-    attempts = []
-
-    async def unavailable_once(self, prepared, *, before, after):
-        attempts.append(prepared)
-        if len(attempts) == 1:
-            raise OSError("Secret store temporarily unavailable")
-        await original(self, prepared, before=before, after=after)
-
-    monkeypatch.setattr(SettingsUseCases, "finalize_secret_batch", unavailable_once)
-    body = ContextPluginConfigPatchRequest(
-        expected_revision=0, values={"token": "credential"}
-    )
+    leaf, sample = ContextId("leaf"), PluginName("sample")
     first = await service.patch(
-        _call("retry-finalize"), ContextId("leaf"), PluginName("sample"), body
+        _call("first"),
+        leaf,
+        sample,
+        ContextPluginConfigPatchRequest(
+            expected_revision=0, values={"token": "credential"}
+        ),
     )
-    assert isinstance(first, Failure)
-    assert runtime.states[ContextId("leaf")].record.revision == 1
-    assert len(runtime.commands) == 1
-    bindings = runtime.states[ContextId("leaf")].record.declarations.secret_bindings
-    second = await service.patch(
-        _call("retry-finalize"), ContextId("leaf"), PluginName("sample"), body
+    assert isinstance(first, Success), first
+    delete = backend.delete
+    deleted = []
+
+    def unavailable_once(binding, revision):
+        deleted.append(revision)
+        if len(deleted) == 1:
+            raise OSError("Secret store temporarily unavailable")
+        delete(binding, revision)
+
+    monkeypatch.setattr(backend, "delete", unavailable_once)
+    body = ContextPluginConfigPatchRequest(
+        expected_revision=1, values={"token": "replacement"}
     )
+    interrupted = await service.patch(_call("retry-deletion"), leaf, sample, body)
+    assert isinstance(interrupted, Failure)
+    assert runtime.states[leaf].record.revision == 2
+    bindings = runtime.states[leaf].record.declarations.secret_bindings
+    second = await service.patch(_call("retry-deletion"), leaf, sample, body)
     assert isinstance(second, Success), second
-    assert len(runtime.commands) == 1
-    assert (
-        runtime.states[ContextId("leaf")].record.declarations.secret_bindings
-        == bindings
-    )
-    assert attempts[0] == attempts[1]
+    assert len(runtime.commands) == 2
+    assert runtime.states[leaf].record.declarations.secret_bindings == bindings
+    # The value no commit names any more went to the store's owner.
+    assert deleted[0] in {revision for _binding, revision in left_behind(backend)}
 
 
 @pytest.mark.anyio

@@ -166,7 +166,8 @@ processes; readers see either complete published version.
   secret of the same store, so repeating a command repeats its revision and
   another value under that command is refused by its commit receipt.
 - [`perdura.infra.runtime.unreferenced_secrets`](../../packages/perdura/src/perdura/infra/runtime/unreferenced_secrets.py)
-  deletes, once per Host start, the values no committed state names.
+  deletes the values no committed state names: each one a write leaves while the
+  Host runs, and at every Host start what an earlier process left.
 - [`perdura.infra.persistence.security.mcp_oauth_state`](../../packages/perdura/src/perdura/infra/persistence/security/mcp_oauth_state.py)
   owns the owner-local MCP OAuth attempt and grant document behind the
   `McpOAuthStatePort` application port; it stores only `OpaqueSecretRef` names.
@@ -299,9 +300,20 @@ Rotation and Instance removal delete the superseded value right after their
 commit. A Context binding that is disabled or removed keeps its value until the
 next Host start, because an execution admitted earlier resolves its exact
 revision.
-`workspace.secrets.store` waits for the store outside the admission of the
-Instance, because a keychain may answer only after a person did: the value is
-written first, and its binding is checked again under the hold that commits it.
+A keychain may answer only after a person did, so no secret write waits for the
+store under the admission of the Instance.
+[`perdura.app.secret_writes`](../../packages/perdura/src/perdura/app/secret_writes.py)
+is the one way a command binds new values: it checks under the admission, gives
+it back while the values are stored, and runs every check again under the
+admission that commits.
+
+A write uses each value until it ends. A write that ends without having seen
+committed state name its value, because it was refused, failed or cancelled,
+gives the value to the Host, also when the store answers only after the caller
+left. The Host then reads committed state and deletes the value if nothing names
+it and no other write uses it. A crash leaves this to the next Host start, and
+the keyring backend lists a name before it stores the value, so the start finds
+every value.
 
 ## External prerequisites
 

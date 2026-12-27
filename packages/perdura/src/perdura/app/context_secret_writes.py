@@ -13,22 +13,19 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionCommands
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import (
-    derive_message_id,
-    derive_secret_binding_id,
-)
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
     ContextId,
     RuntimeComponentId,
-    SecretBindingId,
     SecretName,
 )
 
@@ -60,9 +57,9 @@ class ContextSecretWriter:
     async def change_held(
         self,
         state: ContextNow,
+        values: SecretValues,
         *,
         name: SecretName,
-        binding_identity: SecretBindingId,
         value: str | None,
         command_id: CommandId,
     ) -> None:
@@ -72,12 +69,7 @@ class ContextSecretWriter:
         prepared = (
             ()
             if value is None
-            else await self.settings.prepare_context_secret_batch(
-                context_id=context_id,
-                command_id=command_id,
-                fields=((str(name), value),),
-                binding_identities=((name, binding_identity),),
-            )
+            else values.bind_context(state.record, command_id, (str(name), value))
         )
         await self.commands.submit_held(
             context_id,
@@ -94,7 +86,7 @@ class ContextSecretWriter:
                     binding=InstanceSecretBinding(
                         name=name,
                         revision=prepared[0].revision,
-                        binding_identity=binding_identity,
+                        binding_identity=prepared[0].binding_identity,
                     )
                     if prepared
                     else None,
@@ -111,9 +103,7 @@ class ContextSecretWriter:
         )
         if prepared:
             settled = await self.contexts.now(context_id)
-            await self.settings.finalize_secret_batch(
-                prepared, before=state.record, after=settled.record
-            )
+            values.committed_context(settled.record)
 
 
 @dataclass(frozen=True)
@@ -129,23 +119,16 @@ class PersonalContextSecrets:
     configurations: ContextConfigurations
 
     async def store(self, name: str, value: str, command_id: CommandId) -> None:
-        async with self.coordinator.hold():
-            state = await self._personal()
-            canonical = SecretName(name)
+        async def attempt(values: SecretValues) -> None:
             await self.writer.change_held(
-                state,
-                name=canonical,
-                binding_identity=next(
-                    (
-                        item.binding_identity
-                        for item in state.record.declarations.secret_bindings
-                        if item.name == canonical
-                    ),
-                    derive_secret_binding_id(command_id, canonical),
-                ),
+                await self._personal(),
+                values,
+                name=SecretName(name),
                 value=value,
                 command_id=command_id,
             )
+
+        await self.writer.settings.write_context_secrets(self.coordinator.hold, attempt)
 
     async def holds(self, name: str) -> bool:
         declared = (await self._personal()).record.declarations

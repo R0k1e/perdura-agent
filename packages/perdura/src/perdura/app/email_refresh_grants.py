@@ -29,6 +29,7 @@ from perdura.app.secret_operations import (
     SecretBindingOwnerKind,
     SecretOperationPort,
 )
+from perdura.app.secret_writes import SecretValues
 from perdura.app.settings_use_cases import InstanceSettingsRuntime, SettingsUseCases
 from perdura.kernel.context.authorization import require_not_forbidden
 from perdura.kernel.context.now import ContextNow
@@ -40,6 +41,9 @@ from perdura.primitive.identities import (
     SecretRevision,
 )
 from pydantic import ValidationError
+
+# The sign-in and the grant that renews it.
+type _Revisions = tuple[SecretRevision, SecretRevision]
 
 
 @dataclass(frozen=True)
@@ -76,20 +80,48 @@ class EmailRefreshGrants:
                 missing_permission=MICROSOFT_MAIL_SEND_PERMISSION
             )
 
-        async def current() -> tuple[ContextNow | None, str]:
+        async def selected() -> tuple[ContextNow | None, _Revisions]:
             state = (
                 None
                 if sign_in_binding.owner.scope is OwnerScopeKind.INSTANCE
                 else await self.contexts.now(ContextId(sign_in_binding.owner.owner_id))
             )
-            revision = self._sign_in_revision(account, state, credentials)
-            if await run_sync(self._value, sign_in_binding, state, revision) != sign_in:
-                raise MicrosoftSignInRequired()
-            return state, await run_sync(self._value, refresh_binding, state)
+            return state, (
+                self._revision(
+                    sign_in_binding,
+                    state,
+                    self._sign_in_revision(account, state, credentials),
+                ),
+                self._revision(refresh_binding, state),
+            )
+
+        async def current() -> tuple[_Revisions, str]:
+            """The grant in force. Nobody waits while the store reads it."""
+
+            while True:
+                async with self.coordinator.hold():
+                    _state, revisions = await selected()
+                stored, refresh = [
+                    await run_sync(
+                        self.backend.resolve,
+                        _address(binding),
+                        revision,
+                        abandon_on_cancel=True,
+                    )
+                    for binding, revision in zip(
+                        (sign_in_binding, refresh_binding), revisions, strict=True
+                    )
+                ]
+                if stored == sign_in and refresh:
+                    return revisions, refresh
+                async with self.coordinator.hold():
+                    if (await selected())[1] == revisions:
+                        raise MicrosoftSignInRequired()
+                # A renewal replaced the values before they were read.
 
         async def load() -> str:
             async with self.coordinator.hold():
-                state, refresh = await current()
+                state, _revisions = await selected()
                 if state is not None:
                     async with self.configurations.current_lineage(
                         state.record.context_id
@@ -99,36 +131,49 @@ class EmailRefreshGrants:
                             secret_binding_object(LOCAL_INSTANCE_ID, sign_in_binding),
                             secret_binding_object(LOCAL_INSTANCE_ID, refresh_binding),
                         )
-                return refresh
+            return (await current())[1]
 
         async def update(previous: str, replacement: str | None) -> None:
-            async with self.coordinator.hold():
-                state, refresh = await current()
+            key = IdempotencyKey(f"email-grant:{uuid4().hex}")
+            while True:
+                revisions, refresh = await current()
                 if refresh != previous:
                     return
-                key = IdempotencyKey(f"email-grant:{uuid4().hex}")
-                if state is not None:
-                    binding = (
-                        sign_in_binding if replacement is None else refresh_binding
-                    )
+
+                async def attempt(
+                    values: SecretValues, read: _Revisions = revisions
+                ) -> bool:
+                    state, now = await selected()
+                    if now != read:
+                        return False
+                    if state is None:
+                        await self.settings.change_instance_secret(
+                            self.instance,
+                            values,
+                            str(
+                                sign_in_binding.name
+                                if replacement is None
+                                else refresh_binding.name
+                            ),
+                            replacement,
+                            key,
+                        )
+                        return True
                     await self.writer.change_held(
                         state,
-                        name=binding.name,
-                        binding_identity=binding.binding_identity,
+                        values,
+                        name=sign_in_binding.name
+                        if replacement is None
+                        else refresh_binding.name,
                         value=replacement,
                         command_id=CommandId(str(key)),
                     )
-                elif replacement is None:
-                    await self.settings.remove_instance_secret(
-                        self.instance, str(sign_in_binding.name), key
-                    )
-                else:
-                    await self.settings.write_instance_secret(
-                        self.instance,
-                        str(refresh_binding.name),
-                        replacement,
-                        key,
-                    )
+                    return True
+
+                if await self.settings.write_context_secrets(
+                    self.coordinator.hold, attempt
+                ):
+                    return
 
         async def invalidate(previous: str) -> None:
             await update(previous, None)
@@ -172,41 +217,32 @@ class EmailRefreshGrants:
                             return revision.revision
         raise MicrosoftSignInRequired()
 
-    def _value(
+    def _revision(
         self,
         binding: SecretBindingMetadata,
         state: ContextNow | None,
-        expected_revision: SecretRevision | None = None,
-    ) -> str:
+        expected: SecretRevision | None = None,
+    ) -> SecretRevision:
         records = (
             self.instance.state.settings.secret_bindings
             if state is None
             else state.record.declarations.secret_bindings
         )
-        revision = next(
-            (
-                record.revision
-                for record in records
-                if record.name == binding.name
+        for record in records:
+            if (
+                record.name == binding.name
                 and record.binding_identity == binding.binding_identity
-            ),
-            None,
-        )
-        if revision is not None and (
-            expected_revision is None or revision == expected_revision
-        ):
-            value = self.backend.resolve(
-                SecretBindingKey(
-                    owner_kind=SecretBindingOwnerKind(binding.owner.scope.value),
-                    owner_id=(
-                        str(LOCAL_INSTANCE_ID)
-                        if state is None
-                        else binding.owner.owner_id
-                    ),
-                    name=str(binding.name),
-                ),
-                revision,
-            )
-            if value:
-                return value
+                and expected in (None, record.revision)
+            ):
+                return record.revision
         raise MicrosoftSignInRequired()
+
+
+def _address(binding: SecretBindingMetadata) -> SecretBindingKey:
+    return SecretBindingKey(
+        owner_kind=SecretBindingOwnerKind(binding.owner.scope.value),
+        owner_id=str(LOCAL_INSTANCE_ID)
+        if binding.owner.scope is OwnerScopeKind.INSTANCE
+        else binding.owner.owner_id,
+        name=str(binding.name),
+    )

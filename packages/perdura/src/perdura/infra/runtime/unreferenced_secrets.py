@@ -1,5 +1,6 @@
 """Delete stored secret values that no committed state names."""
 
+import asyncio
 from pathlib import Path
 from typing import Protocol
 
@@ -25,6 +26,60 @@ class ContextDeclarationsPort(Protocol):
     async def now(self, context_id: ContextId) -> ContextNow: ...
 
 
+type _Reference = tuple[SecretBindingKey, SecretRevision]
+
+
+async def delete_left_secrets(
+    backend: SecretOperationBackend,
+    *,
+    instance: InstanceStatePort,
+    contexts: ContextDeclarationsPort,
+) -> None:
+    """Delete, for the Host's life, each value a write left bound nowhere.
+
+    A write leaves a value once its command has settled or can no longer commit,
+    so committed state read afterwards is the answer.
+    """
+
+    loop = asyncio.get_running_loop()
+    arrived = asyncio.Event()
+
+    def tell() -> None:
+        loop.call_soon_threadsafe(arrived.set)
+
+    backend.tell_of_left(tell)
+    try:
+        while True:
+            arrived.clear()
+            while (left := backend.next_left()) is not None:
+                try:
+                    await _delete_left(backend, left, instance, contexts)
+                except Exception as error:
+                    logger.warning(
+                        "[secrets] a value its write left is kept until the next "
+                        "Host start; failure={failure}",
+                        failure=type(error).__name__,
+                    )
+            await arrived.wait()
+    finally:
+        backend.tell_of_left(None)
+
+
+async def _delete_left(
+    backend: SecretOperationBackend,
+    left: _Reference,
+    instance: InstanceStatePort,
+    contexts: ContextDeclarationsPort,
+) -> None:
+    mark = backend.unused(*left)
+    if mark is None:
+        # The write that still uses the value leaves it in turn, or binds it.
+        return
+    if left in await _references(instance, contexts, only=left[0]):
+        return
+    await to_thread.run_sync(backend.delete_unused, *left, mark, abandon_on_cancel=True)
+
+
 async def delete_unreferenced_secrets_once(
     backend: SecretOperationBackend,
     *,
@@ -35,12 +90,10 @@ async def delete_unreferenced_secrets_once(
     """Run the deletion beside a started Host, which its failure never stops."""
 
     try:
-        await _delete_unreferenced_secrets(
-            backend,
-            instance=instance,
-            contexts=contexts,
-            retired_receipts=retired_receipts,
-        )
+        # Every owner is read first: one that cannot be read keeps every value.
+        referenced = await _references(instance, contexts)
+        await to_thread.run_sync(backend.delete_unreferenced, referenced)
+        await to_thread.run_sync(lambda: retired_receipts.unlink(missing_ok=True))
     except Exception as error:
         logger.warning(
             "[secrets] unreferenced values are kept until the next Host start; "
@@ -49,24 +102,25 @@ async def delete_unreferenced_secrets_once(
         )
 
 
-async def _delete_unreferenced_secrets(
-    backend: SecretOperationBackend,
-    *,
+async def _references(
     instance: InstanceStatePort,
     contexts: ContextDeclarationsPort,
-    retired_receipts: Path,
-) -> None:
-    """Read every owner first: one that cannot be read keeps every value."""
+    *,
+    only: SecretBindingKey | None = None,
+) -> frozenset[_Reference]:
+    """Every value committed state names, or those under one binding."""
 
-    referenced: set[tuple[SecretBindingKey, SecretRevision]] = set()
+    named: set[_Reference] = set()
     for entry in instance.state.contexts.entries:
         intent = entry.intent
         preparation = intent.creation_preparation
         if preparation is not None and preparation.profile is not None:
-            referenced.add(
-                (creation_profile_binding(intent), preparation.profile.revision)
-            )
-        if entry.phase is ContextProvisioningPhase.DELETING:
+            named.add((creation_profile_binding(intent), preparation.profile.revision))
+        if entry.phase is ContextProvisioningPhase.DELETING or (
+            only is not None
+            and (only.owner_kind, only.owner_id)
+            != (SecretBindingOwnerKind.CONTEXT, str(intent.context_id))
+        ):
             continue
         # An unacknowledged Context has no committed declaration but its first.
         bindings = (
@@ -76,7 +130,7 @@ async def _delete_unreferenced_secrets(
                 await contexts.now(intent.context_id)
             ).record.declarations.secret_bindings
         )
-        referenced.update(
+        named.update(
             (
                 SecretBindingKey(
                     owner_kind=SecretBindingOwnerKind.CONTEXT,
@@ -87,7 +141,7 @@ async def _delete_unreferenced_secrets(
             )
             for item in bindings
         )
-    referenced.update(
+    named.update(
         (
             SecretBindingKey(
                 owner_kind=SecretBindingOwnerKind.INSTANCE,
@@ -98,8 +152,7 @@ async def _delete_unreferenced_secrets(
         )
         for item in instance.state.settings.secret_bindings
     )
-    await to_thread.run_sync(backend.delete_unreferenced, frozenset(referenced))
-    await to_thread.run_sync(lambda: retired_receipts.unlink(missing_ok=True))
+    return frozenset(named)
 
 
-__all__ = ["delete_unreferenced_secrets_once"]
+__all__ = ["delete_left_secrets", "delete_unreferenced_secrets_once"]
