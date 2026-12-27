@@ -605,9 +605,7 @@ def render_inference_prompt(
             conversation_anchor=conversation_anchor,
         )
     )
-    reading.named_messages = {
-        MessageId(entry.sources[0]) for entry in named.entries.values()
-    }
+    reading.named_messages = set(named.entries)
     state = overridden(current_state_entries(reading), view.head.state_overrides)
     current_state = entries_within(
         state,
@@ -772,7 +770,12 @@ def render_inference_prompt(
         else tuple(_answered_within(entry, room // len(missing)) for entry in missing)
     )
     if carried:
-        changing = (*changing, _render_entries(carried))
+        changing = (
+            *changing,
+            SEGMENT_SEPARATOR.join(
+                entry.text.removeprefix(f"{entry.sources[0]} ") for entry in carried
+            ),
+        )
     blocks = tuple(
         _render_entries(tuple(group))
         for _, group in groupby(
@@ -1035,11 +1038,11 @@ class _NamedInputs:
     def __init__(self, rows: RowReader, reader: InputReader) -> None:
         self.rows = rows
         self.reader = reader
-        self.entries: dict[str, ContextEntry] = {}
+        self.entries: dict[MessageId, ContextEntry] = {}
 
     def name(self, message: PostedCommunicationMessage) -> dict[str, object]:
         entry = message_entry(context_of(self.rows), message)
-        self.entries[entry.id] = entry
+        self.entries[message.message_id] = entry
         return {
             "message_id": str(message.message_id),
             "channel_id": str(message.channel_id),
@@ -1067,12 +1070,6 @@ def _current_input(
         if communication_origin is not None and original is not None
         else _input_item(rows, origin.input_message_id, reader)
     )
-    if (
-        conversation_anchor is not None
-        and communication_origin is None
-        and original is not None
-    ):
-        current["conversation"] = reader.name(original)
     beside = tuple(
         input_id
         for input_id in dict.fromkeys(execution.admission.additional_input_ids)
@@ -1085,6 +1082,8 @@ def _current_input(
 
 def _input_item(
     rows: RowReader, input_id: MessageId, reader: _NamedInputs
+    if original is not None and original.message_id not in reader.entries:
+        current["conversation"] = reader.name(original)
 ) -> dict[str, object]:
     """One input as the model reads it, wherever it stands among the others."""
 

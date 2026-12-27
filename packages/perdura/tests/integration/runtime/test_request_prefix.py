@@ -433,6 +433,13 @@ async def test_continuation_has_the_original_task(
             if "You were working on" in input_text(payload)
         ]
         assert continued
+        if delegated:
+            current = str(_messages(continued[0])[-1]["content"]).split("[Input]\n", 1)[
+                1
+            ]
+            named = json.loads(current.splitlines()[0])
+            message_id = named["continue"]["message_id"]
+            assert current.count(message_id) == 1, current
         assert str(_messages(continued[0])).count(task) == 1, [
             line
             for message in _messages(continued[0])
