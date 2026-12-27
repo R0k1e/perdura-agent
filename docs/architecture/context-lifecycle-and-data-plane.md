@@ -171,7 +171,10 @@ snapshot the code read, so the settlement's own tail entry and namespace
 change follow it. Entries appended to a list after the read keep their place
 at its end. Current state lists live facts, so a new state entry is refused
 with a note to write it into the tail.
-Tail edits outside Maintenance wait for publication. The settlement says so. A deleted entry that must stay
+Tail edits outside Maintenance wait for publication. Code reads the waiting
+tail, including later arrivals, while the prompt keeps its sent prefix.
+The settlement names what this edit removed, rewrote and added by id and
+states when waiting edits take effect. A deleted entry that must stay
 visible -- the instructions, the Agent's own open WorkItems, running code,
 unanswered cards and questions, a pending `NeedsDecision` -- is restored and
 the settlement says so; the same protection rule decides which entries a full

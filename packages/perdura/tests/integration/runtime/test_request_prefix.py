@@ -39,12 +39,16 @@ def _messages(payload: object) -> list[dict]:
     return payload["messages"]
 
 
+def _message_bytes(messages: list[dict]) -> bytes:
+    return b"".join(json.dumps(m, ensure_ascii=False).encode() for m in messages)
+
+
 def _prefix(payload: object) -> bytes:
     messages = _messages(payload)
     end = next(
         i for i, m in enumerate(messages) if "[Current state]" in str(m["content"])
     )
-    return b"".join(json.dumps(m, ensure_ascii=False).encode() for m in messages[:end])
+    return _message_bytes(messages[:end])
 
 
 async def test_prefix_survives_edit_and_restart(
@@ -194,6 +198,67 @@ async def test_prefix_survives_edit_and_restart(
                 continue
             assert _prefix(after).startswith(_prefix(before))
             assert b"from the person:\\nFirst note" in _prefix(after)
+
+
+async def test_the_next_edit_reads_the_waiting_tail_until_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Recorded.",
+            code_tool_turn(
+                "Condense.",
+                "first, second, target = me.context.tail[:3]\n"
+                "removed = [first['id'], second['id']]\n"
+                "print(*removed, target['id'])\n"
+                "del me.context.tail[:2]\n"
+                "target['text'] = 'Draft'\n"
+                "me.context.tail.append({'text': 'Keep this note'})",
+            ),
+            "Drafted.",
+            code_tool_turn(
+                "Revise.",
+                "tail = me.context.tail\n"
+                "row = next(e for e in tail if e['id'] == target['id'])\n"
+                "print(row['text'])\n"
+                "print(any(e['id'] in removed for e in tail))\n"
+                "print(any(e['text'] == 'Keep this note' for e in tail))\n"
+                "row['text'] += ' approved'\n"
+                "await me.maintain('publish')",
+            ),
+            "Revised.",
+            "Published.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "Initial record")
+            await converse(host, context, "Condense the record")
+            await converse(host, context, "A late delivery")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: view.sections.head.published_version > 0,
+                what="both edits to publish",
+            )
+            first, second = state.code_run_ends
+            assert first.outcome.value == "succeeded", first.traceback
+            assert second.outcome.value == "succeeded", second.traceback
+            assert second.stdout_tail.splitlines() == ["Draft", "False", "True"]
+            dropped, forgotten, target = first.stdout_tail.split()
+            tail = {entry.id: entry.text for entry in state.sections.tail}
+            assert dropped not in tail and forgotten not in tail
+            assert tail[target] == "Draft approved"
+            assert "Keep this note" in tail.values()
+            assert sum("A late delivery" in text for text in tail.values()) == 1
+            before, after, next_turn, revised = inference.received_payloads[1:5]
+            for start, end in ((before, after), (next_turn, revised)):
+                assert _message_bytes(_messages(end)).startswith(
+                    _message_bytes(_messages(start))
+                )
+            assert _prefix(next_turn).startswith(_prefix(after))
 
 
 async def test_publication_keeps_ten_steps(

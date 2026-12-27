@@ -53,6 +53,13 @@ def read_sections(rows: RowReader) -> ContextSections:
     )
 
 
+def editable_tail(
+    rows: RowReader, sections: ContextSections
+) -> tuple[ContextEntry, ...]:
+    pending = sections.head.pending
+    return sections.tail if pending is None else shown_entries(rows, pending)
+
+
 def read_tail(rows: RowReader) -> tuple[StoredContextEntry, ...]:
     """The tail as it is stored, for an edit that needs few of its texts.
 
@@ -201,7 +208,7 @@ def open_maintenance(tx: ContextTransaction, inference_id: OperationId) -> None:
         frozen_tail=tuple(entry.id for entry in sections.tail),
         standing=sections.standing,
         history=sections.history,
-        tail=sections.tail if head.pending is None else shown_entries(tx, head.pending),
+        tail=editable_tail(tx, sections),
     )
     tx.put(head.model_copy(update={"maintenance": staged, "requests": ()}))
 
@@ -232,6 +239,7 @@ def close_maintenance(
 __all__ = [
     "append_to_tail",
     "close_maintenance",
+    "editable_tail",
     "open_maintenance",
     "read_sections",
     "read_tail",
