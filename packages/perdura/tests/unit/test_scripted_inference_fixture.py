@@ -408,6 +408,7 @@ def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
             True,
         ),
         ({"call_settled": {"name": "email.connect"}}, False),
+        ({"input": {"message_id": "m_3", "unreadable": "damaged"}}, False),
         (
             {
                 "message_id": "m_2",
@@ -417,7 +418,14 @@ def test_a_report_ending_after_its_window_spends_no_turn_of_another_agent(
             False,
         ),
     ],
-    ids=["opening", "reminder", "both", "another-kind", "beside-a-message"],
+    ids=[
+        "opening",
+        "reminder",
+        "both",
+        "another-kind",
+        "unreadable",
+        "beside-a-message",
+    ],
 )
 def test_what_a_script_notes_alone_spends_none_of_its_turns(
     current: dict[str, object], noted: bool

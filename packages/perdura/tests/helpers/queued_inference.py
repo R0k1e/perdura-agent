@@ -937,11 +937,14 @@ def _new_inputs(payload: object) -> list[dict[str, object]]:
 
 
 def _brought(payload: object) -> set[str]:
-    """What a request brings, by the kind each input names."""
+    """What a request brings, by the kind each input names.
+
+    An input whose stored row does not read names no kind and stays an `input`.
+    """
 
     return {
         str(fact["kind"])
-        if isinstance(fact := item.get("input"), dict)
+        if isinstance(fact := item.get("input"), dict) and "kind" in fact
         else next(iter(item))
         for item in _new_inputs(payload)
     }
