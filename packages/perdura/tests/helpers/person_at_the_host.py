@@ -94,7 +94,8 @@ class AgentScript(QueuedInferenceServer):
             self._speaks.clear()
         if not isinstance(selected, ExecutePythonTurn):
             return NOTED if selected is None else selected
-        shown = json.dumps(payload, ensure_ascii=False)
+        # A line break in JSON text ends in a letter, which would join the id after it.
+        shown = json.dumps(payload, ensure_ascii=False).replace("\\n", " ")
         before = shown.rpartition(self._programs[id(selected)])[0]
         named = re.findall(r"\bm_[0-9a-z]+", before)
         if not named:
