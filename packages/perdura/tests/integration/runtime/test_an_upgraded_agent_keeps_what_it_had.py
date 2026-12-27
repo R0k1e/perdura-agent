@@ -110,9 +110,6 @@ def _named_as_readable(view: ContextView, request: str) -> set[str]:
         if left_out
         else set()
     )
-    if "[Tail continues:" in request:
-        assert "me.context.tail" in request
-        named.update(ids)
     return {
         source
         for entry in (*sections.history, *sections.tail)
@@ -205,7 +202,14 @@ async def test_every_section_of_the_last_released_request_has_its_place(
         for text in map(_text, inference.received_payloads)
         if f"\n[Agent]\nContext {context}," in text
     )
-    readable = _named_as_readable(original, first)
+    if "[Tail continues:" in first:
+        assert "me.context.tail" in first
+        first_page_sources = {
+            source for entry in original.sections.tail for source in entry.sources
+        }
+    else:
+        first_page_sources = set()
+    readable = _named_as_readable(original, first) | first_page_sources
     assert lost_sections(f"{told}\n\n{before}", first) == []
     assert [
         (fact.kind, fact.record, fact.text[:80])
@@ -252,15 +256,13 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
                 host_server_state(host.app).services.runtime, context
             )
             await converse(host, str(context), "What did you do?")
-            await wait_for_context_state(
+            state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda view: "answer" in inference.order and _rests(view),
                 what="the Agent to answer",
             )
             assert inference.order == order
-            first = _text(inference.received_payloads[0])
-            assert order[0] == "answer" or "[Tail continues:" in first
             await converse(host, str(context), "And before that?")
             await wait_for_context_state(
                 host_server_state(host.app),
@@ -270,12 +272,26 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
             )
     # One crossing has one Maintenance, and each message one answer.
     assert inference.order == [*order, "answer"]
-    readable = _named_as_readable(original, first)
+    first = _text(inference.received_payloads[order.index("answer")])
+    readable = _named_as_readable(state, first)
     missing = [
         (fact.kind, fact.record, fact.text[:80])
         for fact in shown
-        if fact.text not in first and fact.record not in readable
+        if fact.text not in first
+        and fact.record not in readable
+        and fact.record not in first
     ]
+    if order[0] == "maintenance":
+        page = _text(inference.received_payloads[0])
+        gone = [
+            entry
+            for entry in original.sections.tail
+            if entry.id not in state.sections.tail_ids()
+        ]
+        unseen = [
+            entry.id for entry in gone if f"[{entry.id} {entry.kind}]\n" not in page
+        ]
+        assert not unseen and not missing, (len(unseen), len(missing))
     assert missing == []
 
 

@@ -27,7 +27,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
@@ -697,6 +697,7 @@ async def test_an_over_budget_context_completes_maintenance(
             maintenance = _volatile(payloads[2])
             assert _MAINTENANCE in maintenance
             assert "context budget" in maintenance
+            assert "Pasted log line." in maintenance
             assert "omitted" not in _volatile(payloads[-1])
             assert "Short question" in _volatile(payloads[-1])
             assert "The user pasted a log." in _messages(payloads[-1])[1]
@@ -704,6 +705,101 @@ async def test_an_over_budget_context_completes_maintenance(
 
 
 _MAINTENANCE = "This inference is Maintenance"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["paste", "result", "several"])
+async def test_maintenance_shows_every_entry_it_retires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    pasted = "Pasted log line.\n" * 800
+    messages = [pasted] if case != "result" else ["Read the log"]
+    if case == "several":
+        messages.extend(f"More {i}: " + pasted for i in range(3))
+    turns = ["Noted."] * len(messages)
+    if case == "result":
+        turns.insert(0, code_tool_turn("Read.", "print('result line. ' * 1200)"))
+    with QueuedInferenceServer((*turns, "Ready.")) as inference:
+        await write_scripted_models(
+            tmp_path, inference.port, (ScriptedModel(context_window=200_000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for message in messages:
+                await converse(host, context, message)
+            await converse(host, context, "Ready?")
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"observation_window": 1}},
+                headers=headers("window", "window"),
+            )
+            assert changed.status_code == 200, changed.text
+            before = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(context)
+            )
+        await write_scripted_models(
+            tmp_path,
+            inference.port,
+            (ScriptedModel(context_window=12000, max_tokens=1024),),
+        )
+        inference.load(("Published.", "Answered."))
+        if case == "result":
+            inference.answer_when(
+                "What next?", code_tool_turn("Tidy.", "await me.maintain('tidy')")
+            )
+        if case == "several":
+            inference.answer_when(
+                _MAINTENANCE, code_tool_turn("Clear.", "me.context.tail[:] = []")
+            )
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context, "What next?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests
+                and (
+                    any(note.text == "Answered." for note in state.notes)
+                    or bool(inference.exhausted_requests)
+                ),
+                what="the answer after Maintenance",
+            )
+        pages = [
+            _volatile(p)
+            for p in inference.received_payloads
+            if _MAINTENANCE in _volatile(p)
+        ]
+        assert len(pages) == (2 if case == "several" else 1)
+        page = "\n".join(pages)
+        assert sum(item.maintenance for item in state.inferences) == 1
+        gone = [
+            entry
+            for entry in before.sections.tail
+            if entry.id not in state.sections.tail_ids()
+        ]
+        assert gone
+        if case == "paste":
+            assert f"{len(gone)} entries leave the tail" in page
+        assert not [
+            entry.id for entry in gone if f"[{entry.id} {entry.kind}]\n" not in page
+        ], (len(gone), page[:300])
+        if case == "result":
+            assert any("result line. " * 50 in entry.text for entry in gone)
+        if case == "several":
+            assert all(
+                any(f"More {i}:" in e.text for e in state.sections.tail)
+                for i in range(3)
+            )
+        for entry in gone:
+            if entry.text not in page:
+                assert entry.text[:100] in page
+                assert (
+                    f"next: next(e for e in me.context.tail if e['id'] == {entry.id!r})"
+                    in page
+                )
+        assert "Answered." in [note.text for note in state.notes]
+        assert not inference.exhausted_requests
 
 
 @pytest.mark.anyio

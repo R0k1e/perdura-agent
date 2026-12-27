@@ -236,6 +236,7 @@ class PromptSending(BaseModel):
     budget_base: int | None = None
     changes: tuple[ContextEntry, ...]
     can_fold: bool = True
+    unshown: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     leaving: tuple[str, ...] = ()
     kept_steps: tuple[int, ...] = ()
 
@@ -257,6 +258,7 @@ class StagedMaintenance(BaseModel):
     requests: tuple[MaintenanceRequest, ...] = ()
     frozen_version: int = Field(ge=0)
     frozen_tail: tuple[str, ...] = ()
+    unshown: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     leaving: tuple[str, ...] = ()
     kept_steps: tuple[int, ...] = ()
     standing: tuple[ContextEntry, ...] = ()
@@ -296,6 +298,7 @@ class ContextSectionsHead(BaseModel):
     budget_base: int | None = 0
     prefix: PromptPrefix | None = None
     refresh: bool = False
+    folded_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     full: bool = False
     step_start: int = 1
     blocks: tuple[int, ...] = ()

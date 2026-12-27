@@ -204,9 +204,11 @@ def end_inference(tx: ContextTransaction, data: EndInference) -> None:
     admission = require_open_inference(tx, origin)
     staged = sections_head(tx).maintenance
     if staged is not None and staged.inference_id == origin.operation_id:
-        ended = ended.model_copy(
-            update={"maintenance_effect": measure_maintenance(read_sections(tx))}
-        )
+        effect = measure_maintenance(read_sections(tx))
+        ended = ended.model_copy(update={"maintenance_effect": effect})
+        if staged.unshown:
+            head = sections_head(tx)
+            tx.put(head.model_copy(update={"folded_refs": effect.folded_refs}))
     tx.fact(
         data.message_id,
         INFERENCE_ENDED,
@@ -342,6 +344,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     update={
                         "maintenance": staged.model_copy(
                             update={
+                                "unshown": sending.unshown,
                                 "leaving": sending.leaving,
                                 "kept_steps": sending.kept_steps,
                             }
@@ -353,6 +356,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                 update={
                     "prefix": sending.prefix,
                     "refresh": False,
+                    "folded_refs": (),
                     "full": data.full,
                     "window": sending.window,
                     "half_budget": sending.half_budget,

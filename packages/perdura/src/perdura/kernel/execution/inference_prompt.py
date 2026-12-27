@@ -136,7 +136,14 @@ from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
-from perdura.primitive.text import Keep, fold_text, whole_at
+from perdura.primitive.text import (
+    Keep,
+    fold_text,
+    keep_rows,
+    next_call,
+    omission_line,
+    whole_at,
+)
 from pydantic import BaseModel, ConfigDict
 
 EXECUTION_PROTOCOL = """\
@@ -532,6 +539,21 @@ def _fit_tail(
         kept.append(index)
     keep = set(kept)
     shown = tuple(entry for index, entry in enumerate(tail) if index in keep)
+    if maintenance and not shown and tail:
+        entry = tail[0]
+        where = next_call(
+            f"next(e for e in me.context.tail if e['id'] == {entry.id!r})"
+        )
+        limit = (
+            room
+            - (sizes[0] - len(entry.text))
+            - len(omission_line(len(entry.text), where))
+            - 2
+        )
+        if limit > 0:
+            text = fold_text(entry.text, limit=limit, keep=Keep.START, where=where).text
+            shown = (entry.model_copy(update={"text": text}),)
+            keep.add(0)
     omitted = tuple(entry.id for index, entry in enumerate(tail) if index not in keep)
     return shown, omitted
 
@@ -655,17 +677,16 @@ def render_inference_prompt(
     notes_room = None
     if budget_chars is not None and publishing:
         notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
-    if maintenance:
-        current = _maintenance_input(
-            rows, changed_sources, leaving, len(keep), notes_room
-        )
-    input_text = "\n".join(
-        (
-            f"[Input]\n{current}",
-            *(("# guide", *facts.guides) if facts.guides else ()),
-            *render_memory_lines(facts.recalled),
-        )
+    maintenance_body = (
+        _maintenance_input(rows, changed_sources, notes_room) if maintenance else None
     )
+    if maintenance_body is not None:
+        current = json.dumps(maintenance_body, ensure_ascii=False)
+    input_end = (
+        *(("# guide", *facts.guides) if facts.guides else ()),
+        *render_memory_lines(facts.recalled),
+    )
+    input_text = "\n".join((f"[Input]\n{current}", *input_end))
     # The parts after the tail, steadiest first: each may differ at every
     # inference, and none of them is under a cache breakpoint.
     changing = tuple(
@@ -720,6 +741,21 @@ def render_inference_prompt(
         "Work history",
         _render_entries(tuple(e for e in shown_notes if e.id in in_history)),
     )
+    if view.head.folded_refs and not maintenance:
+        room = (
+            max(0, window_chars - fixed - asked - _LAYOUT_CHARS)
+            if window_chars is not None
+            else sum(len(ref) + 1 for ref in view.head.folded_refs)
+        )
+        tail_size = sum(map(_entry_chars, tail))
+        if tail_size <= room:
+            room = max(0, room - tail_size - len(_render_entries(shown_notes)) - 100)
+        refs, left = keep_rows(view.head.folded_refs, char_limit=room)
+        folded = "[Folded records]\n" + "\n".join(refs)
+        if left:
+            folded += f"\n{left} more records."
+        folded += "\nRead them with await me.history(refs=[id])."
+        history = SEGMENT_SEPARATOR.join((history, folded))
     prefix, changes = _freeze(
         view,
         program,
@@ -787,6 +823,21 @@ def render_inference_prompt(
         maintenance=maintenance,
     )
     visible = {entry.id for entry in shown}
+    if maintenance_body is not None:
+        leaving = tuple(entry_id for entry_id in leaving if entry_id in visible)
+        maintenance_body["retention"] = (
+            f"{len(leaving)} entries leave the tail at publication, keeping the newest {len(keep)} steps. "
+            "Entries beyond this page stay. Write down what you need from the departing entries."
+        )
+        changing = (
+            *changing[:-1],
+            "\n".join(
+                (
+                    "[Input]\n" + json.dumps(maintenance_body, ensure_ascii=False),
+                    *input_end,
+                )
+            ),
+        )
     missing = tuple(
         entry for entry in named.entries.values() if entry.id not in visible
     )
@@ -870,6 +921,7 @@ def render_inference_prompt(
             whole_chars=whole_chars,
             through=view.head.version + len(changes),
             changes=changes,
+            unshown=omitted if maintenance else (),
             leaving=leaving,
             kept_steps=keep,
             window=observation_window,
@@ -918,10 +970,8 @@ def _freeze(
 def _maintenance_input(
     rows: RowReader,
     sources: tuple[ChangedSource, ...],
-    leaving: tuple[str, ...],
-    steps: int,
     notes_room: int | None,
-) -> str:
+) -> dict[str, object]:
     staged = sections_head(rows).maintenance
     requests = () if staged is None else staged.requests
     reasons = [request.reason for request in requests] or ["idle"]
@@ -929,7 +979,6 @@ def _maintenance_input(
     body: dict[str, object] = {
         "maintenance": MAINTENANCE_PROTOCOL,
         "reasons": reasons,
-        "retention": f"{len(leaving)} entries leave the tail at publication, keeping the newest {steps} steps. Write down what you need from the departing entries.",
     }
     if notes_room is not None:
         body["notes"] = (
@@ -949,7 +998,7 @@ def _maintenance_input(
                 for item in sources
             ),
         ]
-    return json.dumps(body, ensure_ascii=False)
+    return body
 
 
 def blocked_loop_note(reminder: CodeRunStillRunning) -> str | None:

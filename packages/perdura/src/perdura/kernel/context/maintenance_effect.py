@@ -66,7 +66,7 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
     staged = sections.head.maintenance
     if staged is None:
         return sections
-    frozen = set(staged.frozen_tail)
+    frozen = set(staged.frozen_tail) - set(staged.unshown)
     leaving = set(staged.leaving)
     tail = [entry for entry in staged.tail if entry.id not in leaving]
     staged_ids = {entry.id for entry in staged.tail}

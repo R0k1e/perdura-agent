@@ -321,7 +321,11 @@ live ones. The tail keeps the suffix beginning at the first entry of
 the newest `observation_window` steps (default 10), entries added in
 Maintenance and arrivals after the freeze. Each step starts immediately
 after the previous answer. Messages and results arriving between answers
-belong to the later step. Earlier messages leave with the rest of the tail. The suffix takes at most half the budget, keeping at least one
+belong to the later step. Only entries shown on the Maintenance page can leave.
+An oversized first entry shows its start, id and the call to read it whole.
+Entries beyond the page stay for a later Maintenance, even after a bulk
+deletion. After a partial page the next request names the folded records
+within the available room. The suffix takes at most half the budget, keeping at least one
 step for a positive window. Publication limits notes to the space left within three quarters of
 the budget after the frozen beginning and retained tail. When a retained
 step would consume that space, notes can use up to a quarter of the budget
