@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from perdura.abi.execution.sandbox_policy import migrate_persisted_security
 from perdura.kernel.instance.rows import INSTANCE_KINDS, SETTINGS
+from perdura.kernel.instance.settings_models import (
+    InstanceSettingsState,
+    migrate_persisted_retention_key,
+)
 from pydantic import JsonValue, TypeAdapter
 
 from ..object_rows import SQLiteRows
@@ -43,19 +48,23 @@ _RELEASED_PARTITIONS = {
 # The personal Context's own entry says that it is personal.
 _ROOT_PARTITION = "instance.context_root"
 _SETTINGS = TypeAdapter(dict[str, JsonValue])
+_NAMES = TypeAdapter(tuple[str, ...])
 
 
 def _current_settings(body: str) -> str:
-    """The settings under the names of this build, each with the value it had."""
+    """The settings this build has, under its names and with the values they had."""
 
     # The first released builds had no ceiling setting and used this one.
-    settings: dict[str, JsonValue] = {
-        "observation_window_ceiling": 30,
-        **_SETTINGS.validate_json(body),
-    }
-    settings.pop("code_context_keep_steps", None)
-    if "retention_max_traces" in settings:
-        settings["retention_max_diagnostics"] = settings.pop("retention_max_traces")
+    released = {"observation_window_ceiling": 30, **_SETTINGS.validate_json(body)}
+    renamed = _SETTINGS.validate_json(
+        json.dumps(
+            migrate_persisted_security(migrate_persisted_retention_key(released))
+        )
+    )
+    known = InstanceSettingsState.model_fields
+    settings = {name: value for name, value in renamed.items() if name in known}
+    was_set = _NAMES.validate_python(renamed.get("explicit_fields", ()))
+    settings["explicit_fields"] = [name for name in was_set if name in known]
     return SETTINGS.decode("singleton", json.dumps(settings)).model_dump_json(
         by_alias=True
     )

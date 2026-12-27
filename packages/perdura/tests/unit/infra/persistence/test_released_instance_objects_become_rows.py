@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import tarfile
 from contextlib import closing
 from pathlib import Path
 
@@ -143,6 +144,34 @@ async def test_every_record_becomes_the_row_that_says_the_same(
     (personal,) = (body for partition, body in records if partition == _PERSONAL)
     assert held.contexts.personal_context_id == personal["personal_context_id"]
     assert held.log_position == len(history)
+
+
+async def test_only_a_setting_of_this_build_stays_called_set(tmp_path: Path) -> None:
+    packed = _FIXTURES / "released_lived_instance_1" / "instance.tar.xz"
+    with tarfile.open(packed) as released:
+        released.extractall(tmp_path, filter="data")
+    root = tmp_path / "instance"
+    store = instance_message_log_path(root)
+    (stored,) = (body for kind, body in _records(store) if kind == _SETTINGS)
+    was_set = stored["explicit_fields"]
+    assert isinstance(was_set, list)
+
+    _upgrade(root)
+
+    with closing(sqlite3.connect(store)) as connection:
+        ((body,),) = connection.execute(
+            "SELECT body FROM object WHERE kind = 'settings'"
+        )
+    settings = json.loads(unpack_record_payload(_text(body)))
+    now = [_RENAMED.get(str(name), str(name)) for name in was_set]
+    assert settings["explicit_fields"] == sorted(
+        name for name in now if name in settings
+    )
+    # One setting that a person had set has another name now, and one is gone.
+    assert set(was_set) - set(settings) == {
+        "retention_max_traces",
+        "code_context_keep_steps",
+    }
 
 
 def _text(body: bytes) -> str | bytes:

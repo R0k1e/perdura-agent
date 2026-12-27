@@ -596,6 +596,17 @@ def test_a_stored_retention_key_under_its_earlier_name_still_loads() -> None:
     assert loaded.explicit_fields == (InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,)
 
 
+def test_a_released_fact_about_the_retired_window_still_reads() -> None:
+    retired = "code_context_keep_steps"
+    fact = InstanceSettingsChanged.model_validate(
+        {"patch": {"seed": 7, retired: 6, "reset_fields": [retired, "temperature"]}}
+    )
+
+    assert fact.patch == InstanceSettingsPatch(
+        seed=7, reset_fields=(InstanceSettingField.TEMPERATURE,)
+    )
+
+
 def test_the_host_zone_is_read_but_never_stored() -> None:
     """A zone is stored only when it was set, so the Instance follows its Host."""
 

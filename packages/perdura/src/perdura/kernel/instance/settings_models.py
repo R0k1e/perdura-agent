@@ -525,13 +525,15 @@ class InstanceSettingsChanged(BaseModel):
     @field_validator("patch", mode="before")
     @classmethod
     def _drop_retired_window(cls, value: object) -> object:
-        if isinstance(value, dict):
-            return {
-                key: item
-                for key, item in value.items()
-                if key != "code_context_keep_steps"
-            }
-        return value
+        if not isinstance(value, dict):
+            return value
+        retired = "code_context_keep_steps"
+        patch = {key: item for key, item in value.items() if key != retired}
+        if "reset_fields" in patch:
+            patch["reset_fields"] = [
+                name for name in patch["reset_fields"] if name != retired
+            ]
+        return patch
 
 
 class InstanceSecretBindingSet(BaseModel):

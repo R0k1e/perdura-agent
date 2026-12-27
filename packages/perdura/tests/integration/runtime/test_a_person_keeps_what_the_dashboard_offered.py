@@ -88,6 +88,11 @@ _REASONS = (
         ".retention_max_traces",
         "It is retention_max_diagnostics.",
     ),
+    (
+        "settings/instance.*",
+        ".code_context_keep_steps",
+        "The observation window says how many steps stay.",
+    ),
     ("*.latest_unread_excerpt", "", "Shown where the work last moved."),
     ("*.unread_message_count", "", "Shown where the work last moved."),
 )
