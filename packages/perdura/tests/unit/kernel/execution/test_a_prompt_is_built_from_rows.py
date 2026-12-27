@@ -4,8 +4,12 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.notice.agent_context import (
+    AgentCapability,
+    AgentCapabilityMember,
+    AgentCapabilityMemberKind,
     AgentDataPlane,
     AgentDataPlaneContext,
     AgentDataPlaneContribution,
@@ -119,7 +123,52 @@ async def test_the_oldest_of_the_tail_is_left_out_only_over_the_input_limit(
         await context.close()
 
 
-async def test_two_contributions_with_the_same_title(tmp_path: Path) -> None:
+async def test_a_changed_handle_is_named_under_its_module(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        admission = await context.answers(await context.hears("Read the catalog"))
+
+        def facts(method: str) -> InferenceFacts:
+            return InferenceFacts(
+                capabilities=tuple(
+                    AgentCapability(
+                        kind="module",
+                        name=module,
+                        description=module,
+                        members=(
+                            AgentCapabilityMember(
+                                kind=AgentCapabilityMemberKind.HANDLE,
+                                name="RecordHandle",
+                                members=(
+                                    AgentCapabilityMember(
+                                        kind=AgentCapabilityMemberKind.METHOD,
+                                        name=action,
+                                    ),
+                                ),
+                            ),
+                        ),
+                    )
+                    for module, action in (("ledger", method), ("archive", "retrieve"))
+                )
+            )
+
+        original = await _rendered(context, admission, facts=facts("read"))
+        await context.store.step(
+            lambda tx: tx.put(
+                sections_head(tx).model_copy(update={"prefix": original.sending.prefix})
+            )
+        )
+        changed = await _rendered(context, admission, facts=facts("reconcile"))
+        assert "reconcile" in _tail(changed)
+        assert "retrieve" not in _tail(changed)
+    finally:
+        await context.close()
+
+
+@pytest.mark.parametrize("second_owner", ["one", "two"])
+async def test_two_contributions_with_the_same_title(
+    tmp_path: Path, second_owner: str
+) -> None:
     context = await open_lived_context(tmp_path / "context.db")
     try:
         admission = await context.answers(await context.hears("Read the rules"))
@@ -136,7 +185,10 @@ async def test_two_contributions_with_the_same_title(tmp_path: Path) -> None:
                         AgentDataPlaneContribution(
                             kind="rules", title="Rules", owner=owner, body=body
                         )
-                        for owner, body in (("one", first), ("two", "Second rule"))
+                        for owner, body in (
+                            ("one", first),
+                            (second_owner, "Second rule"),
+                        )
                     ),
                 )
             )
@@ -149,7 +201,7 @@ async def test_two_contributions_with_the_same_title(tmp_path: Path) -> None:
         )
         changed = await _rendered(context, admission, facts=facts("Revised first rule"))
         assert "Revised first rule" in _tail(changed)
-        assert "Second rule" not in _tail(changed)
+        assert ("Second rule" in _tail(changed)) == (second_owner == "one")
     finally:
         await context.close()
 

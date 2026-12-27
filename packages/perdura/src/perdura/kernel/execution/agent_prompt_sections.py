@@ -1,5 +1,6 @@
 """The notation each rendered section declares beside its content."""
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 from perdura.abi.notice.agent_context import AgentDataPlaneSection
@@ -33,11 +34,14 @@ class PromptSection:
             entry.text for entry in self.entries
         )
 
-    def named(self) -> dict[str, str]:
-        return {
-            f"[{self.title}] {entry.name}": f"[{self.title}]\n{entry.text}"
-            for entry in self.entries
-        }
+
+def named_entries(sections: tuple[PromptSection, ...]) -> dict[str, str]:
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for section in sections:
+        for entry in section.entries:
+            name = f"[{section.title}] {entry.name}"
+            grouped[name].append(f"[{section.title}]\n{entry.text}")
+    return {name: "\n\n".join(texts) for name, texts in grouped.items()}
 
 
 def changes(

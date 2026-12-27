@@ -113,6 +113,7 @@ from perdura.kernel.execution.agent_prompt_sections import (
     PromptSection,
     changes,
     me_binding,
+    named_entries,
 )
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
@@ -865,9 +866,7 @@ def _freeze(
     sections: tuple[PromptSection, ...],
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
-    parts = {
-        name: text for section in sections for name, text in section.named().items()
-    }
+    parts = named_entries(sections)
     if previous is None or view.head.refresh:
         prefix = PromptPrefix(
             program=program,

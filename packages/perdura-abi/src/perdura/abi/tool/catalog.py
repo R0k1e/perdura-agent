@@ -742,7 +742,9 @@ def capability_catalog(
         for member in owner.members:
             if member.kind is AgentCapabilityMemberKind.HANDLE:
                 lines = type_rows(member, "  " * (owner_depth + 1), labelled=True)
-                entries.append(CatalogEntry(member.name, tuple(lines)))
+                entries.append(
+                    CatalogEntry(f"{owner.name}.{member.name}", tuple(lines))
+                )
 
     for capability in capabilities:
         rows: list[str] = []

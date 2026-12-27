@@ -79,7 +79,11 @@ from perdura.kernel.execution.agent_prompt_instruction_entries import (
     instruction_section,
     skill_instruction_entry,
 )
-from perdura.kernel.execution.agent_prompt_sections import PromptEntry, changes
+from perdura.kernel.execution.agent_prompt_sections import (
+    PromptEntry,
+    changes,
+    named_entries,
+)
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
     is_first_inference,
@@ -338,12 +342,13 @@ class ContextInferenceFacts:
             skills = self.runtime.capabilities.skills_for_configuration(
                 configuration=inference.configuration, pins=pins
             )
-            return instruction_section(
+            section = instruction_section(
                 tuple(
                     skill_instruction_entry(name=item.name, content=item.content)
                     for item in skills
                 )
-            ).named()
+            )
+            return named_entries((section,))
 
         before = {name: sha256_hex(text) for name, text in entries(previous).items()}
         return changes(before, entries(current))
