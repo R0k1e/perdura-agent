@@ -85,6 +85,7 @@ from perdura.kernel.instance.webhooks import (
     AttachWebhookEventTarget,
     DetachWebhookEventTarget,
     InstanceWebhookState,
+    WebhookEndpointRecord,
     WebhookEventTarget,
 )
 from perdura.kernel.messaging.command import Command
@@ -94,7 +95,6 @@ from perdura.primitive.identities import (
     CommandId,
     ContextId,
     LogPosition,
-    MessageId,
     OccurredAt,
     RunId,
 )
@@ -2845,8 +2845,8 @@ class EventSourceBindingRuntime:
         await self._reconcile_webhooks(context_id)
 
     async def _reconcile_webhooks(self, context_id: ContextId) -> None:
-        registered_endpoints = {
-            str(endpoint.config.endpoint_id)
+        endpoints = {
+            str(endpoint.config.endpoint_id): endpoint
             for endpoint in self._runtime.webhook_state.endpoints
         }
         desired = {
@@ -2854,62 +2854,60 @@ class EventSourceBindingRuntime:
             for endpoint_id, subscription_id in await self._runtime.read(
                 context_id, webhook_subscriptions
             )
-            if endpoint_id in registered_endpoints
+            if endpoint_id in endpoints
         }
         actual = {
             (
                 str(endpoint.config.endpoint_id),
                 str(target.subscription_id),
             )
-            for endpoint in self._runtime.webhook_state.endpoints
+            for endpoint in endpoints.values()
             for target in endpoint.config.targets
             if target.context_id == context_id
         }
         for endpoint_id, subscription_id in sorted(desired - actual):
             await self._submit_webhook_target(
-                AttachWebhookEventTarget(
-                    endpoint_id=endpoint_id,
-                    target=WebhookEventTarget(
-                        context_id=context_id,
-                        subscription_id=SubscriptionId(str(subscription_id)),
-                    ),
-                    message_id=MessageId(
-                        f"event-webhook-attach:{context_id}:{subscription_id}"
-                    ),
-                    occurred_at=self._runtime.command_time(),
-                ),
-                attach=True,
+                endpoints[endpoint_id], context_id, subscription_id, attach=True
             )
         for endpoint_id, subscription_id in sorted(actual - desired):
             await self._submit_webhook_target(
-                DetachWebhookEventTarget(
-                    endpoint_id=endpoint_id,
-                    target=WebhookEventTarget(
-                        context_id=context_id,
-                        subscription_id=SubscriptionId(subscription_id),
-                    ),
-                    message_id=MessageId(
-                        f"event-webhook-detach:{context_id}:{subscription_id}"
-                    ),
-                    occurred_at=self._runtime.command_time(),
-                ),
+                endpoints[endpoint_id],
+                context_id,
+                SubscriptionId(subscription_id),
                 attach=False,
             )
 
     async def _submit_webhook_target(
         self,
-        data: AttachWebhookEventTarget | DetachWebhookEventTarget,
+        endpoint: WebhookEndpointRecord,
+        context_id: ContextId,
+        subscription_id: SubscriptionId,
         *,
         attach: bool,
     ) -> None:
-        command_name = (
-            ATTACH_WEBHOOK_EVENT_TARGET if attach else DETACH_WEBHOOK_EVENT_TARGET
+        name = ATTACH_WEBHOOK_EVENT_TARGET if attach else DETACH_WEBHOOK_EVENT_TARGET
+        command_id = CommandId(
+            derive_intent_digest(
+                name,
+                endpoint.registered_message_id,
+                str(endpoint.targets_changed_by),
+                context_id,
+                subscription_id,
+            )
         )
+        change = AttachWebhookEventTarget if attach else DetachWebhookEventTarget
         await self._runtime.submit_instance(
             Command(
-                command_id=CommandId(str(data.message_id)),
-                name=command_name,
-                data=data,
+                command_id=command_id,
+                name=name,
+                data=change(
+                    endpoint_id=endpoint.config.endpoint_id,
+                    target=WebhookEventTarget(
+                        context_id=context_id, subscription_id=subscription_id
+                    ),
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=self._runtime.command_time(),
+                ),
             )
         )
 

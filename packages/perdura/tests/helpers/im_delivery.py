@@ -1,10 +1,18 @@
 """Explicit synthetic SDK account identity for delivery boundary fixtures."""
 
-from perdura.abi.plugin.gateway import IMAccountPermissionIdentity
+from perdura.abi.plugin.gateway import GatewayProfileId, IMAccountPermissionIdentity
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import MessagingAccountPermissionObject
 from perdura.kernel.communication.messages import PreparedAccountDeliveryBinding
 from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
+from perdura.primitive.identities import ContextId
+
+
+def connected_for_delivery(
+    context_id: ContextId, profile_id: GatewayProfileId, owner: IMProfileOwner
+) -> bool:
+    """These provider doubles are connected before the first send."""
+    return False
 
 
 def prepared_im_delivery_binding(

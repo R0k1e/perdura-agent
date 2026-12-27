@@ -27,6 +27,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.person_at_the_host import Json, Person
 from helpers.power_loss import Drive
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -42,6 +43,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import SubscriptionAction
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution import run_event_operations
 from perdura.infra.runtime.webhook_delivery_supervisor import WebhookDeliverySupervisor
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -49,6 +51,9 @@ from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
 from perdura.kernel.context.rows import NOTE
 from perdura.kernel.instance.webhook_delivery_state import WebhookTargetOutcomeStatus
+from perdura.kernel.instance.webhooks import ATTACH_WEBHOOK_EVENT_TARGET
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId, MessageId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -278,6 +283,94 @@ async def test_a_webhook_code_registered_runs_its_function(
             await _subscription_ran(host, context, 1, "the delivery to run")
     order = context_workspace_root(tmp_path, context) / "order.json"
     assert json.loads(order.read_text()) == {"order": "42"}
+
+
+async def test_a_resumed_webhook_fires_once_per_delivery_across_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.yml").write_text(
+        f"public_base_url: {_PUBLIC_BASE}\n"
+        "runtime:\n  execution:\n    max_code_runs_without_progress: 1\n"
+    )
+    listen = _LISTEN_FOR_ORDERS.replace(
+        '    import json\n    (me.workspace / "order.json")',
+        '    if event["payload"]["order"] == "bad":\n'
+        '        raise ValueError("bad order")\n'
+        '    import json\n    (me.workspace / "order.json")',
+    )
+    turns = (code_tool_turn("Listen for orders.", listen), *("Noted.",) * 8)
+    submit = ContextHostRuntime.submit_instance
+    replayed = anyio.Event()
+
+    async def repeat_attach(
+        runtime: ContextHostRuntime, command: Command
+    ) -> AppendReceipt:
+        receipt = await submit(runtime, command)
+        if command.name == ATTACH_WEBHOOK_EVENT_TARGET:
+            assert await submit(runtime, command) == receipt
+            replayed.set()
+        return receipt
+
+    async def deliver(host: LaneHost, order: str, count: int) -> None:
+        server = host_server_state(host.app)
+        prior = set(_received(host))
+        await _deliver(host, tmp_path, state, endpoint, order)
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while True:
+                deliveries = server.services.runtime.state.webhooks.deliveries
+                routed = [
+                    item
+                    for item in deliveries
+                    if item.received_message_id not in prior and item.routed_message_id
+                ]
+                if routed:
+                    break
+                await anyio.sleep(0.01)
+        assert len(deliveries) == count
+        assert [item.effect_count for item in routed] == [1]
+        finished = await _subscription_ran(host, context, count, order)
+        assert len(_subscription_runs(finished)) == count
+        path = context_workspace_root(tmp_path, context) / "order.json"
+        assert json.loads(path.read_text()) == {"order": order}
+
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            state, endpoint = await _listening(host, tmp_path)
+            context = state.record.context_id
+            person = Person(host)
+            await _deliver(host, tmp_path, state, endpoint, "bad")
+            failed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: bool(_subscription_runs(view))
+                and _subscription_runs(view)[0] is not None,
+                what="the first webhook action to end",
+            )
+            assert _subscription_runs(failed) == [CodeRunOutcome.FAILED]
+
+            async def paused() -> Json | None:
+                [row] = await person.rows(f"/ui-api/v1/contexts/{context}/events")
+                webhooks = host_server_state(host.app).services.runtime.state.webhooks
+                if (
+                    row["status"] == "paused"
+                    and not webhooks.endpoints[0].config.targets
+                ):
+                    return row
+                return None
+
+            event = await person.until(paused, "a paused and detached webhook")
+            monkeypatch.setattr(ContextHostRuntime, "submit_instance", repeat_attach)
+            await person.change(
+                "POST",
+                f"/ui-api/v1/contexts/{context}/events/{event['event_id']}/resume",
+            )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await replayed.wait()
+            [resumed] = await person.rows(f"/ui-api/v1/contexts/{context}/events")
+            assert resumed["status"] == "active"
+            await deliver(host, "42", 2)
+        async with open_lane_host(tmp_path) as host:
+            await deliver(host, "43", 3)
 
 
 def _received(host: LaneHost) -> list[MessageId]:

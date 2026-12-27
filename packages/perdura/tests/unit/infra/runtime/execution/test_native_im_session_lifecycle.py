@@ -7,7 +7,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import pytest
-from helpers.im_delivery import require_fixture_im_account
+from helpers.im_delivery import (
+    connected_for_delivery,
+    require_fixture_im_account,
+)
 from helpers.native_active_run import admit_active_run
 from helpers.native_im_run import (
     NativeCallPorts,
@@ -929,6 +932,8 @@ class _NoGatewaySpecs:
 
 class _GreetingTransport:
     """The provider SDK edge: the one double below the delivery port."""
+
+    defer_delivery = staticmethod(connected_for_delivery)
 
     def __init__(
         self, runtime, *, failure: str = "", possibly_delivered: bool = False

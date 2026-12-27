@@ -96,6 +96,9 @@ class WebhookEndpointRecord(BaseModel):
 
     config: WebhookEndpointConfig
     registered_message_id: MessageId
+    targets_changed_by: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class InstanceWebhookState(BaseModel):
@@ -374,7 +377,8 @@ def attach_webhook_event_target(
             "webhook target attach is already committed; "
             f"endpoint_id={data.endpoint_id!r} target={data.target!r}"
         )
-    tx.put(_with_targets(endpoint, (*endpoint.config.targets, data.target)))
+    targets = (*endpoint.config.targets, data.target)
+    tx.put(_with_targets(endpoint, targets, data.message_id))
     tx.fact(
         WEBHOOK_EVENT_TARGET_ATTACHED,
         WebhookEventTargetAttached(endpoint_id=data.endpoint_id, target=data.target),
@@ -391,7 +395,7 @@ def detach_webhook_event_target(
             "webhook target detach is not committed; "
             f"endpoint_id={data.endpoint_id!r} target={data.target!r}"
         )
-    tx.put(_with_targets(endpoint, targets))
+    tx.put(_with_targets(endpoint, targets, data.message_id))
     tx.fact(
         WEBHOOK_EVENT_TARGET_DETACHED,
         WebhookEventTargetDetached(endpoint_id=data.endpoint_id, target=data.target),
@@ -399,10 +403,14 @@ def detach_webhook_event_target(
 
 
 def _with_targets(
-    endpoint: WebhookEndpointRecord, targets: tuple[WebhookEventTarget, ...]
+    endpoint: WebhookEndpointRecord,
+    targets: tuple[WebhookEventTarget, ...],
+    message_id: MessageId,
 ) -> WebhookEndpointRecord:
     config = endpoint.config.model_copy(update={"targets": targets})
-    return endpoint.model_copy(update={"config": config})
+    return endpoint.model_copy(
+        update={"config": config, "targets_changed_by": message_id}
+    )
 
 
 __all__ = [

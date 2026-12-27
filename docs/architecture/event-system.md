@@ -57,7 +57,10 @@ no active explicit file Event holds no OS watch, and no database, environment
 or memory directory is watched. Generated and vendored trees inside a watched workspace
 are filtered out. Changes arrive already coalesced, so one batch costs one read
 of Context state before submitting `record.external_event_fire`. Webhook delivery
-is reconciled through the Instance webhook target state. None of these adapters
+is reconciled through the Instance webhook target state. An attachment or
+removal names the endpoint registration and the last committed target change.
+A retry of that change gets the same receipt. After a pause removes a target,
+Resume attaches it again under a new identity. None of these adapters
 owns a second event envelope, poller, or result store.
 
 An upgraded store can hold two kinds of action the Agent did not write. A

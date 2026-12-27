@@ -14,6 +14,7 @@ import httpx
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_view import view_context
+from helpers.im_delivery import connected_for_delivery
 from helpers.native_im_run import (
     NativeCallPorts,
     NativeIMRuntime,
@@ -832,6 +833,8 @@ class _OneTelegramAdapter:
 class _AuthorizedTelegramTransport:
     gateway: IMAdapterRuntime
     authorization: IMDeliveryUseCases
+
+    defer_delivery = staticmethod(connected_for_delivery)
 
     async def send_delivery(
         self,

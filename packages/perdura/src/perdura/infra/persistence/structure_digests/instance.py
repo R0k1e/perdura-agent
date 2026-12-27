@@ -62,7 +62,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="831ecdeae2b402a64e7ce3f9c87cb88a12f6affcdfaf51d275c6ac7aaf85bb6e"
     ),
     "webhook_endpoint": PersistedStructure(
-        digest="ba02576801c2b53170f5d4c1c4062692a65c3ed272be5a1a594ca60c5ffa484e"
+        digest="1ca9a8ef527fc3aa3c9b491ba8c414235ebb5403e685b7a1600db213493125ed"
     ),
     "webhook_delivery": PersistedStructure(
         digest="7c763aab2bcbed67744f3ce4e92d5e9295d9713c0e77fd0987eeb8025ce9572b"

@@ -9,7 +9,11 @@ from typing import cast
 
 import httpx
 import pytest
-from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.im_delivery import (
+    connected_for_delivery,
+    prepared_im_delivery_binding,
+    require_fixture_im_account,
+)
 from helpers.instance_rows import after_commands, instance_rows, run_command
 from helpers.instance_state import (
     build_empty_instance_settings,
@@ -374,6 +378,8 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
 class _FailingIMRuntime:
     calls: list[IMSendRequest] = field(default_factory=list)
     error: Exception = field(default_factory=lambda: TimeoutError("provider timeout"))
+
+    defer_delivery = staticmethod(connected_for_delivery)
 
     @property
     def permission_identity(self) -> IMAccountPermissionIdentity:

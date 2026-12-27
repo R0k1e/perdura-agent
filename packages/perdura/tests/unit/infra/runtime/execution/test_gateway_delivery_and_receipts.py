@@ -19,7 +19,11 @@ from helpers.context_view import ContextView
 from helpers.conversation_rows import state_facts
 from helpers.email_delivery import email_delivery_credentials
 from helpers.gateway_identity import NoGatewaySpecReads
-from helpers.im_delivery import prepared_im_delivery_binding, require_fixture_im_account
+from helpers.im_delivery import (
+    connected_for_delivery,
+    prepared_im_delivery_binding,
+    require_fixture_im_account,
+)
 from helpers.instance_rows import (
     instance_receipt,
     instance_rows,
@@ -442,6 +446,8 @@ class _IMCall:
 
 
 class _CapturingIM:
+    defer_delivery = staticmethod(connected_for_delivery)
+
     def __init__(self, *, status: IMSendStatus = IMSendStatus.SENT) -> None:
         self.calls: list[_IMCall] = []
         self._status = status
