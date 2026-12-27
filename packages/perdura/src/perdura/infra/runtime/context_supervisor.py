@@ -965,6 +965,12 @@ class ContextSupervisor:
         position = await self.read(context_id, lambda rows: rows.position)
         self._activity.publish_for_context(context_id, position).unwrap()
 
+    def wake_observers(self, context_id: ContextId) -> None:
+        """Reconcile this Context when a transport changes without a commit."""
+        position = self.open_position(context_id)
+        if position is not None and (hub := self._hubs.get(context_id)) is not None:
+            hub.publish(position).unwrap()
+
     def publish_live_hint(self, context_id: ContextId) -> None:
         """Tell readers a Context's live facts moved without a commit.
 

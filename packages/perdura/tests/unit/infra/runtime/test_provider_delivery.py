@@ -124,6 +124,11 @@ class _IMCall:
 
 
 class _IM:
+    def defer_delivery(
+        self, context_id: ContextId, profile_id: GatewayProfileId, owner: IMProfileOwner
+    ) -> bool:
+        return False
+
     def __init__(self, *, message_id: str = "provider-message-1") -> None:
         self.message_id = message_id
         self.calls: list[_IMCall] = []

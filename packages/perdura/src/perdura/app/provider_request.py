@@ -121,6 +121,10 @@ class ProviderSendPort(Protocol):
     @property
     def supports_idempotency(self) -> bool: ...
 
+    def defer(self, request: ProviderSendRequest) -> bool:
+        """Whether the provider will wake this Context when it can send."""
+        ...
+
     async def send(
         self, request: ProviderSendRequest, *, idempotency_key: str
     ) -> ProviderSendResult: ...

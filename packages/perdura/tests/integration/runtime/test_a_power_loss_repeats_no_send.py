@@ -6,7 +6,7 @@ What was on the drive when the power failed is all the next Host finds.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,11 +20,26 @@ from helpers.power_loss import Drive
 from helpers.queued_inference import configure_local_provider
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_chat_vendors import TelegramPhone
-from helpers.scripted_vendors import ScriptedVendors, VendorReply, VendorRequest
+from helpers.scripted_vendors import (
+    ScriptedVendors,
+    VendorReply,
+    VendorRequest,
+    json_reply,
+)
+from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.gateway.account_connection import (
+    AccountTransport,
+    open_account,
+)
+from perdura.infra.runtime.outbound_sends import OutboundSends
+from perdura.kernel.communication.message_commands import PostCommunicationMessage
 from perdura.kernel.context.rows import INPUT, OPERATION
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
 
@@ -145,6 +160,118 @@ async def test_a_reply_telegram_took_is_unknown_and_not_sent_again(
             assert after.operation_id == sent.operation_id
             assert after.outcome is OperationOutcome.OUTCOME_UNKNOWN
             await host.person.rests(context)
+    assert [row["text"] for row in phone.received].count("The answer.") == 1
+
+
+@pytest.mark.parametrize("restart", [True, False])
+async def test_a_reply_waits_for_the_saved_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    root, phone = tmp_path / "instance", TelegramPhone()
+    drive = Drive(root, tmp_path / "drive")
+    connecting, release = asyncio.Event(), asyncio.Event()
+    checked = asyncio.Event()
+    posted = asyncio.Event()
+    interrupted = asyncio.Event()
+    reconcile = OutboundSends.reconcile
+
+    def answer(request: VendorRequest) -> VendorReply:
+        if interrupted.is_set() and request.path.endswith("/getUpdates"):
+            return json_reply({"ok": False, "error_code": 401}, 401)
+        return phone.answer(request)
+
+    async def observed(
+        sends: OutboundSends,
+        context_id: ContextId,
+        *,
+        after_send: Callable[[ContextId], Awaitable[object]] | None = None,
+    ) -> OccurredAt | None:
+        if context_id != host.context or checked.is_set() or not posted.is_set():
+            return await reconcile(sends, context_id, after_send=after_send)
+        if not restart:
+            interrupted.set()
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await connecting.wait()
+            interrupted.clear()
+        due = await reconcile(sends, context_id, after_send=after_send)
+        checked.set()
+        return due
+
+    async def held[T: AccountTransport](adapter: T) -> T:
+        connecting.set()
+        await release.wait()
+        return await open_account(adapter)
+
+    async def check(host: _Host) -> None:
+        phone.belongs_to(host.person, str(host.context))
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await checked.wait()
+        assert connecting.is_set()
+        assert all(row["text"] != "The answer." for row in phone.received)
+        (queued,) = [row for row in await host.sends() if row not in earlier]
+        assert queued.phase is OperationPhase.REQUEST_COMMITTED, queued.outcome
+        release.set()
+        sent = await host.ended_send(earlier)
+        assert sent.outcome is OperationOutcome.SUCCEEDED
+        await host.person.rests(str(host.context))
+
+    with (
+        ScriptedVendors(tmp_path / "vendors", {phone.host: answer}) as vendors,
+        AgentScript() as script,
+    ):
+        await configure_local_provider(root, script.port, monkeypatch)
+        vendors.route(monkeypatch)
+        async with _host(root) as host:
+            context = str(host.context)
+            phone.belongs_to(host.person, context)
+            await _connect(host, phone, script)
+            earlier = await host.sends()
+            script.when("Answer me", _REPLY)
+            submit = ContextSupervisor.submit
+
+            async def cut(
+                runtime: ContextSupervisor,
+                context_id: ContextId,
+                command: Command,
+                *,
+                deadline: LocalDeadline,
+            ) -> AppendReceipt:
+                receipt = await submit(runtime, context_id, command, deadline=deadline)
+                if (
+                    isinstance(command.data, PostCommunicationMessage)
+                    and command.data.message.reply_to
+                ):
+                    if restart:
+                        drive.fail()
+                    posted.set()
+                return receipt
+
+            if restart:
+                drive.attach(monkeypatch)
+            else:
+                monkeypatch.setattr(OutboundSends, "reconcile", observed)
+                monkeypatch.setattr(
+                    "perdura.infra.runtime.gateway.im_adapter_coordinator.open_account",
+                    held,
+                )
+            with monkeypatch.context() as patch:
+                patch.setattr(ContextSupervisor, "submit", cut)
+                phone.writes("Answer me")
+                if restart:
+                    await host.ended_send(earlier)
+                    assert posted.is_set()
+                    phone.received.clear()
+                else:
+                    await check(host)
+        if restart:
+            drive.restore()
+            monkeypatch.setattr(OutboundSends, "reconcile", observed)
+            monkeypatch.setattr(
+                "perdura.infra.runtime.gateway.im_adapter_coordinator.open_account",
+                held,
+            )
+            async with _host(root) as restarted:
+                await check(restarted)
     assert [row["text"] for row in phone.received].count("The answer.") == 1
 
 

@@ -377,6 +377,7 @@ def compose_im_services(
         ),
         registry_factory=scoped_im_registry,
         context_is_open=_context_is_open(context.actors),
+        wake_context=context.actors.wake_observers,
     )
     setup.bind_profile_activator(scoped_im_runtime)
     setup.bind_im_presence(scoped_im_runtime)

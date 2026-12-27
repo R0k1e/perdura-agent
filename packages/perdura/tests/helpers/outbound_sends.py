@@ -152,6 +152,9 @@ class AnsweringGateway:
 
     supports_idempotency = False
 
+    def defer(self, request: ProviderSendRequest) -> bool:
+        return False
+
     def __init__(
         self, *answers: ProviderSendResult | Callable[[], Awaitable[ProviderSendResult]]
     ) -> None:

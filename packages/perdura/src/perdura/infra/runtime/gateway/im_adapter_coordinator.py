@@ -352,6 +352,12 @@ class _Reconnect:
     profile: GatewayProfile
     settings: object
     cancel_scope: anyio.CancelScope
+    waiters: dict[ContextId, Callable[[], None]] = field(default_factory=dict)
+
+    def wake_senders(self) -> None:
+        for wake in self.waiters.values():
+            wake()
+        self.waiters.clear()
 
 
 @dataclass(frozen=True)
@@ -544,6 +550,7 @@ class IMAdapterRuntime(IMTransportControlPort):
             finally:
                 if self._reconnects.get(profile.profile_id) is started:
                     del self._reconnects[profile.profile_id]
+                    started.wake_senders()
                 ended.set()
 
         self._require_task_group().start_soon(go_on)
@@ -722,6 +729,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                 credentials=credentials,
             )
             self._live[profile.profile_id] = live
+            if (pending := self._reconnects.get(profile.profile_id)) is not None:
+                pending.wake_senders()
             task_group.start_soon(self._consume, live)
             await live.started.wait()
         except BaseException as error:
@@ -900,6 +909,32 @@ class IMAdapterRuntime(IMTransportControlPort):
             + "This carrier has no approval buttons. A chat reply does not grant authority."
         )
 
+    def defer_delivery(
+        self,
+        profile_id: GatewayProfileId,
+        context_id: ContextId,
+        wake: Callable[[], None],
+    ) -> bool:
+        """Join the connection in progress without starting a provider attempt."""
+        pending = self._reconnects.get(profile_id)
+        if (
+            pending is None
+            or profile_id in self._missing_dependency
+            or self._ready_adapter(profile_id) is not None
+        ):
+            return False
+        pending.waiters[context_id] = wake
+        return True
+
+    def _ready_adapter(self, profile_id: GatewayProfileId) -> _LiveAdapter | None:
+        live = self._live.get(profile_id)
+        if (
+            live is None
+            or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
+        ):
+            return None
+        return live
+
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -920,7 +955,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 "IMAdapterRuntime.send_delivery requires an IM EndpointId; "
                 f"endpoint_id={endpoint_id!r}"
             )
-        live = self._live.get(profile_id)
+        live = self._ready_adapter(profile_id)
         if (
             live is None
             or live.profile.owner != profile_owner
@@ -977,10 +1012,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 ) from error
             # Current lineage acquisition may await. A replacement transport
             # cannot inherit the original adapter's authenticated identity.
-            if (
-                self._live.get(profile_id) is not live
-                or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
-            ):
+            if self._ready_adapter(profile_id) is not live:
                 raise ProviderDeliveryError(
                     ProviderDeliveryFailure(
                         category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
@@ -1064,10 +1096,7 @@ class IMAdapterRuntime(IMTransportControlPort):
                 ),
                 raw={},
             )
-        if (
-            self._live.get(profile_id) is not live
-            or live.lifecycle.status is not GatewayProfileRuntimeStatus.READY
-        ):
+        if self._ready_adapter(profile_id) is not live:
             raise ProviderDeliveryError(
                 ProviderDeliveryFailure(
                     category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
@@ -1300,6 +1329,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         pending = self._reconnects.pop(profile_id, None)
         if pending is not None:
             pending.cancel_scope.cancel()
+            pending.wake_senders()
 
     async def _reconnect(self, pending: _Reconnect, reason: str) -> None:
         """Reconnect a failed connection with the shared backoff, telling its Contexts.
@@ -1345,6 +1375,7 @@ class IMAdapterRuntime(IMTransportControlPort):
         finally:
             if self._reconnects.get(profile.profile_id) is pending:
                 del self._reconnects[profile.profile_id]
+                pending.wake_senders()
 
     def _notices(self, profile: GatewayProfile) -> SourceNotices:
         notices = self._source_notices.get(profile.profile_id)
@@ -1945,9 +1976,11 @@ class ScopedIMRuntimeSupervisor:
         delivery_authorizer: IMDeliveryAuthorizer,
         discovery_records: Callable[[], tuple[IMDiscoveryRecord, ...]],
         context_is_open: Callable[[ContextId], bool],
+        wake_context: Callable[[ContextId], None],
     ) -> None:
         self._registry = registry
         self._context_is_open = context_is_open
+        self._wake_context = wake_context
         self._registry_factory = registry_factory
         self._ingress_queues = ingress_queues
         self._public_base_url = public_base_url
@@ -2150,6 +2183,20 @@ class ScopedIMRuntimeSupervisor:
             profile_id=profile_id, owner=owner
         )
 
+    def defer_delivery(
+        self, context_id: ContextId, profile_id: GatewayProfileId, owner: IMProfileOwner
+    ) -> bool:
+        transport = self._delivery_transport(owner)
+        return transport is not None and transport.defer_delivery(
+            profile_id, context_id, partial(self._wake_context, context_id)
+        )
+
+    def _delivery_transport(self, owner: IMProfileOwner) -> IMAdapterRuntime | None:
+        if owner.scope is OwnerScopeKind.INSTANCE:
+            return self._instance_transport
+        holder = self._holders.get(_runtime_owner_key(owner))
+        return None if holder is None else holder.transport
+
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -2169,16 +2216,15 @@ class ScopedIMRuntimeSupervisor:
                 "ScopedIMRuntimeSupervisor.send_delivery requires an IM endpoint; "
                 f"endpoint_id={endpoint_id!r}"
             )
-        transport = (
-            self._instance_transport
-            if profile_owner.scope is OwnerScopeKind.INSTANCE
-            else self._holder_for_owner(profile_owner).transport
-        )
-        if (
-            transport.profile_status(profile_id)
-            is not GatewayProfileRuntimeStatus.READY
-        ):
-            raise RuntimeError("The exact IM profile owner has no ready transport")
+        transport = self._delivery_transport(profile_owner)
+        if transport is None:
+            raise ProviderDeliveryError(
+                ProviderDeliveryFailure(
+                    category=DeliveryErrorCategory.TRANSPORT_UNAVAILABLE,
+                    detail="The IM profile owner has no live transport",
+                    possibly_delivered=False,
+                )
+            )
         return await transport.send_delivery(
             request,
             context_id=context_id,

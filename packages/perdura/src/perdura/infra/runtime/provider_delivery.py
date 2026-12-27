@@ -80,6 +80,10 @@ from perdura.primitive.identities import ContextId
 
 
 class IMProviderSendPort(Protocol):
+    def defer_delivery(
+        self, context_id: ContextId, profile_id: GatewayProfileId, owner: IMProfileOwner
+    ) -> bool: ...
+
     async def send_delivery(
         self,
         request: IMSendRequest,
@@ -170,6 +174,17 @@ class _IMDeliveryPort:
     @property
     def supports_idempotency(self) -> bool:
         return self._spec.delivery_supports_idempotency
+
+    def defer(self, request: ProviderSendRequest) -> bool:
+        target = request.provider_target
+        return (
+            isinstance(target, ImDeliveryTarget)
+            and target.profile_id is not None
+            and target.profile_owner is not None
+            and self._runtime.defer_delivery(
+                request.context_id, target.profile_id, target.profile_owner
+            )
+        )
 
     async def send(
         self,
@@ -271,6 +286,9 @@ class _IMDeliveryPort:
 
 
 class _EmailDeliveryPort:
+    def defer(self, request: ProviderSendRequest) -> bool:
+        return False
+
     def __init__(self, runtime: EmailProviderSendPort) -> None:
         self._runtime = runtime
 
@@ -347,6 +365,9 @@ class _EmailDeliveryPort:
 
 
 class _UnsupportedDeliveryPort:
+    def defer(self, request: ProviderSendRequest) -> bool:
+        return False
+
     def __init__(self, provider: str) -> None:
         self._provider = provider
 

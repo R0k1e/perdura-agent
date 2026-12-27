@@ -147,19 +147,17 @@ class OutboundSends:
                 )
                 waits: list[OccurredAt] = []
                 for send in waiting:
-                    due = await self._attempt_when_due(current, send)
-                    if due is None:
+                    if await self._attempt_when_due(current, send, waits):
                         if after_send is not None:
                             await after_send(context_id)
                         break
-                    waits.append(due)
                 else:
                     return min(waits, default=None)
 
     async def _attempt_when_due(
-        self, current: ContextNow, send: Send
-    ) -> OccurredAt | None:
-        """Make one attempt, or answer when this send may be tried."""
+        self, current: ContextNow, send: Send, waits: list[OccurredAt]
+    ) -> bool:
+        """Whether the send advanced. A connection wakes its own waiters."""
 
         context_id, target = current.record.context_id, send.delivery.provider_target
         row = EffectRow(
@@ -178,7 +176,7 @@ class OutboundSends:
                 if self._providers(target).supports_idempotency
                 else _failed(_INTERRUPTED)
             )
-            return None
+            return True
         now = self._runtime.command_time()
         provider = delivery_provider_name(target)
         breaker = self._breakers.setdefault((context_id, provider), _Breaker())
@@ -187,7 +185,8 @@ class OutboundSends:
             breaker.opened_until or OccurredAt(0),
         )
         if due > now:
-            return due
+            waits.append(due)
+            return False
         await self._transports.prepare(current, target)
         policy = self._transports(provider, state=current, target=target)
         # All that can go wrong before the provider is asked goes wrong before the
@@ -209,7 +208,7 @@ class OutboundSends:
                     )
                 )
             )
-            return None
+            return True
         except (LookupError, OSError, ResourceNotRegistered) as error:
             await row.end(
                 _failed(
@@ -219,11 +218,13 @@ class OutboundSends:
                     )
                 )
             )
-            return None
+            return True
         bulkhead = self._bulkheads.setdefault(
             provider, anyio.Semaphore(policy.bulkhead_max_concurrency)
         )
         async with bulkhead:
+            if self._providers(target).defer(request):
+                return False
             await row.start(None)
             result = await self._ask(request, policy)
         finished = self._runtime.command_time()
@@ -238,7 +239,7 @@ class OutboundSends:
                     repeatable=self._providers(target).supports_idempotency,
                 )
             )
-        return None
+        return True
 
     @staticmethod
     def _stage(
