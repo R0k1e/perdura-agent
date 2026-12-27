@@ -9,6 +9,10 @@ nothing.
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
 
 import anyio
@@ -31,10 +35,14 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
 from perdura.infra.persistence.message_log.format_identity import (
     PERSISTENCE_FORMAT_REVISION,
 )
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_records,
+)
 from perdura.kernel.context.delegation import WORK_IDLE_REMINDED, WorkIdleReminded
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.inbox.next_inference import forgotten_work
 from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.json import canonical_json
 
 pytestmark = pytest.mark.anyio
 
@@ -147,6 +155,55 @@ def _reminded(state: ContextView) -> list[WorkIdleReminded]:
         WorkIdleReminded.model_validate(entry.body)
         for entry in state.inputs_named(WORK_IDLE_REMINDED)
     ]
+
+
+async def test_a_card_of_an_ended_run_no_longer_holds_the_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lived = LivedInstance(tmp_path, monkeypatch)
+    watching = ContextId(lived.ids["watch_id"])
+    store = context_store_path(lived.root, watching)
+    with closing(sqlite3.connect(store)) as connection, connection:
+        (card,) = (
+            record
+            for record in released_records(connection, "context.communication_message")
+            if json.loads(record.body)["content"]["kind"] == "interaction_request"
+        )
+        (run,) = (
+            record
+            for record in released_records(connection, "context.execution")
+            if record.key == json.loads(card.body)["content"]["run_id"]
+        )
+        ended = canonical_json(
+            {
+                **run.fields,
+                "phase": "succeeded",
+                "settled_at": run.fields["transitioned_at"],
+                "wait_reason": None,
+                "wait_message_ids": [],
+            }
+        )
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+            "WHERE partition = 'context.execution' AND record_key = ?",
+            (ended, sha256(ended.encode()).hexdigest(), run.key),
+        )
+
+    with DelegatedWorkInference(*["Seen."] * 12, tasks={}) as inference:
+        await configure_local_provider(lived.root, inference.port, monkeypatch)
+        async with lived.opened() as host:
+            server = host_server_state(host.app)
+            await converse(host, str(watching), "What remains?")
+            state = await wait_for_context_state(
+                server,
+                context_id=watching,
+                predicate=lambda view: bool(_reminded(view)) and parked(view),
+                what="the Agent to hear of its unfinished work",
+            )
+    (item,) = (item for item in state.open_work if item.goal == "Wait for the answer")
+    assert item.waiting_for is None
+    (reminder,) = _reminded(state)
+    assert item.work_item_id in reminder.open_work_item_ids
 
 
 async def test_an_agent_that_rested_before_the_upgrade_is_not_reminded(

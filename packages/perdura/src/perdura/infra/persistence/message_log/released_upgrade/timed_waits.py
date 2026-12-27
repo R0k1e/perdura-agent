@@ -350,17 +350,29 @@ def carry_timed_waits(connection: sqlite3.Connection) -> None:
         return
     now = OccurredAt(time())
     wakes = _wakes(connection)
-    _declare_waits(connection)
     for wake in wakes:
         _register(connection, ContextId(owner.owner_id), wake, now)
 
 
-def _declared(connection: sqlite3.Connection, wait: _Wait) -> WorkWait | None:
+class _Awaiting(_Shape):
+    run_id: str | None = None
+
+
+class _Posted(_Shape):
+    message_id: str
+    content: _Awaiting
+
+
+def _declared(
+    connection: sqlite3.Connection, wait: _Wait, closed: frozenset[str]
+) -> WorkWait | None:
     """The wait a WorkItem can declare: one Message, or one open hand-off."""
 
     if len(wait.wait.matches) != 1:
         return None
     (match,) = wait.wait.matches
+    if match.reply_to in closed:
+        return None
     if match.reply_to is not None:
         return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=match.reply_to)
     if match.awaited_identity is None or match.awaited_identity.context_id is None:
@@ -371,15 +383,26 @@ def _declared(connection: sqlite3.Connection, wait: _Wait) -> WorkWait | None:
     return WorkWait(kind=WorkWaitKind.WORK_ITEM, target_id=str(handed))
 
 
-def _declare_waits(connection: sqlite3.Connection) -> None:
-    """Put each wait in its current form; a timer or a subscription holds the rest."""
+def declare_waits(connection: sqlite3.Connection) -> None:
+    """Only a card that still names a Run after conversion is closed."""
 
-    for record in tuple(released_records(connection, RetiredPartition.WORK_ITEM)):
+    items = tuple(released_records(connection, RetiredPartition.WORK_ITEM))
+    if not items:
+        return
+    closed = frozenset(
+        posted.message_id
+        for record in released_records(
+            connection, RetiredPartition.COMMUNICATION_MESSAGE
+        )
+        if (posted := _Posted.model_validate_json(record.body)).content.run_id
+        is not None
+    )
+    for record in items:
         fields = record.fields
         if "active_wait" in fields:
             held = _Item.model_validate_json(record.body).active_wait
             del fields["active_wait"]
-            declared = None if held is None else _declared(connection, held)
+            declared = None if held is None else _declared(connection, held, closed)
             if declared is not None:
                 fields["waiting_for"] = declared.model_dump(mode="json")
             rewrite_record(connection, RetiredPartition.WORK_ITEM, record.key, fields)
@@ -497,4 +520,4 @@ def _register(
         )
 
 
-__all__ = ["carry_timed_waits"]
+__all__ = ["carry_timed_waits", "declare_waits"]
