@@ -281,8 +281,8 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the format released builds wrote
-and the upgrade baseline. Revision 8 is the current one, reached by one step
-(`released_upgrade`); revisions 2 to 7 were development revisions, and a store
+and the upgrade baseline. Revision 7 is the current one, reached by one step
+(`released_upgrade`); revisions 2 to 6 were development revisions, and a store
 at one of them is refused with the instruction to open a copy a released build
 left. Until a release ships the current revision, a change to the stored format
 moves the current revision and changes that one step; it adds no step.
