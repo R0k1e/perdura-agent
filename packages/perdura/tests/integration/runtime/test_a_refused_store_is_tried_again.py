@@ -229,8 +229,11 @@ async def test_a_store_refused_without_a_reason_is_not_called_damaged(
             revision = await _revision(host, workspace)
             store.rename(aside)
             store.mkdir()
-            read = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
-            assert _refusal(read) == _cause(workspace, "store_not_opened")
+            # Facts read before answer the page of the workspace by themselves,
+            # until a page that asks the store is refused.
+            for page in ("/progress", ""):
+                read = await host.http.get(f"/ui-api/v1/contexts/{workspace}{page}")
+                assert _refusal(read) == _cause(workspace, "store_not_opened")
             refused = await _change(host, workspace, "Keep minutes.", revision)
             assert _refusal(refused) == _cause(workspace, "store_not_opened")
             assert await _stated(host) is not None

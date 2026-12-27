@@ -40,8 +40,7 @@ from perdura.infra.config.paths import instance_config_path
 from perdura.infra.diagnostics.bundle import (
     DiagnosticManifest,
     DiagnosticRedactionStatus,
-    build_diagnostic_bundle,
-    write_diagnostic_bundle,
+    write_inference_diagnostic_bundle,
 )
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -439,14 +438,14 @@ async def _abort_observation(root: Path, monkeypatch: pytest.MonkeyPatch) -> Jso
         dumps = _core_dumps(store_root, context_id)
         assert len(dumps) == 1, dumps
         output = root / "diagnosis.zip"
-        bundle = await anyio.to_thread.run_sync(
-            lambda: build_diagnostic_bundle(
-                store_root=store_root,
-                context_id=str(context_id),
-                run_id=str(execution),
-            )
+        # As the Dashboard writes the diagnosis a person downloads.
+        await anyio.to_thread.run_sync(
+            write_inference_diagnostic_bundle,
+            store_root,
+            context_id,
+            execution,
+            output,
         )
-        write_diagnostic_bundle(bundle, output)
     with ZipFile(output) as archive:
         members = sorted(archive.namelist())
         core_dumps_bytes = archive.read("core-dumps.json")

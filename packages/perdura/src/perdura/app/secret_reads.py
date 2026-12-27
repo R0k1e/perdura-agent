@@ -105,6 +105,30 @@ def from_store(name: Hashable, read: Callable[[], StoredValues]) -> StoredValues
     raise SecretReadOnEventLoop(asked)
 
 
+def load_beside_the_loop(name: Hashable, load: Callable[[], object]) -> None:
+    """Let a thread run ``load`` before an attempt on the event loop goes on.
+
+    The attempt begins again, as for a value of the store, and meets here what
+    ``load`` raised. Code that no attempt can repeat goes on at once and loads
+    where it stands.
+    """
+
+    use = _USE.get()
+    if use is None or use.repeats is None or not _on_event_loop():
+        return
+    if use.repeats is not asyncio.current_task():
+        return
+
+    def loaded() -> StoredValues:
+        load()
+        return ()
+
+    asked = _Stored(name, loaded)
+    if asked not in use.answers:
+        raise _NotRead(asked)
+    use.answers[asked].result()
+
+
 def released_read[T](read: Callable[[], T]) -> T:
     """``read`` for a synchronous port that Plugins call on the event loop.
 
@@ -267,6 +291,7 @@ __all__ = [
     "SecretStoreDidNotAnswer",
     "from_store",
     "keeping_secrets",
+    "load_beside_the_loop",
     "off_the_event_loop",
     "read_secrets",
     "released_read",

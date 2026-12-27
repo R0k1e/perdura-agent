@@ -389,6 +389,10 @@ reconnect takes it over, so the Host, the Context and the other accounts go on.
 A later restoration leaves an account to its running reconnect, unless its
 credentials or saved settings changed: those are tried at once.
 
+The first connection of a platform may import a large SDK. A thread does that,
+then the attempt that builds the adapter begins again, so the Host answers
+meanwhile. The adapter itself is built on the event loop.
+
 An account whose Plugin packages are missing is not tried again in this Host,
 because only a restart takes up installed packages. Its Contexts are told of it as
 of any other outage, and of its end by the Host that connects it.

@@ -1,12 +1,14 @@
 """The unchanged Feishu SDK connects with an address and a bot the Host read.
 
 Feishu answers at its own address on this machine; the websocket it names is a
-loopback server.
+loopback server. Loading the SDK takes seconds, which the Host does in a thread.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from threading import get_ident
+from types import ModuleType
 
 import anyio
 import pytest
@@ -19,6 +21,8 @@ from helpers.scripted_vendors import (
     VendorRequest,
     json_reply,
 )
+from perdura.abi.plugin.module_reference import PluginModulePackage
+from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from websockets.asyncio.server import ServerConnection, serve
 
 pytestmark = pytest.mark.anyio
@@ -33,6 +37,15 @@ async def test_an_account_connects_and_knows_its_bot(
     store = tmp_path / "instance"
     seed_v014_feishu_store(store)
     connected = anyio.Event()
+    load_module = PLUGIN_MODULE_LOADER.load_module
+    loaded_on: list[int] = []
+
+    def load(package: PluginModulePackage, module: str) -> ModuleType:
+        if module == "live_adapter":
+            loaded_on.append(get_ident())
+        return load_module(package, module)
+
+    monkeypatch.setattr(PLUGIN_MODULE_LOADER, "load_module", load)
 
     async def hold(connection: ServerConnection) -> None:
         connected.set()
@@ -63,7 +76,13 @@ async def test_an_account_connects_and_knows_its_bot(
             async with open_lane_host(store) as host:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await connected.wait()
-                [account] = (
-                    await host.http.get("/ui-api/v1/plugins/im/presence")
-                ).json()
+                    # Feishu sees the connection before the Host lists it.
+                    while not (
+                        listed := (
+                            await host.http.get("/ui-api/v1/plugins/im/presence")
+                        ).json()
+                    ):
+                        await anyio.sleep(0.02)
+                [account] = listed
                 assert account["bot_name"] == "Local Bot"
+    assert loaded_on[0] != get_ident()
