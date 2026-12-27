@@ -314,15 +314,18 @@ the newest `observation_window` steps (default 10), entries added in
 Maintenance and arrivals after the freeze. Each step starts immediately
 after the previous answer. Messages and results arriving between answers
 belong to the later step. Earlier messages leave with the rest of the tail. The suffix takes at most half the budget, keeping at least one
-step for a positive window. The input states the number of departing
-entries and retained steps. A failed or interrupted Maintenance discards them all, keeps the
+step for a positive window. Publication leaves at most three quarters of
+the budget for the frozen beginning and retained tail together. The input
+states the number of departing entries and retained steps and the room in
+characters for standing context and history. A failed or interrupted Maintenance discards them all, keeps the
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
 budget request is dropped. When Maintenance ends with a mark still exceeded,
 the next crossing counts new steps or growth in the request from that point.
-After a Maintenance the mark is the larger of the budget and the size of
-the first request after Maintenance plus a quarter of the budget. The
+Publication restores the budget as the mark. After a failed Maintenance
+the mark is the larger of the budget and the size of the first request
+after Maintenance plus a quarter of the budget. The
 answer reserves at most half the model window. When the full catalog exceeds
 the budget, the system section lists names and points to `man(target)`.
 Editing locates entries by id, so entries on pages not read are kept; the

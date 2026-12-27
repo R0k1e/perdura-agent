@@ -221,7 +221,10 @@ def close_maintenance(
         else discard_maintenance(before)
     )
     head = after.head.model_copy(
-        update={"maintenance_end": after.head.version, "budget_base": None}
+        update={
+            "maintenance_end": after.head.version,
+            "budget_base": 0 if phase is InferencePhase.SUCCEEDED else None,
+        }
     )
     write_sections(tx, before, after.model_copy(update={"head": head}))
 

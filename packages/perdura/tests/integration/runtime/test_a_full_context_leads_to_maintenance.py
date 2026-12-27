@@ -425,9 +425,8 @@ async def test_notes_do_not_request_maintenance_for_each_message(
             first = next(
                 p for p in server.received_payloads if "Message 0" in input_text(p)
             )
-            assert "9" * 2930 in "".join(_texts(first))
-            assert _size(first) <= (100000 - 32000) * _CHARS_PER_TOKEN
-            assert _size(first) > 195000
+            assert _size(first) <= (100000 - 32000) * _CHARS_PER_TOKEN * 3 // 4
+            assert "9" * 2930 not in "".join(_texts(first))
 
 
 async def test_message_arriving_before_the_cut_is_read_once(tmp_path: Path) -> None:
@@ -645,3 +644,73 @@ async def test_plain_answers_reach_the_next_maintenance_before_omission(
         assert len(_maintenance_runs(state)) == 2
         assert len(prefixes) == 31
         assert not server.unserved_turns
+
+
+async def test_notes_leave_room_for_the_next_crossing(tmp_path: Path) -> None:
+    answers = tuple(
+        turn
+        for n in range(36)
+        for turn in (
+            code_tool_turn("Answer.", f"await me.dashboard.send('Answer {n}: noted')"),
+            "Noted.",
+        )
+    )
+    with _LongNotes(
+        (
+            code_tool_turn("Maintain.", "await me.maintain('notes')"),
+            "Requested.",
+            *answers,
+        )
+    ) as server:
+        server.notes = "me.context.standing[:] = [{'kind': 'note', 'text': str(i % 10) * 2850} for i in range(60)]"
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=100000, max_tokens=32000),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Prepare")
+            for n in range(37):
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state: state.active_inference is None
+                    and not state.sections.head.requests,
+                    what="the next publication or answer",
+                )
+                if n < 36:
+                    await converse(host, context, f"Message {n}")
+        assert len(_maintenance_runs(state)) >= 2
+        assert not server.unserved_turns
+        previous = b""
+        breaks = []
+        omitted = []
+        for i, payload in enumerate(server.received_payloads):
+            if _MAINTENANCE in _input(payload):
+                previous = b""
+                continue
+            assert isinstance(payload, dict)
+            messages = payload["messages"]
+            end = next(
+                j
+                for j, message in enumerate(messages)
+                if "[Current state]" in str(message["content"])
+            )
+            prefix = b"".join(
+                json.dumps(m, ensure_ascii=False).encode() for m in messages[:end]
+            )
+            if not prefix.startswith(previous):
+                breaks.append(i)
+            if "earlier tail entries omitted" in str(messages):
+                omitted.append(i)
+            previous = prefix
+        assert not breaks and not omitted, (breaks, omitted)
+        first = next(
+            p for p in server.received_payloads if "Message 0" in input_text(p)
+        )
+        assert _size(first) <= 153000
+        maintenance = next(
+            p for p in server.received_payloads if _MAINTENANCE in _input(p)
+        )
+        assert "characters" in _input(maintenance)

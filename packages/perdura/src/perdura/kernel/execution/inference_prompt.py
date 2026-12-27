@@ -594,8 +594,22 @@ def render_inference_prompt(
         else ((), ())
     )
     leaving = tuple(row.entry.id for row in departing)
+    fixed_prefix = (
+        len(system)
+        + len(agent)
+        + len(contributed_standing)
+        + len(_render_entries((instructions,)))
+        + _LAYOUT_CHARS
+    )
+    notes_room = None
+    if budget_chars is not None and (maintenance or view.head.refresh):
+        leaving_ids = set(leaving)
+        retained = sum(
+            _entry_chars(entry) for entry in tail if entry.id not in leaving_ids
+        )
+        notes_room = max(0, budget_chars * 3 // 4 - fixed_prefix - retained)
     current = (
-        _maintenance_input(rows, changed_sources, leaving, len(keep))
+        _maintenance_input(rows, changed_sources, leaving, len(keep), notes_room)
         if maintenance
         else _current_input(
             rows,
@@ -639,34 +653,20 @@ def render_inference_prompt(
             ),
         )
     )
-    fixed = (
-        sum(
-            len(part)
-            for part in (
-                system,
-                agent,
-                contributed_standing,
-                _render_entries((instructions,)),
-                *changing,
-            )
-        )
-        + len(facts.media) * MEDIA_CHARS
-    )
+    fixed = fixed_prefix + sum(map(len, changing)) + len(facts.media) * MEDIA_CHARS
     asked = sum(len(entry.text) for entry in named.entries.values())
     notes = (*view.standing, *view.history)
-    shown_notes = (
-        notes
-        if budget_chars is None
-        or (view.head.prefix is not None and not view.head.refresh)
-        else _notes_within(
+    shown_notes = notes
+    if budget_chars is not None and (view.head.prefix is None or view.head.refresh):
+        available = budget_chars - fixed
+        room = available if notes_room is None else notes_room
+        shown_notes = _notes_within(
             notes,
-            whole=budget_chars - fixed - _LAYOUT_CHARS - asked,
+            whole=min(room, available - asked),
             most=min(
-                budget_chars // 2,
-                budget_chars - fixed - _LAYOUT_CHARS - min(asked, budget_chars // 4),
+                room, budget_chars // 2, available - min(asked, budget_chars // 4)
             ),
         )
-    )
     in_history = {entry.id for entry in view.history}
     standing = SEGMENT_SEPARATOR.join(
         filter(
@@ -736,7 +736,7 @@ def render_inference_prompt(
     whole_chars = fixed + _LAYOUT_CHARS + sum(sizes)
     if state != current_state:
         whole_chars += len(_render_state(state)) - len(_render_state(current_state))
-    if notes != shown_notes:
+    if notes != shown_notes and not view.head.refresh:
         whole_chars += len(_render_entries(notes)) - len(_render_entries(shown_notes))
     if delivery.left_out:
         whole_chars += sum(
@@ -894,6 +894,7 @@ def _maintenance_input(
     sources: tuple[ChangedSource, ...],
     leaving: tuple[str, ...],
     steps: int,
+    notes_room: int | None,
 ) -> str:
     staged = sections_head(rows).maintenance
     requests = () if staged is None else staged.requests
@@ -904,6 +905,10 @@ def _maintenance_input(
         "reasons": reasons,
         "retention": f"{len(leaving)} entries leave the tail at publication, keeping the newest {steps} steps. Write down what you need from the departing entries.",
     }
+    if notes_room is not None:
+        body["notes"] = (
+            f"Standing context and history together have room for {notes_room} characters."
+        )
     if changed or sources:
         body["changed_sources"] = [
             *changed,
@@ -1077,13 +1082,13 @@ def _current_input(
     )
     if beside:
         current["claimed"] = [_input_item(rows, item, reader) for item in beside]
+    if original is not None and original.message_id not in reader.entries:
+        current["conversation"] = reader.name(original)
     return json.dumps(current, ensure_ascii=False)
 
 
 def _input_item(
     rows: RowReader, input_id: MessageId, reader: _NamedInputs
-    if original is not None and original.message_id not in reader.entries:
-        current["conversation"] = reader.name(original)
 ) -> dict[str, object]:
     """One input as the model reads it, wherever it stands among the others."""
 
