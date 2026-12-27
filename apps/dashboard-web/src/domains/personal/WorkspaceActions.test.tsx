@@ -77,6 +77,21 @@ it("keeps an unavailable menu focusable until its actions become enabled", async
   } finally { await view.close(); }
 });
 
+it("asks for a workspace only once its menu is opened", async () => {
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  const read = vi.fn(async () => Response.json(detail("owner", 4)));
+  vi.stubGlobal("fetch", createDashboardTestFetch(read));
+  const view = await mount(undefined, "Research notes", true);
+  try {
+    await view.render("second");
+    expect(read).not.toHaveBeenCalled();
+    await view.click("Work actions");
+    await observe(() => expect(document.querySelector<HTMLButtonElement>('[aria-label="Archive"]')?.disabled).toBe(false));
+    expect(read).toHaveBeenCalledOnce();
+  } finally { await view.close(); }
+});
+
 it("dismisses management menus on outside press and Escape while keeping archive review alive", async () => {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);

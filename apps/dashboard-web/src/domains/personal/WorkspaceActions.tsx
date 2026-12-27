@@ -13,11 +13,13 @@ import { useWorkspaceLifecycleMutation } from "./useWorkspaceLifecycleMutation";
 import { WorkPinControl } from "./WorkPinControl";
 import { contextDirectoryQueryOptions, useContextDetailQuery } from "./contextQueries";
 
-export function WorkspaceActions({ target, lifecycle, title, onAction, renderActions }: { target: ContextTarget; lifecycle: string; title?: string | null; onAction?: () => void; renderActions: (actions: ReactNode) => ReactNode }) {
+export function WorkspaceActions({ target, lifecycle, title, shown = true, onAction, renderActions }: { target: ContextTarget; lifecycle: string; title?: string | null; shown?: boolean; onAction?: () => void; renderActions: (actions: ReactNode) => ReactNode }) {
   const identityClipboard = useCopyToClipboard();
   const closeMenu = () => onAction?.();
   const { api, connectionLabel } = useConnectionApi(target.connectionId);
-  const detail = useContextDetailQuery(api, target);
+  const [confirmation, setConfirmation] = useState<{ owner: ContextTarget; action: "archive" | "delete" | "delete-damaged" } | null>(null);
+  // Every listed workspace has these actions, so they ask only while someone sees them.
+  const detail = useContextDetailQuery(shown || confirmation !== null ? api : null, target);
   const currentLifecycle = detail.data?.lifecycle ?? lifecycle;
   // The Host archives, restores and deletes workspaces only.
   const workspace = detail.data === undefined || detail.data.layer === "workspace";
@@ -26,7 +28,6 @@ export function WorkspaceActions({ target, lifecycle, title, onAction, renderAct
   const client = useQueryClient();
   const cachedTitle = client.getQueryData(contextDirectoryQueryOptions(api, target.connectionId).queryKey)?.items.find(item => item.context_id === target.contextId)?.title;
   const workspaceTitle = detail.data?.title?.trim() || title?.trim() || cachedTitle?.trim() || null;
-  const [confirmation, setConfirmation] = useState<{ owner: ContextTarget; action: "archive" | "delete" | "delete-damaged" } | null>(null);
   const mutation = useWorkspaceLifecycleMutation(() => setConfirmation(null));
   const belongsToTarget = mutation.variables?.owner.connectionId === target.connectionId && mutation.variables.owner.contextId === target.contextId;
   const pending = belongsToTarget && mutation.isPending;
