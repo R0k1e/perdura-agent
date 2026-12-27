@@ -11,11 +11,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import LLMMessage
 from perdura.app.code_run_submission import CodeSubmissionWriter
+from perdura.kernel.context.context_sections import PromptSending
 from perdura.kernel.context.inference_prompt_record import (
     RECORD_INFERENCE_PROMPT,
     InferencePromptPurpose,
     InferencePromptRecorded,
-    PromptSending,
     RecordInferencePrompt,
     prompt_revision,
 )

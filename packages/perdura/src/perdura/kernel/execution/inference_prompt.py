@@ -51,6 +51,7 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     ContextSections,
     PromptPrefix,
+    PromptSending,
     context_entry_id,
 )
 from perdura.kernel.context.context_tail import (
@@ -71,7 +72,6 @@ from perdura.kernel.context.inference_commands import (
     replied_to,
     unfinished_inputs,
 )
-from perdura.kernel.context.inference_prompt_record import PromptSending
 from perdura.kernel.context.maintenance_rows import retirement
 from perdura.kernel.context.message_entry import (
     attachment_expression,

@@ -19,7 +19,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.context_sections import ContextEntry, PromptPrefix
+from perdura.kernel.context.context_sections import PromptSending
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -70,18 +70,6 @@ class InferencePromptRecorded(BaseModel):
                 "A recorded provider request requires its execution identity"
             )
         return self
-
-
-class PromptSending(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    prefix: PromptPrefix
-    through: int
-    window: int
-    half_budget: int | None
-    changes: tuple[ContextEntry, ...]
-    leaving: tuple[str, ...] = ()
-    kept_steps: tuple[int, ...] = ()
 
 
 class RecordInferencePrompt(BaseModel):

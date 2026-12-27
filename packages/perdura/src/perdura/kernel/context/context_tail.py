@@ -119,7 +119,6 @@ def discard_maintenance(sections: ContextSections) -> ContextSections:
                         ),
                         *head.requests,
                     )[-MAINTENANCE_REQUEST_LIMIT:],
-                    "budget_requested_for": None,
                 }
             )
         }

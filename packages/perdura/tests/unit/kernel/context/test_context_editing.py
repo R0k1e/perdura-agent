@@ -354,7 +354,7 @@ def test_a_failed_request_waits_for_idle_and_a_budget_one_asks_again() -> None:
         )
     )
     sections = ContextSections().requested(asked).requested(budget)
-    assert not sections.wants_budget_request()
+    assert sections.head.requests == (asked, budget)
     sections = _staged(sections)
     staged = sections.head.maintenance
     assert staged is not None
@@ -368,7 +368,7 @@ def test_a_failed_request_waits_for_idle_and_a_budget_one_asks_again() -> None:
     assert [(item.reason, item.urgent) for item in discarded.head.requests] == [
         ("tidy up", False)
     ]
-    assert discarded.wants_budget_request()
+    assert discarded.requested(budget).head.requests[-1] == budget
 
 
 def test_failed_maintenance_keeps_the_previous_revision() -> None:

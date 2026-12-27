@@ -193,6 +193,18 @@ class PromptPrefix(BaseModel):
     told: tuple[tuple[str, str], ...]
 
 
+class PromptSending(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    prefix: PromptPrefix
+    through: int
+    window: int
+    half_budget: int | None
+    changes: tuple[ContextEntry, ...]
+    leaving: tuple[str, ...] = ()
+    kept_steps: tuple[int, ...] = ()
+
+
 class StagedMaintenance(BaseModel):
     """The revision one Maintenance inference edits, published when it ends.
 
@@ -245,9 +257,6 @@ class ContextSectionsHead(BaseModel):
     seeded: bool = False
     # The version the latest Maintenance published, 0 before any.
     published_version: int = Field(default=0, ge=0)
-    # The published version a budget request was last made for: a context
-    # still over budget after one Maintenance asks once more, not every turn.
-    budget_requested_for: int | None = Field(default=None, ge=0)
     prefix: PromptPrefix | None = None
     refresh: bool = False
     full: bool = False
@@ -313,12 +322,10 @@ class ContextSections(BaseModel):
 
         if any(item.request_id == request.request_id for item in self.head.requests):
             return self
-        update: dict[str, object] = {
-            "requests": (*self.head.requests, request)[-MAINTENANCE_REQUEST_LIMIT:]
-        }
-        if request.reason.startswith(BUDGET_REASON_PREFIX):
-            update["budget_requested_for"] = self.head.published_version
-        return self.model_copy(update={"head": self.head.model_copy(update=update)})
+        requests = (*self.head.requests, request)[-MAINTENANCE_REQUEST_LIMIT:]
+        return self.model_copy(
+            update={"head": self.head.model_copy(update={"requests": requests})}
+        )
 
     def staged_edits_of(
         self, run_id: RunId | None = None, *, inference_id: OperationId | None = None
@@ -333,14 +340,6 @@ class ContextSections(BaseModel):
             or staged.history != self.history
             or tuple(entry.id for entry in staged.tail) != staged.frozen_tail
             or any(entry.version > staged.frozen_version for entry in staged.tail)
-        )
-
-    def wants_budget_request(self) -> bool:
-        """Whether an over-budget render should ask for Maintenance now."""
-
-        head = self.head
-        return head.maintenance is None and head.budget_requested_for != (
-            head.published_version
         )
 
 
@@ -551,6 +550,7 @@ __all__ = [
     "MaintenanceRequest",
     "MessageEntry",
     "PromptPrefix",
+    "PromptSending",
     "ReaderEntry",
     "StagedMaintenance",
     "StateOverride",

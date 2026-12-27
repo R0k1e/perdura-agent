@@ -75,7 +75,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.inference_prompt_record import PromptSending
+from perdura.kernel.context.context_sections import PromptSending
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.agent_prompt import (
