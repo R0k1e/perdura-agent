@@ -1,0 +1,39 @@
+[change]
+schema_version = 2
+id = "a-paused-maintenance-can-resume"
+
+[change.source]
+kind = "agent_direction"
+summary = "An independent review found that Resume after a pause during a Maintenance starts an ordinary Inference with the Maintenance's input, which is no input of the Agent, so the Agent fails and Try again fails the same way. Behind it, an Inference can be admitted again without end for a waiting event that its admission never takes."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: prove both faults, then repair them without another form of admission. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Maintenance that a person paused, or that failed, goes on as a Maintenance when the person resumes or tries again, and the work that filled the context goes on after it."
+acceptance = [
+  "Pause and Resume, also with a Host restart between them, end without a failed Inference, for an idle and for an urgent Maintenance.",
+  "A message that waits during the pause is answered after Resume.",
+  "Try again runs a failed Maintenance again.",
+]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An Inference is admitted again only for an input that this admission takes."
+acceptance = ["While only an event waits that the Inference would not take, it is not admitted again."]
+
+[change.contract.autonomy]
+allowed = ["Share test helpers for a held Maintenance"]
+requires_confirmation = ["A new form of admission"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let an Inference that goes on keep whether it is a Maintenance, and ask only the inputs it would take whether one wakes the Agent."
