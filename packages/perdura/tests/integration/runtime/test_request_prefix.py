@@ -241,17 +241,19 @@ async def test_publication_keeps_ten_steps(
             _messages(inference.received_payloads[-1])[-1]["content"]
         )
         assert [i for i in range(12) if f"result-{i:02}".encode() in tail] == list(
-            range(3, 12)
+            range(2, 12)
         )
         assert b"Finished." in tail
-        assert b"result-03" in _prefix(inference.received_payloads[-3])
+        assert b"print('result-02')" not in tail
+        assert b"print('result-03')" in tail
+        assert b"result-02" in _prefix(inference.received_payloads[-3])
         frozen = "".join(
             str(m["content"]) for m in _messages(inference.received_payloads[-3])[2:-1]
         )
         retained = "".join(
             str(m["content"]) for m in _messages(inference.received_payloads[-2])[2:-1]
         )
-        assert frozen[frozen.index("result-03") :] in retained
+        assert frozen[frozen.index("stdout:\nresult-02") :] in retained
 
 
 async def test_large_answers_keep_only_the_newest_steps_that_fit(
@@ -367,3 +369,44 @@ async def test_message_between_render_and_record(
         assert b"Revised instruction." in before
         assert b"Late delivery" in after
         assert after.startswith(before)
+
+
+async def test_ten_answers_after_a_long_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = tuple(
+        code_tool_turn(f"Count {i}", f"print('answer-{i:02}')") for i in range(27)
+    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "First.",
+            "Second.",
+            "Third.",
+            *turns,
+            "Long answer.",
+            *(f"Short answer {i}" for i in range(10)),
+            "Published.",
+            "Read.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            for i in range(14):
+                await converse(host, context, f"Task {i}")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="the 41st answer to trigger publication",
+            )
+            await converse(host, context, "Read")
+        tail = _prefix(inference.received_payloads[-1])
+        answers = (
+            [f"answer-{i:02}" for i in range(27)]
+            + ["Long answer."]
+            + [f"Short answer {i}" for i in range(10)]
+        )
+        assert [a for a in answers if a.encode() in tail] == answers[-10:]
+        assert b"Task 3" not in tail

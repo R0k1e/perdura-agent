@@ -185,7 +185,14 @@ def write_context_entries(
         ):
             steps.append(number)
             starts.remove(entry.sources[0])
-    tx.put(ContextSectionsHead(version=len(entries), seeded=True, steps=tuple(steps)))
+    tx.put(
+        ContextSectionsHead(
+            version=len(entries),
+            seeded=True,
+            steps=tuple(steps),
+            step_start=len(entries) + 1,
+        )
+    )
     called = called_with(connection, version=len(entries))
     if called is not None:
         tx.put(

@@ -233,6 +233,8 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
     )
     if admission is None:
         return
+    if not admission.maintenance:
+        append_to_tail(tx, code_reference(tx, submission.code_run_id))
     if data.provider_completion is not None:
         put_turn(
             tx,
@@ -246,8 +248,6 @@ def submit_code_run(tx: ContextTransaction, data: SubmitCodeRun) -> None:
             ),
             code_run_id=submission.code_run_id,
         )
-    if not admission.maintenance:
-        append_to_tail(tx, code_reference(tx, submission.code_run_id))
     if submission.inference_turn is None:
         # Code called in a turn goes on with its Inference; any other ends it.
         end_lifecycle(

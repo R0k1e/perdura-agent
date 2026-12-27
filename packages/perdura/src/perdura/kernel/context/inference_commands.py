@@ -215,6 +215,7 @@ def end_inference(tx: ContextTransaction, data: EndInference) -> None:
         source=data.source,
     )
     completion = ModelCompletion.model_validate(ended.provider_completion)
+    _keep_closing_text(tx, admission, ended, completion, at=data.occurred_at)
     put_turn(
         tx,
         admission,
@@ -224,7 +225,6 @@ def end_inference(tx: ContextTransaction, data: EndInference) -> None:
         requested_at=ended.requested_at,
         finished=RequestFinish.of_completion(completion),
     )
-    _keep_closing_text(tx, admission, ended, completion, at=data.occurred_at)
     if not admission.maintenance and sections_head(tx).full:
         request_maintenance(
             tx,
@@ -360,7 +360,6 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                 update={
                     "prefix": sending.prefix,
                     "refresh": False,
-                    "step_start": start,
                     "full": data.full,
                     "window": sending.window,
                     "half_budget": sending.half_budget,
@@ -372,9 +371,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
         )
     elif request.turn and request.purpose is InferencePromptPurpose.REPLY:
         head = sections_head(tx)
-        tx.put(
-            head.model_copy(update={"step_start": head.version + 1, "full": data.full})
-        )
+        tx.put(head.model_copy(update={"full": data.full}))
     tx.fact(
         data.message_id,
         INFERENCE_PROMPT_RECORDED,
@@ -626,7 +623,14 @@ def put_turn(
     origin = admission.origin
     if not admission.maintenance and finished.reason != FAILED_REQUEST_FINISH_REASON:
         head = sections_head(tx)
-        tx.put(head.model_copy(update={"steps": (*head.steps, head.step_start)}))
+        tx.put(
+            head.model_copy(
+                update={
+                    "steps": (*head.steps, head.step_start),
+                    "step_start": head.version + 1,
+                }
+            )
+        )
     tx.put(
         InferenceTurnRecord(
             seq=next_number(tx, TURN, lambda row: row.seq),
