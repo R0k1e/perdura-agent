@@ -595,6 +595,23 @@ def is_first_inference(
     )
 
 
+def _continued_step(
+    rows: RowReader, input_id: MessageId, tail: tuple[ContextEntry, ...]
+) -> tuple[ContextEntry, ...]:
+    """The entries made by the last call of the work that ran full."""
+
+    continued = continued_inference(rows, input_id)
+    if continued is None:
+        return ()
+    previous = continued.inference_origin.operation_id
+    page = rows.page(
+        TURN, RowPage(lookup=("inference", str(previous)), newest_first=True, limit=1)
+    )
+    if not page or (run := page[0][1].code_run_id) is None:
+        return ()
+    return tuple(entry for entry in tail if str(run) in entry.sources)
+
+
 def render_inference_prompt(
     rows: RowReader,
     execution: InferenceExecution,
@@ -691,7 +708,11 @@ def render_inference_prompt(
         place="me.context.state",
     )
     state_text = _section("Current state", _render_state(current_state))
-    asked = sum(len(entry.text) for entry in named.entries.values())
+    about = (
+        *named.entries.values(),
+        *_continued_step(rows, origin.input_message_id, tail),
+    )
+    asked = sum(len(entry.text) for entry in about)
     notes = (*view.standing, *view.history)
     publishing = maintenance or view.head.refresh
     room = budget_chars
@@ -898,27 +919,29 @@ def render_inference_prompt(
         omitted = tuple(entry.id for entry in tail[len(shown) :])
     else:
         start = prefix.tail_start
-        reserved = answering - {entry.id for entry in sealed_entries}
-        incoming = tuple(
-            entry for entry in named.entries.values() if entry.id in reserved
-        )
+        sealed_ids = {entry.id for entry in sealed_entries}
+        incoming = tuple(entry for entry in about if entry.id not in sealed_ids)
+        reserved = frozenset(entry.id for entry in incoming)
         room = None
         if limit is not None:
-            share = limit // 8
             available = limit - fixed - sealed_size
+            reserve = limit // 4
             if start is None and target is not None:
                 available = min(available, target - fixed)
-            allocation = max(share, available // 2)
-            remaining = allocation
-            for index, entry in enumerate(sorted(incoming, key=_entry_chars)):
+            space = max(reserve, available)
+            fresh = tuple(entry for entry in incoming if entry.id not in rooms)
+            charge = sum(rooms[entry.id] for entry in incoming if entry.id in rooms)
+            remaining = space - charge if charge else space // 2
+            for index, entry in enumerate(sorted(fresh, key=_entry_chars)):
                 size = _entry_chars(entry)
-                allowance = rooms.get(entry.id, remaining // (len(incoming) - index))
-                if size > allowance or entry.id in rooms:
-                    skipped.add(entry.id)
+                allowance = max(0, remaining // (len(fresh) - index))
+                if size > allowance:
                     rooms[entry.id] = allowance
-                remaining -= min(size, allowance)
-            charge = allocation - remaining
-            tail_room = limit - fixed - sealed_size - share
+                used = min(size, allowance)
+                charge += used
+                remaining -= used
+            skipped.update(rooms)
+            tail_room = limit - fixed - sealed_size - reserve
             if charge > tail_room:
                 skipped.update(reserved)
             room = min(available - charge, tail_room) + sealed_size
@@ -961,9 +984,7 @@ def render_inference_prompt(
                 )
             ),
         )
-    missing = tuple(
-        entry for entry in named.entries.values() if entry.id not in visible
-    )
+    missing = tuple(entry for entry in about if entry.id not in visible)
     if missing:
         present = {entry.id for entry in measured}
         whole_chars += sum(
@@ -984,7 +1005,7 @@ def render_inference_prompt(
             or len(_render_entries(shown_notes)) > notes_limit
         )
     carried = tuple(
-        _within(entry, rooms[entry.id], minimum=entry.text.index("\n") + 2)
+        _within(entry, rooms[entry.id], minimum=entry.text.find("\n") + 2)
         if entry.id in rooms
         else entry
         for entry in missing
@@ -995,7 +1016,10 @@ def render_inference_prompt(
         changing = (
             *changing,
             SEGMENT_SEPARATOR.join(
-                entry.text.removeprefix(f"{entry.sources[0]} ") for entry in carried
+                entry.text.removeprefix(f"{entry.sources[0]} ")
+                if entry.id in answering
+                else entry.text
+                for entry in carried
             ),
         )
     blocks = tuple(

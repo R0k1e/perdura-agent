@@ -1082,3 +1082,72 @@ async def test_three_messages_share_the_room_beside_a_full_tail(tmp_path: Path) 
         assert all(text.count(m[:1500]) == 1 for m in messages), text[-350:]
         assert server.refused
         assert all("from the person:\n" + m[:1500] in text for m in messages)
+
+
+class _RefusingPages(_Pages):
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if _MAINTENANCE in _input(request.payload):
+            return _OVERFLOW
+        return super()._answer_outside_the_script(request)
+
+
+async def test_reading_a_paste_survives_refused_maintenance(tmp_path: Path) -> None:
+    with _RefusingPages(("First.", "Second.", "Third.")) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=32000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for i, length in enumerate((12000, 11000, 9000)):
+                await converse(host, context, f"Earlier {i}: " + "x" * length)
+            paste = "Check this log. ".ljust(15000, "p")
+            server.enqueue_response(
+                code_tool_turn(
+                    "Read.",
+                    "whole = await me.history(refs=[next(e['sources'][0] for e in me.context.tail if 'Check this log.' in e['text'])])\nprint('R' * 4000, len(str(whole)))\n# "
+                    + "r" * 4000,
+                )
+            )
+            server.enqueue_response(
+                code_tool_turn("Check.", "print('S' * 4000)\n# " + "w" * 5000)
+            )
+            server.enqueue_response("Answered.")
+            await post_directed_message(host, context, paste)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "Answered." for note in state.notes
+                )
+                or any(
+                    f.phase is RunPhase.FAILED and not _is_maintenance(state, f)
+                    for f in state.inference_facts
+                ),
+                what="the answer to the log",
+            )
+        work = [
+            p for p in server.received_payloads[3:] if _MAINTENANCE not in _input(p)
+        ]
+        assert any(note.text == "Answered." for note in state.notes), (
+            [_size(p) for p in work],
+            _maintenance_runs(state),
+            [str(f.error)[:150] for f in state.inference_facts if f.error],
+        )
+        assert _maintenance_runs(state) == [RunPhase.FAILED] * 3
+        assert not server.unserved_turns
+        assert len(work) == 3
+        assert all(_size(p) <= 48000 for p in work)
+        excerpts = []
+        for p in work:
+            text = "\n".join(_texts(p))
+            excerpts.append(text[text.index(paste[:300]) :].split("\n", 1)[0])
+            assert text.count(paste[:300]) == 1
+            assert "from the person:\n" + paste[:300] in text
+        assert len(set(excerpts)) == 1
+        for p, source, result in zip(
+            work[1:], ("whole = await me.history", "print('S'"), ("R", "S"), strict=True
+        ):
+            text = "\n".join(_texts(p))
+            assert source in text and result * 500 in text, text[-450:]
