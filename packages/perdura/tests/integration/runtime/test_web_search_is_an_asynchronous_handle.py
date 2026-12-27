@@ -13,6 +13,8 @@ SEARCH-ONE-ROUTE and SEARCH-SHORT-CIRCUIT.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -206,6 +208,47 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
         (settled,) = _handle_operations(await _snapshot(state, started))
         assert settled.phase is OperationPhase.SETTLED
         assert settled.outcome is OperationOutcome.SUCCEEDED
+
+
+@pytest.mark.anyio
+async def test_the_host_serves_reads_while_search_joins_sdk_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search = builtin_plugin_module("litellm", "search")
+    sdk = search.litellm
+    loop = asyncio.get_running_loop()
+    entered = anyio.Event()
+    release = threading.Event()
+
+    class Loading:
+        @property
+        def aresponses(self) -> object:
+            loop.call_soon_threadsafe(entered.set)
+            if threading.current_thread() is host_thread:
+                raise AssertionError("Search waited for LiteLLM on the Host loop")
+            assert release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+            return sdk.aresponses
+
+    host_thread = threading.current_thread()
+    monkeypatch.setattr(search, "litellm", Loading())
+    async with _a_started_run(tmp_path / "instance", monkeypatch) as (
+        inference,
+        state,
+        started,
+        observe,
+    ):
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await entered.wait()
+                (pending,) = _handle_operations(await _snapshot(state, started))
+                assert pending.outcome is None
+                assert inference.search_request_count == 0
+        finally:
+            release.set()
+        result, report = await observe()
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
+        assert report["query"] == _QUERY
+        assert inference.search_request_count == 1
 
 
 @pytest.mark.anyio

@@ -8,9 +8,12 @@ Operation is untouched, and a later read can still return its result.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
+from functools import partial
+from threading import Thread
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -104,6 +107,39 @@ def tell_waits_for_others() -> None:
         tell()
 
 
+async def off_the_event_loop[T](call: Callable[[], T]) -> T:
+    """Run a blocking call in its own thread, preserving the caller's context."""
+
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[T] = loop.create_future()
+
+    def settle(settled: Callable[[], None]) -> None:
+        if not answer.done():
+            settled()
+
+    def run() -> None:
+        try:
+            settled = partial(answer.set_result, call())
+        except BaseException as error:
+            settled = partial(answer.set_exception, error)
+        try:
+            loop.call_soon_threadsafe(settle, settled)
+        except RuntimeError:
+            # The loop closed while the call went on: nobody asks any more.
+            if not loop.is_closed():
+                raise
+
+    in_its_own_thread(run)
+    tell_waits_for_others()
+    return await answer
+
+
+def in_its_own_thread(run: Callable[[], None]) -> None:
+    Thread(
+        target=copy_context().run, args=(run,), name="host-worker", daemon=True
+    ).start()
+
+
 _code_ended: ContextVar[tuple[str, anyio.Event] | None] = ContextVar(
     "perdura_syscall_code_ended", default=None
 )
@@ -149,6 +185,8 @@ __all__ = [
     "bind_wait_for_others",
     "bound_code_end",
     "bound_wait_abandonment",
+    "in_its_own_thread",
+    "off_the_event_loop",
     "tell_person_asked",
     "tell_waits_for_others",
 ]

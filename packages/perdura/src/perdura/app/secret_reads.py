@@ -16,14 +16,13 @@ from contextlib import (
     nullcontext,
     suppress,
 )
-from contextvars import ContextVar, copy_context
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
-from threading import Thread
 from time import monotonic
 from typing import Final
 
-from perdura.abi.execution.syscall_wait import tell_waits_for_others
+from perdura.abi.execution.syscall_wait import in_its_own_thread, off_the_event_loop
 
 type StoredValues = tuple[str, ...]
 
@@ -149,7 +148,7 @@ def released_read[T](read: Callable[[], T]) -> T:
         finally:
             _USE.reset(token)
         answered: Future[Future[StoredValues]] = Future()
-        _in_its_own_thread(partial(_settle, answered, asked))
+        in_its_own_thread(partial(_settle, answered, asked))
         try:
             use.answers[asked] = answered.result(max(0.0, until - monotonic()))
         except TimeoutError:
@@ -248,42 +247,6 @@ def keeping_secrets[T](
             _USE.reset(token)
 
     return kept
-
-
-async def off_the_event_loop[T](call: Callable[[], T]) -> T:
-    """The answer of ``call`` from a thread that nothing has to wait for.
-
-    The threads the Host shares are few, and its process ends only after them.
-    """
-
-    loop = asyncio.get_running_loop()
-    answer: asyncio.Future[T] = loop.create_future()
-
-    def settle(settled: Callable[[], None]) -> None:
-        if not answer.done():
-            settled()
-
-    def run() -> None:
-        try:
-            settled = partial(answer.set_result, call())
-        except BaseException as error:
-            settled = partial(answer.set_exception, error)
-        try:
-            loop.call_soon_threadsafe(settle, settled)
-        except RuntimeError:
-            # The loop closed while the call went on: nobody asks any more.
-            if not loop.is_closed():
-                raise
-
-    _in_its_own_thread(run)
-    tell_waits_for_others()
-    return await answer
-
-
-def _in_its_own_thread(run: Callable[[], None]) -> None:
-    Thread(
-        target=copy_context().run, args=(run,), name="secret-store", daemon=True
-    ).start()
 
 
 __all__ = [

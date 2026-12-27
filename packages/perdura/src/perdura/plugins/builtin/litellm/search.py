@@ -23,6 +23,7 @@ from enum import Enum
 
 import anyio
 import httpx
+from perdura.abi.execution.syscall_wait import off_the_event_loop
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.provider import ProviderModelMetadata, WireProtocol
 from perdura.abi.plugin.provider_search import (
@@ -353,9 +354,10 @@ async def _invoke_litellm(
     api_key: str | None,
     arguments: Mapping[str, object] | None = None,
 ) -> object:
-    call: LiteLLMSearchCall = (
-        litellm.aresponses if protocol == "responses" else litellm.acompletion
-    )
+    def resolve() -> LiteLLMSearchCall:
+        return litellm.aresponses if protocol == "responses" else litellm.acompletion
+
+    call = await off_the_event_loop(resolve)
     try:
         return await call(**kwargs)
     except ProviderSearchError:
