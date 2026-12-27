@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from perdura.kernel.context.rows import (
     INFERENCE,
+    RESOURCE,
     RESULT_VERSION,
     WORK_ITEM,
 )
@@ -16,6 +17,7 @@ from perdura.kernel.context.work.publications import (
     StoredResultVersion,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId, MessageId, WorkItemId
 
 
@@ -24,6 +26,18 @@ def result_version(
 ) -> StoredResultVersion | None:
     found = rows.where(RESULT_VERSION, "version", str(version_id))
     return found[0] if found else None
+
+
+def published_file(
+    rows: RowReader, version_id: MessageId
+) -> tuple[PublishedResult, ResourceRecord] | None:
+    """One delivered version, current or superseded, and its stored file."""
+
+    found = result_version(rows, version_id)
+    if found is None:
+        return None
+    record = rows.get(RESOURCE, str(found.version.file.resource.resource_id))
+    return None if record is None else (found.version, record)
 
 
 def current_results(
@@ -78,6 +92,7 @@ def _delegated_by(
 
 __all__ = [
     "current_results",
+    "published_file",
     "released_results_owed",
     "result_series",
     "result_version",

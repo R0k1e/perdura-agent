@@ -1106,6 +1106,11 @@ workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
 `AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
+`deliveries()` and `fetch(delivery, *, to=None)` read what the work of an Agent
+delivered, whoever gave that work, and only the Agent that opened it may call
+them. fetch copies the stored version, not the live file, through the Host
+download authority: by default into `me.agentdir/downloads`, with a numbered
+suffix when the name is taken. The other Agent's directories stay closed.
 Its `search`, which `me.context.search` uses, reads the Context's recorded
 history, including native Inferences and CodeRuns and retained historical
 Step records, through the Context's history query authority.

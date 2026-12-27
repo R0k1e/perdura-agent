@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Protocol
 
+from anyio import to_thread
 from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.context_operations import (
     ContextCaller,
+    ContextDeliveryView,
     ContextFetchRequest,
     DeliveredFile,
 )
@@ -18,9 +20,8 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import (
     ContextExecutionAccess,
 )
-from perdura.kernel.context.rows import RESOURCE
 from perdura.kernel.context.work.publications import PublishedResult, delivery_id
-from perdura.kernel.context.work.result_rows import current_results, result_version
+from perdura.kernel.context.work.result_rows import current_results, published_file
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.identities import ContextId, MessageId
@@ -41,9 +42,9 @@ def _current_deliveries(
     rows: RowReader,
 ) -> tuple[tuple[PublishedResult, ResourceRecord], ...]:
     return tuple(
-        (row.version, record)
+        file
         for row in current_results(rows, limit=RESULT_HEAD_BOUND)
-        if (record := _delivered(rows, row.version)) is not None
+        if (file := published_file(rows, row.version.ref.version_id)) is not None
     )
 
 
@@ -53,15 +54,11 @@ def _delivery(
     """One delivery by the id its opener was given, current or superseded."""
 
     version_id = MessageId(delivery.removeprefix("result:"))
-    if delivery != delivery_id(version_id):
-        return None
-    found = result_version(rows, version_id)
-    record = None if found is None else _delivered(rows, found.version)
-    return None if found is None or record is None else (found.version, record)
-
-
-def _delivered(rows: RowReader, version: PublishedResult) -> ResourceRecord | None:
-    return rows.get(RESOURCE, str(version.file.resource.resource_id))
+    return (
+        published_file(rows, version_id)
+        if delivery == delivery_id(version_id)
+        else None
+    )
 
 
 class ContextAgentDeliveries:
@@ -85,15 +82,15 @@ class ContextAgentDeliveries:
             )
             await self._require_child(caller, context_id, preparation=False)
             delivered = await self._access.read(context_id, _current_deliveries)
-            items: list[JsonObject] = [
-                {
-                    "id": delivery_id(version.ref.version_id),
-                    "kind": RESULT,
-                    "name": version.ref.name,
-                    "media_type": str(record.media_type),
-                    "size": int(record.size),
-                    "delivered_at": float(version.occurred_at),
-                }
+            items = [
+                ContextDeliveryView(
+                    id=delivery_id(version.ref.version_id),
+                    kind=RESULT,
+                    name=version.ref.name,
+                    media_type=str(record.media_type),
+                    size=int(record.size),
+                    delivered_at=float(version.occurred_at),
+                ).model_dump(mode="json")
                 for version, record in delivered
             ]
             return _JSON.validate_python({"items": items})
@@ -127,15 +124,21 @@ class ContextAgentDeliveries:
                 raise LookupError(
                     "This Agent has no such delivery; list them with deliveries()"
                 )
-            version, record = chosen
-            return DeliveredFile(
-                name=version.ref.name,
-                media_type=str(record.media_type),
-                size=int(record.size),
-                content=None
-                if preparation
-                else self._resources(request.context_id).content(record),
+        version, record = chosen
+        # The stored bytes never change, so nobody waits behind their reading.
+        content = (
+            None
+            if preparation
+            else await to_thread.run_sync(
+                self._resources(request.context_id).content, record
             )
+        )
+        return DeliveredFile(
+            name=version.ref.name,
+            media_type=str(record.media_type),
+            size=int(record.size),
+            content=content,
+        )
 
     async def _require_child(
         self, caller: ContextCaller, context_id: ContextId, *, preparation: bool

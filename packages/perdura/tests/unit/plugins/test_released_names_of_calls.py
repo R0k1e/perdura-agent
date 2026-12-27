@@ -20,8 +20,6 @@ _WITHOUT_A_SUCCESSOR = {
     "agents.attach_reference",
     "agents.cancel_subscription",
     "agents.capabilities",
-    "agents.deliveries",
-    "agents.fetch",
     "agents.result",
     "events.action.msg",
     "events.action.spawn",

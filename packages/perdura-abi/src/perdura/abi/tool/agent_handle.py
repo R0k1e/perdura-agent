@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import ClassVar
 
 from perdura.abi.context import ContextAvailability, ContextLifecycle
@@ -15,7 +16,7 @@ from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.execution.current_context import (
     get_sandbox_ctx,
 )
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, project_boundary_path
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
@@ -320,6 +321,18 @@ class AgentHandle(BaseHandle):
                 "Read this Agent's records, newest first; pass next_before as before for older rows. work_item_id= filters to one WorkItem; refs= reads the records those ids name, as me.history(refs=...) does.",
             ),
             context_control_method_contract(
+                "deliveries",
+                ContextHostOperation.DELIVERIES,
+                "async def deliveries() -> list[DeliveryDict]",
+                "List the files this Agent's work delivered, newest first, whoever gave the work. Only the Agent that opened it lists them; copy one with fetch().",
+            ),
+            context_control_method_contract(
+                "fetch",
+                ContextHostOperation.FETCH,
+                "async def fetch(delivery: str | dict[str, object], *, to: str | None = None) -> str",
+                "Copy one delivered file, as it was delivered, into your own files and return its path. delivery is an item of deliveries() or its id. to is an absolute file path under me.workspace, me.userdir or me.agentdir, or a directory ending with '/'; by default me.agentdir/downloads. A taken name gets a numbered suffix. Read the path, or pass it on in files= of a send.",
+            ),
+            context_control_method_contract(
                 "search",
                 ContextHostOperation.SEARCH,
                 "async def search(query: str, plane: Literal['messages', 'code', 'results'] = 'messages', limit: int | None = None) -> list[dict[str, object]]",
@@ -446,6 +459,37 @@ class AgentHandle(BaseHandle):
                 work_item_id=work_item_id,
                 refs=refs,
             )
+
+    class deliveries(HandleTool):
+        async def __call__(self) -> list[JsonObject]:
+            result = _JSON_OBJECT.validate_python(
+                await _context_call(self._handle, ContextHostOperation.DELIVERIES)
+            )
+            return _JSON_ROWS.validate_python(result["items"])
+
+    class fetch(HandleTool):
+        async def __call__(
+            self,
+            delivery: str | JsonObject,
+            *,
+            to: str | os.PathLike[str] | None = None,
+        ) -> str:
+            delivery_id = delivery if isinstance(delivery, str) else delivery.get("id")
+            if not isinstance(delivery_id, str) or not delivery_id:
+                raise ValueError("fetch takes an item of deliveries() or the id of one")
+            result = await _context_call(
+                self._handle,
+                ContextHostOperation.FETCH,
+                {
+                    "delivery": delivery_id,
+                    "to": to
+                    if to is None or isinstance(to, str)
+                    else project_boundary_path(to),
+                },
+            )
+            if not isinstance(result, str):
+                raise TypeError("A fetch returns the written path")
+            return result
 
     class search(HandleTool):
         async def __call__(

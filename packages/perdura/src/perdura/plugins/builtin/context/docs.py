@@ -8,6 +8,7 @@ from perdura.abi.context_observation import (
     ContextWorkObservation,
 )
 from perdura.abi.context_secrets import ContextSecretBindingView
+from perdura.abi.execution.context_operations import ContextDeliveryView
 from perdura.abi.execution.settings_fields import SettingReading
 from perdura.abi.tool.agent_handle import (
     AGENT_CREATE_SURFACE,
@@ -48,7 +49,7 @@ def get_agent_module_docs() -> ModuleDocs:
         info_doc=AGENT_CREATE_PASSAGE
         + "Read a child's records with child.history()"
         + CHILD_SEARCH_CLAUSE
-        + ". close() returns at once; state()['lifecycle'] reads closed when done.",
+        + ". child.deliveries() lists the files its work delivered, and child.fetch(item) copies one into your files. close() returns at once; state()['lifecycle'] reads closed when done.",
     )
 
 
@@ -106,6 +107,27 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "name": "str",
                 "reference": "OpaqueSecretRef | None",
                 "origin": '{"context_id": str, "revision": int}',
+            },
+        ),
+        shape_doc_from_model(
+            ContextDeliveryView,
+            name="DeliveryDict",
+            summary="One file an Agent's work delivered.",
+            descriptions={
+                "id": "Stable id; pass it, or the whole item, to fetch().",
+                "kind": "The delivered file kind, result.",
+                "name": "File name.",
+                "media_type": "Media type.",
+                "size": "Size in bytes.",
+                "delivered_at": "When it was delivered.",
+            },
+            type_text={
+                "id": "str",
+                "kind": "Literal['result']",
+                "name": "str",
+                "media_type": "str",
+                "size": "int",
+                "delivered_at": "float",
             },
         ),
         shape_doc_from_model(

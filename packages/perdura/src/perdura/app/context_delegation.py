@@ -127,7 +127,7 @@ from perdura.kernel.context.work.records import (
     WorkParentRef,
     WorkPhase,
 )
-from perdura.kernel.context.work.result_rows import result_version
+from perdura.kernel.context.work.result_rows import published_file
 from perdura.kernel.context.work.returns import require_return_schema
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
@@ -1130,18 +1130,17 @@ class ContextDelegations:
             return ()
         source = self._resources(record.receiver_context_id)
         target = self._resources(delegator_id)
-        versions = await self._contexts.read(
+        files = await self._contexts.read(
             record.receiver_context_id,
             lambda rows: [
-                (ref, result_version(rows, ref.version_id)) for ref in publication.refs
+                (ref, published_file(rows, ref.version_id)) for ref in publication.refs
             ],
         )
         attachments = []
-        for ref, version in versions:
-            if version is None:
-                raise ValueError("A published result has no recorded version")
-            resource = version.version.file.resource
-            stored = await source.resolve_record(resource.resource_id)
+        for ref, file in files:
+            if file is None:
+                raise ValueError("A published result has no recorded file")
+            version, stored = file
             resource_id = await target.register(
                 idempotency_key=IdempotencyKey(
                     derive_intent_digest(
@@ -1156,7 +1155,9 @@ class ContextDelegations:
                 occurred_at=terminal.occurred_at,
             )
             attachments.append(
-                ResourceAttachment(resource_id=resource_id, name=resource.name)
+                ResourceAttachment(
+                    resource_id=resource_id, name=version.file.resource.name
+                )
             )
         return tuple(attachments)
 
