@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Protocol
 
-from anyio import Lock, fail_after
+from anyio import Lock, WouldBlock, fail_after
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.memory_provider import (
     MemoryAccessTarget,
@@ -137,8 +137,16 @@ class SerializedMemoryRuntime:
             self._initialization.initialized = True
 
     async def shutdown(self) -> None:
-        async with self._lock:
+        # A stop with no time left still starts this. A free lock is taken with
+        # no cancellation point, so a release that needs no wait finishes.
+        try:
+            self._lock.acquire_nowait()
+        except WouldBlock:
+            await self._lock.acquire()
+        try:
             await self._runtime.shutdown()
+        finally:
+            self._lock.release()
 
     async def upsert(self, record: MemoryRecord) -> str:
         async with self._lock:

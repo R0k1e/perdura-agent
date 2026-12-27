@@ -6,10 +6,13 @@ source-grant authorization and llm-wiki providers. They do not start a Host.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
+from anyio.abc import TaskStatus
 from helpers.memory_authority import memory_contexts
 from helpers.memory_authority import (
     memory_registry as _registry,
@@ -161,3 +164,32 @@ async def test_two_running_contexts_share_the_granted_store_without_lost_writes(
                     for index in range(20)
                 ]
             )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("store_in_use", [False, True])
+async def test_a_release_with_no_time_left_is_abandoned_only_when_it_must_wait(
+    store_in_use: bool,
+) -> None:
+    released: list[str] = []
+    store = AsyncMock(spec=SerializedMemoryRuntime)
+    store.shutdown.side_effect = lambda: released.append("store")
+    lock = anyio.Lock()
+    runtime = SerializedMemoryRuntime(store, _OWNER, lock)
+    leave = anyio.Event()
+
+    async def use_the_store(*, task_status: TaskStatus[None]) -> None:
+        async with lock:
+            task_status.started()
+            await leave.wait()
+
+    async with anyio.create_task_group() as tasks:
+        if store_in_use:
+            await tasks.start(use_the_store)
+        with pytest.raises(TimeoutError) if store_in_use else nullcontext():
+            with anyio.fail_after(0, shield=True):
+                await runtime.shutdown()
+        leave.set()
+
+    assert released == ([] if store_in_use else ["store"])
+    assert not lock.locked()

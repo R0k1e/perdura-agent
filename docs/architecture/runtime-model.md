@@ -509,7 +509,8 @@ second), the hub 2 seconds, managed-process
 escalation 5 seconds for one terminate-then-kill-then-reap, the broker 5
 seconds, process homes 2 seconds, and interpreter exit 2 seconds. Context
 and service release keeps the 5-second escalation reserve when more than
-that remains. A published driver provides an asynchronous shutdown before
+that remains. A release still starts when no time is left: one that needs no
+wait finishes, and one that has to wait is abandoned and stated. A published driver provides an asynchronous shutdown before
 its operations are published. An unused deferred driver is not constructed
 just to stop it. The broker asks an owned child to exit and confirms that
 exit before the broker itself exits; if the deadline wins, the unconfirmed

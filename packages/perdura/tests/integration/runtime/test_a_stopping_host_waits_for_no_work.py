@@ -8,6 +8,7 @@ import anyio
 import pytest
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import (
+    converse,
     permitted_personal_context,
     post_directed_message,
 )
@@ -55,6 +56,21 @@ _HELD_UV = (
     '#!/bin/sh\nif [ "$1" = venv ]; then\n  : > "$0.building"\n'
     '  exec sleep 900\nfi\nexec "$0.real" "$@"\n'
 )
+
+
+class _SpentStop(ShutdownClock):
+    """A stop with no time left from the moment it is asked for."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._spent = False
+
+    def mark(self) -> None:
+        super().mark()
+        self._spent = True
+
+    def remaining(self, shutdown_deadline: float) -> float:
+        return 0.0 if self._spent else super().remaining(shutdown_deadline)
 
 
 def _last_inference_phase(state: ContextView) -> InferencePhase | None:
@@ -147,3 +163,17 @@ async def test_an_unfinished_environment_build_is_left_to_the_next_start(
         CodeRunOutcome.INTERRUPTED,
         CodeRunOutcome.SUCCEEDED,
     ]
+
+
+async def test_a_stop_with_no_time_left_releases_what_needs_no_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy machine can use the whole budget before any memory is released."""
+
+    store = tmp_path / "instance"
+    async with scripted_inference(store, monkeypatch, ("Hello.", "Hello again.")):
+        async with open_lane_host(store, shutdown_clock=_SpentStop()) as host:
+            context_id = await permitted_personal_context(host)
+            await converse(host, context_id, "Hello")
+        async with open_lane_host(store) as host:
+            await converse(host, context_id, "Hello after the stop")

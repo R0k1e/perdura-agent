@@ -702,6 +702,19 @@ async def test_startup_admits_an_inherited_outbound_tls_trust_override(
         assert services.context_creation is not None
 
 
+class _HeldClock:
+    """The clock of a stop, moved only by the step that is to use its time."""
+
+    def __init__(self) -> None:
+        self.now = anyio.current_time()
+
+    def hold(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in ("monotonic", "current_time"):
+            monkeypatch.setattr(
+                f"perdura.bootstrap.application_host.{name}", lambda: self.now
+            )
+
+
 @pytest.mark.anyio
 async def test_shutdown_exits_within_the_deadline_when_a_step_never_finishes(
     tmp_path: Path,
@@ -716,19 +729,23 @@ async def test_shutdown_exits_within_the_deadline_when_a_step_never_finishes(
     monkeypatch.setattr(
         ProcessRegistry, "shutdown_all", lambda self, *, grace_s: anyio.sleep_forever()
     )
+    clock = _HeldClock()
+
+    async def leave_a_moment(self: SpareSandboxProcesses) -> None:
+        clock.now += HOST_STOP_DEADLINE_SECONDS - 0.3
+
+    monkeypatch.setattr(SpareSandboxProcesses, "aclose", leave_a_moment)
     factory = DefaultApplicationServicesFactory(
         plugin_package_roots=plugin_package_root_store_for_tests()
     )
-    shutdown_deadline = 0.3
 
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
         async with factory.open(
             config=build_test_bootstrap_config(),
             store_root=tmp_path,
-            shutdown_deadline=shutdown_deadline,
             backend_server_state=build_local_only_backend_server_state(),
         ):
-            pass
+            clock.hold(monkeypatch)
 
 
 @pytest.mark.anyio
@@ -790,17 +807,19 @@ async def test_broker_close_uses_the_exhausted_host_shutdown_budget(
         captured_timeouts.append(timeout)
         await real_close(self, timeout=10.0 if timeout is None else timeout)
 
+    clock = _HeldClock()
+
+    async def use_the_budget(self: ProcessRegistry, *, grace_s: float) -> None:
+        clock.now += HOST_STOP_DEADLINE_SECONDS
+
     monkeypatch.setattr(ProcessBroker, "aclose", close)
-    monkeypatch.setattr(
-        ProcessRegistry, "shutdown_all", lambda self, *, grace_s: anyio.sleep_forever()
-    )
+    monkeypatch.setattr(ProcessRegistry, "shutdown_all", use_the_budget)
     async with DefaultApplicationServicesFactory().open(
         config=build_test_bootstrap_config(),
         store_root=tmp_path,
-        shutdown_deadline=0.05,
         backend_server_state=build_local_only_backend_server_state(),
     ):
-        pass
+        clock.hold(monkeypatch)
 
     assert captured_timeouts[0] == 0.0
 
@@ -900,8 +919,10 @@ async def test_release_evidence_is_written_before_the_bounded_stop_begins(
         evidence_at_stop.append(recorded.processes)
         await real_shutdown(self, grace_s=grace_s)
 
+    clock = _HeldClock()
+
     async def spend_the_budget(self: SpareSandboxProcesses) -> None:
-        await anyio.sleep_forever()
+        clock.now += HOST_STOP_DEADLINE_SECONDS
 
     monkeypatch.setattr(ProcessBroker, "snapshot_release_identities", snapshot)
     monkeypatch.setattr(ProcessRegistry, "shutdown_all", shutdown)
@@ -910,10 +931,10 @@ async def test_release_evidence_is_written_before_the_bounded_stop_begins(
     async with DefaultApplicationServicesFactory().open(
         config=build_test_bootstrap_config(),
         store_root=tmp_path,
-        shutdown_deadline=HOST_STOP_DEADLINE_SECONDS if budget_left else 0.05,
         backend_server_state=build_local_only_backend_server_state(),
     ):
-        pass
+        if not budget_left:
+            clock.hold(monkeypatch)
 
     assert owned
     # A record keeps no boot id and no start ticks, which Linux names a live
