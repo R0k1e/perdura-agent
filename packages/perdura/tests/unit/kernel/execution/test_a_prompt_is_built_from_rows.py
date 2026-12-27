@@ -4,10 +4,18 @@ import json
 from pathlib import Path
 
 from helpers.lived_context import LivedContext, open_lived_context
+from perdura.abi.notice.agent_context import (
+    AgentDataPlane,
+    AgentDataPlaneContext,
+    AgentDataPlaneContribution,
+    TimezonePolicy,
+)
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.execution.inference_prompt import (
+    InferenceFacts,
     RenderedInference,
     render_inference_prompt,
 )
@@ -102,5 +110,40 @@ async def test_the_oldest_of_the_tail_is_left_out_only_over_the_input_limit(
         assert "Which note came first?" in _tail(cut)
         assert "note 0 x" in _tail(whole)
         assert "note 0 x" not in _tail(cut)
+    finally:
+        await context.close()
+
+
+async def test_two_contributions_with_the_same_title(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        admission = await context.answers(await context.hears("Read the rules"))
+
+        def facts(first: str) -> InferenceFacts:
+            return InferenceFacts(
+                plane=AgentDataPlane(
+                    context=AgentDataPlaneContext(
+                        context_id=context.store.context_id, instructions="Read"
+                    ),
+                    skills=(),
+                    timezone_policy=TimezonePolicy(),
+                    contributions=tuple(
+                        AgentDataPlaneContribution(
+                            kind="rules", title="Rules", owner=owner, body=body
+                        )
+                        for owner, body in (("one", first), ("two", "Second rule"))
+                    ),
+                )
+            )
+
+        original = await _rendered(context, admission, facts=facts("First rule"))
+        await context.store.step(
+            lambda tx: tx.put(
+                sections_head(tx).model_copy(update={"prefix": original.sending.prefix})
+            )
+        )
+        changed = await _rendered(context, admission, facts=facts("Revised first rule"))
+        assert "Revised first rule" in _tail(changed)
+        assert "Second rule" not in _tail(changed)
     finally:
         await context.close()

@@ -7,6 +7,7 @@ entries before the separate state and input message.
 
 import json
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import groupby
@@ -828,25 +829,19 @@ def _freeze(
     standing: str,
     history: str,
     sections: tuple[str, ...],
+    occurrences: Counter[str] = Counter()
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
     parts = {"Capabilities": system.removeprefix(EXECUTION_PROTOCOL).strip()}
     for text in sections:
-        name = text.partition("\n")[0]
-        parts[name] = text
+        title = text.partition("\n")[0]
+        occurrences[title] += 1
+        parts[f"{title} #{occurrences[title]}"] = text
     told = {name: sha256_hex(text) for name, text in parts.items()}
     if previous is None or view.head.refresh:
-        if (
-            previous is not None
-            and previous.program == program
-            and previous.system != system
-        ):
-            agent = SEGMENT_SEPARATOR.join((agent, parts["Capabilities"]))
         return PromptPrefix(
             program=program,
-            system=system
-            if previous is None or previous.program != program
-            else previous.system,
+            system=system,
             agent=agent,
             standing=standing,
             history=history,

@@ -291,3 +291,39 @@ async def test_host_reads_released_execution_settings(tmp_path: Path) -> None:
     path.write_text("runtime:\n  execution:\n    code_context_keep_steps: 7\n")
     async with open_lane_host(tmp_path) as host:
         assert await permitted_workspace_context(host)
+
+
+async def test_publication_replaces_the_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Ready.",
+            code_tool_turn("Refresh.", "await me.maintain('refresh')"),
+            "Requested.",
+            "Published.",
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "Start")
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"subagents_enabled": False}},
+                headers=headers("disable", "disable"),
+            )
+            assert changed.status_code == 200, changed.text
+            await converse(host, context, "Refresh")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="publication",
+            )
+            await converse(host, context, "Review")
+        first, last = inference.received_payloads[0], inference.received_payloads[-1]
+        assert "agents.create" in str(_messages(first)[0])
+        assert "agents.create" not in str(_messages(last)[0])
