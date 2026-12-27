@@ -318,8 +318,8 @@ entries and retained steps. A failed or interrupted Maintenance discards them al
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
-budget request is dropped, and the next inference still over budget makes a
-new one.
+budget request is dropped. When Maintenance ends with a mark still exceeded,
+the next crossing counts new steps or growth in the request from that point.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving

@@ -200,6 +200,7 @@ class PromptSending(BaseModel):
     through: int
     window: int
     half_budget: int | None
+    budget_base: int | None = None
     changes: tuple[ContextEntry, ...]
     leaving: tuple[str, ...] = ()
     kept_steps: tuple[int, ...] = ()
@@ -257,6 +258,8 @@ class ContextSectionsHead(BaseModel):
     seeded: bool = False
     # The version the latest Maintenance published, 0 before any.
     published_version: int = Field(default=0, ge=0)
+    maintenance_end: int = 0
+    budget_base: int | None = 0
     prefix: PromptPrefix | None = None
     refresh: bool = False
     full: bool = False

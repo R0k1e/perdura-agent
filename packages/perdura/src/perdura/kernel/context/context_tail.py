@@ -98,8 +98,8 @@ def discard_maintenance(sections: ContextSections) -> ContextSections:
     """Drop a failed or interrupted Maintenance revision; its requests return.
 
     A request starts Maintenance by itself only once, so a returned one waits
-    for the Context to go idle. A budget request is dropped instead: the next
-    inference still over budget asks again, under a new identity.
+    for the Context to go idle. A budget request is dropped instead: another
+    crossing must come from new work.
     """
 
     staged = sections.head.maintenance

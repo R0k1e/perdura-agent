@@ -6,7 +6,7 @@ entries before the separate state and input message.
 """
 
 import json
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -789,6 +789,10 @@ def render_inference_prompt(
         observation_is_call_result=False,
         current_step_index=None,
         current_inbox_message_ids=(origin.input_message_id,),
+    steps = view.head.steps
+    before = bisect_right(steps, view.head.maintenance_end)
+    if before > observation_window_ceiling:
+        steps = steps[before:]
         timezone_policy=TimezonePolicy(
             user_timezone=execution.configuration.settings.user_timezone
         ),
@@ -799,6 +803,7 @@ def render_inference_prompt(
         context_segments=segments,
     )
     return RenderedInference(
+            budget_base=view.head.budget_base,
         snapshot=snapshot,
         sending=PromptSending(
             prefix=prefix,
@@ -809,7 +814,7 @@ def render_inference_prompt(
             window=observation_window,
             half_budget=half_budget,
         ),
-        steps_left=max(0, observation_window_ceiling - len(view.head.steps)),
+        steps_left=max(0, observation_window_ceiling - len(steps)),
         omitted=omitted,
         shortened=None
         if maintenance

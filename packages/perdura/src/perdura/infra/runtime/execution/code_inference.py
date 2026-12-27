@@ -199,12 +199,15 @@ class RegistryCodeInference:
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
         # Maintenance is what a full context waits for, so it never waits itself.
         full_origin = None if maintenance or not looping else inference_origin
-        # A prompt already over budget gains nothing from starting again.
         sent_chars = _sent_chars(snapshot.provider_messages)
-        if continues:
-            over_limit = False
-        if continues and budget_chars is not None and sent_chars > budget_chars:
-            budget_chars = None
+        if sending is not None and budget_chars is not None:
+            base = sending.budget_base
+            if base is None:
+                base = sent_chars if over_limit or sent_chars > budget_chars else 0
+                sending = sending.model_copy(update={"budget_base": base})
+            if base:
+                over_limit = False
+                budget_chars += base
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.

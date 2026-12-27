@@ -363,6 +363,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     "full": data.full,
                     "window": sending.window,
                     "half_budget": sending.half_budget,
+                    "budget_base": sending.budget_base,
                     "blocks": (*head.blocks, sending.through)
                     if sending.through >= start
                     else head.blocks,

@@ -15,12 +15,13 @@ import pytest
 from helpers.context_view import ContextView, InferenceReadFacts
 from helpers.conversation_runs import (
     answered,
+    converse,
     personal_context_id,
     post_directed_message,
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
@@ -324,3 +325,72 @@ async def test_a_message_waiting_behind_a_full_context_is_read_with_its_text(
         server.refuse_maintenance = True
         await _write_chapters(tmp_path, server, window=_WINDOW, late="Thank you so far")
         assert server.kinds.count("message") == 1, server.kinds
+
+
+async def test_a_refusing_maintenance_does_not_interrupt_every_step(
+    tmp_path: Path,
+) -> None:
+    with _Writer(chapters=30, output=1) as server:
+        server.refuse_maintenance = True
+        await write_scripted_models(tmp_path, server.port, (ScriptedModel(),))
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"observation_window_ceiling": 10}},
+                headers=headers("marks", "marks"),
+            )
+            assert changed.status_code == 200, changed.text
+            server.channel = str(operator_channel_id(ContextId(context)))
+            server.job_id = await post_directed_message(host, context, _JOB)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: _work_ended(server, state),
+                what="all thirty chapters",
+            )
+        assert server.finished
+        assert _maintenance_runs(state) == [RunPhase.FAILED, RunPhase.FAILED]
+
+
+class _LongNotes(QueuedInferenceServer):
+    def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
+        if _MAINTENANCE in _input(request.payload):
+            if any(m["role"] == "assistant" for m in request.payload["messages"]):
+                return "Published."
+            return code_tool_turn(
+                "Keep the notes.",
+                "me.context.standing[:] = [{'kind': 'note', 'text': str(i) * 10000} for i in range(9)]",
+            )
+        return super()._answer_outside_the_script(request)
+
+
+async def test_oversized_notes_do_not_request_maintenance_for_each_message(
+    tmp_path: Path,
+) -> None:
+    with _LongNotes(
+        (
+            code_tool_turn("Maintain.", "await me.maintain('notes')"),
+            "Requested.",
+            *("Noted." for _ in range(5)),
+        )
+    ) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=24000, max_tokens=1024),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Prepare")
+            for n in range(6):
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state: state.active_inference is None
+                    and not state.sections.head.requests,
+                    what="maintenance to end",
+                )
+                if n < 5:
+                    await converse(host, context, f"Message {n}")
+        assert len(_maintenance_runs(state)) <= 2
