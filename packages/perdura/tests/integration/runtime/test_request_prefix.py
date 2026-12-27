@@ -19,6 +19,7 @@ from helpers.queued_inference import code_tool_turn, scripted_inference
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
+from perdura.infra.runtime.execution import code_inference
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.primitive.identities import ContextId
@@ -327,3 +328,42 @@ async def test_publication_replaces_the_catalog(
         first, last = inference.received_payloads[0], inference.received_payloads[-1]
         assert "agents.create" in str(_messages(first)[0])
         assert "agents.create" not in str(_messages(last)[0])
+
+
+async def test_message_between_render_and_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("Ready.", "Read.", "Done.")
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            rules = context_workspace_root(tmp_path, ContextId(context)) / "AGENTS.md"
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("Original instruction.")
+            await converse(host, context, "Start")
+            rules.write_text("Revised instruction.")
+            record = code_inference.record_inference_prompt
+
+            async def deliver_then_record(*args, **kwargs):
+                monkeypatch.setattr(code_inference, "record_inference_prompt", record)
+                await post_directed_message(host, context, "Late delivery")
+                await record(*args, **kwargs)
+
+            monkeypatch.setattr(
+                code_inference, "record_inference_prompt", deliver_then_record
+            )
+            await converse(host, context, "Check")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None,
+                what="the late delivery",
+            )
+            if not inference.unserved_turns:
+                inference.enqueue_response("Next.")
+            await converse(host, context, "Next")
+        before, after = map(_prefix, inference.received_payloads[1:3])
+        assert b"Revised instruction." in before
+        assert b"Late delivery" in after
+        assert after.startswith(before)

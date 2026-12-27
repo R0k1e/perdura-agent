@@ -26,6 +26,10 @@ class ContextCommandRefused(CommandRefusal, ValueError):
     """A valid Context request conflicts with the current domain state."""
 
 
+class PromptOutdated(ContextCommandRefused):
+    """The tail changed between rendering and recording the request."""
+
+
 class OpenContext(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

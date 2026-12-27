@@ -51,7 +51,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
     RequestFinish,
 )
-from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.commands import ContextCommandRefused, PromptOutdated
 from perdura.kernel.context.context_editing import (
     MAINTENANCE_REQUESTED,
     REQUEST_MAINTENANCE,
@@ -336,6 +336,8 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
     sending = data.sending
     if sending is not None:
         head = sections_head(tx)
+        if head.version != sending.through - len(sending.changes):
+            raise PromptOutdated("The tail changed before this request was recorded")
         for change in sending.changes:
             append_to_tail(tx, change)
         current = sections_head(tx)

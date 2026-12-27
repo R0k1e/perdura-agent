@@ -41,6 +41,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
     NamespaceView,
 )
+from perdura.kernel.context.commands import PromptOutdated
 from perdura.kernel.context.inference_commands import (
     continued_inference,
 )
@@ -329,37 +330,42 @@ class ContextCodeInferenceExecutor:
                 holding_run_id=origin.run_id,
             ),
         )
-        rendered = await self.contexts.read(context_id, shown)
-        if await self.take_what_waits(context_id, origin.operation_id):
-            # The prompt may show what the Inference had not taken yet.
-            await self(
-                context_id,
-                await self.configurations.inference_execution(
-                    context_id, origin.operation_id
-                ),
-            )
-            return
-        result = await adapter.complete(
-            model_id=model_id,
-            snapshot=rendered.snapshot,
-            sending=rendered.sending,
-            steps_left=rendered.steps_left,
-            over_limit=bool(rendered.omitted or rendered.shortened),
-            inference_id=origin.operation_id,
-            goal_revision=goal_revision,
-            deadline=lambda: create_local_deadline(
-                self.execution.decision_phase_timeout_seconds
-            ),
-            admission_deadline=self.admission_deadline,
-            conversation_anchor=anchor,
-            inference_origin=origin,
-            maintenance=maintenance,
-            budget_chars=_budget_chars(configured, model_id),
-            progress_limit=self.execution.max_code_runs_without_progress,
-            continues=asked.continues,
-            skill_pins=admission.execution_skills,
-            progress_limited=asked.progress_limited,
-            progress_reminder=configuration.settings.progress_reminder,
-        )
+        while True:
+            rendered = await self.contexts.read(context_id, shown)
+            if await self.take_what_waits(context_id, origin.operation_id):
+                # The prompt may show what the Inference had not taken yet.
+                await self(
+                    context_id,
+                    await self.configurations.inference_execution(
+                        context_id, origin.operation_id
+                    ),
+                )
+                return
+            try:
+                result = await adapter.complete(
+                    model_id=model_id,
+                    snapshot=rendered.snapshot,
+                    sending=rendered.sending,
+                    steps_left=rendered.steps_left,
+                    over_limit=bool(rendered.omitted or rendered.shortened),
+                    inference_id=origin.operation_id,
+                    goal_revision=goal_revision,
+                    deadline=lambda: create_local_deadline(
+                        self.execution.decision_phase_timeout_seconds
+                    ),
+                    admission_deadline=self.admission_deadline,
+                    conversation_anchor=anchor,
+                    inference_origin=origin,
+                    maintenance=maintenance,
+                    budget_chars=_budget_chars(configured, model_id),
+                    progress_limit=self.execution.max_code_runs_without_progress,
+                    continues=asked.continues,
+                    skill_pins=admission.execution_skills,
+                    progress_limited=asked.progress_limited,
+                    progress_reminder=configuration.settings.progress_reminder,
+                )
+            except PromptOutdated:
+                continue
+            break
         if isinstance(result, Failure):
             raise inference_request_failed(result.failure(), model_id=model_id)

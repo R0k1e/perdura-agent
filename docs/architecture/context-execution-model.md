@@ -258,8 +258,9 @@ a Step. The result may be larger than the model's window; it is then
 
 Cache breakpoints follow parts 2 and 3 and the last tail block.
 The first request freezes the beginning until Maintenance publishes.
+Publication refreshes the system catalog along with the other sections.
 Changes arrive as tail entries. Each request seals the new entries in
-one block. Current state and input follow in a separate message.
+one block. An arrival between rendering and recording causes a fresh render. Current state and input follow in a separate message.
 `ContextInferenceFacts` gathers what the snapshot does not hold, at the start
 of each inference. It asks the Context's file policy, which also checks every
 call, for the answers the permissions state, under the flags of the request
