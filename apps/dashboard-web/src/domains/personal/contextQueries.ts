@@ -50,6 +50,7 @@ export function useContextProgressQuery(api: ApiClient | null, target: ContextTa
 export function contextDirectoryQueryOptions(api: ApiClient | null, connectionId: string | null, includeHome = false) {
   return queryOptions({
     queryKey: (includeHome ? queryKeys.homeDirectory : queryKeys.contextDirectory)(connectionId ?? "none"),
+    staleTime: Infinity,
     queryFn: ({ signal }) => dashboardWorkspacesList(includeHome ? { include_home: true } : undefined, { signal }, requireApiClient(api, "contextDirectory").fetch),
     enabled: api !== null && connectionId !== null,
   });

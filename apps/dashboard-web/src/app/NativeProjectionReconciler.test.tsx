@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { untilObserved } from "@/__tests__/observedUpdate";
+import { untilObserved, untilSettled } from "@/__tests__/observedUpdate";
 import { createDashboardTestFetch } from "@/__tests__/dashboardTestFetch";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,6 +14,7 @@ import { NativeProjectionReconciler, PROJECTION_COALESCE_MS } from "./NativeProj
 import { createApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
 import { useContextActivity, useGlobalActivity } from "@/domains/personal/activityQueries";
+import { useContextDirectoryQuery } from "@/domains/personal/contextQueries";
 
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ connectionId: "one", api: createApiClient("https://one") }) }));
 const connections = vi.hoisted(() => ({ entries: [{ id: "one", apiBaseUrl: "https://one" }, { id: "two", apiBaseUrl: "https://two" }] }));
@@ -38,6 +39,40 @@ const settleWindow = () => vi.advanceTimersByTimeAsync(PROJECTION_COALESCE_MS + 
 const fakeWindowTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
 describe("native projection stream ownership", () => {
+  it("shares the directory with a later page reader and refreshes both on a workspace change", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("EventSource", ProjectionSource);
+    ProjectionSource.instances = [];
+    connections.entries = [{ id: "one", apiBaseUrl: "https://one" }];
+    const api = createApiClient("https://one");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    let reads = 0;
+    vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async () => Response.json({
+      observed_at: ++reads, items: [{ context_id: "work", title: `Work ${reads}`, layer: "workspace",
+        lifecycle: "open", availability: "available", instructions: null, parent_context_id: null, revision: reads }],
+    }))));
+    function Reader() {
+      const directory = useContextDirectoryQuery(api, "one");
+      return <p>{directory.data?.items[0]?.title}</p>;
+    }
+    const render = (page: boolean) => act(async () => root.render(<QueryClientProvider client={client}>
+      <NativeProjectionReconciler><Reader />{page && <Reader />}</NativeProjectionReconciler>
+    </QueryClientProvider>));
+    try {
+      await render(false);
+      await untilSettled(client);
+      await render(true);
+      await untilSettled(client);
+      expect(reads).toBe(1);
+      expect(container.textContent).toBe("Work 1Work 1");
+      await act(async () => ProjectionSource.instances[0].emit("changed", "work"));
+      await act(async () => vi.waitFor(() => expect(container.textContent).toBe("Work 2Work 2"), untilObserved));
+      expect(reads).toBe(2);
+    } finally { await act(async () => root.unmount()); client.clear(); }
+  });
+
   it("leaves runtime storage and submitted search alone on Context hints, and refreshes both on reconnect", async () => {
     fakeWindowTimers();
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;

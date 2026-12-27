@@ -41,6 +41,14 @@ try {
     if (raw === null) return { pins: [], archivedContexts: undefined };
     return JSON.parse(raw);
   });
+  const conversation = new URL("/dashboard/ui?center=work&connection=local&page=conversation", baseUrl);
+  conversation.searchParams.set("context", contextId);
+  await page.goto(conversation.toString(), { waitUntil: "domcontentloaded" });
+  await authenticateDashboard(page);
+  await page.getByText("Ready for archive.", { exact: true }).waitFor({ state: "visible" });
+  const directoryReads = apiRequests.filter(({ method, path }) => method === "GET" && path === "/ui-api/v1/workspaces").length;
+  if (directoryReads !== 1) throw new Error(`Conversation startup requested the workspace list ${directoryReads} times`);
+
   const url = new URL("/dashboard/ui?center=work&connection=local", baseUrl);
   await page.goto(url.toString(), { waitUntil: "domcontentloaded" });
   await authenticateDashboard(page);
