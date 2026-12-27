@@ -443,8 +443,10 @@ recorded evidence.
 
 The messages of one inference only grow. Before every request, including the
 first, the Runtime compares the whole size before fitting with the context
-budget and checks the step ceiling. When either is exceeded, or the provider
-refuses a request for its size, the inference commits `inference.context_full`:
+mark and checks the step ceiling. On the first request, a size crossing
+requires a departing entry beyond the named inputs or notes that can be
+shortened. When a crossing calls for Maintenance or the provider refuses
+a request for its size, the inference commits `inference.context_full`:
 it settles the Inference, consumes its input and asks for Maintenance. That
 fact is also the input of a new inference, which starts once this Maintenance ended,
 successfully or not, answers the same original input and counts progress on the

@@ -274,15 +274,13 @@ async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
         code_tool_turn("Show the photos.", _show_many_program(12)),
         "Maintained.",
         "I see them.",
-        # The images fill the context, so Maintenance runs once more later.
-        "Maintained.",
     )
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     with QueuedInferenceServer(script) as inference:
         await write_scripted_models(
             tmp_path,
             inference.port,
-            (ScriptedModel(model_name=_MODEL, context_window=15_000),),
+            (ScriptedModel(model_name=_MODEL, context_window=15_000, max_tokens=1024),),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)

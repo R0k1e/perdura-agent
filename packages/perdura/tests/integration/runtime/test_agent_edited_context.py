@@ -647,10 +647,11 @@ async def test_an_over_budget_context_completes_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    pasted = "Pasted log line.\n" * 800
+    pasted = "Pasted log line.\n" * 1300
     with QueuedInferenceServer(
         (
             "Noted.",
+            "Ready.",
             code_tool_turn(
                 "Fold the pasted log.",
                 "assert me.context.maintenance\n"
@@ -662,51 +663,44 @@ async def test_an_over_budget_context_completes_maintenance(
         )
     ) as inference:
         await write_scripted_models(
-            # Leave room for the native tool catalog and the short follow-up,
-            # but not for the full pasted log.
             tmp_path,
             inference.port,
-            (ScriptedModel(context_window=12_000, max_tokens=1024),),
+            (ScriptedModel(context_window=14_000, max_tokens=1024),),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, pasted)
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context,
-                predicate=lambda snapshot: (
-                    snapshot.sections.head.published_version > 0
-                    or (
-                        len(snapshot.inferences) > 1
-                        and snapshot.active_inference is None
-                    )
-                ),
-                what="Maintenance over budget to publish",
-            )
-            await converse(host, context, "Short question")
-            payloads = inference.received_payloads
-            # The message is shown as far as it fits, and says where the rest is.
-            first = _volatile(payloads[0])
+            first = _volatile(inference.received_payloads[0])
+            assert _MAINTENANCE not in first
             assert "Pasted log line." in first and pasted not in first
             assert "characters omitted; next: await me.history(refs=[" in first
-            maintenance = payloads[1]
-            assert "This inference is Maintenance" in _volatile(maintenance)
-            assert "context budget" in _volatile(maintenance)
-            observed = await view_context(
-                host_server_state(host.app).services.runtime, ContextId(context)
+            await converse(host, context, "Ready?")
+            await converse(host, context, "Short question")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.active_inference is None
+                and not snapshot.sections.head.requests
+                and (
+                    any(note.text == "Answered." for note in snapshot.notes)
+                    or any(
+                        item.lifecycle and item.lifecycle.phase is InferencePhase.FAILED
+                        for item in snapshot.inferences
+                    )
+                ),
+                what="the answer after publication",
             )
-            assert "omitted" not in _volatile(payloads[-1]), (
-                [
-                    tuple(len(part) for part in _messages(payload))
-                    for payload in payloads
-                ],
-                [
-                    (entry.id, entry.kind, len(entry.text))
-                    for entry in observed.sections.tail
-                ],
+            assert state.sections.head.published_version > 0, (
+                inference.refused_turn_notes()
             )
+            payloads = inference.received_payloads
+            maintenance = _volatile(payloads[2])
+            assert _MAINTENANCE in maintenance
+            assert "context budget" in maintenance
+            assert "omitted" not in _volatile(payloads[-1])
             assert "Short question" in _volatile(payloads[-1])
             assert "The user pasted a log." in _messages(payloads[-1])[1]
+            assert not inference.unserved_turns
 
 
 _MAINTENANCE = "This inference is Maintenance"

@@ -235,6 +235,7 @@ class PromptSending(BaseModel):
     half_budget: int | None
     budget_base: int | None = None
     changes: tuple[ContextEntry, ...]
+    can_fold: bool = True
     leaving: tuple[str, ...] = ()
     kept_steps: tuple[int, ...] = ()
 

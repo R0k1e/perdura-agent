@@ -12,7 +12,12 @@ from pathlib import Path
 
 import pytest
 from helpers.context_view import ContextView, view_context
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    answered,
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
@@ -143,7 +148,20 @@ async def _keep_pages(
     async with open_lane_host(root) as host:
         context = await personal_context_id(host)
         for index in range(pages):
-            await converse(host, context, f"Keep page {index}.")
+            before = len(_maintenance_reasons(inference))
+            message = await post_directed_message(host, context, f"Keep page {index}.")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state, message=message, before=before: answered(
+                    state, message
+                )
+                or len(_maintenance_reasons(inference)) > before + 2,
+                what=f"page {index} to settle",
+            )
+            assert answered(state, message), [
+                len(text) for text in _maintenance_reasons(inference)
+            ]
         return await wait_for_context_state(
             host_server_state(host.app),
             context_id=context,

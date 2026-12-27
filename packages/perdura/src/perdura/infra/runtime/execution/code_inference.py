@@ -206,12 +206,13 @@ class RegistryCodeInference:
             if sending is not None
             else _request_chars(snapshot.provider_messages)
         )
+        mark = budget_chars
         if sending is not None and budget_chars is not None:
             base = sending.budget_base
             if base is None:
                 base = request_chars
                 sending = sending.model_copy(update={"budget_base": base})
-            budget_chars = max(budget_chars, base + budget_chars // 4)
+            mark = max(budget_chars, base + budget_chars // 4)
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.
@@ -223,7 +224,9 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
-            over_budget = budget_chars is not None and request_chars > budget_chars
+            over_budget = mark is not None and request_chars > mark
+            if not turn and sending is not None and not sending.can_fold:
+                over_budget = False
             full = over_budget or (steps_left is not None and turn >= steps_left)
             answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(

@@ -299,8 +299,10 @@ and the budget set by the model's
 `context_window` (`context_budget_measured_factor` and
 `context_budget_estimated_factor`, declared in
 `kernel/instance/settings_models.py`). A crossing and a provider
-`CONTEXT_OVERFLOW` rejection enter one remedy, Maintenance; there is no other
-overflow path. More than `observation_window_ceiling` model steps
+`CONTEXT_OVERFLOW` rejection use Maintenance. A size crossing on the first
+request of an inference needs an entry due to leave or notes due to shorten.
+A message named by the input still travels with the work after retirement.
+An inline result can be fitted anew on continuation. More than `observation_window_ceiling` model steps
 (default 40) triggers the same path. A step is one model answer, with or without code. Inputs, code and late
 results add no steps. Work continues after Maintenance, including when the
 crossing occurs inside an inference.
@@ -320,8 +322,9 @@ the newest `observation_window` steps (default 10), entries added in
 Maintenance and arrivals after the freeze. Each step starts immediately
 after the previous answer. Messages and results arriving between answers
 belong to the later step. Earlier messages leave with the rest of the tail. The suffix takes at most half the budget, keeping at least one
-step for a positive window. Publication leaves at most three quarters of
-the budget for the frozen beginning and retained tail together. The input
+step for a positive window. Publication limits notes to the space left within three quarters of
+the budget after the frozen beginning and retained tail. Those alone
+can already exceed that allowance. The input
 states the number of departing entries and retained steps and the room in
 characters for standing context and history. A failed or interrupted Maintenance discards them all, keeps the
 previous revision and returns its requests. A Host that was killed discards
@@ -329,9 +332,9 @@ them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
 budget request is dropped. When Maintenance ends with a mark still exceeded,
 the next crossing counts new steps or growth in the request from that point.
-Publication restores the budget as the mark. After a failed Maintenance
-the mark is the larger of the budget and the size of the first request
-after Maintenance plus a quarter of the budget. The
+After publication or failure, the mark is the larger of the budget and
+the whole size of the first request after Maintenance plus a quarter of
+the budget. The
 answer reserves at most half the model window. When the full catalog exceeds
 the budget, the system section lists names and points to `man(target)`.
 Editing locates entries by id, so entries on pages not read are kept; the

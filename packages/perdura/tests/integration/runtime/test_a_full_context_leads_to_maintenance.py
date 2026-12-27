@@ -473,6 +473,66 @@ class _Pages(QueuedInferenceServer):
         return super()._answer_outside_the_script(request)
 
 
+@pytest.mark.parametrize("cause", ["message", "result", "instructions", "small window"])
+async def test_one_crossing_allows_an_answer(tmp_path: Path, cause: str) -> None:
+    turns = (
+        (code_tool_turn("Read the log.", "print('record ' * 2000)"), "Done.")
+        if cause == "result"
+        else ("Done.",)
+    )
+    with _Pages(turns) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (
+                ScriptedModel(context_window=8000)
+                if cause == "small window"
+                else ScriptedModel(context_window=10000, max_tokens=1024),
+            ),
+        )
+        async with open_lane_host(tmp_path) as host:
+            if cause == "instructions":
+                created = await host.http.post(
+                    "/api/v1/contexts",
+                    json={
+                        "instructions": "Read this. " * 2300,
+                        "spec": {"model_id": "fake-model", "mcp_servers": []},
+                    },
+                    headers=headers("create", "create"),
+                )
+                assert created.status_code == 200, created.text
+                context = created.json()["context_id"]
+            else:
+                context = await personal_context_id(host)
+                await post_directed_message(
+                    host,
+                    context,
+                    "Read this. " * 2300 if cause == "message" else "Read this.",
+                )
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(_maintenance_runs(state)) > 1
+                or (
+                    state.active_inference is None
+                    and not state.sections.head.requests
+                    and any(note.text == "Done." for note in state.notes)
+                ),
+                what="the answer or a repeated Maintenance",
+            )
+        assert len(_maintenance_runs(state)) == (1 if cause == "result" else 0), [
+            _size(payload) for payload in server.received_payloads
+        ]
+        assert any(note.text == "Done." for note in state.notes)
+        assert _MAINTENANCE not in _input(server.received_payloads[0])
+        assert "Read this." in "".join(_texts(server.received_payloads[0]))
+        assert not server.unserved_turns
+        if cause == "result":
+            assert any("record record" in entry.text for entry in state.sections.tail)
+            resumed = "".join(_texts(server.received_payloads[-1])[2:])
+            assert "record record" in resumed or "me.context.tail" in resumed
+
+
 async def test_input_limit_triggers_maintenance_before_omission(tmp_path: Path) -> None:
     pages = tuple(
         code_tool_turn(f"File {i}", f"page = {'x' * 30000!r}\nprint({i})")

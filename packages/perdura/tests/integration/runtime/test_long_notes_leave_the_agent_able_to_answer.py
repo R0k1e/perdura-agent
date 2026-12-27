@@ -24,6 +24,7 @@ from helpers.queued_inference import (
     ScriptedModel,
     ScriptedTurn,
     code_tool_turn,
+    input_text,
     write_scripted_models,
 )
 
@@ -74,8 +75,9 @@ class _Notes(QueuedInferenceServer):
         if sum(map(len, texts)) > _WINDOW * _CHARS_PER_TOKEN:
             self.refused += 1
             return _TOO_LONG
-        looped = len(texts) > 3
-        if "This inference is Maintenance" in texts[2]:
+        looped = any(m["role"] == "assistant" for m in request.payload["messages"])
+        current = input_text(request.payload)
+        if "This inference is Maintenance" in current:
             if looped:
                 return "Maintained."
             if not self.written:
@@ -85,9 +87,13 @@ class _Notes(QueuedInferenceServer):
             return code_tool_turn("Repair the notes.", _REPAIR)
         if looped:
             return "Done."
-        if "Tidy your notes" in texts[2] and not self.written:
+        if "Tidy your notes" in current and not self.written:
             return code_tool_turn("Ask for it.", "await me.maintain('tidy')\nNone")
-        self.asked += "What is left to do?" in texts[2]
+        if "What is left to do?" in current:
+            self.asked += 1
+            return code_tool_turn(
+                "Repair the notes.", "await me.maintain('repair')\nNone"
+            )
         return "Answered."
 
 
@@ -108,14 +114,15 @@ async def test_notes_longer_than_the_model_reads_can_be_repaired(
             context = await personal_context_id(host)
             runtime = host_server_state(host.app)
             await post_directed_message(host, context, "Tidy your notes")
-            await wait_for_context_state(
+            published = await wait_for_context_state(
                 runtime,
                 context_id=context,
-                predicate=lambda state: any(
-                    len(text) > 50_000 for text in _notes(state)
-                ),
+                predicate=lambda state: state.sections.head.published_version > 0
+                and state.active_inference is None,
                 what="the long notes",
             )
+            assert server.written
+            assert any(len(text) > 50_000 for text in _notes(published))
             asked = await post_directed_message(host, context, "What is left to do?")
             state = await wait_for_context_state(
                 runtime,

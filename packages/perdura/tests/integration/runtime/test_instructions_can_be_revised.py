@@ -163,9 +163,9 @@ async def test_instructions_are_revised_between_inferences(
     assert inference.request_count == 8
     assert [_standing_instructions(payload) for payload in payloads[::2]] == [
         [_ORIGINAL],
-        [_REVISED],
-        [_REVISED],
-        [_LATER],
+        [_ORIGINAL, _REVISED],
+        [_ORIGINAL, _REVISED],
+        [_ORIGINAL, _REVISED, _LATER],
     ]
     assert inputs[2]["instructions_revision"] == {
         "previous_instructions": _ORIGINAL,

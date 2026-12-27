@@ -426,8 +426,7 @@ def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
     return (
         f"[{len(omitted)} earlier tail entries omitted to fit the model input limit: "
         f"{listed}. me.context.tail in code holds them whole, and "
-        'me.history(refs=entry["sources"]) reads what each was made from; '
-        "Maintenance has been requested.]"
+        'me.history(refs=entry["sources"]) reads what each was made from.]'
     )
 
 
@@ -492,6 +491,13 @@ def _notes_within(
 
 def _entry_chars(entry: ContextEntry) -> int:
     return len(entry.text) + len(entry.id) + len(entry.kind) + 6
+
+
+def _notes_room(
+    budget: int, fixed_prefix: int, tail: tuple[ContextEntry, ...], leaving: set[str]
+) -> int:
+    retained = sum(_entry_chars(entry) for entry in tail if entry.id not in leaving)
+    return max(0, budget * 3 // 4 - fixed_prefix - retained)
 
 
 def _fit_tail(
@@ -597,16 +603,10 @@ def render_inference_prompt(
     )
     instructions = instructions_entry(context_of(rows))
     half_budget = None if budget_chars is None else budget_chars // 2
-    keep, departing = (
-        retirement(
-            rows,
-            view.head.model_copy(
-                update={"window": observation_window, "half_budget": half_budget}
-            ),
-        )
-        if maintenance
-        else ((), ())
+    head = view.head.model_copy(
+        update={"window": observation_window, "half_budget": half_budget}
     )
+    keep, departing = retirement(rows, head) if maintenance else ((), ())
     leaving = tuple(row.entry.id for row in departing)
     fixed_prefix = (
         len(system)
@@ -617,11 +617,7 @@ def render_inference_prompt(
     )
     notes_room = None
     if budget_chars is not None and (maintenance or view.head.refresh):
-        leaving_ids = set(leaving)
-        retained = sum(
-            _entry_chars(entry) for entry in tail if entry.id not in leaving_ids
-        )
-        notes_room = max(0, budget_chars * 3 // 4 - fixed_prefix - retained)
+        notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
     current = (
         _maintenance_input(rows, changed_sources, leaving, len(keep), notes_room)
         if maintenance
@@ -779,6 +775,15 @@ def render_inference_prompt(
         whole_chars += sum(
             _entry_chars(entry) for entry in missing if entry.id not in omitted_ids
         )
+    can_fold = True
+    if not maintenance and budget_chars is not None and whole_chars > budget_chars:
+        _, departing = retirement(rows, head)
+        inputs = {entry.id for entry in named.entries.values()}
+        leaving_ids = {row.entry.id for row in departing}
+        room = _notes_room(budget_chars, fixed_prefix, tail, leaving_ids)
+        can_fold = (
+            bool(leaving_ids - inputs) or len(_render_entries(shown_notes)) > room
+        )
     room = (
         None
         if window_chars is None
@@ -850,6 +855,7 @@ def render_inference_prompt(
             window=observation_window,
             half_budget=half_budget,
             budget_base=view.head.budget_base,
+            can_fold=can_fold,
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
         omitted=omitted,
