@@ -1,0 +1,43 @@
+[change]
+schema_version = 2
+id = "a-place-belongs-to-code-that-works"
+
+[change.source]
+kind = "agent_direction"
+summary = "Code that awaits a helper, a card or a task keeps its process's place while it waits. When every place belongs to code that waits, the helpers it waits for never run and all of them stand still. Version 0.1.4 answered."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27 as a regression to repair before main, with the design it accepted: a process has a place while code in it works. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A process has a place while at least one of its CodeRuns has no call that waits for what others commit."
+acceptance = [
+  "With two places and more waiting Agents than places, helpers of helpers included, every Agent gets its answer.",
+  "With the default places, twenty Agents that each await a helper get their answers.",
+  "Code that awaits a card, a reply or a WorkItem lets another Agent's code run, and goes on once it has its answer and a place.",
+  "Cancelling or closing an Agent, or restarting the Host, ends code that waits for its answer or for its place.",
+]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "One rule decides about places, ended code with an open call included."
+acceptance = [
+  "While a call is open, the time after which a resting Agent's sessions close does not begin.",
+  "The tests of ended code with an open card and of a session whose command runs stay as they are and pass.",
+]
+
+[change.contract.autonomy]
+allowed = ["Say in the Agent's guide to await a reply or a Handle and not to poll"]
+requires_confirmation = ["Changing the number of places or the memory limit"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Let the wait itself tell the code lane, which gives the place back and takes one before the answer goes to the code."
