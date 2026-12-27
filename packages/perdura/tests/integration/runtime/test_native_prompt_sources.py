@@ -152,7 +152,7 @@ async def test_an_edited_instruction_file_is_in_the_next_request(
             rules.unlink()
             await converse(host, context, "Third")
             assert "Quote every price in yen." in "".join(_last(inference))
-            assert "[Instructions] #1 withdrawn" in _last(inference)[2]
+            assert "[Instructions] run:AGENTS.md withdrawn" in _last(inference)[2]
             state = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
             )

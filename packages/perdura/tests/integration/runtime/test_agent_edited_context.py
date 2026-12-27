@@ -647,7 +647,7 @@ async def test_an_over_budget_context_completes_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    pasted = "Pasted log line.\n" * 1300
+    pasted = "Pasted log line.\n" * 2600
     with QueuedInferenceServer(
         (
             "Noted.",
