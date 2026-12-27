@@ -18,7 +18,7 @@ approved_base = "dfbe1348b8d32c7fb4d3cbb13125888bede5e68f" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "Publication fixes the start of the visible tail while preserving unread entries for later Maintenance."
-acceptance = ["Compare requests across a restart and successive pages at 8000 and 64000 tokens.", "Check the input limit, continued answers and backlog clearance."]
+acceptance = ["Compare requests across a restart and successive pages at 8000 and 64000 tokens.", "Check the input limit, continued answers and backlog clearance.", "Exercise a refused page followed by new work, and current state growing beside sealed blocks."]
 
 [change.contract.autonomy]
 allowed = ["Update Maintenance scheduling, tests and architecture for this outcome"]
@@ -28,3 +28,8 @@ requires_confirmation = ["A change to third-party Plugin interfaces"]
 id = "STEP-001"
 requirements = ["REQ-001"]
 action = "Reproduce the moving prefix and verify that each publication leaves room for growth."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-001"]
+action = "Verify that a refusal leaves room for new work and that growing state fits beside the sealed tail."
