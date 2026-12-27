@@ -441,8 +441,9 @@ ends it. A crash records nothing of the open request. A Host that restarts an
 open Inference reads its committed turn records and continues from that
 recorded evidence.
 
-The messages of one inference only grow. Before each later request the Runtime
-compares them with the context budget and the step ceiling. When either is exceeded, or the provider
+The messages of one inference only grow. Before every request, including the
+first, the Runtime compares the whole size before fitting with the context
+budget and checks the step ceiling. When either is exceeded, or the provider
 refuses a request for its size, the inference commits `inference.context_full`:
 it settles the Inference, consumes its input and asks for Maintenance. That
 fact is also the input of a new inference, which starts once this Maintenance ended,

@@ -345,7 +345,6 @@ class ContextCodeInferenceExecutor:
                     snapshot=rendered.snapshot,
                     sending=rendered.sending,
                     steps_left=rendered.steps_left,
-                    over_limit=bool(rendered.omitted or rendered.shortened),
                     inference_id=origin.operation_id,
                     goal_revision=goal_revision,
                     deadline=lambda: create_local_deadline(

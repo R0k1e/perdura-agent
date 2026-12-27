@@ -109,6 +109,7 @@ async def test_the_oldest_of_the_tail_is_left_out_only_over_the_input_limit(
         cut = await _rendered(context, admission, window_chars=size)
         assert whole.omitted == ()
         assert cut.omitted
+        assert cut.sending.whole_chars == whole.sending.whole_chars
         assert (_tail(cut) + "\n" + _volatile(cut)).splitlines().count(
             "Which note came first?"
         ) == 1
@@ -176,6 +177,7 @@ async def test_claimed_messages_outside_the_shown_tail(tmp_path: Path) -> None:
         admission = await context.answers(second, claims=(first,))
         shown = await _rendered(context, admission)
         cut = await _rendered(context, admission, window_chars=1)
+        assert cut.sending.whole_chars == shown.sending.whole_chars
         for text in ("One claim", "Another claim"):
             assert (_tail(shown) + "\n" + _volatile(shown)).splitlines().count(
                 text

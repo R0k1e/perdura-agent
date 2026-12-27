@@ -253,12 +253,6 @@ def end_full_inference(tx: ContextTransaction, data: EndFullInference) -> None:
     admission = require_open_inference(tx, origin)
     if admission.maintenance:
         raise ContextCommandRefused("Maintenance does not wait for Maintenance")
-    page = RowPage(
-        lookup=("inference", str(origin.operation_id)), limit=1, newest_first=True
-    )
-    last = next((turn for _number, turn in tx.page(TURN, page)), None)
-    if last is None:
-        raise ContextCommandRefused("A full inference has made a model request")
     full = InferenceContextFull(
         context_id=data.context_id,
         inference_origin=origin,
@@ -266,7 +260,7 @@ def end_full_inference(tx: ContextTransaction, data: EndFullInference) -> None:
         conversation_reply_to=data.conversation_reply_to,
         progress_chain=inference_chain(tx, origin),
         progress_limited=data.progress_limited,
-        maintenance_request_id=last.message_id,
+        maintenance_request_id=admission.admission_message_id,
         reason=data.reason,
     )
     tx.fact(

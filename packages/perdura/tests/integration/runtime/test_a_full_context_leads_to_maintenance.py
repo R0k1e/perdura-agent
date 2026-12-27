@@ -7,7 +7,9 @@ every step posts a message and prints a large output.
 
 from __future__ import annotations
 
+import json
 import threading
+from itertools import pairwise
 from pathlib import Path
 
 import anyio
@@ -581,3 +583,65 @@ async def test_small_window_preserves_a_short_conversation(
         )
         assert "[Capabilities]" in asked[-1]
         assert "workspace" in asked[-1]
+
+
+async def test_plain_answers_reach_the_next_maintenance_before_omission(
+    tmp_path: Path,
+) -> None:
+    with _Pages(
+        (
+            code_tool_turn("Prepare.", "await me.maintain('prepare')"),
+            "Prepared.",
+            *("Noted." for _ in range(36)),
+        )
+    ) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=200000, max_tokens=32000),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Prepare")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="the first publication",
+            )
+            for i in range(36):
+                await converse(host, context, f"Message {i}: " + "x" * 15000)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="the end of the conversation",
+            )
+        prefixes = []
+        omissions = []
+        for payload in server.received_payloads[3:]:
+            if _MAINTENANCE in _input(payload):
+                break
+            assert isinstance(payload, dict)
+            messages = payload["messages"]
+            if "earlier tail entries omitted" in str(messages):
+                omissions.append(len(prefixes))
+            prefixes.append(
+                b"".join(
+                    json.dumps(m, ensure_ascii=False).encode() for m in messages[:-1]
+                )
+            )
+        breaks = [
+            i
+            for i, (before, after) in enumerate(pairwise(prefixes))
+            if not after.startswith(before)
+        ]
+        assert not omissions and not breaks, (
+            omissions,
+            breaks,
+            len(_maintenance_runs(state)),
+        )
+        assert len(_maintenance_runs(state)) == 2
+        assert len(prefixes) == 31
+        assert not server.unserved_turns

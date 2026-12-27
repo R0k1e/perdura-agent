@@ -295,8 +295,7 @@ class InferenceContextFull(InputFact):
     progress_chain: str = Field(min_length=1)
     # Whether the chain closed its code tool before Maintenance.
     progress_limited: bool
-    # The Maintenance it asks for, named by the inference's last model request:
-    # this message is the input of the work, and Maintenance does not take it.
+    # The Maintenance it asks for. The work resumes on this input after it ends.
     maintenance_request_id: MessageId
     reason: str = Field(min_length=1)
 

@@ -214,8 +214,10 @@ async def test_a_paused_inference_keeps_its_input_and_the_request_it_had_open(
     await store.log.close()
 
 
+@pytest.mark.parametrize("requested", [False, True])
 async def test_a_full_inference_hands_its_work_on_and_asks_for_maintenance(
     tmp_path,
+    requested: bool,
 ) -> None:
     store = await open_context_store(
         tmp_path / "domain.db", _admitted("first"), _held_input("first")
@@ -228,10 +230,8 @@ async def test_a_full_inference_hands_its_work_on_and_asks_for_maintenance(
         occurred_at=OccurredAt(2.0),
         source=SOURCE,
     )
-    with pytest.raises(ContextCommandRefused, match="model request"):
-        await store.run(INFERENCE_COMMANDS, END_FULL_INFERENCE, full, command_id="full")
 
-    def requested(tx: ContextTransaction) -> None:
+    def record_request(tx: ContextTransaction) -> None:
         tx.open_request = OpenModelRequest(
             origin=_origin("first"),
             turn=0,
@@ -240,7 +240,8 @@ async def test_a_full_inference_hands_its_work_on_and_asks_for_maintenance(
         )
         record_open_request(tx, _admitted("first"), at=OccurredAt(1.6), source=SOURCE)
 
-    await store.step(requested)
+    if requested:
+        await store.step(record_request)
     await store.run(INFERENCE_COMMANDS, END_FULL_INFERENCE, full, command_id="full")
 
     assert await store.read(
@@ -254,6 +255,7 @@ async def test_a_full_inference_hands_its_work_on_and_asks_for_maintenance(
     assert handed == ["first-input"]
     head = (await store.read(read_sections)).head
     assert [request.urgent for request in head.requests] == [True]
+    assert head.requests[0].request_id == _admitted("first").admission_message_id
     await store.log.close()
 
 

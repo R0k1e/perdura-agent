@@ -105,7 +105,7 @@ CODE_TOOL_MAX_TURNS = 64
 _REFUSED_FOR_SIZE = "the model provider refused the request for its size"
 
 
-def _sent_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
+def _request_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
     """The characters messages add to a request: text, images and call arguments."""
 
     return sum(
@@ -188,7 +188,6 @@ class RegistryCodeInference:
         budget_chars: int | None = None,
         sending: PromptSending | None = None,
         steps_left: int | None = None,
-        over_limit: bool = False,
         progress_limit: int = 5,
         continues: bool = False,
         skill_pins: tuple[ExecutionSkillPin, ...] = (),
@@ -199,14 +198,16 @@ class RegistryCodeInference:
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
         # Maintenance is what a full context waits for, so it never waits itself.
         full_origin = None if maintenance or not looping else inference_origin
-        sent_chars = _sent_chars(snapshot.provider_messages)
+        request_chars = (
+            sending.whole_chars
+            if sending is not None
+            else _request_chars(snapshot.provider_messages)
+        )
         if sending is not None and budget_chars is not None:
             base = sending.budget_base
             if base is None:
-                base = sent_chars
+                base = request_chars
                 sending = sending.model_copy(update={"budget_base": base})
-            if base:
-                over_limit = False
             budget_chars = max(budget_chars, base + budget_chars // 4)
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
@@ -218,11 +219,8 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
-            full = (
-                over_limit
-                or (steps_left is not None and turn >= steps_left)
-                or (budget_chars is not None and sent_chars > budget_chars)
-            )
+            over_budget = budget_chars is not None and request_chars > budget_chars
+            full = over_budget or (steps_left is not None and turn >= steps_left)
             answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(
                 self.reader,
@@ -243,14 +241,8 @@ class RegistryCodeInference:
                     ):
                         # A cancelled or paused Inference cannot read another code result inline.
                         raise InferenceRunEnded(inference_origin.operation_id)
-                if (
-                    turn
-                    and full_origin is not None
-                    and (
-                        over_limit
-                        or (steps_left is not None and turn > steps_left)
-                        or (budget_chars is not None and sent_chars > budget_chars)
-                    )
+                if full_origin is not None and (
+                    over_budget or (steps_left is not None and turn > steps_left)
                 ):
                     return await self._end_full(
                         full_origin,
@@ -424,7 +416,7 @@ class RegistryCodeInference:
                         ),
                     )
                     messages.extend(to_llm_message(message) for message in told)
-                    sent_chars += _sent_chars(told)
+                    request_chars += _request_chars(told)
                 turn += 1
                 continue
             completion, receipt = recorded.completion, recorded.receipt
@@ -491,7 +483,7 @@ class RegistryCodeInference:
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)
-            sent_chars += _sent_chars(told)
+            request_chars += _request_chars(told)
             if settlement is not None and settlement.progress_limited:
                 tools_open = False
             turn += 1

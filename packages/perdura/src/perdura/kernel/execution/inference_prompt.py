@@ -275,9 +275,6 @@ class RenderedInference:
     steps_left: int
     # Tail entries.
     omitted: tuple[str, ...] = ()
-    # What Maintenance can make fit again is shown shortened: the standing
-    # context and work history, or the message to answer.
-    shortened: str | None = None
 
 
 def _render_entries(entries: tuple[ContextEntry, ...]) -> str:
@@ -477,8 +474,13 @@ def _notes_within(
     )
 
 
+def _entry_chars(entry: ContextEntry) -> int:
+    return len(entry.text) + len(entry.id) + len(entry.kind) + 6
+
+
 def _fit_tail(
     tail: tuple[ContextEntry, ...],
+    sizes: tuple[int, ...],
     *,
     fixed: int,
     budget_chars: int | None,
@@ -488,7 +490,6 @@ def _fit_tail(
 
     if budget_chars is None:
         return tail, ()
-    sizes = [len(entry.text) + len(entry.id) + len(entry.kind) + 6 for entry in tail]
     if fixed + sum(sizes) <= budget_chars:
         return tail, ()
     room = budget_chars - fixed
@@ -607,8 +608,9 @@ def render_inference_prompt(
     reading.named_messages = {
         MessageId(entry.sources[0]) for entry in named.entries.values()
     }
+    state = overridden(current_state_entries(reading), view.head.state_overrides)
     current_state = entries_within(
-        overridden(current_state_entries(reading), view.head.state_overrides),
+        state,
         None if budget_chars is None else budget_chars // 2,
         place="me.context.state",
     )
@@ -732,8 +734,20 @@ def render_inference_prompt(
         shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
         changing = (*changing, shown_text)
         fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
+    sizes = tuple(map(_entry_chars, tail))
+    whole_chars = fixed + _LAYOUT_CHARS + sum(sizes)
+    if state != current_state:
+        whole_chars += len(_render_state(state)) - len(_render_state(current_state))
+    if notes != shown_notes:
+        whole_chars += len(_render_entries(notes)) - len(_render_entries(shown_notes))
+    if delivery.left_out:
+        whole_chars += sum(
+            MEDIA_CHARS if item.media is not None else len(item.text or "")
+            for item in delivery.left_out
+        )
     shown, omitted = _fit_tail(
         tail,
+        sizes,
         fixed=fixed + _LAYOUT_CHARS,
         budget_chars=window_chars,
         maintenance=maintenance,
@@ -742,13 +756,15 @@ def render_inference_prompt(
     missing = tuple(
         entry for entry in named.entries.values() if entry.id not in visible
     )
+    if missing:
+        omitted_ids = set(omitted)
+        whole_chars += sum(
+            _entry_chars(entry) for entry in missing if entry.id not in omitted_ids
+        )
     room = (
         None
         if window_chars is None
-        else window_chars
-        - fixed
-        - _LAYOUT_CHARS
-        - sum(len(entry.text) + len(entry.id) + len(entry.kind) + 6 for entry in shown)
+        else window_chars - fixed - _LAYOUT_CHARS - sum(map(_entry_chars, shown))
     )
     carried = (
         missing
@@ -803,6 +819,7 @@ def render_inference_prompt(
         snapshot=snapshot,
         sending=PromptSending(
             prefix=prefix,
+            whole_chars=whole_chars,
             through=view.head.version + len(changes),
             changes=changes,
             leaving=leaving,
@@ -813,13 +830,6 @@ def render_inference_prompt(
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
         omitted=omitted,
-        shortened=None
-        if maintenance
-        else "the standing context and work history"
-        if shown_notes != notes
-        else "the message to answer"
-        if carried != missing
-        else None,
     )
 
 
