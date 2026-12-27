@@ -38,3 +38,8 @@ action = "Verify that a refusal leaves room for new work and that growing state 
 id = "STEP-003"
 requirements = ["REQ-001"]
 action = "Measure the room left by a large input and preserve the newest steps while its work continues."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-001"]
+action = "Reserve room for each message before selecting tail entries and check concurrent inputs and upgraded conversations."
