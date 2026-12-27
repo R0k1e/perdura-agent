@@ -285,7 +285,9 @@ async def test_large_answers_keep_only_the_newest_steps_that_fit(
             )
             await converse(host, context, "Review")
     prefix = _prefix(inference.received_payloads[-1])
-    assert [page for page in pages if page.encode() in prefix] == pages[-7:]
+    # The default 128k window reserves 32k for the answer. Six pages
+    # alone would fill half the remaining 288k characters, before framing.
+    assert [page for page in pages if page.encode() in prefix] == pages[-5:]
 
 
 async def test_host_reads_released_execution_settings(tmp_path: Path) -> None:
