@@ -36,7 +36,10 @@ def context_tokens(sections: ContextSections) -> int:
 
 
 def retained_steps(
-    head: ContextSectionsHead, tail: Sequence[StoredContextEntry]
+    head: ContextSectionsHead,
+    tail: Sequence[StoredContextEntry],
+    *,
+    answering: frozenset[str] = frozenset(),
 ) -> tuple[int, ...]:
     """Choose a suffix of complete steps, keeping the newest even on its own."""
 
@@ -48,7 +51,8 @@ def retained_steps(
     for position in range(len(starts) - 1, -1, -1):
         while index and tail[index - 1].entry.version >= starts[position]:
             index -= 1
-            if not tail[index].entry.transient:
+            entry = tail[index].entry
+            if not entry.transient and entry.id not in answering:
                 size += tail[index].chars
         if size > head.half_budget:
             return starts[min(position + 1, len(starts) - 1) :]

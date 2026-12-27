@@ -74,6 +74,7 @@ from perdura.kernel.context.maintenance_rows import retirement
 from perdura.kernel.context.message_entry import (
     attachment_expression,
     message_entry,
+    message_entry_id,
 )
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
@@ -125,6 +126,7 @@ from perdura.kernel.execution.current_state_rows import (
 from perdura.kernel.execution.entry_room import entries_within
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import find_input, input_message, is_opening_input
+from perdura.kernel.inbox.damaged_inputs import sound_inputs
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.said_rows import (
     InputReader,
@@ -513,10 +515,12 @@ def _notes_room(
     )
 
 
-def _tail_start(tail: tuple[ContextEntry, ...], room: int) -> int:
+def _tail_start(tail: tuple[ContextEntry, ...], room: int, skipped: set[str]) -> int:
     """Choose the newest suffix once, when the beginning is frozen."""
 
     for index in range(len(tail) - 1, -1, -1):
+        if tail[index].id in skipped:
+            continue
         room -= _entry_chars(tail[index])
         if room < 0:
             return index + 1
@@ -649,8 +653,6 @@ def render_inference_prompt(
     head = view.head.model_copy(
         update={"window": observation_window, "half_budget": half_budget}
     )
-    keep, departing = retirement(rows, head) if maintenance else ((), ())
-    leaving = tuple(row.entry.id for row in departing)
     fixed_prefix = (
         len(agent)
         + len(contributed_standing)
@@ -668,6 +670,18 @@ def render_inference_prompt(
             conversation_anchor=conversation_anchor,
         )
     )
+    answering = frozenset(entry.id for entry in named.entries.values())
+    if maintenance:
+        answering = frozenset(
+            message_entry_id(message)
+            for waiting in sound_inputs(rows, "unclaimed")
+            if (continued := continued_inference(rows, waiting.message_id)) is not None
+            for message in unfinished_inputs(rows, continued)
+        )
+    keep, departing = (
+        retirement(rows, head, answering=answering) if maintenance else ((), ())
+    )
+    leaving = tuple(row.entry.id for row in departing)
     reading.named_messages = set(named.entries)
     state = overridden(current_state_entries(reading), view.head.state_overrides)
     current_state = entries_within(
@@ -852,6 +866,7 @@ def render_inference_prompt(
     sealed = head.blocks[-1] if head.blocks and not maintenance else -1
     skipped = set(prefix.skipped)
     room = None if limit is None else limit - fixed
+    target = None if budget_chars is None else budget_chars * 3 // 4
     if limit is not None:
         sealed_size = sum(
             _entry_chars(entry)
@@ -882,11 +897,18 @@ def render_inference_prompt(
         omitted = tuple(entry.id for entry in tail[len(shown) :])
     else:
         start = prefix.tail_start
+        if target is not None and window_chars is not None:
+            skipped.update(
+                entry.id
+                for entry in tail
+                if entry.id in answering
+                and entry.version > sealed
+                and _entry_chars(entry) > target - fixed
+            )
         if start is None:
             start = 0
             if window_chars is not None:
-                target = window_chars if budget_chars is None else budget_chars * 3 // 4
-                start = _tail_start(tail, target - fixed)
+                start = _tail_start(tail, (target or window_chars) - fixed, skipped)
             prefix = prefix.model_copy(update={"tail_start": start})
         omitted = tuple(entry.id for entry in tail[:start])
         candidates = tail[start:]
@@ -932,8 +954,7 @@ def render_inference_prompt(
         )
     can_fold = True
     if not maintenance and budget_chars is not None and whole_chars > budget_chars:
-        _, departing = retirement(rows, head)
-        inputs = {entry.id for entry in named.entries.values()}
+        _, departing = retirement(rows, head, answering=answering)
         leaving_ids = {row.entry.id for row in departing}
         notes_limit = _notes_room(budget_chars, fixed_prefix, tail, leaving_ids)
         growth = sum(
@@ -942,16 +963,21 @@ def render_inference_prompt(
             if entry.version > head.maintenance_end
         )
         can_fold = (not head.maintenance_end or growth >= budget_chars // 4) and (
-            bool(leaving_ids - inputs)
+            bool(leaving_ids - answering)
             or len(_render_entries(shown_notes)) > notes_limit
         )
     if room is not None:
         room -= sum(map(_entry_chars, shown))
-    carried = (
-        missing
-        if room is None
-        else tuple(_answered_within(entry, room // len(missing)) for entry in missing)
-    )
+    carried = missing
+    if room is not None and missing:
+        if target is not None:
+            room = min(room, target - fixed - sum(map(_entry_chars, shown)))
+        rooms = dict(prefix.input_rooms)
+        carried = tuple(
+            _answered_within(entry, rooms.setdefault(entry.id, room // len(missing)))
+            for entry in missing
+        )
+        prefix = prefix.model_copy(update={"input_rooms": tuple(rooms.items())})
     if carried:
         changing = (
             *changing,

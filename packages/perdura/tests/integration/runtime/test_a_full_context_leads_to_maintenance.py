@@ -950,3 +950,80 @@ async def test_work_after_a_refused_page_is_visible_and_crosses_again(
             prefix = _texts(before)
             end = next(i for i, text in enumerate(prefix) if "[Current state]" in text)
             assert prefix[:end] == _texts(later)[:end]
+
+
+@pytest.mark.parametrize(
+    "window, length, output",
+    [
+        (32000, 60000, 1500),
+        (32000, 200000, 1500),
+        (64000, 60000, 1500),
+        (64000, 200000, 1500),
+        (32000, 60000, 20),
+    ],
+)
+async def test_a_large_paste_leaves_room_for_work(
+    tmp_path: Path, window: int, length: int, output: int
+) -> None:
+    turns = tuple(
+        code_tool_turn(f"Step {i}", f"print('part {i}', 'x' * {output})")
+        for i in range(10)
+    )
+    with _Pages((*("Noted." for _ in range(12)), *turns, "Finished.")) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for i in range(12):
+                await converse(host, context, f"Earlier {i:02d}")
+            paste = "Work through this log. ".ljust(length, "p")
+            await converse(host, context, paste)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests
+                and (
+                    any(note.text == "Finished." for note in state.notes)
+                    or RunPhase.FAILED in _phases(state)
+                ),
+                what="the end of the task",
+            )
+        task = server.received_payloads[12:]
+        pages = [i for i, p in enumerate(task) if _MAINTENANCE in _input(p)]
+        work = [p for p in task if _MAINTENANCE not in _input(p)]
+        texts = ["\n".join(_texts(p)) for p in work]
+        sizes = [_size(p) for p in work]
+        excerpts = [
+            text[text.index("Work through this log. ") :].split("\n\n", 1)[0]
+            for text in texts
+        ]
+        earlier = [
+            [i for i in range(12) if f"Earlier {i:02d}" in text] for text in texts
+        ]
+        assert not server.unserved_turns
+        assert len(work) == 11
+        assert len(pages) <= 2, (pages, sizes, [len(t) for t in excerpts], earlier)
+        assert all(size <= window * 3 // 2 for size in sizes)
+        assert all(text.count("Work through this log.") == 1 for text in texts)
+        assert all("await me.history(refs=[" in text for text in texts)
+        published = 0
+        for i, payload in enumerate(task):
+            if _MAINTENANCE in _input(payload):
+                published += 1
+                continue
+            step = i - published
+            if i == 0 or i - 1 in pages:
+                assert sizes[step] <= window * 9 // 8
+                assert earlier[step] == list(range(2 + step if published else 0, 12)), (
+                    pages,
+                    sizes,
+                    [len(t) for t in excerpts],
+                    earlier[step],
+                )
+            else:
+                assert excerpts[step] == excerpts[step - 1]
+                assert earlier[step] == earlier[step - 1]
+        assert not any(f.phase is RunPhase.FAILED for f in state.inference_facts)
+        assert any(note.text == "Finished." for note in state.notes)

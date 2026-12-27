@@ -20,7 +20,7 @@ from perdura.kernel.context.context_sections import (
 from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.models import ContextMetadata
 from perdura.primitive.endpoint_identity import CONTEXT_ENDPOINT_ROOT
-from perdura.primitive.identities import EndpointId
+from perdura.primitive.identities import EndpointId, MessageId
 
 _KIND = "message"
 
@@ -57,13 +57,17 @@ def said_parts(
     return f"{head}:\n", body
 
 
+def message_entry_id(message_id: MessageId) -> str:
+    return context_entry_id("tail", _KIND, str(message_id))
+
+
 def message_entry(
     context: ContextMetadata, posted: PostedCommunicationMessage
 ) -> ContextEntry:
     """A Message as the model reads it in its context."""
 
     return entry_showing(
-        context_entry_id("tail", _KIND, str(posted.message_id)),
+        message_entry_id(posted.message_id),
         _KIND,
         *said_parts(context, posted),
         sources=(str(posted.message_id),),
@@ -96,6 +100,7 @@ def message_reference(
 __all__ = [
     "attachment_expression",
     "message_entry",
+    "message_entry_id",
     "message_reference",
     "said_parts",
 ]

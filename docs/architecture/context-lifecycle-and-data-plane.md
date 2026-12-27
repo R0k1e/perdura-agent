@@ -328,7 +328,9 @@ An oversized first entry shows its start, id and the call to read it whole.
 Entries beyond the page stay for a later Maintenance, even after a bulk
 deletion. After a partial page the next request names the folded records
 within the available room. The suffix takes at most half the budget, keeping at least one
-step for a positive window. Publication limits notes to the space left within three quarters of
+step for a positive window. A message whose work continues after Maintenance
+takes its room with the input, outside the allowance for retained steps.
+Publication limits notes to the space left within three quarters of
 the budget after the frozen beginning and retained tail. When a retained
 step would consume that space, notes can use up to a quarter of the budget
 within the room left by the fixed prefix. The input
@@ -377,7 +379,10 @@ an entry longer than one common size keeps its start and its end; that size is
 halved until all fit, so one more entry rarely changes the others. What does
 not fit even then is counted by kind, after what waits for the Agent and the
 newest entries. When a message named by the input is absent from the shown
-tail, the input carries its text and attachments, shortened if necessary. The lists of `me.context` hold every entry whole.
+tail, the input carries its text and attachments. The message shares the
+three quarters available at publication. If it needs shortening, the first
+request sets the excerpt until the next publication and names the call to
+read the whole message. The lists of `me.context` hold every entry whole.
 
 T2 and T3 entries record their `sources` as the ids of the records they came
 from, and the Runtime stores beside them the version of each file, page and

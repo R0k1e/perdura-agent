@@ -119,12 +119,15 @@ def work_waits_for(rows: RowReader, entry: InboxEntry) -> bool:
 
 
 def retirement(
-    rows: RowReader, head: ContextSectionsHead
+    rows: RowReader,
+    head: ContextSectionsHead,
+    *,
+    answering: frozenset[str] = frozenset(),
 ) -> tuple[tuple[int, ...], tuple[StoredContextEntry, ...]]:
     """The steps to retain and the entries due to leave at publication."""
 
     tail = read_tail(rows)
-    keep = retained_steps(head, tail)
+    keep = retained_steps(head, tail, answering=answering)
     return keep, tuple(
         row
         for row in tail

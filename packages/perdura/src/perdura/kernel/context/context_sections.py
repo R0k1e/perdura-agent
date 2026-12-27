@@ -216,6 +216,9 @@ class PromptPrefix(BaseModel):
     told: tuple[tuple[str, str], ...]
     tail_start: int | None = None
     skipped: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    input_rooms: tuple[tuple[str, int], ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     def after(self, changes: tuple[PromptChange, ...]) -> Self:
         told = dict(self.told)
