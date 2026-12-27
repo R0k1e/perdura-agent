@@ -16,7 +16,11 @@ from perdura.abi.execution.syscall import CodeRunOperationOrigin
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.context import rows as kinds
-from perdura.kernel.context.code_run_state import CodeGoalRevision
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    NamespaceView,
+    NamespaceWriter,
+)
 from perdura.kernel.context.events.source_failure import (
     EVENT_SOURCE_RESTORED,
     EVENT_SOURCE_UNAVAILABLE,
@@ -45,6 +49,7 @@ from ..object_rows import SQLiteRows
 from ..payload_bytes import decode_payload_bytes
 from .context_entries import write_context_entries
 from .message_replies import with_unreached_author
+from .namespace_owner import names_in_generation, store_directory
 from .request_sources import with_request_source
 from .stored_records import (
     RELEASED_TABLES,
@@ -348,6 +353,38 @@ def _results(connection: sqlite3.Connection, kind: str) -> Iterator[StoredJson]:
         yield record.fields
 
 
+def _namespace_view(
+    connection: sqlite3.Connection, context_id: ContextId, rows: RowReader
+) -> NamespaceView | None:
+    """The names the Agent holds, as the release last showed them to it.
+
+    The saved names state their writers by Step, and so does what the sandbox
+    says of them after it restored them.
+    """
+
+    head = rows.get(kinds.NAMESPACE, "singleton")
+    if head is None or head.code_run_claim_id is None:
+        return None
+    observation = names_in_generation(
+        store_directory(connection), context_id, head.generation
+    )
+    if observation is None:
+        return None
+    steps = {
+        *(item.last_changed_step_id for item in observation.variables),
+        *(item.last_modified_step_id for item in observation.functions),
+    }
+    return NamespaceView(
+        claim_id=head.code_run_claim_id,
+        observation=observation.model_dump(mode="json"),
+        writers=tuple(
+            NamespaceWriter(claim_id=MessageId(step), code_run_id=record.code_run_id)
+            for step in sorted(str(step) for step in steps if step is not None)
+            if (record := rows.get(kinds.CODE_RUN_RECORD, step)) is not None
+        ),
+    )
+
+
 def _require_all_read(connection: sqlite3.Connection, read: frozenset[str]) -> None:
     """Refuse a store that holds a record no row was written for."""
 
@@ -397,6 +434,9 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
             if name == kinds.MESSAGE.name:
                 fields = with_unreached_author(fields)
             rows.put(kinds.CONTEXT_KINDS.named(name), fields)
+    view = _namespace_view(connection, ContextId(owner.owner_id), rows.read)
+    if view is not None:
+        rows.put_row(view)
     if _file_events_unavailable(connection):
         rows.put_row(UnavailableSource(kind=SourceKind.FILE_EVENTS))
     calls: dict[MessageId, list[NativeOperationRecord]] = {}

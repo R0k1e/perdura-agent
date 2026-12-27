@@ -18,7 +18,10 @@ from perdura.abi.context_observation import (
     subscription_line,
 )
 from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
+    FileEventSource,
+    RuntimeEventSourceSpec,
     SubscriptionHoldReason,
 )
 from perdura.kernel.communication.card_queries import approval_still_applies
@@ -518,6 +521,20 @@ def _pause_status_text(reason: SubscriptionHoldReason | None) -> str:
     return f"{cause}; resume with subscription.resume()"
 
 
+def _watched_folder(source: RuntimeEventSourceSpec) -> str:
+    """The folder a file watch looks in, as the Agent's code names it."""
+
+    if not isinstance(source, FileEventSource):
+        return ""
+    if source.directory is not None:
+        return repr(source.directory)
+    return (
+        "me.workspace"
+        if source.root is DataPlaneContentRoot.RUN_WORKDIR
+        else "me.agentdir"
+    )
+
+
 def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Bounded active and paused Agent subscriptions, read from Context rows."""
 
@@ -532,7 +549,11 @@ def subscription_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
                     else ""
                 )
                 + clip_cell(
-                    subscription_line(shown, timezone_name=zone),
+                    subscription_line(
+                        shown,
+                        file_location=_watched_folder(shown.source),
+                        timezone_name=zone,
+                    ),
                     _SUBSCRIPTION_LINE_CHARS,
                     at_word=True,
                 )

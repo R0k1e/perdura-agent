@@ -1,8 +1,10 @@
 """What the last request of a released build showed, the first one after the upgrade has.
 
-The store is `released_long_conversations_1`: two conversations v0.1.4 maintained
-and compacted, some compactions failing, with the last request it made in each.
-Nothing here knows which Steps must be there. The released request says it.
+The stores are conversations v0.1.4 maintained and compacted, some compactions
+failing, one with work handed to helpers, each with the last request the release
+made, and an Instance with timers, watches, cards, files and work of every kind,
+whose last requests stand in its stores. Nothing here knows which Steps, names or
+sections must be there. The released request says it.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from helpers.conversation_runs import converse
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.lived_instance import PackedInstance
+from helpers.lived_instance import LivedInstance, PackedInstance
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRequest,
@@ -30,6 +32,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     write_scripted_models,
 )
+from helpers.released_request import lost_sections, rebuilt_request
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
     released_records,
@@ -40,6 +43,7 @@ from perdura.primitive.identities import ContextId
 pytestmark = pytest.mark.anyio
 
 _FIXTURE = "released_long_conversations_1"
+_HANDED_WORK = "released_handed_work_1"
 _CONVERSATIONS = ("compaction_failed", "compaction_then_more")
 # The window the release ran with, and one the whole conversation fits.
 _SMALL, _LARGE = 26_000, 200_000
@@ -70,7 +74,10 @@ def _facts(store: Path) -> Iterator[_Fact]:
                     yield _Fact(kind, step.key, text.strip())
         for posted in released_records(connection, "context.communication_message"):
             fields = json.loads(posted.body)
-            yield _Fact("message", posted.key, fields["content"]["text"].strip())
+            content = fields["content"]
+            said = content.get("text") or content.get("request", {}).get("title")
+            if said:
+                yield _Fact("message", posted.key, said.strip())
 
 
 def _text(payload: object) -> str:
@@ -119,6 +126,73 @@ class _Maintained(QueuedInferenceServer):
             self.maintenance += 1
             return "Nothing to change."
         return super()._answer_outside_the_script(request)
+
+
+class _Agreeing(_Maintained):
+    """Says one word to whatever else is asked, also to a helper."""
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        return super()._answer_outside_the_script(request) or "Noted."
+
+
+@pytest.mark.parametrize(
+    ("conversation", "window"),
+    [
+        *(
+            (conversation, window)
+            for conversation in (*_CONVERSATIONS, "delegator")
+            for window in (_LARGE, _SMALL)
+        ),
+        *((name, _LARGE) for name in ("personal", "watch", "restored", "asleep")),
+    ],
+)
+async def test_every_section_of_the_last_released_request_has_its_place(
+    conversation: str, window: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if conversation in ("personal", "watch", "restored", "asleep"):
+        packed: PackedInstance = LivedInstance(tmp_path, monkeypatch)
+        context = ContextId(packed.ids[f"{conversation}_id"])
+        before = rebuilt_request(context_store_path(packed.root, context))
+    else:
+        packed = PackedInstance(
+            _FIXTURE if conversation in _CONVERSATIONS else _HANDED_WORK,
+            tmp_path,
+            monkeypatch,
+        )
+        context = ContextId(packed.ids[f"{conversation}_id"])
+        before = json.loads((tmp_path / "last_requests.json").read_text())[conversation]
+    shown = [
+        fact
+        for fact in _facts(context_store_path(packed.root, context))
+        if fact.text in before
+    ]
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    with _Agreeing([]) as inference:
+        await write_scripted_models(
+            packed.root, inference.port, (ScriptedModel(context_window=window),)
+        )
+        async with packed.opened() as host:
+            await converse(host, str(context), "What did you do?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=_rests,
+                what="the Agent to answer",
+            )
+    first = next(
+        text
+        for text in map(_text, inference.received_payloads)
+        if f"\n[Agent]\nContext {context}," in text
+    )
+    readable = _named_as_readable(state, first)
+    assert lost_sections(before, first) == []
+    assert [
+        (fact.kind, fact.record, fact.text[:80])
+        for fact in shown
+        if fact.text not in first and fact.record not in readable
+    ] == []
 
 
 @pytest.mark.parametrize("window", [_LARGE, _SMALL])

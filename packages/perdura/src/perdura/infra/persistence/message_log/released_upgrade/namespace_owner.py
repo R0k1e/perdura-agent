@@ -27,6 +27,9 @@ from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
+from perdura.abi.notice.data_plane_observation import (
+    AgentDataPlaneNamespaceObservation,
+)
 from perdura.infra.persistence.context.layout import (
     context_namespace_root,
     context_store_path,
@@ -38,6 +41,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationRef,
     NamespaceLineageEntry,
     NamespaceManifestChecksum,
+    NamespaceObservationRecord,
 )
 from perdura.kernel.messaging.json_codec import parse_json_object
 from perdura.primitive.durable_io import (
@@ -125,6 +129,35 @@ def give_generation_to_code_run(
         owned,
     )
     return reference
+
+
+def names_in_generation(
+    directory: Path | None, context_id: ContextId, generation: NamespaceGenerationRef
+) -> AgentDataPlaneNamespaceObservation | None:
+    """What the released sandbox said of the names when it saved them.
+
+    The saved values stay unread: this is the text the release kept beside
+    them for its own prompt. None when that text is lost or damaged.
+    """
+
+    instance_root = _instance_root(directory, context_id)
+    if instance_root is None:
+        return None
+    source = context_namespace_root(instance_root, context_id) / _segment(
+        generation.step_terminal_message_id
+    )
+    stored = read_present(source / _MANIFEST_FILENAME)
+    if stored is None:
+        return None
+    lane = NamespaceGenerationDiskManifest.model_validate(
+        parse_json_object(stored.decode("utf-8"))
+    ).observation
+    said = read_present(source / lane.filename)
+    if said is None or sha256(said).hexdigest() != lane.sha256:
+        return None
+    return NamespaceObservationRecord.model_validate(
+        parse_json_object(said.decode("utf-8"))
+    ).observation
 
 
 def generations_named_by_backup(
@@ -253,5 +286,6 @@ __all__ = [
     "code_run_generation_identity",
     "generations_named_by_backup",
     "give_generation_to_code_run",
+    "names_in_generation",
     "store_directory",
 ]
