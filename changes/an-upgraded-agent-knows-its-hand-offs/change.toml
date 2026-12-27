@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "an-upgraded-agent-knows-its-hand-offs"
+
+[change.source]
+kind = "human_direction"
+summary = "No released store shows a conversation with a summary, a Maintenance after it and delegations. What an upgraded Agent knows of work it handed over before, across and after such a summary is not proven."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: record such a conversation with v0.1.4 and prove what the Agent knows of each delegation after the upgrade; a failure is repaired where it arises. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "c37a1890188e0013069dd4bccc61c03811772f38" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An upgraded Agent knows of each delegation it made to whom it went and what came back, whether a summary stands for the Steps or not."
+acceptance = ["A delegation ended before the summary, one ended after it and one still open are each readable with the helper and, where it came, the result.", "Work and messages stand in the order of time and name the records they come from.", "Everything the last request of the release showed is in the first request or named there as readable."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A delegation still open at the stop goes on after the upgrade."
+acceptance = ["The helper ends its work and the delegator hears the result once.", "A restart tells nothing again."]
+
+[change.contract.autonomy]
+allowed = ["Add a captured released store", "Repair the upgrade where a delegation is lost"]
+requires_confirmation = ["Losing any reading of old work"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Capture the conversation with the installed release, upgrade it and compare what the Agent can read with what the release showed."
