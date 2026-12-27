@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import cast
 
 import anyio
@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI, Request
 from helpers.held_contexts import HeldContext
 from helpers.plugin_removal import held_context
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.settings_rows import SettingsRows
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.sandbox_policy import (
@@ -583,7 +584,9 @@ async def test_revoke_fails_when_committed_fact_cannot_be_read_back() -> None:
     assert runtime.workspace_grants(_WORKSPACE) == ()
 
 
-async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -> None:
+async def test_listing_bounds_concurrency_and_isolates_non_answering_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     personal = held_context(_PERSONAL)
     workspaces: list[HeldContext] = []
     for index in range(200):
@@ -607,7 +610,16 @@ async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -
     in_flight = 0
     peak_in_flight = 0
     max_concurrency = 8
-    read_budget_seconds = 0.2
+    budgets: dict[int, anyio.CancelScope] = {}
+    fail_after = anyio.fail_after
+
+    @contextmanager
+    def budgeted(seconds: float) -> Iterator[anyio.CancelScope]:
+        with fail_after(seconds) as budget:
+            budgets[anyio.get_current_task().id] = budget
+            yield budget
+
+    monkeypatch.setattr(anyio, "fail_after", budgeted)
 
     class _ConcurrentRuntime(_TaskPermissionRuntime):
         async def read[AnswerT](
@@ -624,6 +636,10 @@ async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -
                 if context_id == hung_id:
                     hung_started.set()
                     try:
+                        # Its budget runs out once every other read has ended.
+                        await all_others_finished.wait()
+                        budget = budgets[anyio.get_current_task().id]
+                        budget.deadline = anyio.current_time()
                         await anyio.Event().wait()
                     finally:
                         others_finished_while_hung_active = all_others_finished.is_set()
@@ -649,7 +665,7 @@ async def test_listing_bounds_concurrency_and_isolates_non_answering_context() -
         cast("TaskPermissionsRuntime", runtime),
         call,
         max_concurrency=max_concurrency,
-        read_timeout_seconds=read_budget_seconds,
+        read_timeout_seconds=RUNTIME_OBSERVATION_BUDGET_SECONDS,
     )
 
     assert hung_started.is_set()
