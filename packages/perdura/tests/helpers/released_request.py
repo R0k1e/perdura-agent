@@ -63,6 +63,16 @@ def rebuilt_request(store: Path) -> str:
     return "\n\n".join(shown)
 
 
+def system_message(store: Path) -> str:
+    """The system message the release last gave the Agent of this store."""
+
+    with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as connection:
+        *_, last = released_records(connection, "context.prompt_definition")
+    segment = last.fields["segment"]
+    assert isinstance(segment, dict)
+    return str(segment["static_prompt_content"])
+
+
 def _sections(request: str) -> Iterator[tuple[str, str]]:
     found = [*_HEADING.finditer(request)]
     ends = [*(heading.start() for heading in found[1:]), len(request)]
@@ -191,6 +201,12 @@ def _opening_skills(gist: Mapping[str, object]) -> Missing:
         )
 
 
+def _fired(gist: Mapping[str, object]) -> Missing:
+    # News of an instruction file: its text is held to [Instructions].
+    if not str(gist["subscription_id"]).startswith("event:instructions:"):
+        yield str(gist["text"])
+
+
 def _changed_work(gist: Mapping[str, object]) -> Missing:
     lines = gist["lines"]
     assert isinstance(lines, list)
@@ -202,11 +218,12 @@ _RECORDS: Mapping[str, str | Callable[[Mapping[str, object]], Missing]] = {
     "communication.message_posted": "Held to the stored text of the message.",
     "context.changed": _changed_work,
     "context.metadata_changed": _gist("goal", "{}"),
-    "event.fired": _gist("text", "{}"),
+    "event.fired": _fired,
     "handle.ready": _gist("handle", "[handle:{}]"),
     "run.compression_requested": "Maintenance has a request of its own.",
     "run.maintenance_requested": "Maintenance has a request of its own.",
     "run.opening_brief": _opening_skills,
+    "run.skill_activated": _gist("skill", "# skill: {}"),
     "step.report": "The entry of the code says how it ended.",
     "step.write_receipt": "The code that wrote the files is an entry.",
     "syscall.succeeded": _gist("subscription_id", "[sub:{}]"),
@@ -226,14 +243,44 @@ def _records(body: str, new: str) -> Missing:
             )
 
 
+_OFFERED = re.compile(r"^ *(?:module|primitive) ([\w.]+)", re.M)
+# What the release offered to code and no version offers now, and why.
+_OFFERS_GONE: Mapping[str, str] = {
+    "events.action": "The action of a subscription is an async function.",
+    "suspend": "An Agent rests when its code ends; no code is parked.",
+    "verify": "An Agent checks its own values with ordinary Python.",
+}
+
+
+def _capabilities(body: str, new: str) -> Missing:
+    offered = {*_OFFERED.findall(new), *_OFFERS_GONE}
+    return (name for name in _OFFERED.findall(body) if name not in offered)
+
+
+def _instructions(body: str, new: str) -> Missing:
+    """Each file and Skill by its name, and its text line by line."""
+
+    said = {line.partition("  # now ")[0] for line in _lines(body)}
+    return said - {*new.splitlines()}
+
+
+_PROTOCOL = "How a version works; the system message of this one says it of itself."
+
 _SECTIONS: Mapping[str, str | Callable[[str, str], Missing]] = {
+    "Capabilities": _capabilities,
     "Code History": _summaries,
     "Code History Changes": _summaries,
+    "Context": _PROTOCOL,
+    "Filesystem": _PROTOCOL,
     "Functions": _names("fn"),
     "Goal": "A goal is the instructions, and its phase is that of its WorkItem.",
     "Handles": _handles,
+    "Harness": _PROTOCOL,
+    "Identity": _PROTOCOL,
+    "Instructions": _instructions,
     "Mailbox": _records,
     "Me": _bindings,
+    "Model": _PROTOCOL,
     "Namespace Recovery": "It told of one restore; a later restore tells its own.",
     "Observations": "Held to the stored output of the code.",
     "Result": "Held to the stored output of the code.",
@@ -266,4 +313,4 @@ def lost_sections(before: str, new: str) -> list[str]:
     return lost
 
 
-__all__ = ["lost_sections", "rebuilt_request"]
+__all__ = ["lost_sections", "rebuilt_request", "system_message"]

@@ -352,8 +352,8 @@ def _lasting_refusal(
     whether or not the code still waits. One that calls wait on is current
     only until the last of them ended: allowing it later would grant what
     nobody asks for any more. A subscription's card is current while the
-    subscription is not cancelled. A card of a released Run asks for a task
-    the conversion ended. The goal is checked against the request.
+    subscription is not cancelled. A card that still names a released
+    Run asks for a task that had ended before the upgrade. The goal is checked against the request.
     """
 
     is_open = context.lifecycle is ContextLifecycle.OPEN

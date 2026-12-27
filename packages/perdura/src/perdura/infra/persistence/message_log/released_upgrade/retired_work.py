@@ -132,6 +132,7 @@ from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
 from .inbox import ReleasedInput
 from .namespace_owner import give_generation_to_code_run, store_directory
+from .open_requests import give_open_requests_to_context
 from .retired import captured_payload, decode_retired, drop_retired, write_retired
 
 _LEGACY = "context.legacy_execution"
@@ -339,6 +340,8 @@ class RetiredWork:
     settlements: tuple[tuple[Command, tuple[Message, ...]], ...] = ()
     # Every Run the store recorded; the conversion removes them all.
     run_ids: frozenset[RunId] = frozenset()
+    # Those that had not ended: a person could still answer what they asked.
+    open_run_ids: frozenset[RunId] = frozenset()
 
 
 def _payloads(
@@ -1148,6 +1151,12 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         removed_operations=frozenset(models),
         settlements=tuple(settlements),
         run_ids=frozenset(RunId(run_id) for run_id in runs),
+        open_run_ids=frozenset(
+            RunId(run_id)
+            for run_id, ending in endings.items()
+            if runs[run_id].phase == "waiting"
+            or ending.lifecycle.phase in {InferencePhase.QUEUED, InferencePhase.PAUSED}
+        ),
     )
 
 
@@ -1408,6 +1417,7 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
             },
             position=position,
         )
+    give_open_requests_to_context(connection, work.open_run_ids)
     inference_of = {
         item.origin.run_id: item.origin.operation_id
         for item in work.admissions

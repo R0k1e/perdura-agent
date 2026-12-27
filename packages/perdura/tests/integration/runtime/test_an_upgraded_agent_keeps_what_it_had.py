@@ -1,10 +1,11 @@
 """What the last request of a released build showed, the first one after the upgrade has.
 
 The stores are conversations v0.1.4 maintained and compacted, some compactions
-failing, one with work handed to helpers, each with the last request the release
-made, and an Instance with timers, watches, cards, files and work of every kind,
-whose last requests stand in its stores. Nothing here knows which Steps, names or
-sections must be there. The released request says it.
+failing, one with work handed to helpers and one under a Skill with permission
+requests, each with the last request the release made, and an Instance with
+timers, watches, cards, files and work of every kind, whose last requests stand
+in its stores. Nothing here knows which Steps, names or sections must be there.
+The released request says it.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from helpers.context_view import ContextView
 from helpers.conversation_runs import converse
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.lived_instance import LivedInstance, PackedInstance
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
@@ -32,7 +33,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     write_scripted_models,
 )
-from helpers.released_request import lost_sections, rebuilt_request
+from helpers.released_request import lost_sections, rebuilt_request, system_message
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
     released_records,
@@ -43,8 +44,12 @@ from perdura.primitive.identities import ContextId
 pytestmark = pytest.mark.anyio
 
 _FIXTURE = "released_long_conversations_1"
-_HANDED_WORK = "released_handed_work_1"
 _CONVERSATIONS = ("compaction_failed", "compaction_then_more")
+_PACKED_IN = {
+    **dict.fromkeys(_CONVERSATIONS, _FIXTURE),
+    "delegator": "released_handed_work_1",
+    "reviewer": "released_granted_work_1",
+}
 # The window the release ran with, and one the whole conversation fits.
 _SMALL, _LARGE = 26_000, 200_000
 
@@ -142,7 +147,7 @@ class _Agreeing(_Maintained):
     [
         *(
             (conversation, window)
-            for conversation in (*_CONVERSATIONS, "delegator")
+            for conversation in _PACKED_IN
             for window in (_LARGE, _SMALL)
         ),
         *((name, _LARGE) for name in ("personal", "watch", "restored", "asleep")),
@@ -156,13 +161,10 @@ async def test_every_section_of_the_last_released_request_has_its_place(
         context = ContextId(packed.ids[f"{conversation}_id"])
         before = rebuilt_request(context_store_path(packed.root, context))
     else:
-        packed = PackedInstance(
-            _FIXTURE if conversation in _CONVERSATIONS else _HANDED_WORK,
-            tmp_path,
-            monkeypatch,
-        )
+        packed = PackedInstance(_PACKED_IN[conversation], tmp_path, monkeypatch)
         context = ContextId(packed.ids[f"{conversation}_id"])
         before = json.loads((tmp_path / "last_requests.json").read_text())[conversation]
+    told = system_message(context_store_path(packed.root, context))
     shown = [
         fact
         for fact in _facts(context_store_path(packed.root, context))
@@ -187,7 +189,7 @@ async def test_every_section_of_the_last_released_request_has_its_place(
         if f"\n[Agent]\nContext {context}," in text
     )
     readable = _named_as_readable(state, first)
-    assert lost_sections(before, first) == []
+    assert lost_sections(f"{told}\n\n{before}", first) == []
     assert [
         (fact.kind, fact.record, fact.text[:80])
         for fact in shown
@@ -247,3 +249,38 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
         if fact.text not in first and fact.record not in readable
     ]
     assert missing == []
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+async def test_a_permission_request_left_open_is_still_answered(
+    decision: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    packed = PackedInstance(_PACKED_IN["reviewer"], tmp_path, monkeypatch)
+    context = ContextId(packed.ids["reviewer_id"])
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    with _Agreeing([]) as inference:
+        await write_scripted_models(packed.root, inference.port, (ScriptedModel(),))
+        async with packed.opened() as host:
+            attention = await host.http.get("/ui-api/v1/attention")
+            assert attention.status_code == 200, attention.text
+            (asked,) = attention.json()["pending_requests"]
+            assert "discord" in json.dumps(asked)
+            answer = await host.http.post(
+                f"/ui-api/v1/contexts/{context}/channels/messages/respond",
+                json={
+                    "channel_id": asked["channel_id"],
+                    "reply_to_message_id": asked["message_id"],
+                    "response": {"intent": "approval", "decision": decision},
+                },
+                headers=headers("answer-released", "answer-released"),
+            )
+            assert answer.status_code == 200, answer.text
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: inference.request_count > 0 and _rests(view),
+                what="the Agent to read the answer",
+            )
+    (request,) = map(_text, inference.received_payloads)
+    (reply,) = re.findall(rf"replying to {asked['message_id']}:\n(.*)", request)
+    assert f'"decision": "{decision}"' in reply

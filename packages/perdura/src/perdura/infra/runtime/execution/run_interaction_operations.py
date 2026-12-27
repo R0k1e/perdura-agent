@@ -1190,9 +1190,9 @@ def _lifecycle(
 ) -> InteractionRequestLifecycleView:
     """The state of a card as code reads it.
 
-    The upgrade ended the released Run that asked, so no code gets the answer
-    to its card. A person may still answer a question; the Agent reads that as
-    a message.
+    No code gets the answer to a card whose released Run had ended before the
+    upgrade. A person may still answer a question; the Agent reads that as a
+    message.
     """
 
     content = _request(card)

@@ -369,7 +369,10 @@ the goal it handed over settled, which the delegation states now.
 What named a Run in current state names its Inference: an input the Run
 read or held for its prompt is claimed by that Inference, a pause or cancel
 asked of the Run controls it, and a subscription the Run registered is the
-Context's own. An Inference whose Run was stopped is marked: when the child
+Context's own. A request to the person that a Run had left unanswered, and
+whose Run had not ended, becomes the Context's own too (`open_requests`), as a
+request of code is: the person still answers it, and the answer reaches the
+Agent. An Inference whose Run was stopped is marked: when the child
 opens, its creator is told the WorkItem results that Run published, under
 the identity the released build would have used, so one already told is not
 told again.
