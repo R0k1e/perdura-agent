@@ -355,36 +355,59 @@ async def test_a_refusing_maintenance_does_not_interrupt_every_step(
 
 
 class _LongNotes(QueuedInferenceServer):
+    notes = "me.context.standing[:] = [{'kind': 'note', 'text': str(i) * 10000} for i in range(9)]"
+
     def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
         if _MAINTENANCE in _input(request.payload):
             if any(m["role"] == "assistant" for m in request.payload["messages"]):
                 return "Published."
             return code_tool_turn(
                 "Keep the notes.",
-                "me.context.standing[:] = [{'kind': 'note', 'text': str(i) * 10000} for i in range(9)]",
+                self.notes,
             )
         return super()._answer_outside_the_script(request)
 
 
-async def test_oversized_notes_do_not_request_maintenance_for_each_message(
+@pytest.mark.parametrize("just_fits", [False, True])
+async def test_notes_do_not_request_maintenance_for_each_message(
     tmp_path: Path,
+    just_fits: bool,
 ) -> None:
+    messages = 12 if just_fits else 5
+    answers = (
+        tuple(
+            turn
+            for n in range(messages)
+            for turn in (
+                code_tool_turn(
+                    "Answer.", f"await me.dashboard.send('Answer {n}: noted')"
+                ),
+                "Noted.",
+            )
+        )
+        if just_fits
+        else ("Noted.",) * messages
+    )
     with _LongNotes(
         (
             code_tool_turn("Maintain.", "await me.maintain('notes')"),
             "Requested.",
-            *("Noted." for _ in range(5)),
+            *answers,
         )
     ) as server:
+        model = ScriptedModel(context_window=24000, max_tokens=1024)
+        if just_fits:
+            model = ScriptedModel(context_window=100000, max_tokens=32000)
+            server.notes = "me.context.standing[:] = [{'kind': 'note', 'text': str(i % 10) * 2930} for i in range(60)]"
         await write_scripted_models(
             tmp_path,
             server.port,
-            (ScriptedModel(context_window=24000, max_tokens=1024),),
+            (model,),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Prepare")
-            for n in range(6):
+            for n in range(messages + 1):
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=context,
@@ -392,9 +415,17 @@ async def test_oversized_notes_do_not_request_maintenance_for_each_message(
                     and not state.sections.head.requests,
                     what="maintenance to end",
                 )
-                if n < 5:
+                if n < messages:
                     await converse(host, context, f"Message {n}")
         assert len(_maintenance_runs(state)) <= 2
+        assert not server.unserved_turns
+        if just_fits:
+            first = next(
+                p for p in server.received_payloads if "Message 0" in input_text(p)
+            )
+            assert "9" * 2930 in "".join(_texts(first))
+            assert _size(first) <= (100000 - 32000) * _CHARS_PER_TOKEN
+            assert _size(first) > 195000
 
 
 async def test_message_arriving_before_the_cut_is_read_once(tmp_path: Path) -> None:
@@ -467,3 +498,41 @@ async def test_input_limit_triggers_maintenance_before_omission(tmp_path: Path) 
         first = next(i for i, text in enumerate(asked) if _MAINTENANCE in text)
         assert all("earlier tail entries omitted" not in text for text in asked[:first])
         assert "File 0" in asked[first - 1]
+
+
+async def test_large_steps_after_maintenance_count_only_new_work(
+    tmp_path: Path,
+) -> None:
+    pages = tuple(
+        code_tool_turn(
+            f"Page {i}", f"page = {str(i % 10) * 45000!r}\nprint('page {i}')"
+        )
+        for i in range(25)
+    )
+    with _Pages((*pages, "Finished.", *("Noted." for _ in range(24)))) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=100000, max_tokens=32000),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Write the pages")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(state.code_run_ends) == 25
+                and state.active_inference is None,
+                what="the pages",
+            )
+            for i in range(24):
+                await converse(host, context, f"Check {i}")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="completion",
+            )
+        assert len(_maintenance_runs(state)) <= 4
+        assert all(end.outcome.value == "succeeded" for end in state.code_run_ends)

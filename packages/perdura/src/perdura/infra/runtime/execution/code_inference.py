@@ -186,6 +186,7 @@ class RegistryCodeInference:
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance: bool = False,
         budget_chars: int | None = None,
+        window_chars: int | None = None,
         sending: PromptSending | None = None,
         steps_left: int | None = None,
         over_limit: bool = False,
@@ -203,11 +204,17 @@ class RegistryCodeInference:
         if sending is not None and budget_chars is not None:
             base = sending.budget_base
             if base is None:
-                base = sent_chars if over_limit or sent_chars > budget_chars else 0
+                base = (
+                    sent_chars
+                    if continues or over_limit or sent_chars > budget_chars
+                    else 0
+                )
                 sending = sending.model_copy(update={"budget_base": base})
             if base:
                 over_limit = False
                 budget_chars += base
+                if continues and window_chars is not None:
+                    budget_chars = base + window_chars
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.
