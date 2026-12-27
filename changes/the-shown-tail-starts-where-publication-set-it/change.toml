@@ -43,3 +43,8 @@ action = "Measure the room left by a large input and preserve the newest steps w
 id = "STEP-004"
 requirements = ["REQ-001"]
 action = "Reserve room for each message before selecting tail entries and check concurrent inputs and upgraded conversations."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-001"]
+action = "Check that a continued request carries the newest work beside the message after a refused page."
