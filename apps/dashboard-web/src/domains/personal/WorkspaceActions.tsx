@@ -18,7 +18,6 @@ export function WorkspaceActions({ target, lifecycle, title, shown = true, onAct
   const closeMenu = () => onAction?.();
   const { api, connectionLabel } = useConnectionApi(target.connectionId);
   const [confirmation, setConfirmation] = useState<{ owner: ContextTarget; action: "archive" | "delete" | "delete-damaged" } | null>(null);
-  // Every listed workspace has these actions, so they ask only while someone sees them.
   const detail = useContextDetailQuery(shown || confirmation !== null ? api : null, target);
   const currentLifecycle = detail.data?.lifecycle ?? lifecycle;
   // The Host archives, restores and deletes workspaces only.
@@ -33,6 +32,7 @@ export function WorkspaceActions({ target, lifecycle, title, shown = true, onAct
   const pending = belongsToTarget && mutation.isPending;
   const disabled = api === null || !detail.isSuccess || pending;
   const confirm = confirmation?.owner.contextId === target.contextId && confirmation.owner.connectionId === target.connectionId ? confirmation.action : null;
+  if (!shown && confirm === null) return null;
   const invoke = (action: "archive" | "restore" | "delete" | "delete-damaged") => {
     if (api === null || pending || (action !== "delete-damaged" && detail.data === undefined)) return;
     mutation.mutate({ action, api, owner: target, revision: detail.data?.revision, title: workspaceTitle, connectionLabel: connectionLabel ?? null }, {
@@ -40,7 +40,7 @@ export function WorkspaceActions({ target, lifecycle, title, shown = true, onAct
     });
   };
   const identityReview = confirm === "delete-damaged" && workspaceTitle === null ? <><p><strong>{t("personal.damagedWorkspaceTechnicalId")}</strong></p><code className="field field--readonly">{target.contextId}</code><Button onClick={() => identityClipboard.copy(target.contextId)}>{t(identityClipboard.copied ? "personal.workspaceIdCopied" : "personal.copyWorkspaceId")}</Button>{identityClipboard.failed ? <p role="status">{t("personal.workspaceIdCopyFailed")}</p> : null}{connectionLabel ? <p>{t("personal.damagedWorkspaceConnection", { connection: connectionLabel })}</p> : null}</> : null;
-  const actions = <Grid columns="implicit" gap="tight" className="personal-work-action-list" aria-busy={pending || undefined}>
+  const actions = shown && <Grid columns="implicit" gap="tight" className="personal-work-action-list" aria-busy={pending || undefined}>
     {damaged ? <>
       <p>{t("personal.damagedWorkspaceRecovery")}</p>
       <Button role="menuitem" variant="row" disabled={api === null || pending} onClick={() => { closeMenu(); setConfirmation({ owner: target, action: "delete-damaged" }); }}><Trash size={16} aria-hidden="true" />{t("personal.deleteDamagedWorkspace")}</Button>
@@ -56,7 +56,7 @@ export function WorkspaceActions({ target, lifecycle, title, shown = true, onAct
     {confirm === null ? <FailureNote failure={belongsToTarget ? mutation.error : null} /> : null}
   </Grid>;
   return <>
-    {renderActions(actions)}
+    {shown && renderActions(actions)}
     <ConfirmDialog review={identityReview} heightTier={confirm === "delete-damaged" ? "document" : "confirm"} open={confirm !== null} working={pending} title={t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceTitle" : confirm === "delete" ? "personal.deleteWorkspaceTitle" : "personal.archiveWorkspaceTitle", { title: workspaceTitle ?? t("personal.workspaceNameUnavailable") })} detail={[t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceDetail" : confirm === "delete" ? "personal.deleteWorkspaceDetail" : "personal.archiveWorkspaceDetail"), (confirm === "delete" || confirm === "delete-damaged") && keptFolder !== null ? t("personal.deleteWorkspaceFolderKept", { path: keptFolder }) : null].filter((part) => part !== null).join(" ")} confirmLabel={t(confirm === "delete-damaged" ? "personal.deleteDamagedWorkspaceConfirm" : confirm === "delete" ? "personal.deleteWorkspaceConfirm" : "personal.archiveWorkspaceConfirm")} onConfirm={() => { if (confirm !== null) invoke(confirm); }} onCancel={() => { if (!pending) setConfirmation(null); }}><FailureNote failure={belongsToTarget ? mutation.error : null} /></ConfirmDialog>
   </>;
 }

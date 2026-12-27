@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("./WorkspaceActions", () => ({ WorkspaceActions: () => <span data-workspace-actions /> }));
+const buildActions = vi.hoisted(() => vi.fn(() => <span data-workspace-actions />));
+vi.mock("./WorkspaceActions", () => ({ WorkspaceActions: buildActions }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: null, connectionId: null }) }));
 import { PersonalSidebar } from "./PersonalSidebar";
 
@@ -31,6 +32,22 @@ describe("personal sidebar destinations", () => {
   });
 
 
+});
+
+it("builds no actions for closed workspace rows", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement("div"));
+  const entries = Array.from({ length: 100 }, (_, index) => ({
+    waits_only_for_reply: false, context_id: String(index), title: `Work ${index}`, parent_context_id: null,
+    layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open",
+  } as const));
+  buildActions.mockClear();
+  try {
+    await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active="home" activeTarget={null}
+      labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]}
+      entries={entries} connectionId="remote" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />));
+    expect(buildActions).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
 });
 
 it("opens the canonical workspace directory from its heading", async () => {

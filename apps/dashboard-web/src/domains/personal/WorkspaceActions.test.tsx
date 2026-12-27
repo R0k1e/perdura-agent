@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readWorkDirectoryPreferences } from "@/app/workDirectoryPreferences";
 import { WorkspaceActions } from "./WorkspaceActions";
 import { WorkspaceActionMenu } from "./WorkspaceActionMenu";
+import { PersonalSidebar } from "./PersonalSidebar";
 import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
 import { DialogLayer } from "@/shell/DialogLayer";
 import { useWorkspaceStore } from "@/app/workspaceStore";
@@ -25,6 +26,41 @@ const openPersonalPage = vi.hoisted(() => vi.fn());
 vi.mock("@/app/useWorkspaceNavigation", () => ({ useWorkspaceNavigation: () => ({ openPersonalPage }) }));
 afterEach(() => { vi.unstubAllGlobals(); openPersonalPage.mockClear(); useWorkspaceStore.setState({ selectedContextTarget: null, activeCenterKind: "home" }); });
 const target = { connectionId: "remote", contextId: "owner", inferenceId: null };
+
+it("offers the same named actions from a sidebar row by right click and keyboard", async () => {
+  class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async () => Response.json(detail("owner", 4)))));
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const client = new QueryClient();
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const entry = { ...detail("owner", 4), title: "Research", layer: "workspace", lifecycle: "open", availability: "available", waits_only_for_reply: false } as const;
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceShellStoreProvider><NoticeStoreProvider>
+      <PersonalSidebar brand="Perdura" brandAction={null} active="home" activeTarget={null}
+        labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]}
+        entries={[entry]} connectionId="remote" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />
+    </NoticeStoreProvider></WorkspaceShellStoreProvider></QueryClientProvider>));
+    const row = container.querySelector<HTMLButtonElement>('button[aria-label^="Research"]')!;
+    const key = (value: string, shiftKey = false) => act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: value, shiftKey, bubbles: true }));
+    });
+    const checkMenu = async () => {
+      const menu = document.querySelector('[role="menu"][aria-label="Work actions"]')!;
+      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(items.map(item => item.getAttribute("aria-label") ?? item.textContent)).toEqual(["Pin", "Archive"]);
+      await observe(() => expect(items[1].disabled).toBe(false));
+      expect(document.activeElement).toBe(items[0]);
+      await key("Escape");
+      expect(document.activeElement).toBe(row);
+    };
+    await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 })));
+    await checkMenu();
+    await key("F10", true);
+    await checkMenu();
+  } finally { await act(async () => root.unmount()); container.remove(); client.clear(); }
+});
 
 it("moves keyboard focus through workspace menu actions and returns Escape to its opener", async () => {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }

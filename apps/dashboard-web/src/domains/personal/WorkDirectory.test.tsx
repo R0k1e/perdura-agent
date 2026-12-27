@@ -7,7 +7,11 @@ import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import { formatSpan } from "@/primitives/span";
 import { NoticeStoreProvider } from "@/app/noticeStore";
 import { writeWorkDirectoryPreferences } from "@/app/workDirectoryPreferences";
-vi.mock("./WorkspaceActions", () => ({ WorkspaceActions: () => <span data-workspace-actions /> }));
+import type { WorkspaceActions } from "./WorkspaceActions";
+import type { ComponentProps } from "react";
+vi.mock("./WorkspaceActions", () => ({
+  WorkspaceActions: ({ renderActions }: ComponentProps<typeof WorkspaceActions>) => renderActions(<button role="menuitem">Pin</button>),
+}));
 import { WorkDirectory } from "./WorkDirectory";
 import type { DashboardContextDirectoryItemViewOutput } from "@/generated/ui/schemas";
 
@@ -31,12 +35,17 @@ it("refreshes activity, ties, membership and metadata from the current directory
 });
 
 describe("work owner availability", () => {
-  it("delegates workspace operations to the shared lifecycle actions", async () => {
+  it("opens the selected workspace card's actions from its menu button", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const container = document.createElement("div"), root = createRoot(container);
+    class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
     await act(async () => root.render(<WorkDirectory observedAt={110} receivedAt={Date.now()} personalContextId={null} connectionId="local" onOpen={vi.fn()} items={[{ waits_only_for_reply: false, layer: "workspace", context_id: "work", parent_context_id: null, availability: "available", title: "Research", instructions: null, lifecycle: "open", revision: 1 }]} />));
-    expect(container.querySelector(".personal-work-card-menu [data-workspace-actions]")).not.toBeNull();
-    await act(async () => root.unmount());
+    try {
+      const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Work actions"]')!;
+      await act(async () => trigger.click());
+      expect(document.querySelector('[role="menu"] [role="menuitem"]')?.textContent).toBe("Pin");
+    } finally { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); }
   });
   it("identifies an unavailable owner by its known name and preserves diagnostics separately", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -132,7 +141,7 @@ it("renders canonical preview and known positive counts while keeping unknown ob
   expect(cards[0].querySelector("time")?.getAttribute("dateTime")).toBe("1970-01-01T00:00:10.000Z");
   expect(cards[1].querySelector(".layout-stat-strip")?.textContent).toBe(cards[2].querySelector(".layout-stat-strip")?.textContent);
   expect(cards[1].querySelectorAll("time").length).toBe(0);
-  expect(cards[0].querySelector(".personal-work-card-menu [data-workspace-actions]")).not.toBeNull();
+  expect(cards[0].querySelector('button[aria-label="Work actions"]')?.getAttribute("aria-expanded")).toBe("false");
   await act(async () => root.unmount()); window.localStorage.clear();
 });
 
