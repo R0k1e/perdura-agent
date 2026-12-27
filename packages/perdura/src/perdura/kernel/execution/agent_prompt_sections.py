@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from perdura.abi.notice.agent_context import AgentDataPlaneSection
+from perdura.kernel.context.context_sections import PromptChange
 from perdura.primitive.hash import sha256_hex
 from pydantic import BaseModel, ConfigDict
 
@@ -41,17 +42,21 @@ class PromptSection:
 
 def changes(
     previous: dict[str, str], current: dict[str, str]
-) -> tuple[dict[str, str], dict[str, str]]:
+) -> tuple[PromptChange, ...]:
     """Compare the last told digests with the current text, in reading order."""
 
-    told = {name: sha256_hex(text) for name, text in current.items()}
-    updates = {
-        name: text for name, text in current.items() if previous.get(name) != told[name]
-    }
-    for name in previous:
-        if name not in told:
-            updates[name] = f"{name} withdrawn"
-    return told, updates
+    return (
+        *(
+            PromptChange(name=name, text=text)
+            for name, text in current.items()
+            if previous.get(name) != sha256_hex(text)
+        ),
+        *(
+            PromptChange(name=name, text=None)
+            for name in previous
+            if name not in current
+        ),
+    )
 
 
 _SECTION_NOTATION = {

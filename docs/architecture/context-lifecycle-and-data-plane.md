@@ -130,8 +130,9 @@ tail in full. A withdrawal names the entry. Instruction files are named by
 source, Skills by name, capabilities by module or name, and MCP servers by
 connection id. Each permission and grant has its own entry. A section with
 one body contributes one entry. Publication incorporates the current facts
-and retires their updates. The raw records remain readable through
-`me.history`.
+and retires their updates. A Skill change delivered with a code result enters
+the tail when that request is recorded. The next inference carries that entry
+in its prefix. The raw records remain readable through `me.history`.
 
 A hidden or rewritten entry of the current state stays so until its fact
 changes. Its digest is of the text without a time zone, so a new time zone

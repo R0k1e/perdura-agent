@@ -363,9 +363,16 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                 }
             )
         )
-    elif request.turn and request.purpose is InferencePromptPurpose.REPLY:
+    elif request.turn:
+        for change in data.inline:
+            for entry in change.entries(sections_head(tx).version):
+                append_to_tail(tx, entry)
         head = sections_head(tx)
-        tx.put(head.model_copy(update={"full": data.full}))
+        if data.inline and head.prefix is not None:
+            head = head.model_copy(update={"prefix": head.prefix.after(data.inline)})
+        if request.purpose is InferencePromptPurpose.REPLY:
+            head = head.model_copy(update={"full": data.full})
+        tx.put(head)
     tx.fact(
         data.message_id,
         INFERENCE_PROMPT_RECORDED,

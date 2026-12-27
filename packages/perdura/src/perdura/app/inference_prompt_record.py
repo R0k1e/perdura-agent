@@ -11,7 +11,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import LLMMessage
 from perdura.app.code_run_submission import CodeSubmissionWriter
-from perdura.kernel.context.context_sections import PromptSending
+from perdura.kernel.context.context_sections import PromptChange, PromptSending
 from perdura.kernel.context.inference_prompt_record import (
     RECORD_INFERENCE_PROMPT,
     InferencePromptPurpose,
@@ -98,6 +98,7 @@ async def record_inference_prompt(
     messages: Sequence[LLMMessage],
     tools: Sequence[Mapping[str, object]] = (),
     sending: PromptSending | None = None,
+    inline: tuple[PromptChange, ...] = (),
     full: bool = False,
     secret_values: Mapping[str, str],
     requested_at: OccurredAt,
@@ -128,6 +129,7 @@ async def record_inference_prompt(
                 occurred_at=requested_at,
                 source=_SOURCE,
                 sending=sending,
+                inline=inline,
                 full=full,
                 request=InferencePromptRecorded(
                     context_id=context_id,

@@ -185,6 +185,42 @@ async def test_only_changed_instructions_reach_the_tail(
     assert _SECOND.encode() not in _prefix(published)
 
 
+async def test_the_result_that_activated_a_skill_tells_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            store,
+            monkeypatch,
+            (
+                "Ready.",
+                code_tool_turn("Sort.", 'await skill.activate("receipts")'),
+                code_tool_turn(
+                    "Locate the instructions.",
+                    'print([e["id"] for e in me.context.tail if e["text"].strip().endswith("by date.")])',
+                ),
+                "Sorted.",
+                "Checked.",
+            ),
+        ) as inference,
+        open_lane_host(store) as host,
+    ):
+        context = await _workspace(host, tmp_path)
+        await converse(host, context, "Sort the receipts.")
+        await converse(host, context, "Check the order.")
+    _, before, result, checked, later = inference.received_payloads
+    assert _messages(result)[: len(_messages(before))] == _messages(before)
+    assert json.dumps(_messages(result)).count(_SECOND) == 1
+    assert _prefix(later).startswith(_prefix(before))
+    assert _messages(checked)[: len(_messages(result))] == _messages(result)
+    assert json.dumps(_messages(checked)).count(_SECOND) == 1
+    (entry,) = re.findall(r"\be_\w+", str(_messages(checked)[-1]["content"]))
+    assert entry.encode() in _prefix(later)
+    assert _prefix(later).count(_SECOND.encode()) == 1
+    assert _added(before, later).count(_SECOND) == 1
+
+
 async def test_only_changed_capabilities_and_grants_reach_the_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

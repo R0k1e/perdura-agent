@@ -71,10 +71,12 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import InferenceExecution
+from perdura.kernel.context.context_sections import PromptChange
 from perdura.kernel.context.flag_rows import limit_beside_running_code
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.rows import INPUT, MESSAGE, RESOURCE, context_of
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
+    instruction_section,
     skill_instruction_entry,
 )
 from perdura.kernel.execution.agent_prompt_sections import PromptEntry, changes
@@ -331,24 +333,20 @@ class ContextInferenceFacts:
         inference: InferenceExecution,
         previous: tuple[ExecutionSkillPin, ...],
         current: tuple[ExecutionSkillPin, ...],
-    ) -> str:
-        """Render the exact changes from a committed CodeRun's Skill pins."""
-
+    ) -> tuple[PromptChange, ...]:
         def entries(pins: tuple[ExecutionSkillPin, ...]) -> dict[str, str]:
             skills = self.runtime.capabilities.skills_for_configuration(
                 configuration=inference.configuration, pins=pins
             )
-            return {
-                entry.name: entry.text
-                for item in skills
-                for entry in (
-                    skill_instruction_entry(name=item.name, content=item.content),
+            return instruction_section(
+                tuple(
+                    skill_instruction_entry(name=item.name, content=item.content)
+                    for item in skills
                 )
-            }
+            ).named()
 
         before = {name: sha256_hex(text) for name, text in entries(previous).items()}
-        _, updates = changes(before, entries(current))
-        return "\n\n".join(updates.values())
+        return changes(before, entries(current))
 
     async def _plane(
         self,

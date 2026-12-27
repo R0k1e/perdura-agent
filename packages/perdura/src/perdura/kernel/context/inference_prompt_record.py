@@ -19,7 +19,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.kernel.context.context_sections import PromptSending
+from perdura.kernel.context.context_sections import PromptChange, PromptSending
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -80,6 +80,7 @@ class RecordInferencePrompt(BaseModel):
     source: RuntimeMessageSource
     request: InferencePromptRecorded
     sending: PromptSending | None = None
+    inline: tuple[PromptChange, ...] = ()
     full: bool = False
 
 

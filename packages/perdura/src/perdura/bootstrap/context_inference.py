@@ -41,6 +41,7 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
 )
 from perdura.kernel.context.commands import PromptOutdated
+from perdura.kernel.context.context_sections import PromptChange
 from perdura.kernel.context.inference_commands import (
     continued_inference,
 )
@@ -90,7 +91,7 @@ class GatherInferenceFacts(Protocol):
         inference: InferenceExecution,
         previous: tuple[ExecutionSkillPin, ...],
         current: tuple[ExecutionSkillPin, ...],
-    ) -> str: ...
+    ) -> tuple[PromptChange, ...]: ...
 
 
 class InferenceContexts(CodeRunReads, Protocol):

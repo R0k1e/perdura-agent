@@ -182,6 +182,29 @@ class MaintenanceRequest(BaseModel):
     urgent: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class PromptChange(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    text: str | None
+
+    def render(self) -> str:
+        return self.text if self.text is not None else f"{self.name} withdrawn"
+
+    def entries(self, version: int) -> tuple[ContextEntry, ...]:
+        text = self.render()
+        return tuple(
+            ContextEntry(
+                id=context_entry_id("change", str(version), self.name, str(offset)),
+                kind="update",
+                text=text[offset : offset + ENTRY_TEXT_CHARS],
+                transient=True,
+                version=version + index + 1,
+            )
+            for index, offset in enumerate(range(0, len(text), ENTRY_TEXT_CHARS))
+        )
+
+
 class PromptPrefix(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -191,6 +214,15 @@ class PromptPrefix(BaseModel):
     standing: str
     history: str
     told: tuple[tuple[str, str], ...]
+
+    def after(self, changes: tuple[PromptChange, ...]) -> Self:
+        told = dict(self.told)
+        for change in changes:
+            if change.text is None:
+                told.pop(change.name, None)
+            else:
+                told[change.name] = sha256_hex(change.text)
+        return self.model_copy(update={"told": tuple(told.items())})
 
 
 class PromptSending(BaseModel):
@@ -553,6 +585,7 @@ __all__ = [
     "HeldEntry",
     "MaintenanceRequest",
     "MessageEntry",
+    "PromptChange",
     "PromptPrefix",
     "PromptSending",
     "ReaderEntry",

@@ -193,7 +193,9 @@ async def test_each_request_reads_back_as_sent_after_everything_changed(
                 _sent(payload) for payload in inference.received_payloads
             ]
             assert _RULE in str(loop[0]["messages"])
-            assert _RULE not in str(after[0]["messages"])
+            assert str(after[0]["messages"]).count(_RULE) == 1
+            assert str(after[0]["messages"]).count("Quote every price in yen.") == 1
+            assert _list(after[0]["messages"])[:2] == _list(loop[0]["messages"])[:2]
 
             runs = await _get(
                 host, f"/ui-api/v1/contexts/{context}/code-runs?inference_id={first}"
@@ -221,7 +223,7 @@ async def test_each_request_reads_back_as_sent_after_everything_changed(
             assert len({str(row["revision"]) for row in replies}) == 4
             assert _RULE not in json.dumps(raw)
 
-    # Three requests carried the rule and one copy of it is kept.
+    # The frozen beginning is shared across requests.
     assert sum(_RULE in section for section in _stored_sections(tmp_path, context)) == 1
 
 

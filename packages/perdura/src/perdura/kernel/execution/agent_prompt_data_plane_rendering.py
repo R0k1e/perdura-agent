@@ -36,6 +36,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
     declared_instruction_entry,
+    instruction_section,
     skill_instruction_entry,
 )
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -170,7 +171,7 @@ def build_data_plane_sections(
             DataPlaneSection(
                 AgentDataPlaneSectionKind.INSTRUCTIONS,
                 SectionPlacement.STATE,
-                PromptSection("Instructions", instruction_entries, separator="\n\n"),
+                instruction_section(instruction_entries),
             )
         )
     if plane.active_subscriptions:

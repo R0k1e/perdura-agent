@@ -52,7 +52,6 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     PromptPrefix,
     PromptSending,
-    context_entry_id,
 )
 from perdura.kernel.context.context_tail import (
     SETTLEMENT_KIND,
@@ -869,34 +868,22 @@ def _freeze(
     parts = {
         name: text for section in sections for name, text in section.named().items()
     }
-    prior = {} if previous is None else dict(previous.told)
-    told, updates = changes(prior, parts)
     if previous is None or view.head.refresh:
-        return PromptPrefix(
+        prefix = PromptPrefix(
             program=program,
             system=system,
             agent=agent,
             standing=standing,
             history=history,
-            told=tuple(told.items()),
-        ), ()
+            told=(),
+        )
+        return prefix.after(changes({}, parts)), ()
+    updates = changes(dict(previous.told), parts)
     entries = []
-    for name, text in updates.items():
-        for offset in range(0, len(text), ENTRY_TEXT_CHARS):
-            entries.append(
-                ContextEntry(
-                    id=context_entry_id(
-                        "change", str(view.head.version), name, str(offset)
-                    ),
-                    kind="update",
-                    text=text[offset : offset + ENTRY_TEXT_CHARS],
-                    transient=True,
-                    version=view.head.version + len(entries) + 1,
-                )
-            )
-    return previous.model_copy(
+    for change in updates:
+        entries.extend(change.entries(view.head.version + len(entries)))
+    return previous.after(updates).model_copy(
         update={
-            "told": tuple(told.items()),
             "program": program,
             "system": system if previous.program != program else previous.system,
         }

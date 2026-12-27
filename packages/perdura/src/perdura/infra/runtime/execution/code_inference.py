@@ -75,7 +75,7 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.context_sections import PromptSending
+from perdura.kernel.context.context_sections import PromptChange, PromptSending
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.agent_prompt import (
@@ -169,7 +169,10 @@ class RegistryCodeInference:
     require_model: Callable[[str], None] | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
     skill_update: (
-        Callable[[tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]], str]
+        Callable[
+            [tuple[ExecutionSkillPin, ...], tuple[ExecutionSkillPin, ...]],
+            tuple[PromptChange, ...],
+        ]
         | None
     ) = None
 
@@ -216,6 +219,7 @@ class RegistryCodeInference:
         service = None
         tools_open = not progress_limited
         turn = 0
+        inline: tuple[PromptChange, ...] = ()
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
@@ -269,6 +273,7 @@ class RegistryCodeInference:
                         model_id=model_id,
                         messages=messages,
                         sending=sending if not turn else None,
+                        inline=inline,
                         full=full,
                         tools=code_tools() if offered else (),
                         secret_values=await _until_host_stop(self.secret_values),
@@ -461,11 +466,11 @@ class RegistryCodeInference:
                 if settlement is None
                 else None
             )
-            skill_update = ""
+            inline = ()
             if settlement is not None and settlement.inference_skill_pins is not None:
                 pins = settlement.inference_skill_pins
                 if pins != skill_pins and self.skill_update is not None:
-                    skill_update = self.skill_update(skill_pins, pins)
+                    inline = self.skill_update(skill_pins, pins)
                 skill_pins = pins
             told = answer_messages(
                 completion,
@@ -475,7 +480,7 @@ class RegistryCodeInference:
                     collisions,
                     calls_not_run(completion),
                     shown,
-                    skill_update,
+                    "\n\n".join(change.render() for change in inline),
                     waiting,
                     ended,
                     settlement is not None
