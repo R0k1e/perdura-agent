@@ -21,13 +21,18 @@ from typing import NamedTuple
 
 import pytest
 from helpers.context_view import ContextView, view_context
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.lived_instance import LivedInstance, PackedInstance
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
+    ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
     ScriptedModel,
@@ -421,3 +426,63 @@ async def test_catalog_leaves_room_for_notes(
             _text(first)[len(system) : len(system) + 1200],
         )
         assert not server.unserved_turns
+
+
+class _Refused(_Maintained):
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if _MAINTENANCE in _text(request.payload):
+            return ProviderRefusal(
+                status=400,
+                body={
+                    "error": {
+                        "message": "Context too long",
+                        "type": "invalid_request_error",
+                        "code": "context_length_exceeded",
+                    }
+                },
+            )
+        return super()._answer_outside_the_script(request)
+
+
+@pytest.mark.parametrize("refused", [True, False])
+async def test_upgraded_work_leaves_room_for_the_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    packed = PackedInstance(_FIXTURE, tmp_path, monkeypatch)
+    context = packed.ids["compaction_then_more_id"]
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    tasks = [
+        "Short check ".ljust(300, "a"),
+        "Read these lines ".ljust(15000, "b"),
+        "Long paste ".ljust(60000, "c"),
+    ]
+    provider = _Refused if refused else _Maintained
+    with provider(["Noted."] * len(tasks)) as server:
+        await write_scripted_models(
+            packed.root, server.port, (ScriptedModel(context_window=32000),)
+        )
+        async with open_lane_host(packed.root) as host:
+            for i, task in enumerate(tasks):
+                await post_directed_message(host, context, task)
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda view, i=i: server.order.count("answer") > i
+                    and _rests(view),
+                    what="the message to be answered",
+                )
+        answers = [
+            _text(p) for p in server.received_payloads if _MAINTENANCE not in _text(p)
+        ]
+        assert not server.unserved_turns
+        assert len(answers) == 3
+        assert all(len(t) <= 48000 for t in answers)
+        assert tasks[0] in answers[0], (server.order, answers[0][-220:])
+        for task, answer in zip(tasks, answers, strict=True):
+            assert answer.count(task[:300]) == 1
+            assert "from the person:\n" + task[:300] in answer
+        assert tasks[2][:5000] in answers[2], (server.order, answers[2][-200:])
+        assert tasks[1][:5000] in answers[1]
+        assert server.order[0] == "maintenance"

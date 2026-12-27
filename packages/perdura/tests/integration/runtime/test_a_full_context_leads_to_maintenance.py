@@ -1027,3 +1027,58 @@ async def test_a_large_paste_leaves_room_for_work(
                 assert earlier[step] == earlier[step - 1]
         assert not any(f.phase is RunPhase.FAILED for f in state.inference_facts)
         assert any(note.text == "Finished." for note in state.notes)
+
+
+async def test_three_messages_share_the_room_beside_a_full_tail(tmp_path: Path) -> None:
+    messages = [f"Batch {i} ".ljust(2600, str(i)) for i in range(3)]
+    with _RefuseOnce(("Ready.", "Second.", "More.")) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=32000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "First " + "x" * 12000)
+            await converse(host, context, "Second " + "z" * 11000)
+            await converse(host, context, "More " + "y" * 9000)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "More." for note in state.notes
+                ),
+                what="the second answer",
+            )
+            server.load(("Sent.", "Read."))
+            server.hold_first_response()
+            await post_directed_message(host, context, "Wait here")
+            try:
+                assert await anyio.to_thread.run_sync(
+                    server.first_response_requested.wait, 30.0
+                )
+                for message in messages:
+                    await post_directed_message(host, context, message)
+            finally:
+                server.release_first_response()
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    note.text == "Read." for note in state.notes
+                )
+                or any(
+                    f.error
+                    and "The request exceeds the model input limit" in str(f.error)
+                    for f in state.inference_facts
+                ),
+                what="the three messages",
+            )
+        assert not server.unserved_turns, (
+            [_size(p) for p in server.received_payloads],
+            [str(f.error)[:200] for f in final.inference_facts if f.error],
+        )
+        payload = server.received_payloads[-1]
+        assert _size(payload) <= 48000
+        text = "\n".join(_texts(payload))
+        assert all(text.count(m[:1500]) == 1 for m in messages), text[-350:]
+        assert server.refused
+        assert all("from the person:\n" + m[:1500] in text for m in messages)

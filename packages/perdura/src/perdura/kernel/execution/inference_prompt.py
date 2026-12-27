@@ -464,14 +464,12 @@ def _unnamed_records(rows: RowReader, entries: Iterable[ContextEntry]) -> str:
     )
 
 
-def _answered_within(entry: ContextEntry, room: int) -> ContextEntry:
-    """The answered message in the room left by the sealed blocks."""
-
+def _within(entry: ContextEntry, room: int, *, minimum: int = 1) -> ContextEntry:
     where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
     overhead = len(entry.id) + len(entry.kind) + 200
     text = fold_text(
         entry.text,
-        limit=max(1, room - overhead),
+        limit=max(minimum, room - overhead),
         keep=Keep.START,
         where=where,
     ).text
@@ -515,11 +513,13 @@ def _notes_room(
     )
 
 
-def _tail_start(tail: tuple[ContextEntry, ...], room: int, skipped: set[str]) -> int:
+def _tail_start(
+    tail: tuple[ContextEntry, ...], room: int, reserved: frozenset[str]
+) -> int:
     """Choose the newest suffix once, when the beginning is frozen."""
 
     for index in range(len(tail) - 1, -1, -1):
-        if tail[index].id in skipped:
+        if tail[index].id in reserved:
             continue
         room -= _entry_chars(tail[index])
         if room < 0:
@@ -533,13 +533,14 @@ def _visible_tail(
     *,
     sealed: int,
     skipped: set[str],
+    reserved: frozenset[str],
 ) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
     """Leave gaps in a sealed block where an entry could not fit."""
 
     shown: list[ContextEntry] = []
     hidden: list[str] = []
     for entry in tail:
-        size = _entry_chars(entry)
+        size = 0 if entry.id in reserved else _entry_chars(entry)
         if entry.id in skipped or (
             room is not None and size > room and entry.version > sealed
         ):
@@ -714,7 +715,7 @@ def render_inference_prompt(
         )
         if available < 0:
             before = len(instructions.text)
-            instructions = _answered_within(instructions, before + available)
+            instructions = _within(instructions, before + available)
             fixed_prefix += len(instructions.text) - before
     notes_room = None
     if budget_chars is not None and publishing:
@@ -865,14 +866,14 @@ def render_inference_prompt(
     limit = window_chars
     sealed = head.blocks[-1] if head.blocks and not maintenance else -1
     skipped = set(prefix.skipped)
-    room = None if limit is None else limit - fixed
     target = None if budget_chars is None else budget_chars * 3 // 4
+    sealed_entries = tuple(
+        entry
+        for entry in tail[prefix.tail_start or 0 :]
+        if entry.version <= sealed and entry.id not in skipped
+    )
+    sealed_size = sum(map(_entry_chars, sealed_entries))
     if limit is not None:
-        sealed_size = sum(
-            _entry_chars(entry)
-            for entry in tail[prefix.tail_start or 0 :]
-            if entry.version <= sealed and entry.id not in skipped
-        )
         state_room = (
             limit - fixed + len(state_text) - sealed_size - min(asked, limit // 4)
         )
@@ -884,9 +885,9 @@ def render_inference_prompt(
             )
             bounded = _section("Current state", _render_state(current_state))
             fixed += len(state_text) - len(bounded)
-            room = limit - fixed
             changing = (bounded, *changing[1:])
     hidden: tuple[str, ...] = ()
+    rooms = dict(prefix.input_rooms)
     if maintenance:
         shown = (
             tail
@@ -897,23 +898,39 @@ def render_inference_prompt(
         omitted = tuple(entry.id for entry in tail[len(shown) :])
     else:
         start = prefix.tail_start
-        if target is not None and window_chars is not None:
-            skipped.update(
-                entry.id
-                for entry in tail
-                if entry.id in answering
-                and entry.version > sealed
-                and _entry_chars(entry) > target - fixed
-            )
+        reserved = answering - {entry.id for entry in sealed_entries}
+        incoming = tuple(
+            entry for entry in named.entries.values() if entry.id in reserved
+        )
+        room = None
+        if limit is not None:
+            share = limit // 8
+            available = limit - fixed - sealed_size
+            if start is None and target is not None:
+                available = min(available, target - fixed)
+            allocation = max(share, available // 2)
+            remaining = allocation
+            for index, entry in enumerate(sorted(incoming, key=_entry_chars)):
+                size = _entry_chars(entry)
+                allowance = rooms.get(entry.id, remaining // (len(incoming) - index))
+                if size > allowance or entry.id in rooms:
+                    skipped.add(entry.id)
+                    rooms[entry.id] = allowance
+                remaining -= min(size, allowance)
+            charge = allocation - remaining
+            tail_room = limit - fixed - sealed_size - share
+            if charge > tail_room:
+                skipped.update(reserved)
+            room = min(available - charge, tail_room) + sealed_size
         if start is None:
-            start = 0
-            if window_chars is not None:
-                start = _tail_start(tail, (target or window_chars) - fixed, skipped)
+            start = 0 if room is None else _tail_start(tail, room, reserved)
             prefix = prefix.model_copy(update={"tail_start": start})
         omitted = tuple(entry.id for entry in tail[:start])
         candidates = tail[start:]
-        shown, hidden = _visible_tail(candidates, room, sealed=sealed, skipped=skipped)
-        if hidden and shown:
+        shown, hidden = _visible_tail(
+            candidates, room, sealed=sealed, skipped=skipped, reserved=reserved
+        )
+        if hidden:
             prefix = prefix.model_copy(update={"skipped": hidden})
         measured = tail if not head.maintenance_end else candidates
     whole_chars = fixed + sum(map(_entry_chars, measured))
@@ -966,17 +983,13 @@ def render_inference_prompt(
             bool(leaving_ids - answering)
             or len(_render_entries(shown_notes)) > notes_limit
         )
-    if room is not None:
-        room -= sum(map(_entry_chars, shown))
-    carried = missing
-    if room is not None and missing:
-        if target is not None:
-            room = min(room, target - fixed - sum(map(_entry_chars, shown)))
-        rooms = dict(prefix.input_rooms)
-        carried = tuple(
-            _answered_within(entry, rooms.setdefault(entry.id, room // len(missing)))
-            for entry in missing
-        )
+    carried = tuple(
+        _within(entry, rooms[entry.id], minimum=entry.text.index("\n") + 2)
+        if entry.id in rooms
+        else entry
+        for entry in missing
+    )
+    if rooms:
         prefix = prefix.model_copy(update={"input_rooms": tuple(rooms.items())})
     if carried:
         changing = (

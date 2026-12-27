@@ -380,7 +380,10 @@ halved until all fit, so one more entry rarely changes the others. What does
 not fit even then is counted by kind, after what waits for the Agent and the
 newest entries. When a message named by the input is absent from the shown
 tail, the input carries its text and attachments. The message shares the
-three quarters available at publication. If it needs shortening, the first
+three quarters available at publication. The input takes its room first.
+Several messages share up to half the space available to input and tail,
+with an eighth of the input limit reserved for new messages even when the
+tail is full. The sender stays with the text. If it needs shortening, the first
 request sets the excerpt until the next publication and names the call to
 read the whole message. The lists of `me.context` hold every entry whole.
 
