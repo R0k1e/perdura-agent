@@ -22,7 +22,10 @@ from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person
-from helpers.queued_inference import configure_local_provider
+from helpers.queued_inference import (
+    configure_local_provider,
+    input_text,
+)
 from helpers.scripted_chat_vendors import Phone, TelegramPhone, WeChatPhone
 from helpers.scripted_vendors import ScriptedVendors
 from perdura.abi.execution.context import StepKernelCtx
@@ -1003,3 +1006,37 @@ async def test_a_refused_press_that_came_by_webhook_is_told_in_the_chat(
             },
         )
         await phone.reads_text("this card is no longer in use")
+
+
+async def test_telegram_task_survives_maintenance_midway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = TelegramPhone()
+    async with _chat(tmp_path, monkeypatch, phone) as chat:
+        await chat.setup("telegram", {"token": phone.token})
+        phone.writes("Hello bot")
+        await chat.activate("telegram", phone)
+        await chat.person.change(
+            "PATCH",
+            "/ui-api/v1/settings/instance",
+            {"execution": {"observation_window_ceiling": 10}},
+        )
+        task = "Inspect the red tiles"
+        for i in range(11):
+            chat.script.when(task, f"print({i})")
+        phone.writes(task)
+
+        async def continued():
+            return next(
+                (
+                    payload
+                    for payload in chat.script.received_payloads
+                    if "You were working on" in input_text(payload)
+                ),
+                None,
+            )
+
+        payload = await chat.person.until(
+            continued, "work to continue", context=chat.context
+        )
+        assert str(payload["messages"]).count(task) == 1

@@ -27,6 +27,7 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message_transform import (
+    MESSAGE_POSTED,
     AgentVisibleMessageMemoryHit,
     MediaRefBlock,
 )
@@ -56,7 +57,6 @@ from perdura.kernel.context.context_sections import (
     context_entry_id,
 )
 from perdura.kernel.context.context_tail import (
-    MESSAGE_KIND,
     SETTLEMENT_KIND,
     fact_entry_id,
 )
@@ -76,6 +76,7 @@ from perdura.kernel.context.inference_commands import (
 from perdura.kernel.context.maintenance_rows import retirement
 from perdura.kernel.context.message_entry import (
     attachment_expression,
+    message_entry,
 )
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
@@ -119,7 +120,7 @@ from perdura.kernel.execution.current_state_rows import (
 )
 from perdura.kernel.execution.entry_room import entries_within
 from perdura.kernel.execution.workdir_listing import WorkdirListing
-from perdura.kernel.inbox.claims import find_input, is_opening_input
+from perdura.kernel.inbox.claims import find_input, input_message, is_opening_input
 from perdura.kernel.inbox.models import InboxEntry
 from perdura.kernel.inbox.said_rows import (
     InputReader,
@@ -476,14 +477,8 @@ def _fit_tail(
     fixed: int,
     budget_chars: int | None,
     maintenance: bool,
-    answered_entry: str | None = None,
 ) -> tuple[tuple[ContextEntry, ...], tuple[str, ...]]:
-    """The tail entries that fit; Maintenance keeps the first page, else the newest.
-
-    The message an inference answers is kept first, however old: its input
-    names it and holds no text of its own. Too long for the room, it is
-    shortened.
-    """
+    """Maintenance keeps the first page, other requests the newest entries."""
 
     if budget_chars is None:
         return tail, ()
@@ -492,25 +487,14 @@ def _fit_tail(
         return tail, ()
     room = budget_chars - fixed
     kept: list[int] = []
-    entries = list(tail)
-    for index, entry in enumerate(tail):
-        if entry.id != answered_entry:
-            continue
-        if sizes[index] > room:
-            entries[index] = _answered_within(entry, room)
-            sizes[index] += len(entries[index].text) - len(entry.text)
-        room -= sizes[index]
-        kept.append(index)
     order = range(len(tail)) if maintenance else range(len(tail) - 1, -1, -1)
     for index in order:
-        if index in kept:
-            continue
         if room - sizes[index] < 0:
             break
         room -= sizes[index]
         kept.append(index)
     keep = set(kept)
-    shown = tuple(entry for index, entry in enumerate(entries) if index in keep)
+    shown = tuple(entry for index, entry in enumerate(tail) if index in keep)
     omitted = tuple(entry.id for index, entry in enumerate(tail) if index not in keep)
     return shown, omitted
 
@@ -574,11 +558,7 @@ def render_inference_prompt(
             None if facts.plane is None else facts.plane.timezone_policy.user_timezone
         ),
     )
-    current_state = entries_within(
-        overridden(current_state_entries(reading), view.head.state_overrides),
-        None if budget_chars is None else budget_chars // 2,
-        place="me.context.state",
-    )
+    named = _NamedInputs(rows, reading.reader)
     tail = view.tail
     system = _system_text(facts)
     agent_parts = _agent_section(rows, facts)
@@ -595,7 +575,6 @@ def render_inference_prompt(
     )
     contributed_standing = SEGMENT_SEPARATOR.join(standing_parts)
     instructions = instructions_entry(context_of(rows))
-    state_text = _section("Current state", _render_state(current_state))
     half_budget = None if budget_chars is None else budget_chars // 2
     keep, departing = (
         retirement(
@@ -615,10 +594,19 @@ def render_inference_prompt(
             rows,
             execution,
             origin,
-            reading.reader,
+            named,
             conversation_anchor=conversation_anchor,
         )
     )
+    reading.named_messages = {
+        MessageId(entry.sources[0]) for entry in named.entries.values()
+    }
+    current_state = entries_within(
+        overridden(current_state_entries(reading), view.head.state_overrides),
+        None if budget_chars is None else budget_chars // 2,
+        place="me.context.state",
+    )
+    state_text = _section("Current state", _render_state(current_state))
     input_text = "\n".join(
         (
             f"[Input]\n{current}",
@@ -645,21 +633,6 @@ def render_inference_prompt(
             ),
         )
     )
-    answered = (
-        None
-        if maintenance
-        else inference_reply_input(
-            rows,
-            origin.input_message_id
-            if conversation_anchor is None
-            else conversation_anchor,
-        )
-    )
-    answered_entry = (
-        None
-        if answered is None
-        else fact_entry_id(MESSAGE_KIND, str(answered.message_id))
-    )
     fixed = (
         sum(
             len(part)
@@ -673,7 +646,7 @@ def render_inference_prompt(
         )
         + len(facts.media) * MEDIA_CHARS
     )
-    asked = sum(len(entry.text) for entry in tail if entry.id == answered_entry)
+    asked = sum(len(entry.text) for entry in named.entries.values())
     notes = (*view.standing, *view.history)
     shown_notes = (
         notes
@@ -758,8 +731,26 @@ def render_inference_prompt(
         fixed=fixed + _LAYOUT_CHARS,
         budget_chars=window_chars,
         maintenance=maintenance,
-        answered_entry=answered_entry,
     )
+    visible = {entry.id for entry in shown}
+    missing = tuple(
+        entry for entry in named.entries.values() if entry.id not in visible
+    )
+    room = (
+        None
+        if window_chars is None
+        else window_chars
+        - fixed
+        - _LAYOUT_CHARS
+        - sum(len(entry.text) + len(entry.id) + len(entry.kind) + 6 for entry in shown)
+    )
+    carried = (
+        missing
+        if room is None
+        else tuple(_answered_within(entry, room // len(missing)) for entry in missing)
+    )
+    if carried:
+        changing = (*changing, _render_entries(carried))
     blocks = tuple(
         _render_entries(tuple(group))
         for _, group in groupby(
@@ -789,10 +780,6 @@ def render_inference_prompt(
         observation_is_call_result=False,
         current_step_index=None,
         current_inbox_message_ids=(origin.input_message_id,),
-    steps = view.head.steps
-    before = bisect_right(steps, view.head.maintenance_end)
-    if before > observation_window_ceiling:
-        steps = steps[before:]
         timezone_policy=TimezonePolicy(
             user_timezone=execution.configuration.settings.user_timezone
         ),
@@ -802,8 +789,11 @@ def render_inference_prompt(
         dashboard_assembly=None,
         context_segments=segments,
     )
+    steps = view.head.steps
+    before = bisect_right(steps, view.head.maintenance_end)
+    if before > observation_window_ceiling:
+        steps = steps[before:]
     return RenderedInference(
-            budget_base=view.head.budget_base,
         snapshot=snapshot,
         sending=PromptSending(
             prefix=prefix,
@@ -813,6 +803,7 @@ def render_inference_prompt(
             kept_steps=keep,
             window=observation_window,
             half_budget=half_budget,
+            budget_base=view.head.budget_base,
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
         omitted=omitted,
@@ -821,7 +812,7 @@ def render_inference_prompt(
         else "the standing context and work history"
         if shown_notes != notes
         else "the message to answer"
-        if any(e.id == answered_entry and e not in tail for e in shown)
+        if carried != missing
         else None,
     )
 
@@ -834,10 +825,10 @@ def _freeze(
     standing: str,
     history: str,
     sections: tuple[str, ...],
-    occurrences: Counter[str] = Counter()
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
     parts = {"Capabilities": system.removeprefix(EXECUTION_PROTOCOL).strip()}
+    occurrences: Counter[str] = Counter()
     for text in sections:
         title = text.partition("\n")[0]
         occurrences[title] += 1
@@ -892,7 +883,7 @@ def _maintenance_input(
     body: dict[str, object] = {
         "maintenance": MAINTENANCE_PROTOCOL,
         "reasons": reasons,
-        "retention": f"{len(leaving)} entries leave the tail at publication, keeping the newest {steps} steps and unanswered messages. Write down what you need from the departing entries.",
+        "retention": f"{len(leaving)} entries leave the tail at publication, keeping the newest {steps} steps. Write down what you need from the departing entries.",
     }
     if changed or sources:
         body["changed_sources"] = [
@@ -1022,11 +1013,28 @@ def _inbox_input(
     }
 
 
+class _NamedInputs:
+    """The messages named by this input, in the order it names them."""
+
+    def __init__(self, rows: RowReader, reader: InputReader) -> None:
+        self.rows = rows
+        self.reader = reader
+        self.entries: dict[str, ContextEntry] = {}
+
+    def name(self, message: PostedCommunicationMessage) -> dict[str, object]:
+        entry = message_entry(context_of(self.rows), message)
+        self.entries[entry.id] = entry
+        return {
+            "message_id": str(message.message_id),
+            "channel_id": str(message.channel_id),
+        }
+
+
 def _current_input(
     rows: RowReader,
     execution: InferenceExecution,
     origin: ContextInferenceOrigin,
-    reader: InputReader,
+    reader: _NamedInputs,
     *,
     conversation_anchor: MessageId | None,
 ) -> str:
@@ -1039,7 +1047,7 @@ def _current_input(
         else inference_reply_input(rows, conversation_anchor)
     )
     current = (
-        _named_message(original)
+        reader.name(original)
         if communication_origin is not None and original is not None
         else _input_item(rows, origin.input_message_id, reader)
     )
@@ -1048,7 +1056,7 @@ def _current_input(
         and communication_origin is None
         and original is not None
     ):
-        current["conversation"] = _named_message(original)
+        current["conversation"] = reader.name(original)
     beside = tuple(
         input_id
         for input_id in dict.fromkeys(execution.admission.additional_input_ids)
@@ -1059,25 +1067,13 @@ def _current_input(
     return json.dumps(current, ensure_ascii=False)
 
 
-def _named_message(message: PostedCommunicationMessage) -> dict[str, object]:
-    """A message by its id and channel, so that an answer replies to it.
-
-    Its text is in the tail, under the same id.
-    """
-
-    return {
-        "message_id": str(message.message_id),
-        "channel_id": str(message.channel_id),
-    }
-
-
 def _input_item(
-    rows: RowReader, input_id: MessageId, reader: InputReader
+    rows: RowReader, input_id: MessageId, reader: _NamedInputs
 ) -> dict[str, object]:
     """One input as the model reads it, wherever it stands among the others."""
 
     if (original := inference_reply_input(rows, input_id)) is not None:
-        return _named_message(original)
+        return reader.name(original)
     if is_opening_input(rows, input_id):
         # The Context was just opened: its instructions, above, are the input.
         return {"opening": {"message_id": str(input_id)}}
@@ -1096,6 +1092,8 @@ def _input_item(
         return _continued_input(rows, continued, reader)
     if entry is None:
         raise ValueError(f"Inbox input does not exist; message_id={input_id!r}")
+    if entry.name == MESSAGE_POSTED:
+        return reader.name(input_message(rows, entry))
     if entry.name == CONTEXT_METADATA_CHANGED:
         revised = ContextMetadataChanged.model_validate(entry.body)
         return {
@@ -1106,7 +1104,7 @@ def _input_item(
         }
     if entry.name == CODE_RUN_SETTLED:
         return _settled_code_input(rows, settlement_of(rows, entry.body), reader)
-    said = _inbox_input(rows, input_id, reader)
+    said = _inbox_input(rows, input_id, reader.reader)
     if (call := _call_of_ended_code(rows, entry)) is not None:
         return {"call_settled": {**call, **said}}
     if entry.channel_id is not None:
@@ -1116,7 +1114,7 @@ def _input_item(
 
 
 def _continued_input(
-    rows: RowReader, continued: InferenceContextFull, reader: InputReader
+    rows: RowReader, continued: InferenceContextFull, reader: _NamedInputs
 ) -> dict[str, object]:
     """The inputs whose work an inference that ran full left unfinished."""
 
@@ -1171,7 +1169,7 @@ def _call_of_ended_code(rows: RowReader, entry: InboxEntry) -> dict[str, object]
 
 
 def _settled_code_input(
-    rows: RowReader, settlement: CodeRunSettlement, reader: InputReader
+    rows: RowReader, settlement: CodeRunSettlement, reader: _NamedInputs
 ) -> dict[str, object]:
     """How code ended, or what it asks the model to decide."""
 
@@ -1185,10 +1183,10 @@ def _settled_code_input(
             else rows.get(MESSAGE, str(settlement.claimed_message_id))
         )
         if claimed is not None:
-            # A subscription handed over the message it claimed. Its text is
-            # in the tail, under the same message id.
-            decision["message"] = _named_message(claimed)
-        decision.update(subscription_end(rows, settlement.claim.code_run_id, reader))
+            decision["message"] = reader.name(claimed)
+        decision.update(
+            subscription_end(rows, settlement.claim.code_run_id, reader.reader)
+        )
         return decision
     code_run = str(settlement.claim.code_run_id)
     current: dict[str, object] = {
@@ -1223,7 +1221,7 @@ def _settled_code_input(
             if operation.request.name != FILE_READ_OPERATION
         ]
     current.update(_subscription_pause(rows, settlement))
-    current.update(subscription_end(rows, settlement.claim.code_run_id, reader))
+    current.update(subscription_end(rows, settlement.claim.code_run_id, reader.reader))
     return current
 
 

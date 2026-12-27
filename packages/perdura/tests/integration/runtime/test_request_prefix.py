@@ -15,7 +15,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, input_text, scripted_inference
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
@@ -371,6 +371,74 @@ async def test_message_between_render_and_record(
         assert after.startswith(before)
 
 
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_continuation_has_the_original_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delegated: bool
+) -> None:
+    task = "Count the blue tiles"
+    turns = tuple(code_tool_turn(f"Count {i}", f"print({i})") for i in range(11))
+    if not delegated:
+        turns = (
+            code_tool_turn(
+                "Begin.",
+                "await me.get(me.context.tail[0]['sources'][0]).reply('I am starting')",
+            ),
+            *turns,
+        )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            *(("Started.", "Ready.") if delegated else ()),
+            *(() if delegated else turns),
+            "Published.",
+            "Finished.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"observation_window_ceiling": 10}},
+                headers=headers("marks", "marks"),
+            )
+            assert changed.status_code == 200, changed.text
+            if delegated:
+                for turn in turns:
+                    inference.answer_when(task, turn)
+                inference.answer_when(
+                    "Delegate",
+                    code_tool_turn(
+                        "Delegate.",
+                        "helper = await agents.create('Count tiles')\nawait helper.delegate('Count the blue tiles')",
+                    ),
+                )
+                await post_directed_message(host, context, "Delegate")
+            else:
+                await post_directed_message(host, context, task)
+            await inference.await_script_consumed()
+            if not delegated:
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, context
+                )
+                assert any(
+                    m.reply_to is not None and "I am starting" in str(m.content)
+                    for m in state.messages
+                ), [end.traceback for end in state.code_run_ends]
+        continued = [
+            payload
+            for payload in inference.received_payloads
+            if "You were working on" in input_text(payload)
+        ]
+        assert continued
+        assert str(_messages(continued[0])).count(task) == 1, [
+            line
+            for message in _messages(continued[0])
+            for line in str(message["content"]).splitlines()
+            if task in line
+        ]
+
+
 async def test_ten_answers_after_a_long_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,3 +478,94 @@ async def test_ten_answers_after_a_long_inference(
         )
         assert [a for a in answers if a.encode() in tail] == answers[-10:]
         assert b"Task 3" not in tail
+
+
+async def test_four_publications_remove_old_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upkeep = code_tool_turn("Maintain.", "await me.maintain('review')")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Ask.",
+                "card = me.dashboard.request_choice('Color?', ['blue', 'red'])\nawait card",
+                background=True,
+            ),
+            "Asked.",
+            code_tool_turn(
+                "Reply.",
+                "await me.get(next(e for e in me.context.tail if 'Reply to this' in e['text'] and e['kind'] == 'message')['sources'][0]).reply('Done')",
+            ),
+            "Replied.",
+            code_tool_turn("Send.", "await me.dashboard.send('Sent')"),
+            "Sent.",
+            *(f"Note {i}" for i in range(10)),
+            *((upkeep, "Requested.", "Published.") * 4),
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            server = host_server_state(host.app)
+            await post_directed_message(host, context, "Ask about color")
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: any(
+                    isinstance(m.content, InteractionRequestContent)
+                    for m in state.messages
+                )
+                and state.active_inference is None,
+                what="the card",
+            )
+            card = next(
+                m
+                for m in waiting.messages
+                if isinstance(m.content, InteractionRequestContent)
+            )
+            (
+                await host.sdk.interactions.respond(
+                    SdkContextId(context),
+                    InteractionReply(
+                        channel_id=str(operator_channel_id(ContextId(context))),
+                        reply_to_message_id=str(card.message_id),
+                        response=ChooseOneResponse(
+                            intent=InteractionIntent.CHOOSE_ONE, selected_value="red"
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("answer"),
+                )
+            ).unwrap()
+            await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: len(state.code_run_ends) == 1
+                and state.active_inference is None,
+                what="the card answer",
+            )
+            await converse(host, context, "Reply to this")
+            await converse(host, context, "Send a message")
+            for i in range(10):
+                await converse(host, context, f"New note {i}")
+            version = 0
+            for i in range(4):
+                await converse(host, context, f"Review {i}")
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: state.active_inference is None
+                    and not state.sections.head.requests,
+                    what="publication",
+                )
+                assert state.sections.head.published_version > version
+                version = state.sections.head.published_version
+            old = {
+                str(m.message_id) for m in state.messages[: len(waiting.messages) + 5]
+            }
+            assert not old.intersection(
+                source for e in state.sections.tail for source in e.sources
+            )
+            assert len(state.sections.head.steps) == 10
+            assert not inference.unserved_turns
+            assert all(end.outcome.value == "succeeded" for end in state.code_run_ends)

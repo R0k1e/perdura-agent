@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.notice.agent_context import (
@@ -12,7 +13,8 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
 from perdura.kernel.context.configuration_rows import kept_configuration
-from perdura.kernel.context.rows import CODE_RUN_RECORD
+from perdura.kernel.context.maintenance_rows import retirement
+from perdura.kernel.context.rows import CODE_RUN_RECORD, MESSAGE
 from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
@@ -107,7 +109,9 @@ async def test_the_oldest_of_the_tail_is_left_out_only_over_the_input_limit(
         cut = await _rendered(context, admission, window_chars=size)
         assert whole.omitted == ()
         assert cut.omitted
-        assert "Which note came first?" in _tail(cut)
+        assert (_tail(cut) + "\n" + _volatile(cut)).splitlines().count(
+            "Which note came first?"
+        ) == 1
         assert "note 0 x" in _tail(whole)
         assert "note 0 x" not in _tail(cut)
     finally:
@@ -145,5 +149,37 @@ async def test_two_contributions_with_the_same_title(tmp_path: Path) -> None:
         changed = await _rendered(context, admission, facts=facts("Revised first rule"))
         assert "Revised first rule" in _tail(changed)
         assert "Second rule" not in _tail(changed)
+    finally:
+        await context.close()
+
+
+async def test_retirement_reads_only_candidate_messages(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        await context.hears("Keep this")
+
+        def check(rows):
+            observed = Mock(wraps=rows)
+            retirement(observed, sections_head(rows))
+            assert MESSAGE not in [call.args[0] for call in observed.all.call_args_list]
+
+        await context.store.read(check)
+    finally:
+        await context.close()
+
+
+async def test_claimed_messages_outside_the_shown_tail(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        first = await context.hears("One claim")
+        second = await context.hears("Another claim")
+        admission = await context.answers(second, claims=(first,))
+        shown = await _rendered(context, admission)
+        cut = await _rendered(context, admission, window_chars=1)
+        for text in ("One claim", "Another claim"):
+            assert (_tail(shown) + "\n" + _volatile(shown)).splitlines().count(
+                text
+            ) == 1
+            assert (_tail(cut) + "\n" + _volatile(cut)).splitlines().count(text) == 1
     finally:
         await context.close()

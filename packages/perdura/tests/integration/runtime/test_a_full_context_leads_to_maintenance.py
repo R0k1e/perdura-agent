@@ -30,6 +30,7 @@ from helpers.queued_inference import (
     ScriptedModel,
     ScriptedTurn,
     code_tool_turn,
+    input_text,
     write_scripted_models,
 )
 from perdura.abi.execution.run_phase import RunPhase
@@ -394,3 +395,38 @@ async def test_oversized_notes_do_not_request_maintenance_for_each_message(
                 if n < 5:
                     await converse(host, context, f"Message {n}")
         assert len(_maintenance_runs(state)) <= 2
+
+
+async def test_message_arriving_before_the_cut_is_read_once(tmp_path: Path) -> None:
+    with _Writer(chapters=14, output=1) as server:
+        server.pause_at = 1
+        await write_scripted_models(tmp_path, server.port, (ScriptedModel(),))
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            server.channel = str(operator_channel_id(ContextId(context)))
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": {"observation_window_ceiling": 10}},
+                headers=headers("marks", "marks"),
+            )
+            assert changed.status_code == 200
+            server.job_id = await post_directed_message(host, context, _JOB)
+            try:
+                assert await anyio.to_thread.run_sync(server.paused.wait, 60.0)
+                late = await post_directed_message(host, context, "Thank you so far")
+            finally:
+                server.released.set()
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: _work_ended(server, state)
+                and answered(state, late),
+                what="the late message",
+            )
+        request = next(
+            p
+            for p in server.received_payloads
+            if late in _input(p) and _MAINTENANCE not in _input(p)
+        )
+        assert "".join(_texts(request)).count("Thank you so far") == 1
+        assert "Thank you so far" in input_text(request)

@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.kernel.context.code_run_state import (
     INFERENCE_CONTEXT_FULL,
     InferenceContextFull,
@@ -15,13 +14,10 @@ from perdura.kernel.context.context_sections import (
     ContextSectionsHead,
     StoredContextEntry,
 )
-from perdura.kernel.context.context_tail import MESSAGE_KIND, fact_entry_id
-from perdura.kernel.context.inference_commands import replied_to
 from perdura.kernel.context.maintenance_effect import retained_steps
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.rows import (
     INFERENCE,
-    MESSAGE,
     active_inference,
     context_of,
     last_inference,
@@ -129,21 +125,11 @@ def retirement(
 
     tail = read_tail(rows)
     keep = retained_steps(head, tail)
-    candidates = tuple(
+    return keep, tuple(
         row
         for row in tail
         if row.entry.transient or not keep or row.entry.version < keep[0]
     )
-    if not candidates:
-        return keep, ()
-    person = dashboard_endpoint_id(context_of(rows).context_id)
-    unanswered = {
-        fact_entry_id(MESSAGE_KIND, str(posted.message_id))
-        for posted in rows.all(MESSAGE)
-        if posted.sender_endpoint_id == person
-        and not replied_to(rows, posted.message_id)
-    }
-    return keep, tuple(row for row in candidates if row.entry.id not in unanswered)
 
 
 def _tail_holds(rows: RowReader, chars: int) -> bool:

@@ -83,6 +83,7 @@ from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     OperationId,
     WorkItemId,
@@ -249,6 +250,7 @@ class StateReading:
         initial_workspace: WorkdirListing | None = None,
         timezone_name: str | None = None,
     ) -> None:
+        self.named_messages: set[MessageId] = set()
         self.rows = rows
         self.now = now
         self.current_inference = current_inference
@@ -424,7 +426,13 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     for item in reading.rows.where(WORK_ITEM, *WORK_ITEM.unfinished):
         if item.context_id != own:
             continue
-        text = [f"{item.work_item_id} [{item.phase.value}] ", item.goal]
+        goal = item.goal
+        if (
+            item.delegation is not None
+            and item.delegation.request_message_id in reading.named_messages
+        ):
+            goal = str(item.delegation.request_message_id)
+        text = [f"{item.work_item_id} [{item.phase.value}] ", goal]
         if item.done_when:
             text += ["\n  done when: ", "; ".join(item.done_when)]
         if item.delegation is not None:

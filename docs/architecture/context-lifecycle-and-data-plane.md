@@ -310,9 +310,10 @@ returns within the inference, so the model reads and edits in turn. Those
 edits are staged on the revision and published together, atomically, when
 Maintenance succeeds: the staged standing context and history replace the
 live ones. The tail keeps the suffix beginning at the first entry of
-the newest `observation_window` steps (default 10), unanswered messages
-from the person, entries added in Maintenance and arrivals after the
-freeze. The suffix takes at most half the budget, keeping at least one
+the newest `observation_window` steps (default 10), entries added in
+Maintenance and arrivals after the freeze. Each step starts immediately
+after the previous answer. Messages and results arriving between answers
+belong to the later step. Earlier messages leave with the rest of the tail. The suffix takes at most half the budget, keeping at least one
 step for a positive window. The input states the number of departing
 entries and retained steps. A failed or interrupted Maintenance discards them all, keeps the
 previous revision and returns its requests. A Host that was killed discards
@@ -344,8 +345,8 @@ not fit whole at publication. Over its room,
 an entry longer than one common size keeps its start and its end; that size is
 halved until all fit, so one more entry rarely changes the others. What does
 not fit even then is counted by kind, after what waits for the Agent and the
-newest entries. The message to answer is always shown, shortened if it is
-longer than the room. The lists of `me.context` hold every entry whole.
+newest entries. When a message named by the input is absent from the shown
+tail, the input carries its text and attachments, shortened if necessary. The lists of `me.context` hold every entry whole.
 
 T2 and T3 entries record their `sources` as the ids of the records they came
 from, and the Runtime stores beside them the version of each file, page and
