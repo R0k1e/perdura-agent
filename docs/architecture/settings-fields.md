@@ -29,9 +29,8 @@ explains how a value is resolved.
 | `seed` | `int` | Sampling seed. | instance | no |
 | `context_budget_measured_factor` | `float` | Share of the context window used when token counts are measured. | instance | no |
 | `context_budget_estimated_factor` | `float` | Share of the context window used when token counts are estimated. | instance | no |
-| `code_context_keep_steps` | `int` | Steps of Code History kept verbatim. | instance | no |
-| `observation_window` | `int` | Retained turns in the window. | instance | no |
-| `observation_window_ceiling` | `int` | The most retained turns before a jump. | instance | no |
+| `observation_window` | `int` | Newest steps kept when Maintenance publishes. | instance | no |
+| `observation_window_ceiling` | `int` | Steps above which Maintenance starts. | instance | no |
 | `retry` | `dict` | Inference retry policy. | instance | no |
 | `interaction_popup_enabled` | `bool` | Whether the Dashboard pops up a pending interaction or an unread alert. | instance | no |
 | `interaction_sound_enabled` | `bool` | Whether the Dashboard plays a sound for one. | instance | no |

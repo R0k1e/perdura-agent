@@ -586,8 +586,8 @@ describe("Scoped settings controls", () => {
     const { container, root } = await renderSection([
       field({}),
       field({
-        key: "execution.code_context_keep_steps",
-        title: "Kept code steps",
+        key: "execution.observation_window",
+        title: "Retained steps",
         effective_value: 0,
       }),
     ]);

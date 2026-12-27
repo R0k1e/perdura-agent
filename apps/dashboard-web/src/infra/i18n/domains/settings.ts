@@ -74,10 +74,6 @@ export const settings = {
         description:
           "Compact history at this fraction of estimated prompt tokens.",
       },
-      contextKeepSteps: {
-        title: "Recent code kept in full",
-        description: "How many recent code-history entries stay unchanged during compaction. More uses more context space.",
-      },
       observationWindow: {
         title: "Recent turns retained",
         description: "Keep recent inputs, model responses and recorded observations in the prompt. More uses more context space.",

@@ -79,7 +79,6 @@ class InstanceSettingField(StrEnum):
     MODELS = "models"
     CONTEXT_BUDGET_MEASURED_FACTOR = "context_budget_measured_factor"
     CONTEXT_BUDGET_ESTIMATED_FACTOR = "context_budget_estimated_factor"
-    CODE_CONTEXT_KEEP_STEPS = "code_context_keep_steps"
     OBSERVATION_WINDOW = "observation_window"
     OBSERVATION_WINDOW_CEILING = "observation_window_ceiling"
     USER_TIMEZONE = "user_timezone"
@@ -268,7 +267,6 @@ class InstanceSettingsState(BaseModel):
     models: tuple[InstanceModelRecord, ...] = ()
     context_budget_measured_factor: float = Field(default=0.95, gt=0.0, le=1.0)
     context_budget_estimated_factor: float = Field(default=0.92, gt=0.0, le=1.0)
-    code_context_keep_steps: int = Field(default=10, ge=0)
     observation_window: int = Field(default=10, ge=0)
     observation_window_ceiling: int = Field(default=40, ge=0)
     user_timezone: str | None = None
@@ -380,7 +378,6 @@ class InstanceSettingsPatch(BaseModel):
     models: tuple[InstanceModelSettings, ...] | None = None
     context_budget_measured_factor: float | None = Field(default=None, gt=0.0, le=1.0)
     context_budget_estimated_factor: float | None = Field(default=None, gt=0.0, le=1.0)
-    code_context_keep_steps: int | None = Field(default=None, ge=0)
     observation_window: int | None = Field(default=None, ge=0)
     observation_window_ceiling: int | None = Field(default=None, ge=0)
     user_timezone: str | None = None
@@ -524,6 +521,17 @@ class InstanceSettingsChanged(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     patch: InstanceSettingsPatch
+
+    @field_validator("patch", mode="before")
+    @classmethod
+    def _drop_retired_window(cls, value: object) -> object:
+        if isinstance(value, dict):
+            return {
+                key: item
+                for key, item in value.items()
+                if key != "code_context_keep_steps"
+            }
+        return value
 
 
 class InstanceSecretBindingSet(BaseModel):

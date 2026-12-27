@@ -450,7 +450,6 @@ _INSTANCE_SETTINGS_ROWS: tuple[tuple[InstanceSettingField, object], ...] = (
     (InstanceSettingField.SEED, 7),
     (InstanceSettingField.CONTEXT_BUDGET_MEASURED_FACTOR, 0.9),
     (InstanceSettingField.CONTEXT_BUDGET_ESTIMATED_FACTOR, 0.85),
-    (InstanceSettingField.CODE_CONTEXT_KEEP_STEPS, 4),
     (InstanceSettingField.OBSERVATION_WINDOW, 6),
     (InstanceSettingField.RETRY, RetryConfig(max_attempts=4)),
     (InstanceSettingField.SANDBOX, SandboxMode.FULL_ACCESS),

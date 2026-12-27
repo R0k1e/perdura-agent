@@ -121,6 +121,7 @@ async def test_every_record_becomes_the_row_that_says_the_same(
     released_settings = {
         _RENAMED.get(name, name): value for name, value in stored.items()
     }
+    released_settings.pop("code_context_keep_steps", None)
     if released.parent.name == "grants_and_blocks":
         # A grant becomes an always-allow entry; its own test names each one.
         kept = released_settings["always_allow"]

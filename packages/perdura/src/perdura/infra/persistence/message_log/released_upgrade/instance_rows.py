@@ -53,6 +53,7 @@ def _current_settings(body: str) -> str:
         "observation_window_ceiling": 30,
         **_SETTINGS.validate_json(body),
     }
+    settings.pop("code_context_keep_steps", None)
     if "retention_max_traces" in settings:
         settings["retention_max_diagnostics"] = settings.pop("retention_max_traces")
     return SETTINGS.decode("singleton", json.dumps(settings)).model_dump_json(

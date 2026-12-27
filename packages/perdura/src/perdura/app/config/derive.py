@@ -82,7 +82,6 @@ def project_inference_config(
             "models": models,
             "context_budget_measured_factor": settings.context_budget_measured_factor,
             "context_budget_estimated_factor": settings.context_budget_estimated_factor,
-            "code_context_keep_steps": settings.code_context_keep_steps,
             "observation_window": settings.observation_window,
             "observation_window_ceiling": settings.observation_window_ceiling,
             "user_timezone": settings.user_timezone,

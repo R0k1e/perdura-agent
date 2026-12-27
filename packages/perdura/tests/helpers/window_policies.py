@@ -17,7 +17,6 @@ def window_policy(
 ) -> AgentPromptWindowPolicy:
     return AgentPromptWindowPolicy(
         observation_window=window.bound or 0,
-        code_context_keep_steps=0,
         retained_turn_window_mode=window.mode,
         ceiling=window.ceiling,
         floor=window.floor,

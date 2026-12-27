@@ -609,7 +609,6 @@ class AgentPromptWindowPolicy(DeferredBoundaryModel):
     # retains none. Read only through `retained_turn_window`, which is what
     # decides whether this run states a bound at all.
     observation_window: int = Field(ge=0)
-    code_context_keep_steps: int = Field(ge=0)
     retained_turn_window_mode: RetainedTurnWindowMode
     # Jumping-only: present exactly when retained_turn_window_mode is
     # JUMPING, absent otherwise.

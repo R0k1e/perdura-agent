@@ -29,7 +29,6 @@ class ExperimentConfig(BaseModel):
     models: dict[str, ModelConfig] = Field(default_factory=dict)
     context_budget_measured_factor: float = 0.95
     context_budget_estimated_factor: float = 0.92
-    code_context_keep_steps: int = 10
     observation_window: int = 10
     observation_window_ceiling: int
     user_timezone: str | None = None

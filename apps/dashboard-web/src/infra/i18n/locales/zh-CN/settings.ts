@@ -72,10 +72,6 @@ export const zhCNSettings = {
         "title": "上下文预算（预估）",
         "description": "预计输入达到上下文窗口的此比例时压缩历史。"
       },
-      "contextKeepSteps": {
-        "title": "完整保留的代码记录",
-        "description": "最近多少条代码记录不参与压缩；越多越占上下文。"
-      },
       "observationWindow": {
         "title": "整理后保留的近期轮数",
         "description": "在提示中保留近期输入、模型回答和记录的观察；保留越多，占用上下文越多。"

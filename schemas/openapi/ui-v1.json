@@ -13670,7 +13670,6 @@
           "execution.seed",
           "execution.context_budget_measured_factor",
           "execution.context_budget_estimated_factor",
-          "execution.code_context_keep_steps",
           "execution.observation_window",
           "execution.observation_window_ceiling",
           "execution.retry",
@@ -17323,17 +17322,6 @@
                 "type": "null"
               }
             ]
-          },
-          "code_context_keep_steps": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code Context Keep Steps"
           },
           "context_budget_estimated_factor": {
             "anyOf": [

@@ -157,7 +157,6 @@ def test_current_rendered_section_requires_its_placement(
 def test_current_window_policy_requires_explicit_mode_and_replay(field: str) -> None:
     payload = {
         "observation_window": 2,
-        "code_context_keep_steps": 0,
         "retained_turn_window_mode": RetainedTurnWindowMode.BOUNDED,
         "replay_retained_calls": True,
     }

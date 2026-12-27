@@ -103,9 +103,6 @@ class SystemRuntimeConfig(Protocol):
     def context_budget_estimated_factor(self) -> float: ...
 
     @property
-    def code_context_keep_steps(self) -> int: ...
-
-    @property
     def observation_window(self) -> int: ...
 
     @property

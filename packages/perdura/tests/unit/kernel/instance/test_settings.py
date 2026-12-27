@@ -134,7 +134,6 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
         ),
         context_budget_measured_factor=0.9,
         context_budget_estimated_factor=0.85,
-        code_context_keep_steps=6,
         observation_window=8,
         observation_window_ceiling=24,
         user_timezone="Asia/Shanghai",
