@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from perdura.abi.notice.agent_context import (
     AgentCapability,
@@ -600,9 +601,24 @@ def _shared_type(owner: AgentCapability | AgentCapabilityMember) -> str | None:
     return next(iter(targets)) if len(targets) == 1 else None
 
 
+class CatalogEntry(NamedTuple):
+    name: str
+    lines: tuple[str, ...]
+
+
 def render_capability_catalog(
     capabilities: Sequence[AgentCapability], *, names_only: bool = False
 ) -> tuple[str, ...]:
+    return tuple(
+        line
+        for entry in capability_catalog(capabilities, names_only=names_only)
+        for line in entry.lines
+    )
+
+
+def capability_catalog(
+    capabilities: Sequence[AgentCapability], *, names_only: bool = False
+) -> tuple[CatalogEntry, ...]:
     """The folded catalog: names by module and Handle type, signatures in ``man()``.
 
     The one rendering of :func:`project_callable_capabilities` that both the
@@ -719,8 +735,17 @@ def render_capability_catalog(
     depths: dict[str, int] = {}
     bindings_started = False
     pending_types: list[tuple[int, AgentCapability]] = []
-    rows: list[str] = []
+    entries: list[CatalogEntry] = []
+
+    def finish_types() -> None:
+        owner_depth, owner = pending_types.pop()
+        for member in owner.members:
+            if member.kind is AgentCapabilityMemberKind.HANDLE:
+                lines = type_rows(member, "  " * (owner_depth + 1), labelled=True)
+                entries.append(CatalogEntry(member.name, tuple(lines)))
+
     for capability in capabilities:
+        rows: list[str] = []
         if capability.kind == "primitive":
             rows.append(described("primitive", capability.name, capability.description))
             if capability.signature and not names_only:
@@ -740,12 +765,7 @@ def render_capability_catalog(
                 else 0
             )
             while pending_types and pending_types[-1][0] >= depth:
-                owner_depth, owner = pending_types.pop()
-                for member in owner.members:
-                    if member.kind is AgentCapabilityMemberKind.HANDLE:
-                        rows.extend(
-                            type_rows(member, "  " * (owner_depth + 1), labelled=True)
-                        )
+                finish_types()
             depths[capability.name] = depth
             indent = "  " * depth
             label = (
@@ -769,12 +789,11 @@ def render_capability_catalog(
                 )
             )
             pending_types.append((depth, capability))
+        if rows:
+            entries.append(CatalogEntry(capability.name, tuple(rows)))
     while pending_types:
-        owner_depth, owner = pending_types.pop()
-        for member in owner.members:
-            if member.kind is AgentCapabilityMemberKind.HANDLE:
-                rows.extend(type_rows(member, "  " * (owner_depth + 1), labelled=True))
-    return tuple(rows)
+        finish_types()
+    return tuple(entries)
 
 
 def _member_top_level_tool_specs(
@@ -906,6 +925,7 @@ def render_module_catalog(
 __all__ = [
     "ModuleInfoHandle",
     "ModuleInfoMember",
+    "capability_catalog",
     "first_paragraph",
     "handle_state_definition_lines",
     "included_module_names",

@@ -82,12 +82,15 @@ def _agent_segment(payload: object) -> str:
 
 
 def _section_lines(payload: object, heading: str) -> tuple[str, ...]:
-    text = _user_text(payload)
+    assert isinstance(payload, dict)
     marker = f"[{heading}]\n"
-    if marker not in text:
-        return ()
-    body = text.split(marker, 1)[1].split("\n\n", 1)[0]
-    return tuple(body.splitlines())
+    return tuple(
+        line
+        for message in payload["messages"]
+        if message["role"] == "user" and isinstance(message["content"], str)
+        for section in message["content"].split(marker)[1:]
+        for line in section.split("\n\n", 1)[0].splitlines()
+    )
 
 
 async def _patch_mcp_config(
@@ -292,6 +295,8 @@ async def test_effective_mcp_servers_are_listed_stable_and_updated_on_changes(
 
     # Turn 1 lists tool-mcp and plugin package servers with descriptions and callable state.
     t1_lines = _section_lines(turn1, "MCP servers")
+    assert t1_lines[: len(opening_lines)] == opening_lines
+    assert len(t1_lines) == len(opening_lines) + 2
     assert "notes: Local workspace notes." in t1_lines
     assert "crm: Customer records." in t1_lines
     assert "connector/local" in t1_lines
@@ -310,17 +315,21 @@ async def test_effective_mcp_servers_are_listed_stable_and_updated_on_changes(
     assert _agent_segment(turn1) == _agent_segment(turn2)
 
     # Turn 3: after authorizing connector/cloud, it drops (waiting for authorization).
-    t3_lines = _section_lines(turn3, "MCP servers")
-    assert "connector/cloud" in t3_lines
+    t3_lines = _section_lines(turn3, "MCP servers")[len(t1_lines) :]
+    assert t3_lines == ("connector/cloud",)
     assert "connector/cloud (waiting for authorization)" not in t3_lines
 
     # Turn 4: after removing CRM_TOKEN, both crm and connector/cloud become (waiting for authorization).
-    t4_lines = _section_lines(turn4, "MCP servers")
+    t4_lines = _section_lines(turn4, "MCP servers")[len(t1_lines) + len(t3_lines) :]
+    assert len(t4_lines) == 2
     assert "crm: Customer records. (waiting for authorization)" in t4_lines
     assert "connector/cloud (waiting for authorization)" in t4_lines
 
     # Turn 5: after re-binding CRM_TOKEN, both become callable again.
-    t5_lines = _section_lines(turn5, "MCP servers")
+    t5_lines = _section_lines(turn5, "MCP servers")[
+        len(t1_lines) + len(t3_lines) + len(t4_lines) :
+    ]
+    assert len(t5_lines) == 2
     assert "crm: Customer records." in t5_lines
     assert "connector/cloud" in t5_lines
     assert "crm: Customer records. (waiting for authorization)" not in t5_lines

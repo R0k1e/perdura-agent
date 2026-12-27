@@ -75,10 +75,9 @@ from perdura.kernel.context.flag_rows import limit_beside_running_code
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.rows import INPUT, MESSAGE, RESOURCE, context_of
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
-    instruction_changes_body,
-    render_instruction_entries,
     skill_instruction_entry,
 )
+from perdura.kernel.execution.agent_prompt_sections import PromptEntry, changes
 from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
     is_first_inference,
@@ -89,6 +88,7 @@ from perdura.kernel.inbox.claims import is_opening_input, sound_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.runtime_projection import instance_flags
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -120,7 +120,7 @@ def _verdict(
     return "refused" if decision.denied else "needs approval"
 
 
-def permission_lines(authority: HostFileAuthority) -> tuple[str, ...]:
+def permission_lines(authority: HostFileAuthority) -> tuple[PromptEntry, ...]:
     """What code may write, read and connect to, each asked of the check."""
 
     def files(path: Path, level: PermissionLevel) -> str:
@@ -160,12 +160,16 @@ def permission_lines(authority: HostFileAuthority) -> tuple[str, ...]:
         ),
         PermissionLevel.READ_WRITE,
     )
-    return (f"# write: {write}", f"# read: {read}", f"# network: {network}")
+    return tuple(
+        PromptEntry(name=name, text=f"# {name}: {verdict}")
+        for name, verdict in (("write", write), ("read", read), ("network", network))
+    )
 
 
-def _granted_line(entry: AlwaysAllowEntry) -> str:
+def _granted_line(entry: AlwaysAllowEntry) -> PromptEntry:
     below = " and what is under it" if entry.extent is GrantExtent.CONTAINING else ""
-    return f"# {entry.kind.value}: {entry.target}{below}"
+    name = f"{entry.kind.value}: {entry.target}{below}"
+    return PromptEntry(name=name, text=f"# {name}")
 
 
 @dataclass(frozen=True)
@@ -330,17 +334,21 @@ class ContextInferenceFacts:
     ) -> str:
         """Render the exact changes from a committed CodeRun's Skill pins."""
 
-        def body(pins: tuple[ExecutionSkillPin, ...]) -> str:
-            return render_instruction_entries(
-                tuple(
-                    skill_instruction_entry(name=item.name, content=item.content)
-                    for item in self.runtime.capabilities.skills_for_configuration(
-                        configuration=inference.configuration, pins=pins
-                    )
-                )
+        def entries(pins: tuple[ExecutionSkillPin, ...]) -> dict[str, str]:
+            skills = self.runtime.capabilities.skills_for_configuration(
+                configuration=inference.configuration, pins=pins
             )
+            return {
+                entry.name: entry.text
+                for item in skills
+                for entry in (
+                    skill_instruction_entry(name=item.name, content=item.content),
+                )
+            }
 
-        return instruction_changes_body(body(previous), body(current))
+        before = {name: sha256_hex(text) for name, text in entries(previous).items()}
+        _, updates = changes(before, entries(current))
+        return "\n\n".join(updates.values())
 
     async def _plane(
         self,
@@ -447,7 +455,7 @@ class _HeldFacts(NamedTuple):
     attachments: tuple[HeldAttachment, ...]
     images: tuple[HeldAttachment, ...]
     text: str
-    connected_ahead: tuple[str, ...]
+    connected_ahead: tuple[PromptEntry, ...]
     first_inference: bool
     guides: GuideInputs
 

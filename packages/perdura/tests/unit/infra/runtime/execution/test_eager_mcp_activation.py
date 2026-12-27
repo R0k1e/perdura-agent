@@ -105,7 +105,7 @@ async def test_mcp_connected_ahead_lines_state_every_connection_outcome(
     finally:
         await context.close()
 
-    assert lines == (
+    assert tuple(line.text for line in lines) == (
         "mcp_pending: MCP server 'pending', connects when this Agent's code first runs",
         "mcp_opening: MCP server 'opening', connecting",
         "mcp_ready: MCP server 'ready', connected",

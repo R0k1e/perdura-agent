@@ -125,9 +125,11 @@ or synthetic tool row.
 | Current state | Inbox, WorkItems, running code, variables and Workspace directory | Agent | Next inference | Volatile |
 
 The first request freezes the beginning. Each later inference compares
-the current facts with those last told. A changed section or withdrawal
-joins the tail. This includes instruction files and Skills, which stand
-outside the editable lists. A publication incorporates the current facts
+the current entries with those last told. A new or changed entry joins the
+tail in full. A withdrawal names the entry. Instruction files are named by
+source, Skills by name, capabilities by module or name, and MCP servers by
+connection id. Each permission and grant has its own entry. A section with
+one body contributes one entry. Publication incorporates the current facts
 and retires their updates. The raw records remain readable through
 `me.history`.
 

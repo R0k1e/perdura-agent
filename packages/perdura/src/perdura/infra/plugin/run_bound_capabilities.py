@@ -23,6 +23,7 @@ from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.infra.plugin.package_archive import read_plugin_package_contents
 from perdura.kernel.context.resolution import BuiltContext, ResolvedContext
+from perdura.kernel.execution.agent_prompt_sections import PromptEntry
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.primitive.identities import ContextId, PluginName
 from perdura.primitive.text import clip_cell
@@ -40,7 +41,7 @@ def format_mcp_server_lines(
     servers: Sequence[EffectiveMcpServer],
     *,
     exclude: frozenset[str] = frozenset(),
-) -> tuple[str, ...]:
+) -> tuple[PromptEntry, ...]:
     """Bounded prompt lines for effective MCP servers, marking unauthorized ones."""
 
     listed = [
@@ -48,7 +49,7 @@ def format_mcp_server_lines(
         for server in sorted(servers, key=lambda item: item.connect_id)
         if server.connect_id not in exclude
     ]
-    lines: list[str] = []
+    lines: list[PromptEntry] = []
     for server in listed[:MCP_SERVER_LISTING_LIMIT]:
         suffix = "" if server.can_be_called else " (waiting for authorization)"
         description = " ".join(server.description.split())
@@ -59,9 +60,11 @@ def format_mcp_server_lines(
             )
         else:
             label = server.connect_id
-        lines.append(f"{label}{suffix}")
+        lines.append(PromptEntry(name=server.connect_id, text=f"{label}{suffix}"))
     if left_out := len(listed) - len(lines):
-        lines.append(f"{left_out} more: await mcp.list()")
+        lines.append(
+            PromptEntry(name="more", text=f"{left_out} more: await mcp.list()")
+        )
     return tuple(lines)
 
 
@@ -115,7 +118,7 @@ class RunBoundCapabilities:
 
     def inactive_skill_lines(
         self, configuration: ResolvedContext, pins: tuple[ExecutionSkillPin, ...]
-    ) -> tuple[str, ...]:
+    ) -> tuple[PromptEntry, ...]:
         """Each Skill of this configuration that ``pins`` does not hold, by name."""
 
         active = {pin.name for pin in pins}
@@ -127,16 +130,21 @@ class RunBoundCapabilities:
             if item.declaration.name not in active
         ]
         lines = [
-            clip_cell(
-                f"{skill.name}: "
-                + " ".join((skill.when_to_use or skill.description).split()),
-                INACTIVE_SKILL_LINE_CHARS,
-                at_word=True,
+            PromptEntry(
+                name=skill.name,
+                text=clip_cell(
+                    f"{skill.name}: "
+                    + " ".join((skill.when_to_use or skill.description).split()),
+                    INACTIVE_SKILL_LINE_CHARS,
+                    at_word=True,
+                ),
             )
             for skill in skills[:INACTIVE_SKILL_LIMIT]
         ]
         if left_out := len(skills) - len(lines):
-            lines.append(f"{left_out} more: await skill.list()")
+            lines.append(
+                PromptEntry(name="more", text=f"{left_out} more: await skill.list()")
+            )
         return tuple(lines)
 
     def effective_mcp_servers(

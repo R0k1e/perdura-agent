@@ -1,6 +1,58 @@
 """The notation each rendered section declares beside its content."""
 
+from dataclasses import dataclass
+
 from perdura.abi.notice.agent_context import AgentDataPlaneSection
+from perdura.primitive.hash import sha256_hex
+from pydantic import BaseModel, ConfigDict
+
+
+class PromptEntry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    text: str
+
+
+@dataclass(frozen=True)
+class PromptSection:
+    title: str
+    entries: tuple[PromptEntry, ...]
+    lead: str = ""
+    separator: str = "\n"
+
+    @classmethod
+    def single(
+        cls, title: str, text: str, *, name: str | None = None
+    ) -> "PromptSection":
+        return cls(title, (PromptEntry(name=name or title, text=text),))
+
+    def render(self) -> str:
+        return f"[{self.title}]\n{self.lead}" + self.separator.join(
+            entry.text for entry in self.entries
+        )
+
+    def named(self) -> dict[str, str]:
+        return {
+            f"[{self.title}] {entry.name}": f"[{self.title}]\n{entry.text}"
+            for entry in self.entries
+        }
+
+
+def changes(
+    previous: dict[str, str], current: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Compare the last told digests with the current text, in reading order."""
+
+    told = {name: sha256_hex(text) for name, text in current.items()}
+    updates = {
+        name: text for name, text in current.items() if previous.get(name) != told[name]
+    }
+    for name in previous:
+        if name not in told:
+            updates[name] = f"{name} withdrawn"
+    return told, updates
+
 
 _SECTION_NOTATION = {
     "context": "Read-only me bindings; directory values use symbolic paths.",

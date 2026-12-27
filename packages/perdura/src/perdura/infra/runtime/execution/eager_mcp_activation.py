@@ -12,6 +12,7 @@ from perdura.abi.plugin.runtime_settings import (
     ToolRuntimeConfigServicePort,
 )
 from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.execution.agent_prompt_sections import PromptEntry
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.text import clip_cell
 
@@ -52,14 +53,14 @@ def mcp_connected_ahead_lines(
     rows: RowReader,
     servers: dict[str, str],
     descriptions: Mapping[str, str] | None = None,
-) -> tuple[str, ...]:
+) -> tuple[PromptEntry, ...]:
     """Each pre-connected Handle, its server and how its connection went.
 
     The first ``mcp.connect`` code made for a server is the one its first
     CodeRun made before its code ran.
     """
 
-    lines: list[str] = []
+    lines: list[PromptEntry] = []
     for public_name, server in servers.items():
         page = RowPage(lookup=("connects_to", server), limit=1)
         first = next((made for _number, made in rows.page(OPERATION, page)), None)
@@ -86,7 +87,7 @@ def mcp_connected_ahead_lines(
                 f"{line} — "
                 f"{clip_cell(description, _AHEAD_DESCRIPTION_CHARS, at_word=True)}"
             )
-        lines.append(line)
+        lines.append(PromptEntry(name=server, text=line))
     return tuple(lines)
 
 

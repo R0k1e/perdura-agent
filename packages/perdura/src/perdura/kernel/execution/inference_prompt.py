@@ -7,7 +7,6 @@ entries before the separate state and input message.
 
 import json
 from bisect import bisect_left, bisect_right
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import groupby
@@ -20,7 +19,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentDataPlane,
-    AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     SectionPlacement,
     TimezonePolicy,
@@ -33,7 +31,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.catalog import render_capability_catalog
+from perdura.abi.tool.catalog import capability_catalog
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_binding_rows import parent_channel_binding
 from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
@@ -104,13 +102,19 @@ from perdura.kernel.execution.agent_prompt import (
     ContextSegmentsPrompt,
 )
 from perdura.kernel.execution.agent_prompt_data_plane_rendering import (
+    DataPlaneSection,
     build_data_plane_sections,
     me_binding_lines,
     model_change_section,
     render_data_plane_sections,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
-from perdura.kernel.execution.agent_prompt_sections import me_binding
+from perdura.kernel.execution.agent_prompt_sections import (
+    PromptEntry,
+    PromptSection,
+    changes,
+    me_binding,
+)
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceReading,
@@ -131,7 +135,6 @@ from perdura.kernel.inbox.said_rows import (
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
-from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import MessageId, OccurredAt, OperationId
 from perdura.primitive.text import Keep, fold_text, whole_at
 from pydantic import BaseModel, ConfigDict
@@ -235,14 +238,14 @@ class InferenceFacts(BaseModel):
     plane: AgentDataPlane | None = None
     # What a call is checked against, one line each, and what was granted
     # beyond it while this Host runs.
-    permissions: tuple[str, ...] = ()
-    granted: tuple[str, ...] = ()
+    permissions: tuple[PromptEntry, ...] = ()
+    granted: tuple[PromptEntry, ...] = ()
     # Each installed Skill that is not active, and when to use it.
-    inactive_skills: tuple[str, ...] = ()
+    inactive_skills: tuple[PromptEntry, ...] = ()
     # Configured and package MCP servers, including those waiting for authorization.
-    mcp_servers: tuple[str, ...] = ()
+    mcp_servers: tuple[PromptEntry, ...] = ()
     # Each MCP Handle the first code connects ahead, with its server and state.
-    mcp_connected_ahead: tuple[str, ...] = ()
+    mcp_connected_ahead: tuple[PromptEntry, ...] = ()
     # Bounded paths already in me.workspace when this Agent first runs.
     initial_workspace: WorkdirListing | None = None
     # Memory found for this inference's input.
@@ -298,22 +301,30 @@ def _section(title: str, body: str) -> str:
     return f"[{title}]\n{body}" if body else f"[{title}]\n(empty)"
 
 
-def _system_text(facts: InferenceFacts, budget_chars: int | None) -> str:
-    """The protocol and the calls code has: the same for every like Agent."""
-
-    if not facts.capabilities:
-        return EXECUTION_PROTOCOL
-    catalog = "\n".join(render_capability_catalog(facts.capabilities))
-    system = f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\n{catalog}"
-    if budget_chars is not None and len(system) > budget_chars:
-        names = "\n".join(
-            render_capability_catalog(facts.capabilities, names_only=True)
+def _system_text(
+    facts: InferenceFacts, budget_chars: int | None
+) -> tuple[str, PromptSection]:
+    def catalog(*, names_only: bool) -> PromptSection:
+        entries = tuple(
+            PromptEntry(name=entry.name, text="\n".join(entry.lines))
+            for entry in capability_catalog(facts.capabilities, names_only=names_only)
         )
-        return f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\nUse man(target) for signatures and descriptions.\n{names}"
-    return system
+        lead = (
+            "Use man(target) for signatures and descriptions.\n" if names_only else ""
+        )
+        return PromptSection("Capabilities", entries, lead=lead)
+
+    full = catalog(names_only=False)
+    if not full.entries:
+        return EXECUTION_PROTOCOL, full
+    system = f"{EXECUTION_PROTOCOL}\n\n{full.render()}"
+    if budget_chars is not None and len(system) > budget_chars:
+        short = catalog(names_only=True)
+        return f"{EXECUTION_PROTOCOL}\n\n{short.render()}", short
+    return system, full
 
 
-def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[str, ...]:
+def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[PromptSection, ...]:
     """This Agent: its role, what ``me`` holds and what its code may do."""
 
     record = context_of(rows)
@@ -322,12 +333,12 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[str, ...]:
         for module in facts.capabilities
         for call in module.members
     }
-    text = f"[Agent]\nContext {record.context_id}, role {record.layer.value}."
+    text = f"Context {record.context_id}, role {record.layer.value}."
     if record.layer is AgentRole.PERSONAL:
         text += _PERSONAL_PROTOCOL
     elif "agents.create" in calls:
         text += _HELPER_PROTOCOL
-    parts = [text]
+    parts = [PromptSection.single("Agent", text)]
     if facts.plane is not None:
         me_lines = list(me_binding_lines(facts.plane))
         if (
@@ -340,33 +351,38 @@ def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[str, ...]:
                     f"<ChannelHandle to parent Context {record.parent_context_id}>",
                 )
             )
-        parts.append("[Me]\n" + "\n".join(me_lines))
+        parts.append(PromptSection.single("Me", "\n".join(me_lines)))
     if facts.granted:
-        parts.append("[Granted]\n" + "\n".join(facts.granted))
+        parts.append(PromptSection("Granted", facts.granted))
     if facts.permissions:
-        parts.append("[Permissions]\n" + "\n".join(facts.permissions))
+        parts.append(PromptSection("Permissions", facts.permissions))
     if facts.inactive_skills and "skill.activate" in calls:
         parts.append(
-            "[Skills not active]\n"
-            "Before work that one of these covers, call "
-            "`await skill.activate(name)` and read its instructions.\n"
-            + "\n".join(facts.inactive_skills)
+            PromptSection(
+                "Skills not active",
+                facts.inactive_skills,
+                lead="Before work that one of these covers, call "
+                "`await skill.activate(name)` and read its instructions.\n",
+            )
         )
     if facts.mcp_servers and (not facts.capabilities or "mcp.connect" in calls):
         parts.append(
-            "[MCP servers]\n"
-            "Configured MCP servers (`await mcp.connect(connect_id)`). "
-            "A server marked waiting for authorization needs operator "
-            "authorization before it can be called.\n" + "\n".join(facts.mcp_servers)
+            PromptSection(
+                "MCP servers",
+                facts.mcp_servers,
+                lead="Configured MCP servers (`await mcp.connect(connect_id)`). "
+                "A server marked waiting for authorization needs operator "
+                "authorization before it can be called.\n",
+            )
         )
     if facts.mcp_connected_ahead:
         parts.append(
-            "[MCP servers connected ahead]\n" + "\n".join(facts.mcp_connected_ahead)
+            PromptSection("MCP servers connected ahead", facts.mcp_connected_ahead)
         )
     return tuple(parts)
 
 
-def _contributed_sections(facts: InferenceFacts) -> tuple[AgentDataPlaneSection, ...]:
+def _contributed_sections(facts: InferenceFacts) -> tuple[DataPlaneSection, ...]:
     """What files, Skills, memory and Plugins contribute, beyond ``me``."""
 
     if facts.plane is None:
@@ -381,7 +397,7 @@ def _contributed_sections(facts: InferenceFacts) -> tuple[AgentDataPlaneSection,
     )
 
 
-def _is_standing(section: AgentDataPlaneSection) -> bool:
+def _is_standing(section: DataPlaneSection) -> bool:
     """Instructions change with an edit, not with each inference."""
 
     return (
@@ -567,20 +583,18 @@ def render_inference_prompt(
     )
     named = _NamedInputs(rows, reading.reader)
     tail = view.tail
-    system = _system_text(facts, budget_chars)
+    system, catalog = _system_text(facts, budget_chars)
     agent_parts = _agent_section(rows, facts)
-    agent = SEGMENT_SEPARATOR.join(agent_parts)
+    agent = SEGMENT_SEPARATOR.join(part.render() for part in agent_parts)
     contributed = _contributed_sections(facts)
     last_turn = latest(rows, TURN)
     changed_model = model_change_section(
         None if last_turn is None else last_turn.model_id, execution.admission.model_id
     )
-    standing_parts = tuple(
-        render_data_plane_sections((item,), describe=False)
-        for item in contributed
-        if _is_standing(item)
+    standing_parts = tuple(item.section for item in contributed if _is_standing(item))
+    contributed_standing = SEGMENT_SEPARATOR.join(
+        part.render() for part in standing_parts
     )
-    contributed_standing = SEGMENT_SEPARATOR.join(standing_parts)
     instructions = instructions_entry(context_of(rows))
     half_budget = None if budget_chars is None else budget_chars // 2
     keep, departing = (
@@ -644,9 +658,10 @@ def render_inference_prompt(
                 render_data_plane_sections((changed_model,), describe=False)
                 if changed_model is not None
                 else "",
-                render_data_plane_sections(
-                    tuple(item for item in contributed if not _is_standing(item)),
-                    describe=False,
+                SEGMENT_SEPARATOR.join(
+                    item.section.render()
+                    for item in contributed
+                    if not _is_standing(item)
                 ),
                 "" if now is None else _now_text(now, facts),
                 input_text,
@@ -696,7 +711,12 @@ def render_inference_prompt(
         agent,
         standing,
         history,
-        (*agent_parts, *standing_parts, _render_entries((instructions,))),
+        (
+            catalog,
+            *agent_parts,
+            *standing_parts,
+            PromptSection.single("Standing context", _render_entries((instructions,))),
+        ),
     )
     tail = (*tail, *changes)
     fixed = (
@@ -843,16 +863,14 @@ def _freeze(
     agent: str,
     standing: str,
     history: str,
-    sections: tuple[str, ...],
+    sections: tuple[PromptSection, ...],
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
-    parts = {"Capabilities": system.removeprefix(EXECUTION_PROTOCOL).strip()}
-    occurrences: Counter[str] = Counter()
-    for text in sections:
-        title = text.partition("\n")[0]
-        occurrences[title] += 1
-        parts[f"{title} #{occurrences[title]}"] = text
-    told = {name: sha256_hex(text) for name, text in parts.items()}
+    parts = {
+        name: text for section in sections for name, text in section.named().items()
+    }
+    prior = {} if previous is None else dict(previous.told)
+    told, updates = changes(prior, parts)
     if previous is None or view.head.refresh:
         return PromptPrefix(
             program=program,
@@ -862,14 +880,10 @@ def _freeze(
             history=history,
             told=tuple(told.items()),
         ), ()
-    changes = []
-    prior = dict(previous.told)
-    for name in dict.fromkeys((*prior, *told)):
-        if prior.get(name) == told.get(name):
-            continue
-        text = parts.get(name) or f"{name} withdrawn"
+    entries = []
+    for name, text in updates.items():
         for offset in range(0, len(text), ENTRY_TEXT_CHARS):
-            changes.append(
+            entries.append(
                 ContextEntry(
                     id=context_entry_id(
                         "change", str(view.head.version), name, str(offset)
@@ -877,7 +891,7 @@ def _freeze(
                     kind="update",
                     text=text[offset : offset + ENTRY_TEXT_CHARS],
                     transient=True,
-                    version=view.head.version + len(changes) + 1,
+                    version=view.head.version + len(entries) + 1,
                 )
             )
     return previous.model_copy(
@@ -886,7 +900,7 @@ def _freeze(
             "program": program,
             "system": system if previous.program != program else previous.system,
         }
-    ), tuple(changes)
+    ), tuple(entries)
 
 
 def _maintenance_input(

@@ -58,10 +58,17 @@ def _text(payload: object) -> str:
 def _listed(payload: object) -> tuple[dict[str, str], int]:
     """The Skills one request lists with their text, and how many it leaves out."""
 
-    section = _text(payload).rsplit("[Skills not active]\n", 1)[1].split("\n\n", 1)[0]
-    lines = dict(re.findall(r"^([a-z0-9-]+): (.+)$", section, re.MULTILINE))
-    (left_out,) = re.findall(r"^(\d+) more: ", section, re.MULTILINE)
-    return lines, int(left_out)
+    lines: dict[str, str] = {}
+    left_out = 0
+    for section in _text(payload).split("[Skills not active]")[1:]:
+        body = section.split("\n\n", 1)[0]
+        if body.startswith(" "):
+            lines.pop(body.split()[0])
+            continue
+        lines.update(re.findall(r"^([a-z0-9-]+): (.+)$", body, re.MULTILINE))
+        if more := re.search(r"^(\d+) more: ", body, re.MULTILINE):
+            left_out = int(more[1])
+    return lines, left_out
 
 
 async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
@@ -120,5 +127,7 @@ async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
     assert "vendor-00" not in after
     assert before.keys() - after.keys() == {"vendor-00"}
     assert len(after) == len(before)
+    for name in before.keys() & after.keys():
+        assert _text(payloads[2]).count(before[name]) == 1
     assert left_out_after == left_out - 1
     assert _listed(payloads[3]) == (after, left_out_after)

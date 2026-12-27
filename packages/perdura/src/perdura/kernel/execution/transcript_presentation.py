@@ -11,8 +11,9 @@ the body its typed producer recorded.
 
 from __future__ import annotations
 
+from typing import Protocol
+
 from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     AgentDataPlaneSectionKindValue,
     SectionPlacement,
@@ -49,10 +50,18 @@ def section_kind_value(kind: AgentDataPlaneSectionKindValue) -> str:
     return kind.value if isinstance(kind, AgentDataPlaneSectionKind) else kind
 
 
-def present_sections(
-    sections: tuple[AgentDataPlaneSection, ...],
+class PlacedSection(Protocol):
+    @property
+    def kind(self) -> AgentDataPlaneSectionKindValue: ...
+
+    @property
+    def placement(self) -> SectionPlacement: ...
+
+
+def present_sections[T: PlacedSection](
+    sections: tuple[T, ...],
     presentation: TranscriptPresentation,
-) -> tuple[AgentDataPlaneSection, ...]:
+) -> tuple[T, ...]:
     """The sections this presentation may put in a transcript request.
 
     Admission is the section's kind and placement. The predicate does not
@@ -65,7 +74,7 @@ def present_sections(
     return tuple(section for section in sections if _ordinary_admits(section))
 
 
-def _ordinary_admits(section: AgentDataPlaneSection) -> bool:
+def _ordinary_admits(section: PlacedSection) -> bool:
     value = section_kind_value(section.kind)
     if value.endswith(_CHANGES_SUFFIX):
         return value[: -len(_CHANGES_SUFFIX)] in _NORMATIVE_CHANGE_BASES
