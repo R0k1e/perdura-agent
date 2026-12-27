@@ -3,6 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Protocol
 
+from perdura.abi.plugin.output_cap import resolve_reply_output_tokens
 from perdura.abi.plugin.provider import ReasoningEffort
 from perdura.kernel.config import RuntimeConfig
 from perdura.primitive.secrets import EnvRef
@@ -68,6 +69,17 @@ class ModelConfig(BaseModel):
     supports_pdf_input: bool | None = None
     supports_audio_input: bool | None = None
     supports_video_input: bool | None = None
+
+    def reply_limit(self, configured: int) -> int:
+        return min(
+            max(1, self.context_window // 2),
+            resolve_reply_output_tokens(
+                request_cap=None,
+                operator_cap=self.args.get("max_tokens"),
+                configured=configured,
+                model_limit=None,
+            ),
+        )
 
     @field_validator("api_key", mode="before")
     @classmethod

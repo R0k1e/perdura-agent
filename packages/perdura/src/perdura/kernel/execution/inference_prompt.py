@@ -301,13 +301,19 @@ def _section(title: str, body: str) -> str:
     return f"[{title}]\n{body}" if body else f"[{title}]\n(empty)"
 
 
-def _system_text(facts: InferenceFacts) -> str:
+def _system_text(facts: InferenceFacts, budget_chars: int | None) -> str:
     """The protocol and the calls code has: the same for every like Agent."""
 
     if not facts.capabilities:
         return EXECUTION_PROTOCOL
     catalog = "\n".join(render_capability_catalog(facts.capabilities))
-    return f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\n{catalog}"
+    system = f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\n{catalog}"
+    if budget_chars is not None and len(system) > budget_chars:
+        names = "\n".join(
+            render_capability_catalog(facts.capabilities, names_only=True)
+        )
+        return f"{EXECUTION_PROTOCOL}\n\n[Capabilities]\nUse man(target) for signatures and descriptions.\n{names}"
+    return system
 
 
 def _agent_section(rows: RowReader, facts: InferenceFacts) -> tuple[str, ...]:
@@ -560,7 +566,7 @@ def render_inference_prompt(
     )
     named = _NamedInputs(rows, reading.reader)
     tail = view.tail
-    system = _system_text(facts)
+    system = _system_text(facts, budget_chars)
     agent_parts = _agent_section(rows, facts)
     agent = SEGMENT_SEPARATOR.join(agent_parts)
     contributed = _contributed_sections(facts)

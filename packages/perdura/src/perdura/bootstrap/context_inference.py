@@ -6,7 +6,6 @@ from functools import partial
 from typing import NamedTuple, Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.plugin.output_cap import resolve_reply_output_tokens
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import PermissionDeniedError
 from perdura.abi.plugin.secret_binding_permission import secret_binding_object
@@ -175,12 +174,7 @@ class _PromptRoom(NamedTuple):
 
 def _prompt_room(configured: SystemRuntimeConfig, model_id: str) -> _PromptRoom:
     model = configured.models[model_id]
-    answer_limit = resolve_reply_output_tokens(
-        request_cap=None,
-        operator_cap=model.args.get("max_tokens"),
-        configured=configured.runtime.execution.max_output_tokens,
-        model_limit=None,
-    )
+    answer_limit = model.reply_limit(configured.runtime.execution.max_output_tokens)
     window = model.context_window * _CHARS_PER_TOKEN
     input_limit = max(0, window - answer_limit * _CHARS_PER_TOKEN)
     factor = min(

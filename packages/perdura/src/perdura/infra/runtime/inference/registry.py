@@ -133,6 +133,7 @@ class LLMRegistry:
         provider_config = project_provider_config(
             config,
             self._secret_values_reader(),
+            model_id=name,
         )
         base_service = registration.spec.factory(provider_config, name)
         retry_wrapped_service = RetryWrappedLLMService(
@@ -255,6 +256,8 @@ def selected_provider_model_metadata(
 def project_provider_config(
     config: SystemRuntimeConfig,
     secret_values: Mapping[str, str],
+    *,
+    model_id: str | None = None,
 ) -> ProviderInferenceConfig:
     """Expose only primitive, provider-required runtime configuration."""
 
@@ -265,9 +268,16 @@ def project_provider_config(
         )
         for model_id, model in config.models.items()
     }
+    name = model_id or config.default_model_id
+    selected = config.models[name]
+    limit = selected.reply_limit(config.runtime.execution.max_output_tokens)
+    if "max_tokens" in selected.args:
+        models[name] = models[name].model_copy(
+            update={"args": {**selected.args, "max_tokens": limit}}
+        )
     return ProviderInferenceConfig(
         default_model_id=config.default_model_id,
         seed=config.seed,
         models=models,
-        max_output_tokens=config.runtime.execution.max_output_tokens,
+        max_output_tokens=limit,
     )

@@ -601,7 +601,7 @@ def _shared_type(owner: AgentCapability | AgentCapabilityMember) -> str | None:
 
 
 def render_capability_catalog(
-    capabilities: Sequence[AgentCapability],
+    capabilities: Sequence[AgentCapability], *, names_only: bool = False
 ) -> tuple[str, ...]:
     """The folded catalog: names by module and Handle type, signatures in ``man()``.
 
@@ -640,7 +640,9 @@ def render_capability_catalog(
     written: set[tuple[str, str]] = set()
 
     def described(kind: str, name: str, description: str) -> str:
-        return f"{kind} {name}" + (f": {description}" if description else "")
+        return f"{kind} {name}" + (
+            f": {description}" if description and not names_only else ""
+        )
 
     def signed_members(
         owner: AgentCapability | AgentCapabilityMember,
@@ -648,6 +650,8 @@ def render_capability_catalog(
     ) -> list[AgentCapabilityMember]:
         """The signed members of ``owner`` this rendering writes out, once each."""
 
+        if names_only:
+            return []
         chosen: list[AgentCapabilityMember] = []
         for member in owner.members:
             if member.kind is not kind or not member.catalog_signed:
@@ -719,7 +723,7 @@ def render_capability_catalog(
     for capability in capabilities:
         if capability.kind == "primitive":
             rows.append(described("primitive", capability.name, capability.description))
-            if capability.signature:
+            if capability.signature and not names_only:
                 rows.append(f"  {capability.signature}")
         elif capability.kind == "binding":
             if not bindings_started:
@@ -754,7 +758,7 @@ def render_capability_catalog(
                 member.name
                 for member in capability.members
                 if member.kind is AgentCapabilityMemberKind.TOOL
-                and not member.catalog_signed
+                and (names_only or not member.catalog_signed)
             ]
             if tools:
                 rows.append(f"{indent}  {', '.join(tools)}")

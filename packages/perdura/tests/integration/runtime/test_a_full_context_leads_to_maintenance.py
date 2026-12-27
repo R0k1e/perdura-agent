@@ -536,3 +536,43 @@ async def test_large_steps_after_maintenance_count_only_new_work(
             )
         assert len(_maintenance_runs(state)) <= 4
         assert all(end.outcome.value == "succeeded" for end in state.code_run_ends)
+
+
+@pytest.mark.parametrize(
+    "window, cap", [(8000, None), (32000, None), (40000, None), (32000, 32000)]
+)
+async def test_small_window_preserves_a_short_conversation(
+    tmp_path: Path, window: int, cap: int | None
+) -> None:
+    with _Pages(("First answer.", "Second answer.", "Done.")) as server:
+        await write_scripted_models(
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=window, max_tokens=cap),),
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for text in ("First question", "Second question", "Last question"):
+                await converse(host, context, text)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="the short conversation",
+            )
+        asked = ["".join(_texts(p)) for p in server.received_payloads]
+        assert not _maintenance_runs(state), [
+            (len(text), p.get("max_tokens"))
+            for text, p in zip(asked, server.received_payloads, strict=True)
+        ]
+        assert all("earlier tail entries omitted" not in text for text in asked)
+        assert "First question" in asked[-1]
+        assert "First answer." in asked[-1]
+        assert all(p["max_tokens"] == window // 2 for p in server.received_payloads)
+        assert all(
+            _size(p) <= (window - p["max_tokens"]) * _CHARS_PER_TOKEN
+            for p in server.received_payloads
+        )
+        assert "[Capabilities]" in asked[-1]
+        assert "workspace" in asked[-1]
