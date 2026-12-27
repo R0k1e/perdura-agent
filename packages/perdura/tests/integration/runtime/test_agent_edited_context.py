@@ -708,6 +708,62 @@ _MAINTENANCE = "This inference is Maintenance"
 
 
 @pytest.mark.anyio
+async def test_a_paste_stays_visible_at_its_first_maintenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    pasted = "Pasted log line.\n" * 800
+    with QueuedInferenceServer(("Noted.",)) as inference:
+        await write_scripted_models(
+            tmp_path,
+            inference.port,
+            (ScriptedModel(context_window=12000, max_tokens=1024),),
+        )
+        inference.answer_when(_MAINTENANCE, "Published.")
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            server = host_server_state(host.app)
+            await converse(host, context, pasted)
+            before = await view_context(server.services.runtime, ContextId(context))
+            assert not before.sections.head.published_version
+            assert _MAINTENANCE not in _volatile(inference.received_payloads[0])
+            for i in range(1, 61):
+                inference.enqueue_response(
+                    code_tool_turn("Check.", f"print('Line {i}. ' * 400)")
+                )
+                inference.enqueue_response(f"Checked {i}.")
+                await converse(host, context, f"Check batch {i}")
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state, i=i: state.active_inference is None
+                    and not state.sections.head.requests
+                    and any(note.text == f"Checked {i}." for note in state.notes),
+                    what="the batch answer and any publication",
+                )
+                if state.sections.head.published_version:
+                    break
+                before = state
+            assert state.sections.head.published_version
+        pages = [
+            _volatile(p)
+            for p in inference.received_payloads
+            if _MAINTENANCE in _volatile(p)
+        ]
+        (page,) = pages
+        gone = [
+            e for e in before.sections.tail if e.id not in state.sections.tail_ids()
+        ]
+        assert any(pasted in entry.text for entry in gone)
+        assert "Pasted log line." in page
+        assert f"{len(gone)} entries leave the tail" in page
+        assert all(
+            f"[{e.id} {e.kind}]\n" in page and e.text[:100] in page for e in gone
+        )
+        assert not inference.unserved_turns
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("case", ["paste", "result", "several"])
 async def test_maintenance_shows_every_entry_it_retires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
