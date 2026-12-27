@@ -1084,9 +1084,14 @@ def _inbox_input(
         reminder = CodeRunStillRunning.model_validate(body)
         view = _still_running_view(reminder)
         if reminder.task_failure is not None:
+            view["failure_count"] = reminder.failure_count
+            lines = list(reminder.other_failure_lines)
+            if reminder.stopped_at is not None and reminder.stopped_at.line is not None:
+                lines.append(reminder.stopped_at.line)
+            view["failure_lines"] = sorted(lines)
             view["note"] = (
-                f"A coroutine raised {reminder.task_failure.strip()}. "
-                "No code has taken this exception yet. The other coroutines go on."
+                "The other coroutines go on. The first unread exception was\n"
+                f"{reminder.task_failure.strip()}"
             )
         elif (note := blocked_loop_note(reminder)) is not None:
             view["note"] = note

@@ -23,6 +23,7 @@ from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
 from perdura.abi.execution.syscall import (
@@ -356,6 +357,8 @@ class _RunningCode:
     execute: ExecuteCodeRun
     started: float = field(default_factory=anyio.current_time)
     reminder_ordinal: int = 0
+    failure_reported: bool = False
+    pending_failure: CodeRunTaskFailure | None = None
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
     cancellation_detail: str | None = None
@@ -1982,6 +1985,13 @@ class ContextLanes:
         while True:
             await anyio.sleep(wait)
             wait *= 2
+            if active.pending_failure is not None:
+                failure, active.pending_failure = active.pending_failure, None
+                if not await self._remind_code(
+                    active, failure.stopped_at, failure=failure
+                ):
+                    return
+                continue
             try:
                 stopped_at = active.execute.stop_points().get(
                     str(active.claim.claim_id)
@@ -2016,10 +2026,17 @@ class ContextLanes:
         self, claim_id: MessageId, failure: CodeRunTaskFailure
     ) -> None:
         active = self._code_running.get(claim_id)
-        if active is not None and not active.cancel_requested.is_set():
-            await self._remind_code(
-                active, failure.stopped_at, task_failure=failure.detail
-            )
+        if active is None or active.cancel_requested.is_set():
+            return
+        if active.submission.effective_notify is CodeRunNotify.NEVER:
+            return
+        if not active.failure_reported:
+            active.failure_reported = True
+            await self._remind_code(active, failure.stopped_at, failure=failure)
+        elif active.pending_failure is None:
+            active.pending_failure = failure
+        else:
+            active.pending_failure = active.pending_failure.followed_by(failure)
 
     async def _remind_code(
         self,
@@ -2027,7 +2044,7 @@ class ContextLanes:
         stopped_at: CodeRunStopPoint | None,
         *,
         blocked_loop_seconds: float | None = None,
-        task_failure: str | None = None,
+        failure: CodeRunTaskFailure | None = None,
     ) -> bool:
         claim = active.claim
         submission = active.submission
@@ -2041,7 +2058,9 @@ class ContextLanes:
             title=submission.title,
             stopped_at=stopped_at,
             blocked_loop_seconds=blocked_loop_seconds,
-            task_failure=task_failure,
+            task_failure=None if failure is None else failure.detail,
+            failure_count=1 if failure is None else failure.count,
+            other_failure_lines=() if failure is None else failure.other_lines,
         )
         if not reminder.applies_to(submission):
             return False

@@ -485,7 +485,8 @@ does code that reads the result before an inference took it, so an end is told
 once and the Agent need not poll. `title=` names
 the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
 reminder, which doubles from 10 minutes. Between timed reminders the same input
-can report a blocked loop or an unread task exception. With `notify="never"`
+can report a blocked loop or the first batch of unwaited task failures. Later
+failures share the next scheduled reminder. With `notify="never"`
 the latter stays silent. A CodeRun has no absolute deadline;
 an Operation's own timeout raises `TimeoutError` inside the program.
 

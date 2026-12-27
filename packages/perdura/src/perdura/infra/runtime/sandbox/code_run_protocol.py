@@ -34,7 +34,7 @@ from perdura.kernel.execution.public_value_projection import (
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.workspace_changes import WorkspaceChanges
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 CODE_RUN_START = "code_run_start"
 # A CodeRun's code compiles under this prefix and its own token.
@@ -55,12 +55,26 @@ CODE_RUN_LOOP_FILE = "code-run-loop.json"
 
 
 class CodeRunTaskFailure(BaseModel):
-    """A task raised while its CodeRun kept running."""
+    """The first failure and the other sites in one batch of broken tasks."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     stopped_at: CodeRunStopPoint
     detail: str
+    count: int = Field(ge=1)
+    other_lines: tuple[int, ...]
+
+    def followed_by(self, later: CodeRunTaskFailure) -> CodeRunTaskFailure:
+        lines = set(self.other_lines).union(later.other_lines)
+        if later.stopped_at.line is not None:
+            lines.add(later.stopped_at.line)
+        lines.discard(self.stopped_at.line)
+        return self.model_copy(
+            update={
+                "count": self.count + later.count,
+                "other_lines": tuple(sorted(lines)),
+            }
+        )
 
 
 class CodeRunFileLimit(BaseModel):

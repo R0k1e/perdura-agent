@@ -3,10 +3,13 @@
 from pathlib import Path
 
 import pytest
+from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.native_inference_inputs import native_current_inputs
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
+from perdura.kernel.context.code_run_state import CODE_RUN_STILL_RUNNING
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -67,7 +70,7 @@ async def _settled(person: Person, agent: str, count: int) -> list[Json]:
     [
         ("on_failure", _START, 1, "failed"),
         ("never", _START, 0, "failed"),
-        ("always", _START + "asyncio.create_task(produce(1))", 2, "failed"),
+        ("always", _START + "asyncio.create_task(produce(1))", 1, "failed"),
         ("on_failure", _LATE_READ, 1, "succeeded"),
     ],
 )
@@ -234,3 +237,61 @@ asyncio.create_task(signal())
             runs = await _settled(person, agent, 2)
             assert sorted(row["status"] for row in runs) == [expected, "succeeded"]
             assert not _reminders(script)
+
+
+async def test_a_burst_of_failures_wakes_the_model_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(
+            "Start the batch",
+            """import asyncio
+stop = asyncio.Event()
+again = asyncio.Event()
+async def download(number):
+    if number % 2:
+        raise ValueError(f"broken {number}")
+    raise LookupError(f"missing {number}")
+for number in range(500):
+    asyncio.create_task(download(number))
+await again.wait()
+for number in range(500, 520):
+    asyncio.create_task(download(number))
+    await asyncio.sleep(0)
+await me.dashboard.send("More attempted")
+await stop.wait()
+""",
+            background=True,
+        )
+        script.when("More downloads", "again.set()")
+        script.when("Stop downloads", "stop.set()")
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Downloads")
+            await person.write(agent, "Start the batch")
+
+            async def heard() -> bool | None:
+                return bool(_reminders(script)) or None
+
+            await person.until(heard, "the first failure reminder")
+            await person.write(agent, "More downloads")
+            await person.told(agent, "More attempted")
+            await person.rests(agent)
+            state = await host.read(read_test_context_state, ContextId(agent))
+            stored = state.inputs_named(CODE_RUN_STILL_RUNNING)
+            requests = [
+                payload
+                for payload in script.received_payloads
+                if "code_run.still_running" in str(payload)
+            ]
+            notices = _reminders(script)
+            assert (len(stored), len(requests), len(notices)) == (1, 1, 1), notices[:2]
+            [notice] = notices
+            assert notice["failure_count"] == 500
+            assert notice["failure_lines"] == [7, 8]
+            assert "LookupError: missing 0" in str(notice["note"])
+            assert "in download" in str(notice["note"])
+            await person.write(agent, "Stop downloads")
+            runs = await _settled(person, agent, 3)
+            assert any(run["status"] == "failed" for run in runs)

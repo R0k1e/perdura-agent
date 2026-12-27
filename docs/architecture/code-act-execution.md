@@ -44,8 +44,10 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    When a task raises, the sandbox checks its registered completion callbacks
    before asyncio clears them. A waiter other than the Runtime suppresses the
    live reminder. If nobody waits and the CodeRun still runs, a
-   `code_run.still_running` reminder names the exception and line
-   while the other coroutines continue, subject to `notify`. A later read can
+   `code_run.still_running` reminder gives the count, first traceback and
+   distinct lines for the failures in that turn while the other coroutines
+   continue, subject to `notify`. Later failures share the next timed reminder,
+   on the same doubling schedule. A later read can
    still take the exception. At settlement the first task failure still unread
    fails an otherwise successful CodeRun with its traceback. Cancellation of
    a task alone adds no failure.

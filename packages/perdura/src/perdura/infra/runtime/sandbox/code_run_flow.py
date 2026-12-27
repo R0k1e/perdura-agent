@@ -222,6 +222,7 @@ class CodeRunTask(ContextHolder):
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
     task_ended: asyncio.Event = field(default_factory=asyncio.Event)
     failed_tasks: list[asyncio.Task[object]] = field(default_factory=list)
+    unwatched: list[asyncio.Task[object]] = field(default_factory=list)
     # Those of the calls it submitted; the others are its own.
     submitting: set[asyncio.Task[object]] = field(default_factory=set)
     main: asyncio.Task[None] | None = None
@@ -396,21 +397,32 @@ class CodeRunHost:
                 # CPython clears the callbacks before invoking any of them.
                 callbacks = _CALLBACKS(task) or ()
                 if not any(callback != run.release_task for callback, _ in callbacks):
-                    task.get_loop().call_soon(self._tell_task_failure, run, task)
+                    if not run.unwatched:
+                        task.get_loop().call_soon(self._tell_task_failures, run)
+                    run.unwatched.append(task)
             raise
 
-    def _tell_task_failure(self, run: CodeRunTask, task: asyncio.Task[object]) -> None:
+    def _tell_task_failures(self, run: CodeRunTask) -> None:
+        batch, run.unwatched = run.unwatched, []
         if self.runs.get(run.token) is not run or run.cancel_requested:
             return
-        error = _unretrieved(task)
-        if error is None:
+        errors = [error for task in batch if (error := _unretrieved(task)) is not None]
+        if not errors:
             return
-        _, line = _agent_traceback(error, run)
+        rendered, line = _agent_traceback(errors[0], run)
+        lines = {
+            number
+            for error in errors[1:]
+            if (number := _failure_line(error, run)) is not None
+        }
+        lines.discard(line)
         failure = CodeRunTaskFailure(
             stopped_at=CodeRunStopPoint(
                 line=line, text=None if line is None else run.line_text(line)
             ),
-            detail="".join(traceback.format_exception_only(error))[-TRACEBACK_CHARS:],
+            detail=rendered,
+            count=len(errors),
+            other_lines=tuple(sorted(lines)),
         )
         write_msg(
             self.ctx,
@@ -645,6 +657,14 @@ async def _evaluate(compiled: types.CodeType, ns: dict[str, Any]) -> object:
     return result
 
 
+def _failure_line(error: BaseException, run: CodeRunTask) -> int | None:
+    line = None
+    for frame, number in traceback.walk_tb(error.__traceback__):
+        if frame.f_code.co_filename == run.filename:
+            line = number
+    return line
+
+
 def _agent_traceback(error: BaseException, run: CodeRunTask) -> tuple[str, int | None]:
     """The traceback without the runtime's own frames, and the CodeRun's line."""
 
@@ -654,14 +674,7 @@ def _agent_traceback(error: BaseException, run: CodeRunTask) -> tuple[str, int |
         if frame.filename == run.filename
         or not frame.filename.startswith(_PACKAGE_ROOT)
     ]
-    line = next(
-        (
-            frame.lineno
-            for frame in reversed(frames)
-            if frame.filename == run.filename and frame.lineno is not None
-        ),
-        None,
-    )
+    line = _failure_line(error, run)
     rendered = "".join(
         [
             "Traceback (most recent call last):\n",

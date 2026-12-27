@@ -532,6 +532,10 @@ class CodeRunStillRunning(InputFact):
     task_failure: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    failure_count: int = Field(default=1, ge=1, exclude_if=lambda value: value == 1)
+    other_failure_lines: tuple[int, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     def applies_to(self, submission: CodeRunSubmission) -> bool:
         if self.task_failure is not None:
