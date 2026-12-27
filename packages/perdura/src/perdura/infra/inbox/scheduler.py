@@ -356,7 +356,7 @@ class _RunningCode:
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
     cancellation_detail: str | None = None
-    # Its open calls that wait for what others commit.
+    # Its open calls that wait for what others do.
     waiting: set[object] = field(default_factory=set)
 
     def cancel(self, detail: str) -> None:

@@ -24,6 +24,8 @@ from helpers.queued_inference import (
     input_text,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.waiting_secret_store import WaitingReads, WaitingStore, reached
+from perdura.abi.plugin.security import secret_placeholder
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.primitive.identities import ContextId
@@ -33,6 +35,7 @@ pytestmark = pytest.mark.anyio
 _MARK = 'mark = shell.external(["/usr/bin/true"], justification="Leave a mark.")\n'
 _ASKS = _MARK + "await mark\nawait me.dashboard.send('Marked')"
 _GOES_ON_SECONDS = 2.0
+_KEPT = "waiting-fake-value"
 # Code at work until the test lets it go.
 _WORKS = (
     "import asyncio\n"
@@ -179,6 +182,53 @@ async def test_code_that_awaits_a_card_lets_another_agent_run(
             await _status(person, asking, "running")
             await person.approve(asking, card)
             await person.told(asking, "Marked")
+
+
+@pytest.mark.parametrize(
+    ("store_type", "uses"),
+    [
+        (WaitingStore, f"await workspace.secrets.store('API_KEY', {_KEPT!r})\n"),
+        (
+            WaitingReads,
+            "await shell.spawn(['/usr/bin/true'], "
+            f"env={{'KEY': {secret_placeholder('OWN_KEY')!r}}})\n",
+        ),
+    ],
+    ids=["write", "read"],
+)
+async def test_code_that_waits_for_the_secret_store_lets_another_agent_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    store_type: type[WaitingStore] | type[WaitingReads],
+    uses: str,
+) -> None:
+    _places(tmp_path, 1)
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when("Use the store", uses + "await me.dashboard.send('Answered')")
+        script.when("Say so", "await me.dashboard.send('It ran')")
+        async with _at_the_host(tmp_path) as person:
+            using, other = [await person.workspace(name) for name in ("One", "Two")]
+            settings = await person.view(f"/ui-api/v1/contexts/{using}/settings")
+            await person.change(
+                "PATCH",
+                f"/ui-api/v1/contexts/{using}/secrets/OWN_KEY",
+                {
+                    "expected_revision": settings["revision"],
+                    "decision": "bind",
+                    "value": _KEPT,
+                },
+            )
+            store = store_type(monkeypatch, _KEPT)
+            try:
+                await person.write(using, "Use the store")
+                await reached(store.asked)
+                await person.write(other, "Say so")
+                await person.told(other, "It ran")
+                await _status(person, using, "running")
+            finally:
+                store.released.set()
+            await person.told(using, "Answered")
 
 
 async def test_code_that_awaits_a_task_lets_the_worker_run(

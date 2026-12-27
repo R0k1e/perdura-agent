@@ -88,7 +88,7 @@ _waits_for_others: ContextVar[Callable[[], None] | None] = ContextVar(
 
 @contextmanager
 def bind_wait_for_others(tell: Callable[[], None]) -> Iterator[None]:
-    """Hear when the call handled in this scope waits for what others commit."""
+    """Hear when the call handled in this scope waits for what others do."""
 
     token = _waits_for_others.set(tell)
     try:
@@ -98,7 +98,7 @@ def bind_wait_for_others(tell: Callable[[], None]) -> Iterator[None]:
 
 
 def tell_waits_for_others() -> None:
-    """Tell that nothing of this call goes on until some Context commits."""
+    """Tell that this call waits for a commit or for the secret store."""
 
     if (tell := _waits_for_others.get()) is not None:
         tell()

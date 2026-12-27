@@ -370,10 +370,11 @@ may need its session.
 `ContextScheduler`. A process has one of `max_resident_tasks` places while at
 least one of its CodeRuns works. A CodeRun with a call that waits for what
 others commit, such as a reply, a WorkItem, a Handle or a person's answer, does
-not work: the wait itself says so, and once all its CodeRuns wait the process
-gives its place back and keeps its memory. The answer goes to the code once the
-process has a place again, from the same queue in which new code waits. So the
-Agents that others wait for always find a place. Between two CodeRuns of a turn
+not work, nor does one with a call that waits for the secret store, which may
+need a person first: the wait itself says so, and once all its CodeRuns wait the
+process gives its place back and keeps its memory. The answer goes to the code
+once the process has a place again, from the same queue in which new code waits.
+So the Agents that others wait for always find a place. Between two CodeRuns of a turn
 a process keeps its place, and is asked to close only when another Context waits
 for one, least recently used first. Once the turn is over the process rests: it
 has no place, and the resting processes together may hold

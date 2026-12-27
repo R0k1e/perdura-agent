@@ -23,6 +23,8 @@ from threading import Thread
 from time import monotonic
 from typing import Final
 
+from perdura.abi.execution.syscall_wait import tell_waits_for_others
+
 type StoredValues = tuple[str, ...]
 
 # How long a released synchronous read may hold the event loop of the Host.
@@ -250,6 +252,7 @@ async def off_the_event_loop[T](call: Callable[[], T]) -> T:
                 raise
 
     _in_its_own_thread(run)
+    tell_waits_for_others()
     return await answer
 
 

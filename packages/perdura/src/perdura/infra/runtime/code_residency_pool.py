@@ -2,7 +2,7 @@
 
 Each Context with CodeRuns keeps one resident Python process. A process that
 works has one of a fixed number of places, given in the order they are asked
-for. It has none while all its code waits for what others commit, and is not
+for. It has none while all its code waits for what others do, and is not
 asked to close then, because its values are in use. One whose Context came to
 rest has none either, and the resting processes together have a limit on memory
 instead: beyond it the one idle longest is asked to close. A process between two
