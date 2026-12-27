@@ -1411,7 +1411,7 @@ async def test_time_index_creation_failure_rolls_back_and_normal_open_retries(
 @pytest.mark.anyio
 async def test_named_time_pages_execute_bounded_indexed_seek_queries(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
     path = tmp_path / "domain.db"
     await _existing_time_test_store(path)
@@ -1421,48 +1421,36 @@ async def test_named_time_pages_execute_bounded_indexed_seek_queries(
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId("test-context"),
     )
-    statements: list[tuple[str, tuple[object, ...]]] = []
-    original_execute = aiosqlite.Connection.execute
-
-    async def record_execute(
-        connection: aiosqlite.Connection,
-        sql: str,
-        parameters: tuple[object, ...] = (),
-    ) -> aiosqlite.Cursor:
-        statements.append((sql, parameters))
-        return await original_execute(connection, sql, parameters)
-
+    statements: list[str] = []
+    connection = sqlite_connections[path]
     try:
-        with monkeypatch.context() as patch:
-            patch.setattr(aiosqlite.Connection, "execute", record_execute)
-            first = await log.read_named_before_time(
-                parse_message_name("task.created"),
-                high_water=LogPosition(5),
-                before=None,
-                limit=1,
-            )
-            second = await log.read_named_before_time(
-                parse_message_name("task.created"),
-                high_water=LogPosition(5),
-                before=message_log_contract.MessageTimeKey(
-                    occurred_at=OccurredAt(30.0),
-                    sequence=LogPosition(3),
-                ),
-                limit=1,
-            )
+        await connection.set_trace_callback(statements.append)
+        first = await log.read_named_before_time(
+            parse_message_name("task.created"),
+            high_water=LogPosition(5),
+            before=None,
+            limit=1,
+        )
+        second = await log.read_named_before_time(
+            parse_message_name("task.created"),
+            high_water=LogPosition(5),
+            before=message_log_contract.MessageTimeKey(
+                occurred_at=OccurredAt(30.0),
+                sequence=LogPosition(3),
+            ),
+            limit=1,
+        )
+        await connection.set_trace_callback(None)
         assert tuple(row[0] for row in first) == (LogPosition(5),)
         assert tuple(row[0] for row in second) == (LogPosition(1),)
         assert len(statements) <= 4
         reads = tuple(
-            (sql, parameters)
-            for sql, parameters in statements
-            if sql.startswith("SELECT * FROM message_log")
+            sql for sql in statements if sql.startswith("SELECT * FROM message_log")
         )
         assert len(reads) == 2
         with sqlite3.connect(path) as connection:
             plans = tuple(
-                tuple(connection.execute("EXPLAIN QUERY PLAN " + sql, parameters))
-                for sql, parameters in reads
+                tuple(connection.execute("EXPLAIN QUERY PLAN " + sql)) for sql in reads
             )
         for plan in plans:
             indexed_searches = tuple(
@@ -1473,11 +1461,8 @@ async def test_named_time_pages_execute_bounded_indexed_seek_queries(
                 )
             )
             assert indexed_searches
-        sql, parameters = reads[1]
         with sqlite3.connect(path) as connection:
-            continuation_program = tuple(
-                connection.execute("EXPLAIN " + sql, parameters)
-            )
+            continuation_program = tuple(connection.execute("EXPLAIN " + reads[1]))
         seek_key_widths = tuple(
             row[5]
             for row in continuation_program

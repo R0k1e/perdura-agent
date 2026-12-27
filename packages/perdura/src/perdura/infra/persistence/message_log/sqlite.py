@@ -17,15 +17,12 @@ from collections.abc import (
 from contextlib import asynccontextmanager, closing
 from enum import StrEnum, unique
 from functools import partial
-from itertools import batched
-from math import isfinite
 from pathlib import Path
 from typing import ClassVar, Final
 
 import aiosqlite
 import anyio
 import anyio.to_thread
-from anyio.lowlevel import checkpoint
 from loguru import logger
 from perdura.abi.notice.message import (
     Message,
@@ -50,24 +47,12 @@ from perdura.infra.process.exhausted_resource import (
     failure_to_try_again,
     require_free_descriptors,
 )
-from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.change_views import (
     context_change_slot,
-    context_change_views,
 )
-from perdura.kernel.context.configuration_reference import RunConfigurationRef
-from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.inference_prompt_record import (
-    INFERENCE_PROMPT_RECORDED,
     InferencePromptRecorded,
 )
-from perdura.kernel.context.message_migrations import (
-    context_message_version,
-    is_retired_fact,
-    may_be_retired_fact,
-)
-from perdura.kernel.context.resolution import ResolvedContext
-from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
@@ -84,7 +69,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryNotClosedError,
-    MessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.log_owner import (
     LogOwnerId,
@@ -93,7 +77,6 @@ from perdura.kernel.messaging.message_log import (
     AppendReceipt,
     CommandCommitReceipt,
     CommandIdReuseDetected,
-    MessageLogCapabilityUnavailable,
     MessageLogClosed,
     MessageLogCommitRolledBack,
     MessageLogDecodeFailed,
@@ -110,12 +93,9 @@ from perdura.kernel.messaging.row_commands import CommittedCommand
 from perdura.kernel.messaging.rows import RowReader, RowStore, Transaction
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
-from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.messages import (
-    RUN_IDLE,
     STEP_EXIT_RECORDED,
 )
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
     CommandId,
@@ -123,17 +103,14 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .bound_rows import bound_rows
 from .codec import (
-    RUN_CONFIGURATION_MESSAGE_NAMES,
     StoredRow,
     canonical_json,
     decode_history_record,
-    decode_stored_message,
     encode_message_payload,
     stored_row,
 )
@@ -146,11 +123,10 @@ from .operation import (
     translate_sqlite_errors,
 )
 from .payload_bytes import encode_payload_bytes
-from .prompt_sections import hydrate_prompt_sections_on, store_prompt_sections_on
+from .prompt_sections import store_prompt_sections_on
 from .schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     HIGH_WATER_QUERY,
-    NAMED_TIME_INDEX,
     initialize_auxiliary_storage,
     initialize_store,
     readonly_uri,
@@ -158,7 +134,13 @@ from .schema import (
     stored_scope_on,
     validate_existing_store,
 )
-from .step_observations import RetainedStepCapture, hydrate_step_exit
+from .step_observations import RetainedStepCapture
+from .stored_facts import (
+    LOGICAL_NAME_ANCHORS,
+    StoredFacts,
+    holds_retired_fact,
+    require_page_limit,
+)
 
 # `execute` retries only a locked-database condition (`sqlite3.
 # OperationalError`), and only this many total attempts. This bound is a fixed
@@ -234,42 +216,6 @@ class _AttemptOutcome(BaseModel):
     commit_pending: bool
 
 
-_LOGICAL_NAME_ANCHORS = {
-    **{name: (STEP_EXIT_RECORDED,) for name in (*EXIT_RECEIPT_FIELDS, RUN_IDLE)},
-    HANDLE_READY: (HANDLE_READY, *CALL_END_MESSAGE_NAMES),
-    CONTEXT_CHANGED: (
-        CONTEXT_CHANGED,
-        WORK_CREATED,
-        WORK_STARTED,
-        WORK_COMPLETED,
-    ),
-}
-
-
-def _named_views(
-    name: MessageName, row: StoredRow, fact: PositionedMessage
-) -> MessageLogPage:
-    if fact[2].meta.name == name:
-        return (fact,)
-    position, _, message = fact
-    if name == CONTEXT_CHANGED:
-        return tuple(
-            _positioned_view(position, notice)
-            for notice in context_change_views(message)
-        )
-    if name == HANDLE_READY:
-        ready = terminal_readiness(message)
-        return () if ready is None else (_positioned_view(position, ready),)
-    view = _positioned_exit_view(name, row, fact)
-    return () if view is None else (view,)
-
-
-def _positioned_view(position: LogPosition, view: Message) -> PositionedMessage:
-    """A view is built in its own current shape, whatever its anchor's version."""
-
-    return position, context_message_version(view.meta.name), view
-
-
 def _stored_projection_exists(row: StoredRow, kind: str, ordinal: int) -> bool:
     data = json.loads(row.data_json)
     if ordinal != 0:
@@ -279,7 +225,7 @@ def _stored_projection_exists(row: StoredRow, kind: str, ordinal: int) -> bool:
             kind in {"idle", *EXIT_RECEIPT_FIELDS.values()}
             and data.get(kind) is not None
         )
-    if row.name in _LOGICAL_NAME_ANCHORS[HANDLE_READY][1:]:
+    if row.name in LOGICAL_NAME_ANCHORS[HANDLE_READY][1:]:
         return kind == "handle_ready" and data.get("handle_ready") is not None
     if row.name in (WORK_CREATED, WORK_STARTED, WORK_COMPLETED):
         return kind == "context_change" and data.get("context_change") is not None
@@ -302,33 +248,6 @@ def _in_batch_projection_exists(anchor: Message, target: MessageId) -> bool:
         field == kind and step_exit_receipt(anchor, name) is not None
         for name, field in EXIT_RECEIPT_FIELDS.items()
     )
-
-
-def _view_index(message: Message) -> int:
-    slot = projected_slot(message.meta.id)
-    return 0 if slot is None else slot[2]
-
-
-def _may_hold_named_view(row: StoredRow, name: MessageName) -> bool:
-    if row.name == name:
-        return True
-    if name == CONTEXT_CHANGED:
-        field = "context_change"
-    elif name == HANDLE_READY:
-        field = "handle_ready"
-    else:
-        field = "idle" if name == RUN_IDLE else EXIT_RECEIPT_FIELDS[name]
-    return bool(json.loads(row.data_json).get(field))
-
-
-def _positioned_idle(
-    anchor: StoredRow, positioned: PositionedMessage
-) -> PositionedMessage | None:
-    idle = run_idle_view(positioned[2])
-    if idle is None:
-        return None
-    tail = LogPosition(anchor.seq + anchor.batch_size - anchor.batch_index - 1)
-    return _positioned_view(tail, idle)
 
 
 async def _configure(connection: aiosqlite.Connection) -> None:
@@ -429,6 +348,25 @@ class SQLiteMessageLog:
         async with self._operation_lock:
             self._require_open(location)
             yield
+
+    async def _facts[ReadT](
+        self, location: str, read: Callable[[StoredFacts], ReadT]
+    ) -> ReadT:
+        """Read facts of one committed position in one step on the connection."""
+
+        async with self._operation(location):
+            return await run_on_connection_thread(
+                self._connection, lambda connection: read(self._facts_on(connection))
+            )
+
+    def _facts_on(self, connection: sqlite3.Connection) -> StoredFacts:
+        return StoredFacts(
+            connection,
+            path=self._path,
+            definitions=self._definitions,
+            scope=self._scope,
+            owner_database=self._owner_database,
+        )
 
     @asynccontextmanager
     async def _operation(self, location: str) -> AsyncIterator[None]:
@@ -844,20 +782,9 @@ class SQLiteMessageLog:
             )
 
     async def get(self, message_id: MessageId) -> PositionedMessage | None:
-        async with self._operation("SQLiteMessageLog.get"):
-            cursor = await self._connection.execute(
-                "SELECT * FROM message_log WHERE message_id = ?",
-                (_physical_message_id(message_id),),
-            )
-            raw_row = await cursor.fetchone()
-            await cursor.close()
-            if raw_row is None:
-                return None
-            row = self._stored_row(raw_row)
-            if _holds_retired_fact(row):
-                return None
-            positioned = await self._positioned_message(row)
-            return _requested_message(message_id, row, positioned)
+        return await self._facts(
+            "SQLiteMessageLog.get", lambda facts: facts.message(message_id)
+        )
 
     async def get_many(
         self,
@@ -865,65 +792,9 @@ class SQLiteMessageLog:
     ) -> Mapping[MessageId, PositionedMessage]:
         if not message_ids:
             return {}
-        requested: dict[MessageId, set[MessageId]] = {}
-        for message_id in message_ids:
-            requested.setdefault(_physical_message_id(message_id), set()).add(
-                message_id
-            )
-        async with self._operation("SQLiteMessageLog.get_many"):
-            cursor = await self._connection.execute(
-                "SELECT * FROM message_log WHERE message_id IN "
-                "(SELECT value FROM json_each(?))",
-                (json.dumps(tuple(requested)),),
-            )
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            rows = tuple(self._stored_row(raw_row) for raw_row in raw_rows)
-            resolved: dict[MessageId, PositionedMessage] = {}
-            configuration_cache: dict[str, ResolvedContext] = {}
-            step_cache: dict[MessageId, RetainedStepCapture] = {}
-            for row in rows:
-                if _holds_retired_fact(row):
-                    continue
-                positioned = await self._positioned_message(
-                    row, configuration_cache=configuration_cache, step_cache=step_cache
-                )
-                for message_id in requested[positioned[2].meta.id]:
-                    fact = _requested_message(message_id, row, positioned)
-                    if fact is not None:
-                        resolved[message_id] = fact
-            return resolved
-
-    async def message_positions(
-        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
-    ) -> dict[MessageId, int]:
-        if not message_ids:
-            return {}
-        anchors = json.dumps(
-            tuple(
-                dict.fromkeys(
-                    _physical_message_id(identity) for identity in message_ids
-                )
-            )
+        return await self._facts(
+            "SQLiteMessageLog.get_many", lambda facts: facts.messages(message_ids)
         )
-
-        def read(connection: sqlite3.Connection) -> list[tuple[str, int]]:
-            return connection.execute(
-                "SELECT message_id, seq FROM message_log WHERE seq <= ? "
-                "AND message_id IN (SELECT value FROM json_each(?))",
-                (through, anchors),
-            ).fetchall()
-
-        async with self._operation("SQLiteMessageLog.message_positions"):
-            rows = await run_on_connection_thread(self._connection, read)
-        by_anchor = {
-            MessageId(str(identity)): int(position) for identity, position in rows
-        }
-        return {
-            identity: by_anchor[anchor]
-            for identity in message_ids
-            if (anchor := _physical_message_id(identity)) in by_anchor
-        }
 
     async def iter_after(
         self,
@@ -949,7 +820,12 @@ class SQLiteMessageLog:
                         raw_rows = await cursor.fetchmany(256)
                     if not raw_rows:
                         return
-                    for row in await self._positioned_messages(raw_rows):
+                    for row in await run_on_connection_thread(
+                        self._connection,
+                        lambda connection, page=tuple(raw_rows): self._facts_on(
+                            connection
+                        ).decoded(page),
+                    ):
                         yield row
             finally:
                 with translate_sqlite_errors(
@@ -964,14 +840,10 @@ class SQLiteMessageLog:
         *,
         limit: int,
     ) -> MessageLogPage:
-        _require_page_limit(limit)
-        async with self._operation("SQLiteMessageLog.read_after"):
-            return await self._current_page(
-                "SELECT * FROM message_log WHERE seq > ? ORDER BY seq LIMIT ?",
-                lambda after, count: (after, count),
-                after=position,
-                limit=limit,
-            )
+        require_page_limit(limit)
+        return await self._facts(
+            "SQLiteMessageLog.read_after", lambda facts: facts.after(position, limit)
+        )
 
     async def read_by_name(
         self,
@@ -981,121 +853,23 @@ class SQLiteMessageLog:
         limit: int,
         after_subposition: int | None = None,
     ) -> MessageLogPage:
-        _require_page_limit(limit)
-        async with self._operation("SQLiteMessageLog.read_by_name"):
-            if name in _LOGICAL_NAME_ANCHORS:
-                return await self._read_named_views(
-                    name, limit=limit, after=after, after_subposition=after_subposition
-                )
-            return await self._current_page(
-                """
-                SELECT * FROM message_log
-                WHERE name = ? AND seq > ?
-                ORDER BY seq
-                LIMIT ?
-                """,
-                lambda position, count: (name, position, count),
-                after=after,
-                limit=limit,
-            )
-
-    async def _current_page(
-        self,
-        sql: str,
-        parameters: Callable[[LogPosition, int], tuple[object, ...]],
-        *,
-        after: LogPosition,
-        limit: int,
-    ) -> MessageLogPage:
-        """Fill one page in log order, passing over retired facts.
-
-        A page shorter than its limit means the log has no more rows, so rows
-        with no current form are replaced by the ones after them.
-        """
-
-        page: list[PositionedMessage] = []
-        while True:
-            wanted = limit - len(page)
-            cursor = await self._connection.execute(sql, parameters(after, wanted))
-            raw_rows = tuple(await cursor.fetchall())
-            await cursor.close()
-            page.extend(await self._positioned_messages(raw_rows))
-            if len(page) == limit or len(raw_rows) < wanted:
-                return tuple(page)
-            after = LogPosition(self._stored_row(raw_rows[-1]).seq)
-
-    async def _read_named_views(
-        self,
-        name: MessageName,
-        *,
-        limit: int,
-        after: LogPosition | None = None,
-        after_subposition: int | None = None,
-        high_water: LogPosition | None = None,
-        before: MessageTimeKey | None = None,
-        not_before: OccurredAt | None = None,
-    ) -> MessageLogPage:
-        timeline = high_water is not None
-        sequence = "seq + batch_size - batch_index - 1" if name == RUN_IDLE else "seq"
-        parameters: list[object] = [json.dumps(_LOGICAL_NAME_ANCHORS[name])]
-        if timeline:
-            filters = f"AND {sequence} <= ? AND occurred_at >= ?"
-            parameters.extend((high_water, -1.0 if not_before is None else not_before))
-            if before is not None:
-                compare = "<" if before.subposition is None else "<="
-                filters += f" AND (occurred_at < ? OR (occurred_at = ? AND {sequence} {compare} ?))"
-                parameters.extend(
-                    (before.occurred_at, before.occurred_at, before.sequence)
-                )
-            order = "occurred_at DESC, seq DESC"
-        else:
-            compare = ">" if after_subposition is None else ">="
-            filters = f"AND {sequence} {compare} ?"
-            parameters.append(0 if after is None else after)
-            order = "seq"
-        # Comparators, expressions and order are closed fragments above.
-        # Context, time and cursor values are all bound parameters.
-        sql = " ".join(
-            (
-                "SELECT * FROM message_log WHERE name IN (SELECT value FROM json_each(?))",
-                filters,
-                "ORDER BY",
-                order,
-            )
+        require_page_limit(limit)
+        return await self._facts(
+            "SQLiteMessageLog.read_by_name",
+            lambda facts: facts.named_after(
+                name, after=after, limit=limit, after_subposition=after_subposition
+            ),
         )
-        cursor = await self._connection.execute(sql, parameters)
-        result: list[PositionedMessage] = []
-        step_cache: dict[MessageId, RetainedStepCapture] = {}
-        try:
-            async for raw in cursor:
-                row = self._stored_row(raw)
-                if not _may_hold_named_view(row, name) or _holds_retired_fact(row):
-                    continue
-                fact = await self._positioned_message(row, step_cache=step_cache)
-                views = _named_views(name, row, fact)
-                for position, schema, view in reversed(views) if timeline else views:
-                    if (
-                        before is not None
-                        and before.subposition is not None
-                        and (
-                            view.meta.at == before.occurred_at
-                            and position == before.sequence
-                            and _view_index(view) >= before.subposition
-                        )
-                    ):
-                        continue
-                    if (
-                        after_subposition is not None
-                        and position == after
-                        and _view_index(view) <= after_subposition
-                    ):
-                        continue
-                    result.append((position, schema, view))
-                    if len(result) == limit:
-                        return tuple(result)
-        finally:
-            await cursor.close()
-        return tuple(result)
+
+    async def message_positions(
+        self, message_ids: tuple[MessageId, ...], *, through: LogPosition
+    ) -> dict[MessageId, int]:
+        if not message_ids:
+            return {}
+        return await self._facts(
+            "SQLiteMessageLog.message_positions",
+            lambda facts: facts.positions(message_ids, through=through),
+        )
 
     async def read_named_before_time(
         self,
@@ -1106,112 +880,16 @@ class SQLiteMessageLog:
         limit: int,
         not_before: OccurredAt | None = None,
     ) -> MessageLogPage:
-        if not_before is not None and (
-            isinstance(not_before, bool)
-            or not isinstance(not_before, (int, float))
-            or not isfinite(not_before)
-            or not_before < 0
-        ):
-            raise MessageLogValidationFailed(
-                location="SQLiteMessageLog.read_named_before_time",
-                reason="invalid_time_bound",
-                context=f"not_before={not_before!r}",
-            )
-        if isinstance(limit, bool) or not isinstance(limit, int):
-            raise MessageLogValidationFailed(
-                location="SQLiteMessageLog.read_named_before_time",
-                reason="invalid_page_limit",
-                context=f"limit={limit!r}",
-            )
-        _require_page_limit(limit)
-        if (
-            isinstance(high_water, bool)
-            or not isinstance(high_water, int)
-            or high_water < 0
-        ):
-            raise MessageLogValidationFailed(
-                location="SQLiteMessageLog.read_named_before_time",
-                reason="invalid_high_water",
-                context=f"high_water={high_water!r}",
-            )
-        if before is not None and not isinstance(before, MessageTimeKey):
-            raise MessageLogValidationFailed(
-                location="SQLiteMessageLog.read_named_before_time",
-                reason="invalid_time_key",
-                context=f"before={before!r}",
-            )
-        index = NAMED_TIME_INDEX
-        # These fragments come from the closed storage schema. All read
-        # parameters continue to be bound below.
-        select = " ".join(
-            (
-                "SELECT * FROM message_log INDEXED BY",
-                index,
-                "WHERE name = ? AND ",
-            )
+        return await self._facts(
+            "SQLiteMessageLog.read_named_before_time",
+            lambda facts: facts.named_before_time(
+                name,
+                high_water=high_water,
+                before=before,
+                limit=limit,
+                not_before=not_before,
+            ),
         )
-        async with self._operation("SQLiteMessageLog.read_named_before_time"):
-            if name in _LOGICAL_NAME_ANCHORS:
-                return await self._read_named_views(
-                    name,
-                    limit=limit,
-                    high_water=high_water,
-                    before=before,
-                    not_before=not_before,
-                )
-            capability_cursor = await self._connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
-                (index,),
-            )
-            capability = await capability_cursor.fetchone()
-            await capability_cursor.close()
-            if capability is None:
-                raise MessageLogCapabilityUnavailable(
-                    location="SQLiteMessageLog.read_named_before_time",
-                    path=self._path,
-                    capability="named_time_read",
-                )
-            lower = -1.0 if not_before is None else float(not_before)
-            if before is None:
-                sql = (
-                    f"{select}occurred_at >= ? AND seq <= ? "
-                    "ORDER BY occurred_at DESC, seq DESC LIMIT ?"
-                )
-                parameters: tuple[object, ...] = (name, lower, high_water, limit)
-            else:
-                sql = (
-                    f"{select}occurred_at = ? AND seq < ? AND seq <= ? "
-                    "AND occurred_at >= ? "
-                    "UNION ALL "
-                    f"{select}occurred_at < ? AND occurred_at >= ? "
-                    "AND seq <= ? "
-                    "ORDER BY occurred_at DESC, seq DESC LIMIT ?"
-                )
-                parameters = (
-                    name,
-                    before.occurred_at,
-                    before.sequence,
-                    high_water,
-                    lower,
-                    name,
-                    before.occurred_at,
-                    lower,
-                    high_water,
-                    limit,
-                )
-            cursor = await self._connection.execute(sql, parameters)
-            raw_rows = await cursor.fetchall()
-            await cursor.close()
-            # Publication can advance the registry during a checkpoint.
-            definitions = self._definitions.snapshot()
-            page: list[PositionedMessage] = []
-            for batch in batched(raw_rows, 32, strict=False):
-                if page:
-                    await checkpoint()
-                page.extend(
-                    await self._positioned_messages(batch, definitions=definitions)
-                )
-            return tuple(page)
 
     async def read_history(
         self,
@@ -1219,7 +897,7 @@ class SQLiteMessageLog:
         after: LogPosition,
         limit: int,
     ) -> MessageHistoryPage:
-        _require_page_limit(limit)
+        require_page_limit(limit)
         async with self._operation("SQLiteMessageLog.read_history"):
             cursor = await self._connection.execute(
                 """
@@ -1845,13 +1523,17 @@ class SQLiteMessageLog:
             (int(after),),
         )
         step_cache: dict[MessageId, RetainedStepCapture] = {}
-        try:
-            async for raw_row in cursor:
+
+        def check(
+            page: Iterable[sqlite3.Row], connection: sqlite3.Connection
+        ) -> LogPosition:
+            facts = self._facts_on(connection)
+            for raw_row in page:
                 row = self._stored_row(raw_row)
                 if self._has_current_plugin_definition(row) and not (
-                    _holds_retired_fact(row)
+                    holds_retired_fact(row)
                 ):
-                    await self._decode_message(
+                    facts.decode(
                         row,
                         configuration_cache=None,
                         step_cache=step_cache,
@@ -1878,7 +1560,13 @@ class SQLiteMessageLog:
                             expected_generation=CURRENT_MESSAGE_LOG_GENERATION,
                             reason=f"retained raw history envelope is invalid: {error}",
                         ) from error
-                through = LogPosition(row.seq)
+            return LogPosition(row.seq)
+
+        try:
+            while page := tuple(await cursor.fetchmany(256)):
+                through = await run_on_connection_thread(
+                    self._connection, partial(check, page)
+                )
         finally:
             await cursor.close()
         if through != after:
@@ -1901,105 +1589,6 @@ class SQLiteMessageLog:
         except (TypeError, ValueError):
             return True
         return bool(self._definitions.supported_versions(name))
-
-    async def _decode_message(
-        self,
-        row: StoredRow,
-        *,
-        definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, ResolvedContext] | None,
-        step_cache: dict[MessageId, RetainedStepCapture],
-    ) -> Message:
-        """One retained Message; without a cache its configuration stays unread."""
-
-        decode = partial(
-            decode_stored_message,
-            row,
-            path=self._path,
-            scope=self._scope,
-            definitions=self._definitions if definitions is None else definitions,
-            owner_database=self._owner_database,
-        )
-        if row.name == STEP_EXIT_RECORDED:
-            return await run_on_connection_thread(
-                self._connection,
-                lambda connection: decode(
-                    step_exit=lambda stored: hydrate_step_exit(
-                        connection,
-                        stored,
-                        position=row.seq,
-                        identity=MessageId(row.message_id),
-                        cache=step_cache,
-                    )
-                ),
-            )
-        if row.name == INFERENCE_PROMPT_RECORDED:
-            return await run_on_connection_thread(
-                self._connection,
-                lambda connection: decode(
-                    prompt_sections=partial(hydrate_prompt_sections_on, connection)
-                ),
-            )
-        if row.name not in RUN_CONFIGURATION_MESSAGE_NAMES:
-            return decode()
-        if configuration_cache is None:
-            return decode(
-                run_configuration=lambda reference: UnreadRunConfiguration.named(
-                    reference.sha256, reference.size
-                )
-            )
-        return await run_on_connection_thread(
-            self._connection,
-            lambda connection: decode(
-                run_configuration=partial(
-                    _run_configuration_on, connection, configuration_cache
-                ),
-            ),
-        )
-
-    async def _positioned_message(
-        self,
-        row: StoredRow,
-        *,
-        definitions: MessageDefinitionRegistry | None = None,
-        configuration_cache: dict[str, ResolvedContext] | None = None,
-        step_cache: dict[MessageId, RetainedStepCapture] | None = None,
-    ) -> PositionedMessage:
-        return (
-            LogPosition(row.seq),
-            SchemaVersion(row.schema_version),
-            await self._decode_message(
-                row,
-                definitions=definitions,
-                configuration_cache={}
-                if configuration_cache is None
-                else configuration_cache,
-                step_cache={} if step_cache is None else step_cache,
-            ),
-        )
-
-    async def _positioned_messages(
-        self,
-        raw_rows: Iterable[sqlite3.Row | tuple[object, ...]],
-        *,
-        definitions: MessageDefinitionRegistry | None = None,
-    ) -> MessageLogPage:
-        configuration_cache: dict[str, ResolvedContext] = {}
-        step_cache: dict[MessageId, RetainedStepCapture] = {}
-        page: list[PositionedMessage] = []
-        for raw_row in raw_rows:
-            row = self._stored_row(raw_row)
-            if _holds_retired_fact(row):
-                continue
-            page.append(
-                await self._positioned_message(
-                    row,
-                    definitions=definitions,
-                    configuration_cache=configuration_cache,
-                    step_cache=step_cache,
-                )
-            )
-        return tuple(page)
 
     def _validate_command_receipt_rows(
         self,
@@ -2143,73 +1732,6 @@ def _require_fingerprint(fingerprint: CommandFingerprint) -> None:
             reason="invalid_command_fingerprint",
             context=f"fingerprint={fingerprint!r}",
         )
-
-
-def _require_page_limit(limit: int) -> None:
-    if limit < 1:
-        raise MessageLogValidationFailed(
-            location="SQLiteMessageLog.read",
-            reason="invalid_page_limit",
-            context=f"limit={limit}",
-        )
-
-
-def _run_configuration_on(
-    connection: sqlite3.Connection,
-    cache: dict[str, ResolvedContext],
-    reference: RunConfigurationRef,
-) -> ResolvedContext:
-    """The configuration a logged Run names, from the rows of its Context."""
-
-    if reference.sha256 not in cache:
-        rows = RowReader(SQLiteRows(connection, LogPosition(0)))
-        cache[reference.sha256] = kept_configuration(rows, reference)
-    return cache[reference.sha256]
-
-
-def _holds_retired_fact(row: StoredRow) -> bool:
-    """Whether a row states only a retired mechanism, so only raw history reads it."""
-
-    return may_be_retired_fact(row.name) and is_retired_fact(
-        row.name, json.loads(row.data_json)
-    )
-
-
-def _physical_message_id(message_id: MessageId) -> MessageId:
-    slot = projected_slot(message_id)
-    return slot[0] if slot is not None else message_id
-
-
-def _requested_message(
-    message_id: MessageId, row: StoredRow, fact: PositionedMessage
-) -> PositionedMessage | None:
-    slot = projected_slot(message_id)
-    if slot is None:
-        return fact
-    _, kind, ordinal = slot
-    if kind == "context_change":
-        notice = context_change_slot(fact[2], ordinal)
-        return None if notice is None else _positioned_view(fact[0], notice)
-    if ordinal != 0:
-        return None
-    if kind == "handle_ready":
-        readiness = terminal_readiness(fact[2])
-        return None if readiness is None else _positioned_view(fact[0], readiness)
-    if kind == "idle":
-        return _positioned_idle(row, fact)
-    for name, field in EXIT_RECEIPT_FIELDS.items():
-        if field == kind:
-            return _positioned_exit_view(name, row, fact)
-    return None
-
-
-def _positioned_exit_view(
-    name: MessageName, row: StoredRow, fact: PositionedMessage
-) -> PositionedMessage | None:
-    if name == RUN_IDLE:
-        return _positioned_idle(row, fact)
-    view = step_exit_receipt(fact[2], name)
-    return None if view is None else _positioned_view(fact[0], view)
 
 
 __all__ = [
