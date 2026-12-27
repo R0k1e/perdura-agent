@@ -536,9 +536,9 @@ def work_item_rows(rows: ContextRows) -> list[Row]:
         {
             **item.model_dump(mode="json"),
             "result_versions": [
-                stored.version.model_copy(update={"title": stored.title}).model_dump(
-                    mode="json"
-                )
+                stored.version.model_copy(
+                    update={"title": stored.attribution.title}
+                ).model_dump(mode="json")
                 for stored in rows.where(
                     RESULT_VERSION, "work_item", str(item.work_item_id)
                 )
