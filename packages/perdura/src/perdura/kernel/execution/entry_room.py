@@ -72,7 +72,7 @@ def _by_need(entries: tuple[ContextEntry, ...]) -> tuple[ContextEntry, ...]:
     return tuple(sorted(ordered, key=lambda entry: entry.kind not in _WAITING_KINDS))
 
 
-def _omitted(entries: tuple[ContextEntry, ...], place: str) -> ContextEntry:
+def _omitted(entries: tuple[ContextEntry, ...], place: str, room: int) -> ContextEntry:
     counts = Counter(entry.kind for entry in entries)
     lines = [
         omission_comment(
@@ -81,10 +81,11 @@ def _omitted(entries: tuple[ContextEntry, ...], place: str) -> ContextEntry:
             next_call(f'[(e["id"], e["text"][:200]) for e in {place}]'),
         )
     ]
+    ids_room = min(_OMITTED_IDS_CHARS, room - len(lines[0]) - len(_OMITTED_KIND) - 7)
     named = ""
     for entry in entries:
         longer = f"{named}, {entry.id}" if named else entry.id
-        if len(longer) > _OMITTED_IDS_CHARS:
+        if len(longer) > ids_room:
             break
         named = longer
     if named:
@@ -107,16 +108,20 @@ def entries_within(
         shortened = tuple(_shortened(entry, share, place) for entry in entries)
         if _size(shortened) <= room:
             return shortened
-    left = room - _size((_omitted(entries, place),))
+    reserve = _size((_omitted(entries, place, room),))
+    left = room
     kept: set[str] = set()
     for entry in _by_need(shortened):
-        left -= _size((entry,))
-        if left < 0:
+        size = _size((entry,))
+        if left - size < reserve:
             break
+        left -= size
         kept.add(entry.id)
     return (
         *(entry for entry in shortened if entry.id in kept),
-        _omitted(tuple(entry for entry in entries if entry.id not in kept), place),
+        _omitted(
+            tuple(entry for entry in entries if entry.id not in kept), place, left
+        ),
     )
 
 

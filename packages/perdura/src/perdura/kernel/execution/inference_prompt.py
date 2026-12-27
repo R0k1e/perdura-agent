@@ -833,6 +833,24 @@ def render_inference_prompt(
     fixed += _LAYOUT_CHARS
     limit = window_chars if window_chars is not None else budget_chars
     room = None if limit is None else limit - fixed
+    if room is not None:
+        sealed = head.blocks[-1] if head.blocks and not maintenance else -1
+        sealed_size = sum(
+            _entry_chars(entry)
+            for entry in tail[prefix.tail_start or 0 :]
+            if entry.version <= sealed
+        )
+        state_room = room + len(state_text) - sealed_size - min(asked, limit // 4)
+        if state_room < len(state_text):
+            current_state = entries_within(
+                state,
+                state_room - len("[Current state]\n"),
+                place="me.context.state",
+            )
+            bounded = _section("Current state", _render_state(current_state))
+            room += len(state_text) - len(bounded)
+            fixed += len(state_text) - len(bounded)
+            changing = (bounded, *changing[1:])
     if maintenance:
         shown = (
             tail

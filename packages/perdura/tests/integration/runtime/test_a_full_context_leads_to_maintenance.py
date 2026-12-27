@@ -821,3 +821,38 @@ async def test_a_backlog_keeps_its_shown_start_across_restart(
         assert not server.unserved_turns
         assert not breaks and not oversized, (breaks, oversized, pages)
         assert pages >= 2
+
+
+async def test_state_growth_leaves_room_for_the_answer(tmp_path: Path) -> None:
+    with _Pages(
+        (
+            "Ready.",
+            code_tool_turn(
+                "Prepare.", "for i in range(60): globals()[f'v{i:02}'] = 'x' * 300"
+            ),
+            "Prepared.",
+            "Checked.",
+        )
+    ) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=8000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Begin")
+            await converse(host, context, "Prepare " + "t" * 2400)
+            await converse(host, context, "Check the variables")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.active_inference is None
+                and not state.sections.head.requests,
+                what="the check",
+            )
+        assert any(note.text == "Checked." for note in state.notes), (
+            [_size(p) for p in server.received_payloads],
+            [str(f.error)[:280] for f in state.inference_facts if f.error],
+        )
+        assert not _maintenance_runs(state)
+        assert all(_size(p) <= 12000 for p in server.received_payloads)
+        assert "me.context.state" in "".join(_texts(server.received_payloads[-1]))

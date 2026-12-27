@@ -365,7 +365,8 @@ search of the Agent's own Handle for messages, code and results.
 
 What stands beside the tail must not take the room of the message to answer,
 nor of the Maintenance that repairs it. The current state takes at most half
-of the budget. The standing context and history do too, but only once they do
+of the budget and yields further room to sealed blocks and the input.
+The standing context and history do too, but only once they do
 not fit whole at publication. Over its room,
 an entry longer than one common size keeps its start and its end; that size is
 halved until all fit, so one more entry rarely changes the others. What does
