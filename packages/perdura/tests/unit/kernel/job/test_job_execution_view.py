@@ -82,9 +82,7 @@ async def _fails(context: LivedContext, admission: InferenceAdmission) -> None:
 
 async def _listed(context: LivedContext) -> DashboardInferenceListView:
     return await context.read(
-        lambda rows: inference_list(
-            rows, redact=lambda text: text, observed_at=OccurredAt(100)
-        )
+        lambda rows: inference_list(rows, observed_at=OccurredAt(100))(str)
     )
 
 
@@ -135,9 +133,8 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline(
         lambda rows: inference_detail(
             rows,
             inference_id=succeeded_id,
-            redact=lambda text: text,
             observed_at=OccurredAt(100),
-        )
+        )(str)
     )
     assert detail.inference == succeeded
     assert detail.context_id == context.store.context_id
@@ -156,7 +153,6 @@ async def test_unknown_run_is_not_selected_from_another_run_in_the_same_context(
             lambda rows: inference_detail(
                 rows,
                 inference_id=RunId("absent"),
-                redact=lambda text: text,
                 observed_at=OccurredAt(100),
             )
         )

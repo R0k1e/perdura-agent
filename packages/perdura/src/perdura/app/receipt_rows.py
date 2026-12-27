@@ -30,7 +30,7 @@ from perdura.app.context_receipt_period import ReceiptPeriodFacts, spend_fields
 from perdura.app.context_receipt_projection import ReceiptCodeRunIndex
 from perdura.app.context_result_queries import published_result_view
 from perdura.app.context_work_now import request_views, triggers
-from perdura.app.inference_views import Redact, inference_summaries
+from perdura.app.inference_views import ShownInference, shown_inferences
 from perdura.app.receipt_sums import ReceiptMeasures
 from perdura.contracts.dashboard.contexts import (
     DashboardContextResultView,
@@ -38,7 +38,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextWorkPhase,
     DashboardOriginatingRequestView,
 )
-from perdura.contracts.dashboard.inferences import DashboardInferenceSummaryView
 from perdura.contracts.dashboard.receipts import (
     DashboardReceiptOutcome,
     DashboardReceiptRow,
@@ -748,7 +747,7 @@ class ServedCodeRuns(NamedTuple):
     """The CodeRuns behind one receipt, and the Inference that stopped the work."""
 
     index: ReceiptCodeRunIndex | None
-    stopped: DashboardInferenceSummaryView | None
+    stopped: ShownInference | None
     stopped_by: MessageId | None
     firing_ids: tuple[MessageId, ...] = ()
     event_fire_counts: tuple[tuple[MessageId, int], ...] = ()
@@ -950,7 +949,6 @@ def served_code_runs(
     *,
     work_item_id: WorkItemId | None,
     stopped: bool,
-    redact: Redact,
     firing_limit: int = 256,
     cut_times: tuple[OccurredAt, ...] = (),
 ) -> ServedCodeRuns:
@@ -991,7 +989,7 @@ def served_code_runs(
         return ServedCodeRuns(index, None, None, firing_ids, fire_counts)
     return ServedCodeRuns(
         index,
-        inference_summaries(rows, (inference,), redact=redact)[0],
+        shown_inferences(rows, (inference,))[0],
         require_code_run(rows, str(last.code_run_id)).settled_message_id,
         firing_ids,
         fire_counts,

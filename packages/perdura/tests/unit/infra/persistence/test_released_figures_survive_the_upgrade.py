@@ -102,7 +102,7 @@ def _figures(rows: ContextRows):
         )
     listed = {
         item.inference_id: item
-        for item in inference_list(rows, redact=str, observed_at=OccurredAt(0)).items
+        for item in inference_list(rows, observed_at=OccurredAt(0))(str).items
     }
     runs = []
     for admission in sorted(rows.all(INFERENCE), key=lambda item: item.admitted_at):

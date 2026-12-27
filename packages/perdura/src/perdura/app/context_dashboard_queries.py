@@ -517,10 +517,7 @@ class ContextDashboardQueries:
     async def _shown(
         self, rows: Sequence[Callable[[Redact], _Row]]
     ) -> tuple[_Row, ...]:
-        async def shown(redact: Redact) -> tuple[_Row, ...]:
-            return tuple(row(redact) for row in rows)
-
-        return await self._masked(shown)
+        return await self._masked(lambda redact: tuple(row(redact) for row in rows))
 
     def _row(
         self,
@@ -1105,9 +1102,7 @@ class ContextDashboardQueries:
         view, live = await self._ask_masked(
             call,
             context_id,
-            lambda redact: partial(
-                progress, cards=cards, redact=redact, observed_at=self._clock()
-            ),
+            partial(progress, cards=cards, observed_at=self._clock()),
         )
         retry = self._provider_retry(context_id, live)
         return view.model_copy(update={"provider_retry": retry})
@@ -1330,14 +1325,13 @@ class ContextDashboardQueries:
             high_water=page.position,
         )
         cut_times = tuple(sorted(OccurredAt(fact.recorded_at) for fact in base_facts))
-        served = await self._ask_masked(
+        served = await self._ask(
             call,
             context_id,
-            lambda redact: partial(
+            partial(
                 served_code_runs,
                 work_item_id=None if directory.opening_item == item_id else item_id,
                 stopped=item.outcome is DashboardReceiptOutcome.NOT_FINISHED,
-                redact=redact,
                 firing_limit=self._receipt_activity.candidate_budget,
                 cut_times=cut_times,
             ),
@@ -1386,7 +1380,9 @@ class ContextDashboardQueries:
             activity=activity,
             code_run_counts=counts,
             event_fire_counts=dict(served.event_fire_counts),
-            stopped_run=served.stopped,
+            stopped_run=None
+            if served.stopped is None
+            else await self._masked(served.stopped.summary),
             cancellation_note=item.cancellation_note,
             compatibility=directory.opening_item == item_id,
         )
@@ -1477,9 +1473,7 @@ class ContextDashboardQueries:
         return await self._ask_masked(
             call,
             context_id,
-            lambda redact: partial(
-                inference_list, redact=redact, observed_at=self._clock()
-            ),
+            partial(inference_list, observed_at=self._clock()),
         )
 
     async def inference(
@@ -1491,10 +1485,9 @@ class ContextDashboardQueries:
         return await self._ask_masked(
             call,
             context_id,
-            lambda redact: partial(
+            partial(
                 inference_detail,
                 inference_id=inference_id,
-                redact=redact,
                 observed_at=self._clock(),
             ),
         )
@@ -1621,39 +1614,27 @@ class ContextDashboardQueries:
         self,
         call: BoundaryCallContext,
         context_id: ContextId,
-        question: Callable[[Redact], Callable[[ContextRows], AnswerT]],
+        question: Callable[[ContextRows], Callable[[Redact], AnswerT]],
     ) -> AnswerT:
-        return await self._masked(
-            lambda redact: self._ask(call, context_id, question(redact))
-        )
+        return await self._masked(await self._ask(call, context_id, question))
 
-    async def _masked[AnswerT](
-        self, show: Callable[[Redact], Awaitable[AnswerT]]
-    ) -> AnswerT:
-        """Show what may hold a failure, which is masked before it is shown.
+    async def _masked[AnswerT](self, show: Callable[[Redact], AnswerT]) -> AnswerT:
+        """Show what was read, in which a failure is masked before it is shown.
 
         What to mask is asked for only when a page holds a failure, once for all
         its rows and after their texts were read, so it covers every value they
-        hold. A text that a repeated reading adds is asked for in turn.
+        hold.
         """
 
-        read: set[str] = set()
-        mask: Redact | None = None
-        while True:
-            added = False
+        failed = False
 
-            def shown(text: str, mask: Redact | None = mask) -> str:
-                nonlocal added
-                if mask is not None and text in read:
-                    return mask(text)
-                read.add(text)
-                added = True
-                return ""
+        def noted(_text: str) -> str:
+            nonlocal failed
+            failed = True
+            return ""
 
-            answer = await show(shown)
-            if not added:
-                return answer
-            mask = await self._failure_mask()
+        answer = show(noted)
+        return show(await self._failure_mask()) if failed else answer
 
     async def _ask[AnswerT](
         self,

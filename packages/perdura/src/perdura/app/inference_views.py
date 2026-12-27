@@ -56,8 +56,8 @@ type Redact = Callable[[str], str]
 
 
 def inference_list(
-    rows: ContextRows, *, redact: Redact, observed_at: OccurredAt
-) -> DashboardInferenceListView:
+    rows: ContextRows, *, observed_at: OccurredAt
+) -> Callable[[Redact], DashboardInferenceListView]:
     """Every Inference, the newest first, in the order they were admitted."""
 
     held = [row for _number, row in rows.readable(INFERENCE, RowPage())]
@@ -66,11 +66,13 @@ def inference_list(
         for row in held
         if not isinstance(row, StoredRowInvalid) and row.lifecycle is not None
     ]
-    return DashboardInferenceListView(
-        context_id=rows.context.context_id,
-        cursor=encode_message_log_cursor(rows.position),
+    shown = shown_inferences(rows, reversed(admitted))
+    context_id, position = rows.context.context_id, rows.position
+    return lambda redact: DashboardInferenceListView(
+        context_id=context_id,
+        cursor=encode_message_log_cursor(position),
         observed_at=observed_at,
-        items=inference_summaries(rows, reversed(admitted), redact=redact),
+        items=tuple(inference.summary(redact) for inference in shown),
         unreadable=tuple(
             UnreadableRecord(kind=row.kind, key=row.key)
             for row in held
@@ -102,21 +104,12 @@ def shown_inferences(
     )
 
 
-def inference_summaries(
-    rows: RowReader, admissions: Iterable[InferenceAdmission], *, redact: Redact
-) -> tuple[DashboardInferenceSummaryView, ...]:
-    """These Inferences, as a page that shows a few of them states each."""
-
-    return tuple(shown.summary(redact) for shown in shown_inferences(rows, admissions))
-
-
 def inference_detail(
     rows: ContextRows,
     *,
     inference_id: InferenceAddress,
-    redact: Redact,
     observed_at: OccurredAt,
-) -> DashboardInferenceDetailView:
+) -> Callable[[Redact], DashboardInferenceDetailView]:
     context_id = rows.context.context_id
     admission = addressed_inference(rows, inference_id)
     if admission is None or admission.lifecycle is None:
@@ -124,7 +117,12 @@ def inference_detail(
             f"Inference does not exist in Context {context_id}: {inference_id}"
         )
     identity = str(admission.origin.operation_id)
-    display = InferenceDisplays(rows).of(admission)
+    (shown,) = shown_inferences(rows, (admission,))
+    position = rows.position
+    configuration = _configuration(
+        kept_configuration(rows, admission.configuration_ref)
+    )
+    turn_count = rows.count(TURN, "inference", identity)
     code_runs = {
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_RECORD, "inference", identity)
@@ -139,17 +137,15 @@ def inference_detail(
             CODE_RUN_RECORD, *CODE_RUN_RECORD.unfinished
         )
     }
-    return DashboardInferenceDetailView(
+    return lambda redact: DashboardInferenceDetailView(
         context_id=context_id,
         inference_id=inference_public_id(admission.origin),
-        cursor=encode_message_log_cursor(rows.position),
+        cursor=encode_message_log_cursor(position),
         observed_at=observed_at,
-        inference=_summary(admission, display, _first_turn(rows, admission), redact),
-        configuration=_configuration(
-            kept_configuration(rows, admission.configuration_ref)
-        ),
-        naming_usage=_naming_usage(display.recorded),
-        turn_count=rows.count(TURN, "inference", identity),
+        inference=shown.summary(redact),
+        configuration=configuration,
+        naming_usage=_naming_usage(shown.display.recorded),
+        turn_count=turn_count,
         code_run_count=len(code_runs),
         failed_code_run_count=len(code_runs & failed),
         active_code_run_count=len(code_runs & active),
@@ -288,6 +284,5 @@ __all__ = [
     "ShownInference",
     "inference_detail",
     "inference_list",
-    "inference_summaries",
     "shown_inferences",
 ]

@@ -6,6 +6,7 @@ page shows, all at one position.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
@@ -22,7 +23,6 @@ from perdura.app.context_work_now import (
 from perdura.app.inference_views import (
     Redact,
     ShownInference,
-    inference_summaries,
     shown_inferences,
 )
 from perdura.app.receipt_rows import message_start, receipt_outcome
@@ -343,10 +343,10 @@ def progress(
     rows: ContextRows,
     *,
     cards: tuple[PostedCommunicationMessage, ...],
-    redact: Redact,
     observed_at: OccurredAt,
-) -> tuple[DashboardContextProgressView, LiveInference | None]:
-    context_id = rows.context.context_id
+) -> Callable[[Redact], tuple[DashboardContextProgressView, LiveInference | None]]:
+    context, position = rows.context, rows.position
+    context_id = context.context_id
     items = rows.all(WORK_ITEM)
     now = work_now(rows)
     failed = failed_inference(rows)
@@ -364,12 +364,14 @@ def progress(
         identity = str(ended.origin.operation_id)
         shown[identity] = rows.number(INFERENCE, identity) or 0, ended
     newest_first = sorted(shown.values(), key=lambda item: item[0], reverse=True)
-    return (
+    inferences = shown_inferences(rows, (admission for _, admission in newest_first))
+    work_items = tuple(work_item_view(rows, item) for item in items)
+    return lambda redact: (
         DashboardContextProgressView(
             context_id=context_id,
-            cursor=encode_message_log_cursor(rows.position),
+            cursor=encode_message_log_cursor(position),
             observed_at=observed_at,
-            work_items=tuple(work_item_view(rows, item) for item in items),
+            work_items=work_items,
             plan_counts=DashboardContextPlanCountsView(
                 total=len(items),
                 completed=sum(item.phase is WorkPhase.COMPLETED for item in items),
@@ -377,16 +379,14 @@ def progress(
             if items
             else None,
             pending_requests=request_views(context_id, cards),
-            inferences=inference_summaries(
-                rows, (admission for _, admission in newest_first), redact=redact
-            ),
+            inferences=tuple(inference.summary(redact) for inference in inferences),
             attention_inference_id=None
             if failed is None
             else inference_public_id(failed.origin),
             waits_only_for_reply=now.waits_only_for_reply,
             code_execution=now.code,
             continuation_conditions=now.triggers,
-            paused=rows.context.paused,
+            paused=context.paused,
             provider_retry=None,
         ),
         now.live,

@@ -889,7 +889,7 @@ async def test_a_page_reads_what_to_mask_once_after_all_its_rows():
 
 
 @pytest.mark.anyio
-async def test_a_failure_that_ends_while_the_mask_is_read_is_masked_too():
+async def test_a_failure_that_ends_while_the_mask_is_read_waits_for_the_next_page():
     port = InferencePort(
         _inference("run", InferencePhase.FAILED, failure=_failure("said a-value"))
     )
@@ -914,8 +914,9 @@ async def test_a_failure_that_ends_while_the_mask_is_read_is_masked_too():
         return masked
 
     queries = dashboard_queries(port, clock=lambda: OccurredAt(10), failure_mask=mask)
-    listed = await queries.inferences(call(), ContextId("personal"))
-    assert [item.failure for item in listed.items] == ["said <masked>"] * 2
+    for count in (1, 2):
+        listed = await queries.inferences(call(), ContextId("personal"))
+        assert [item.failure for item in listed.items] == ["said <masked>"] * count
 
 
 @pytest.mark.anyio
