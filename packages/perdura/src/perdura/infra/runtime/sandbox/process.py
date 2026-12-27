@@ -174,6 +174,7 @@ from perdura.infra.runtime.sandbox.process_home import (
     ProcessHomeUnavailable,
 )
 from perdura.infra.runtime.sandbox.process_ipc import (
+    CallPlace,
     SandboxBoundaryFailure,
     dispatch_message,
     exit_watcher,
@@ -861,6 +862,7 @@ class SandboxProcess:
         # before exporting its view.
         self._bootstrap_script: Path | None = None
         self._on_syscall: OnSyscallCallback | None = None
+        self._call_place: CallPlace | None = None
         # Pending one-shot responses keyed by a unique seq string.
         self._pending_responses: dict[
             str, asyncio.Future[Any]
@@ -2603,6 +2605,11 @@ class SandboxProcess:
     def set_syscall_handler(self, handler: OnSyscallCallback | None) -> None:
         """Set (or clear) the syscall callback invoked for each sandbox syscall_request."""
         self._on_syscall = handler
+
+    def set_call_place(self, place: CallPlace) -> None:
+        """Handle each call of its code in `place`, up to its answer."""
+
+        self._call_place = place
 
     # ── Internal: message dispatch ─────────────────────────────────────────────
 

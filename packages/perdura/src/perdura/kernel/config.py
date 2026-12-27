@@ -18,7 +18,8 @@ __all__ = [
 class ResidencyConfig(BaseModel, frozen=True, extra="forbid"):
     """Volatile Task child residency policy."""
 
-    # The resident CodeRun processes of Contexts at work; one at rest has no place.
+    # The CodeRun processes in which code works; one whose code only waits for
+    # others, or whose Context rests, has no place.
     max_resident_tasks: int = Field(default=16, ge=1)
     # What the processes of resting Contexts may hold together before the one
     # idle longest ends; the namespace is already committed at each settlement.

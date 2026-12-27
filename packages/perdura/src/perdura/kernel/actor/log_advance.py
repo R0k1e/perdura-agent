@@ -8,6 +8,7 @@ from threading import RLock
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from perdura.abi.execution.syscall_wait import tell_waits_for_others
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.actor.log_advance_observer import (
     CommittedLogAdvanceObserver,
@@ -34,6 +35,7 @@ class LogAdvanceSubscription:
         self._closed = False
 
     async def receive(self) -> LogPosition:
+        tell_waits_for_others()
         return await self._receiver.receive()
 
     async def aclose(self) -> None:
@@ -80,6 +82,7 @@ class ContextChangeSubscription:
         self._closed = False
 
     async def receive(self) -> ContextChanges:
+        tell_waits_for_others()
         await self._receiver.receive()
         return self._take()
 

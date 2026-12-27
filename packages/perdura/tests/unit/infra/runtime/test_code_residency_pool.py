@@ -110,3 +110,42 @@ async def test_a_context_has_a_process_from_its_place_to_its_end() -> None:
         assert pool.holds(owner)
         assert not pool.holds(ContextId("other"))
     assert not pool.holds(owner)
+
+
+async def test_a_process_that_left_its_place_is_not_asked_to_make_room() -> None:
+    pool = CodeResidencyPool(1, 100)
+    left, between, new = ContextId("left"), ContextId("between"), ContextId("new")
+    async with pool.hold(left):
+        pool.leave(left)
+        # Its code was ended before it had a place again.
+        without = pool.idle(left, None)
+        async with pool.hold(between):
+            placed = pool.idle(between, None)
+            async with anyio.create_task_group() as group:
+                group.start_soon(pool.run, new)
+                await anyio.wait_all_tasks_blocked()
+                # Closing it would make no room.
+                assert placed.is_set() and not without.is_set()
+                group.cancel_scope.cancel()
+
+
+async def test_returning_and_new_code_wait_in_one_queue() -> None:
+    pool = CodeResidencyPool(1, 100)
+    working = ContextId("working")
+    asked = [ContextId(name) for name in ("new", "returning", "newer")]
+    placed: list[ContextId] = []
+
+    async def run(owner: ContextId) -> None:
+        await pool.run(owner)
+        placed.append(owner)
+        pool.leave(owner)
+
+    async with pool.hold(asked[1]):
+        pool.leave(asked[1])
+        async with pool.hold(working), anyio.create_task_group() as group:
+            for owner in asked:
+                group.start_soon(run, owner)
+                await anyio.wait_all_tasks_blocked()
+            assert placed == []
+            pool.leave(working)
+    assert placed == asked

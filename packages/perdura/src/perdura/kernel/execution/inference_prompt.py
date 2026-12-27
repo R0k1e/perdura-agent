@@ -165,9 +165,9 @@ library; the names are bound, so use them without an import. A call shown \
 without await starts work and returns a Handle at once: await h gives its \
 result and await h.cancel() stops it. Work that goes on after its code is not \
 lost: when it ends, well or badly, you get an input that says so, unless code \
-awaits it. So end your turn instead of polling. Any effect call takes \
-based_on=[file path, URL, entry or r_ id]; if one changed since you read it, \
-the call does nothing and raises StaleSource."""
+awaits it. So end your turn, or await the reply or the Handle; do not poll. \
+Any effect call takes based_on=[file path, URL, entry or r_ id]; if one changed \
+since you read it, the call does nothing and raises StaleSource."""
 
 MAINTENANCE_PROTOCOL = (
     "This inference is Maintenance. Rewrite your context so later inferences "

@@ -81,6 +81,29 @@ def tell_person_asked(operation_id: str) -> None:
         bound[1]()
 
 
+_waits_for_others: ContextVar[Callable[[], None] | None] = ContextVar(
+    "perdura_syscall_waits_for_others", default=None
+)
+
+
+@contextmanager
+def bind_wait_for_others(tell: Callable[[], None]) -> Iterator[None]:
+    """Hear when the call handled in this scope waits for what others commit."""
+
+    token = _waits_for_others.set(tell)
+    try:
+        yield
+    finally:
+        _waits_for_others.reset(token)
+
+
+def tell_waits_for_others() -> None:
+    """Tell that nothing of this call goes on until some Context commits."""
+
+    if (tell := _waits_for_others.get()) is not None:
+        tell()
+
+
 _code_ended: ContextVar[tuple[str, anyio.Event] | None] = ContextVar(
     "perdura_syscall_code_ended", default=None
 )
@@ -123,7 +146,9 @@ __all__ = [
     "bind_code_end",
     "bind_person_asked",
     "bind_wait_abandonment",
+    "bind_wait_for_others",
     "bound_code_end",
     "bound_wait_abandonment",
     "tell_person_asked",
+    "tell_waits_for_others",
 ]

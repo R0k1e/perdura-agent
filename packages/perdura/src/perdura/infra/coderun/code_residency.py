@@ -188,6 +188,7 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.infra.runtime.sandbox.process_ipc import CallPlace
 from perdura.infra.runtime.source_questions import current_instructions
 from perdura.infra.runtime.source_reconciliation import SourceBasis, SourceRefused
 from perdura.infra.telemetry.otel import get_tracer
@@ -1735,6 +1736,9 @@ class _ResidentCodeRuns:
     @property
     def accepts_code(self) -> bool:
         return self._process.accepts_code
+
+    def handle_calls_in(self, place: CallPlace) -> None:
+        self._process.set_call_place(place)
 
     async def cancel(self, claim: CodeRunClaim) -> bool:
         return await self._process.cancel_code(str(claim.claim_id))

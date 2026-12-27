@@ -29,6 +29,7 @@ from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationPhase,
 )
+from perdura.abi.execution.syscall_wait import bind_wait_for_others
 from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -81,6 +82,7 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
+from perdura.infra.runtime.sandbox.process_ipc import CallPlace
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import ExecutionConfig, ResidencyConfig
 from perdura.kernel.context.code_run_definitions import (
@@ -354,6 +356,8 @@ class _RunningCode:
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
     cancellation_detail: str | None = None
+    # Its open calls that wait for what others commit.
+    waiting: set[object] = field(default_factory=set)
 
     def cancel(self, detail: str) -> None:
         if self.cancellation_detail is None:
@@ -387,6 +391,10 @@ class ExecuteCodeRun(Protocol):
         """Whether the process still runs code; one that ended never does again."""
         ...
 
+    def handle_calls_in(self, place: CallPlace) -> None:
+        """Handle each call of the code in `place`, up to its answer."""
+        ...
+
     async def cancel(self, claim: CodeRunClaim) -> bool:
         """Cancel this CodeRun's code; False when it was never sent.
 
@@ -418,12 +426,6 @@ class CodeRunRuntimeFactory(Protocol):
     def __call__(
         self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
-
-
-def _any_works(calls: tuple[NativeOperationRecord, ...]) -> bool:
-    """Whether one of these open calls is at work, and not up to a person."""
-
-    return any(not call.waits_for_approval for call in calls)
 
 
 class CodeRunHandleWork(Protocol):
@@ -492,6 +494,16 @@ async def _receive_unless(
     """
 
     received = False
+    async with _unless(*stops):
+        await subscription.receive()
+        received = True
+    return received
+
+
+@asynccontextmanager
+async def _unless(*stops: anyio.Event) -> AsyncIterator[None]:
+    """Leave what runs here as soon as one of `stops` is set."""
+
     async with anyio.create_task_group() as waiting:
 
         async def watch(stop: anyio.Event) -> None:
@@ -500,10 +512,8 @@ async def _receive_unless(
 
         for stop in stops:
             waiting.start_soon(watch, stop)
-        await subscription.receive()
-        received = True
+        yield
         waiting.cancel_scope.cancel()
-    return received
 
 
 class ContextLanes:
@@ -553,6 +563,8 @@ class ContextLanes:
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
         self._code_ended = anyio.Event()
+        # One of its calls or its next code at a time asks for the place.
+        self._place_asked = anyio.Lock()
         self._code_residency_broken = False
         # What the resident process may hold, under the flags it opened with.
         self._resident: _HeldAuthority | None = None
@@ -1447,13 +1459,11 @@ class ContextLanes:
                             if now.position != quiet_at:
                                 quiet_at = now.position
                                 rests_until = anyio.current_time() + rest_seconds
-                            # A call that goes on, such as a command in a
-                            # session, is work: its end is the next advance.
-                            # One that waits for an approval needs no process,
-                            # but may need the session it is to run in.
+                            # A call that goes on, at work or up to a person,
+                            # needs no process, but may need its session.
                             left = await self._read(open_calls)
                             reclaim = anyio.Event()
-                            if execute is not None and not _any_works(left):
+                            if execute is not None:
                                 if resting_bytes is None and work.inference is None:
                                     resting_bytes = await execute.memory_bytes()
                                 reclaim = self._code_capacity.idle(
@@ -1481,10 +1491,9 @@ class ContextLanes:
                                 continue
                             if not (rest.cancelled_caught or reclaim.is_set()):
                                 continue
-                            left = await self._read(open_calls)
-                            if _any_works(left) or (rest.cancelled_caught and left):
-                                continue
                             if rest.cancelled_caught:
+                                if await self._read(open_calls):
+                                    continue
                                 rests_until = math.inf
                                 if self._code_work is not None:
                                     await self._code_work.close_sessions(
@@ -1617,12 +1626,14 @@ class ContextLanes:
                                     execute = await residency.enter_async_context(
                                         factory(submission, file_policy=file_policy)
                                     )
+                                    execute.handle_calls_in(self._call_place)
                                     self._code_residency_broken = False
-                                else:
-                                    await self._code_capacity.run(self.context_id)
                                 resting_bytes = None
+                                await self._take_place()
                                 if await self._ended_before_code(opening):
                                     break
+                                # Code beside it may have begun to wait since.
+                                await self._take_place()
                                 opened = execute
                             except Exception as error:
                                 changed = await self._authority_changed_since(
@@ -1752,6 +1763,54 @@ class ContextLanes:
             self._code_ended = anyio.Event()
             await self._code_ended.wait()
 
+    async def _take_place(self) -> None:
+        """Wait until the resident process has a place to work in."""
+
+        async with self._place_asked:
+            await self._code_capacity.run(self.context_id)
+
+    def _leave_place_unless_working(self) -> None:
+        """Give the place back once every running CodeRun waits for others."""
+
+        running = self._code_running.values()
+        if running and all(active.waiting for active in running):
+            self._code_capacity.leave(self.context_id)
+
+    @asynccontextmanager
+    async def _call_place(
+        self, claim_id: MessageId, code_end: anyio.Event | None
+    ) -> AsyncIterator[None]:
+        """Do without a place while a call waits; have one before its answer.
+
+        Code that has ended or is being cancelled is not kept waiting for one.
+        """
+
+        active = self._code_running.get(claim_id)
+        if active is None:
+            yield
+            return
+        call = object()
+        handled = False
+
+        def waits() -> None:
+            # What this call started can outlive it and wait on.
+            if not handled:
+                active.waiting.add(call)
+                self._leave_place_unless_working()
+
+        try:
+            with bind_wait_for_others(waits):
+                yield
+            if active.waiting == {call}:
+                stops = (active.cancel_requested, code_end)
+                async with _unless(*(stop for stop in stops if stop is not None)):
+                    await self._take_place()
+                    active.waiting.discard(call)
+        finally:
+            handled = True
+            active.waiting.discard(call)
+            self._leave_place_unless_working()
+
     async def _run_code(
         self, active: _RunningCode, submission: CodeRunSubmission
     ) -> None:
@@ -1844,6 +1903,7 @@ class ContextLanes:
                 )
         finally:
             self._code_running.pop(claim.claim_id, None)
+            self._leave_place_unless_working()
             self._code_ended.set()
             if not settled:
                 # The process may still be running this CodeRun's code, so it

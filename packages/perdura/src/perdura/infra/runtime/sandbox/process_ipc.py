@@ -11,7 +11,7 @@ import asyncio
 import dataclasses
 import os
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from enum import Enum
 from functools import partial
@@ -85,6 +85,12 @@ from pydantic import (
 if TYPE_CHECKING:
     from perdura.abi.execution.sandbox import OnSyscallCallback
     from perdura.infra.runtime.sandbox.process import SandboxProcess
+
+# Surrounds the handling of one call: the claim of its code, and what is set once
+# that code has ended.
+type CallPlace = Callable[
+    [MessageId, anyio.Event | None], AbstractAsyncContextManager[None]
+]
 
 
 @dataclass(frozen=True)
@@ -697,7 +703,12 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                         await _record_carried_facts(
                             proc._on_syscall, request, resolved_writes, source_reads
                         )
-                        reply = await proc._on_syscall(request)
+                        async with (
+                            nullcontext()
+                            if proc._call_place is None
+                            else proc._call_place(MessageId(wire_token), code_end)
+                        ):
+                            reply = await proc._on_syscall(request)
                 except _CarriedFactsNotRecorded as unrecorded:
                     logger.opt(exception=unrecorded).warning(
                         "[SandboxProcess._handle_syscall] what the code did before "
