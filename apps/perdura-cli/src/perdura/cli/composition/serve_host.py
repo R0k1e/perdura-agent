@@ -15,7 +15,7 @@ from perdura.bootstrap.http_server import (
     log_bind_selection,
     run_server_on_hosts,
 )
-from perdura.cli.browser_launch import launch_dashboard_when_ready
+from perdura.cli.browser_launch import launch_dashboard
 from perdura.cli.composition.startup import dashboard_sign_in_url, require_uv_on_path
 from perdura.cli.host_supervisor import HostLaunch
 from perdura.cli.process_logging import configure_process_logging
@@ -110,8 +110,13 @@ def run_application_host(
 
     def publish_bound_port(bound_port: int) -> None:
         log_bind_selection(select_bind_host(port=bound_port))
-        if not check_and_stop:
-            launch_dashboard_when_ready(
+
+    def report_ready(bound_port: int) -> None:
+        _announce_backup(instance_selection.paths.instance_dir)
+        if ready_fd is not None:
+            _report_ready(ready_fd)
+        if issue is None:
+            launch_dashboard(
                 bound_port,
                 sign_in_url=partial(
                     dashboard_sign_in_url,
@@ -120,11 +125,6 @@ def run_application_host(
                 ),
                 open_browser=open_browser,
             )
-
-    def report_ready() -> None:
-        _announce_backup(instance_selection.paths.instance_dir)
-        if ready_fd is not None:
-            _report_ready(ready_fd)
 
     served = run_server_on_hosts(
         listener_hosts(selection.host),

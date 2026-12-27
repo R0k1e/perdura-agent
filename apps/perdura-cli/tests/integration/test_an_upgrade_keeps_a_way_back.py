@@ -1056,8 +1056,10 @@ def test_going_back_ends_and_names_a_failure_that_is_not_the_known_damage(
     assert read_upgrade_restore(source_fixture.instance) is None
 
 
-def _start_and_stop(fixture: SourceFixture) -> str:
-    """One ordinary `perdura start`, stopped once it is ready."""
+def _start_and_stop(
+    fixture: SourceFixture, *, until: bytes = b"ApplicationServices ready"
+) -> str:
+    """One ordinary `perdura start`, stopped once it says ``until``."""
 
     async def run() -> str:
         said = b""
@@ -1082,13 +1084,32 @@ def _start_and_stop(fixture: SourceFixture) -> str:
             assert process.stdout is not None
             async for chunk in process.stdout:
                 said += chunk
-                if b"ApplicationServices ready" in said:
+                if until in said:
                     await process.stdin.aclose()
             await process.wait()
         assert process.returncode == 0, said.decode()
         return said.decode()
 
     return anyio.run(run)
+
+
+def test_a_start_that_converts_says_so_and_then_gives_the_link(
+    source_fixture: SourceFixture,
+) -> None:
+    _previous_format(source_fixture.instance)
+
+    said = _start_and_stop(source_fixture, until=b"#code=")
+    steps = [
+        said.index("backing this Instance up before it is converted"),
+        said.index("converting this Instance: store 1 of "),
+        said.index("ApplicationServices ready"),
+        said.index("/dashboard/ui#code="),
+    ]
+    assert steps == sorted(steps)
+
+    again = _start_and_stop(source_fixture, until=b"#code=")
+    assert "this Instance up before" not in again
+    assert "converting this Instance" not in again
 
 
 def test_a_direct_start_tells_once_of_its_backup_and_a_person_removes_it(

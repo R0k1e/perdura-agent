@@ -556,14 +556,15 @@ def run_server_on_hosts(
     stop_on_stdin_eof: bool,
     check_and_stop: bool = False,
     on_bound: Callable[[int], None] | None = None,
-    on_ready: Callable[[], None] | None = None,
+    on_ready: Callable[[int], None] | None = None,
 ) -> HostServed:
     """Serve until stopped; return the open-check report and any restart reason."""
 
     sockets = bind_listen_sockets(hosts, port=port)
     try:
+        port = sockets[0].getsockname()[1]
         if on_bound is not None:
-            on_bound(sockets[0].getsockname()[1])
+            on_bound(port)
         return anyio.run(
             serve_bound_sockets,
             sockets,
@@ -571,7 +572,7 @@ def run_server_on_hosts(
             shutdown_deadline,
             stop_on_stdin_eof,
             check_and_stop,
-            on_ready,
+            None if on_ready is None else partial(on_ready, port),
         )
     finally:
         for listen_socket in sockets:

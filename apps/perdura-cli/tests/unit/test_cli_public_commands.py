@@ -199,9 +199,6 @@ def test_start_listens_on_the_environment_port_unless_one_is_chosen(
     monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "8137")
     served: list[int] = []
     monkeypatch.setattr(serve_host, "install_faulthandler", lambda: None)
-    monkeypatch.setattr(
-        serve_host, "launch_dashboard_when_ready", lambda *_args, **_options: None
-    )
 
     def serve(_hosts: tuple[str, ...], **options: object) -> HostServed:
         port = options["port"]

@@ -119,7 +119,7 @@ operation and prints the path rather than the value. `perdura plugin-deps instal
 Python dependencies into the Instance, and `perdura plugin-deps status` reports them. Normal request checks use
 the Host's resident credential without file I/O or thread/IPC hops.
 Host startup ensures this token exists before authenticated API admission.
-After HTTP readiness, `perdura start` obtains and prints a single-use Dashboard
+Once the Host is ready, however long a conversion takes, `perdura start` obtains and prints a single-use Dashboard
 sign-in URL and opens it unless `--no-open`. `perdura dashboard` obtains a new
 URL for the selected running Host. Both use the same Bearer-authenticated code
 issuance operation. Browser sessions persist through a Dashboard-only HttpOnly

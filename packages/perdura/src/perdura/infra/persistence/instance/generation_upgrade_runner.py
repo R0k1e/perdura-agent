@@ -135,7 +135,15 @@ def upgrade_message_log_generations(
         raise_store_refusal(instance_root, rejections, superseded)
     records: list[GenerationUpgradeRecord] = []
     not_upgraded: list[InstanceStoreViolation] = []
-    for database_path, generation, plan in upgrade_targets:
+    total = len(upgrade_targets)
+    for position, (database_path, generation, plan) in enumerate(upgrade_targets):
+        # At most one line for each twentieth of them.
+        if position == 0 or position * 20 // total > (position - 1) * 20 // total:
+            logger.info(
+                "[upgrade] converting this Instance: store {} of {}",
+                position + 1,
+                total,
+            )
         if is_context_store_directory(
             instance_root, database_path.parent
         ) and is_unwritten_earlier_store(database_path):

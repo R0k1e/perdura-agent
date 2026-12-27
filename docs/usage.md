@@ -343,7 +343,9 @@ The console shows `INFO` and above. On a healthy start it prints the Dashboard
 address, that the listener is loopback-only (remote access is provided by
 Funnel), one line each for the process boundary, remote access and the
 browser module, and a line that the resident services are ready. Requests,
-model calls, code execution and the sandbox's own progress are not printed. Start with `perdura --debug start` to print everything, including
+model calls, code execution and the sandbox's own progress are not printed. The
+first start of a version that stores an Instance in a new format also says that it
+backs the Instance up and which store of how many it converts. Start with `perdura --debug start` to print everything, including
 each HTTP request, at `DEBUG`. A console line shows an identifier such as the
 Context or Run only when it has one; the Host log file keeps every field.
 

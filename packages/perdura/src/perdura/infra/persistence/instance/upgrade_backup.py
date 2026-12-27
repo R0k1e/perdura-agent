@@ -305,6 +305,7 @@ def back_up_before_conversion(
         return None
     root = inspection.instance_root
     staging = instance_upgrade_backup_staging_root(root)
+    logger.info("[upgrade] backing this Instance up before it is converted")
     try:
         manifest = _publish_backup(
             inspection, staging, product_version=product_version, free_bytes=free_bytes
