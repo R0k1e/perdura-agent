@@ -22,6 +22,7 @@ _REMOVED_KEYS = (
     "strategy_kind",
     "provider_app_config",
     "runtime.syscall_limits",
+    "runtime.execution.code_context_keep_steps",
     "runtime.execution.max_system_recovery_restarts",
     "runtime.execution.compute_stop_grace_seconds",
     "runtime.execution.cancellation_escalation_seconds",

@@ -17,6 +17,7 @@ from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from mcp.server.fastmcp import FastMCP
+from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
@@ -282,3 +283,11 @@ async def test_large_answers_keep_only_the_newest_steps_that_fit(
             await converse(host, context, "Review")
     prefix = _prefix(inference.received_payloads[-1])
     assert [page for page in pages if page.encode() in prefix] == pages[-7:]
+
+
+async def test_host_reads_released_execution_settings(tmp_path: Path) -> None:
+    path = instance_config_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("runtime:\n  execution:\n    code_context_keep_steps: 7\n")
+    async with open_lane_host(tmp_path) as host:
+        assert await permitted_workspace_context(host)
