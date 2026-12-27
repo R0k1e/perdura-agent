@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.cli.version_switch import (
     HostPatience,
     SourceCheckout,
     StepFailed,
     confirm_installed_host,
 )
+from perdura.infra.telemetry.resource_sampler import SAMPLE_INTERVAL_SECONDS
 
 _REPORT = json.dumps(
     {
@@ -110,6 +113,40 @@ def test_a_host_that_works_without_a_word_is_waited_for(
 
     assert looks >= 4
     assert "Context context-two was already unreadable" in capsys.readouterr().err
+
+
+def test_periodic_logging_does_not_keep_a_stalled_update_alive(tmp_path: Path) -> None:
+    patience = HostPatience()
+    samples = int(patience.still_seconds / SAMPLE_INTERVAL_SECONDS)
+    script = "\n".join(
+        f"echo 'A resource sample was not written: unavailable'\n"
+        f"touch {tmp_path}/sample-{step}\n"
+        f"while [ ! -e {tmp_path}/heard-{step} ]; do sleep 0.02; done"
+        for step in range(1, samples + 1)
+    )
+    looks = 0
+
+    def now() -> float:
+        if looks < samples:
+            deadline = monotonic() + RUNTIME_OBSERVATION_BUDGET_SECONDS
+            while not (tmp_path / f"sample-{looks + 1}").exists():
+                assert monotonic() < deadline
+                sleep(0.01)
+        return looks * SAMPLE_INTERVAL_SECONDS
+
+    def idle(_pid: int) -> float:
+        nonlocal looks
+        looks += 1
+        (tmp_path / f"heard-{looks}").touch()
+        return 0.0
+
+    with pytest.raises(StepFailed, match="stood still"):
+        confirm_installed_host(
+            _checkout(tmp_path, f"{script}\nread nothing; exit 1"),
+            tmp_path / "instance",
+            patience=HostPatience(look_seconds=0.02, now=now, processor_seconds=idle),
+        )
+    assert looks == samples
 
 
 def test_a_host_that_stands_still_is_stopped_and_named(tmp_path: Path) -> None:

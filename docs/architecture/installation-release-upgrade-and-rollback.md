@@ -511,9 +511,10 @@ unfinished snapshot exists. Otherwise the switch uses the existing transaction:
    and an upgrade step that fails on a store without damage. This relief starts
    with the version that brought it: an earlier version that runs the switch
    refuses to take the snapshot of an Instance with a damaged Context store. The switch is confirmed
-   only when it exits 0. While the Host writes to its log or uses the processor, the
-   command waits and shows the progress of a conversion; one that ends, or does
-   neither for ten minutes, fails the step. Every later version keeps this option, because the
+   only when it exits 0. The command shows marked conversion progress. Each progress
+   report or ten seconds of Host CPU time starts a new ten-minute wait. If neither
+   arrives before the wait expires, the command stops the Host and fails the step.
+   Every later version keeps this option, because the
    version that runs a switch confirms the version it installs through it.
 4. When a step fails or the person interrupts it, the snapshot is restored
    (journal sidecars removed, each store atomically replaced), the checkout

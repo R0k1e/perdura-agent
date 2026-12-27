@@ -146,8 +146,8 @@ def _processor_seconds(pid: int) -> float:
 class HostPatience:
     """When the Host of a check counts as standing still.
 
-    It has then neither written a line nor used ``work_seconds`` of processor for
-    ``still_seconds``. One that only waits uses less than a second in that time.
+    It has then neither reported conversion progress nor used ``work_seconds``
+    of processor time for ``still_seconds``.
     """
 
     still_seconds: float = 600.0
@@ -292,7 +292,7 @@ def _log_tail(log_path: Path) -> str:
 async def _wait_while_it_goes_on(
     process: Process, log_path: Path, patience: HostPatience
 ) -> bool:
-    """Wait for the end of a Host that speaks or works; False if it stands still."""
+    """Wait for the Host to finish, returning False if it stands still."""
 
     heard_at = patience.now()
     worked = 0.0
@@ -300,13 +300,14 @@ async def _wait_while_it_goes_on(
         while process.returncode is None:
             with anyio.move_on_after(patience.look_seconds):
                 await process.wait()
-            lines = said.readlines()
-            for line in lines:
+            progressed = False
+            for line in said.readlines():
                 _, marked, progress = line.partition(UPGRADE_PROGRESS_MARK)
                 if marked:
+                    progressed = True
                     _say(progress.rstrip())
             work = patience.processor_seconds(process.pid)
-            if lines or work - worked >= patience.work_seconds:
+            if progressed or work - worked >= patience.work_seconds:
                 heard_at = patience.now()
                 worked = work
             elif patience.now() - heard_at >= patience.still_seconds:
