@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "an-inference-admitted-again-keeps-its-record"
+
+[change.source]
+kind = "human_direction"
+summary = "An Inference that takes what arrived before its first request is admitted again, and its record is then built anew. A released Run that goes on after the upgrade loses which Run it was, what the upgrade found of it, when it started and its name."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-27
+statement = "The owner authorized the core closure this change belongs to. On 2026-12-27 the coordinating Agent, not the owner, asked for this repair."
+
+[change.contract]
+version = 1
+approved_base = "38f10a37ca4c8f42b967a2cf843ecb258a70d508" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A second admission changes what the Inference answers and keeps the rest of its stored record."
+acceptance = ["With the same leading input only the inputs beside it change.", "A released Run keeps its identity, its state at the upgrade, its start and its name, on a real Host and with a message that arrives while the prompt is built.", "Each Skill of one Inference is activated once."]
+
+[change.contract.autonomy]
+allowed = ["Choose the form of the second admission", "Choose which fields the leading input decides"]
+requires_confirmation = ["Changing which input leads an Inference"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Show the loss on released stores, then write the second admission as the stored record with its inputs changed."
