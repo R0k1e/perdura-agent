@@ -54,7 +54,7 @@ class _Host:
         self._closing = False
         self._abandoned_waits: dict[str, anyio.Event] = {}
         self._code_run_ends: dict[str, anyio.Event] = {}
-        self._code_run_syscalls: dict[str, set[asyncio.Task[None]]] = {}
+        self._code_run_handlers: dict[str, set[asyncio.Task[None]]] = {}
         self._code_run_send_places = {code: SendPlaces() for code in codes}
         self._code_run_submissions = {
             code: SandboxSubmission(
