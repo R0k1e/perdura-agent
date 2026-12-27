@@ -12,9 +12,12 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.resident_contexts import returned, until
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from helpers.usage_outputs import cli_usage_outputs, priced_inference
 from perdura.abi.json import is_string_object_dict
+from perdura.kernel.context.rows import INFERENCE
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
@@ -47,6 +50,12 @@ open_work = await work.create("Audit Q4 numbers")""",
                 "Create state and finish.",
             )
             context_id = result.context_id
+            await until(
+                host,
+                ContextId(context_id),
+                lambda rows: returned(rows) and len(rows.all(INFERENCE)) == 2,
+                "the end of the inference that the reminder starts",
+            )
             inferences_resp = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id}/inferences"
             )

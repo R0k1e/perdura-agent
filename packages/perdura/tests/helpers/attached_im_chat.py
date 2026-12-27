@@ -40,6 +40,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
     local_launch_effect,
 )
 
+_FIRST_CHAT_MESSAGE = "Discover this chat"
+
 
 @dataclass(frozen=True)
 class AttachedChat:
@@ -140,8 +142,10 @@ async def attach_chat(
         headers=headers("configure-feishu", "configure-feishu"),
     )
     assert configured.status_code == 200, configured.text
+    # The workspace is given this message once its code has attached the chat.
+    inference.answer_when(_FIRST_CHAT_MESSAGE, "Noted.")
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        await transport.message("discover-chat", "Discover this chat")
+        await transport.message("discover-chat", _FIRST_CHAT_MESSAGE)
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
             instructions="Bind the requester conversation, then finish",
