@@ -101,13 +101,13 @@ from perdura.infra.transport.gateway.webhook.constants import _WEAK_SECRET_VALUE
 from perdura.infra.transport.gateway.webhook.schemes import webhook_scheme_row
 from perdura.kernel.context.events.commands import (
     cancel_subscription_command,
+    ended_before_cancel,
     first_event_timer_due,
     resume_subscription_command,
 )
 from perdura.kernel.context.events.models import (
     EventSubscriptionNotOwned,
     EventSubscriptionRecord,
-    RuntimeSubscriptionNotCancellable,
 )
 from perdura.kernel.context.events.registration import (
     refuse_personal_source,
@@ -345,17 +345,7 @@ class RunEventOperations:
             subscription_id = registered_subscription_id(str(self.context.operation_id))
         elif isinstance(request, EventCancelRequest):
             subscription_id = request.subscription_id
-            owned = self._owned_subscription(subscription_id)
-            damaged = isinstance(owned, StoredRowInvalid)
-            if (
-                not damaged
-                and owned.subscription.origin is EventSubscriptionOrigin.RUNTIME
-            ):
-                raise RuntimeSubscriptionNotCancellable(subscription_id)
-            if not damaged and owned.status not in {
-                EventSubscriptionStatus.ACTIVE,
-                EventSubscriptionStatus.PAUSED,
-            }:
+            if ended_before_cancel(self._owned_subscription(subscription_id)):
                 cancelled = False
             else:
                 command = self._event_command(

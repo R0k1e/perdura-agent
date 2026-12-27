@@ -18,9 +18,39 @@ from perdura.abi.plugin.configuration import (
 from perdura.abi.plugin.configuration_port import PluginConfigService
 from perdura.abi.plugin.manifest import PluginConfigSpec, PluginManifest
 from perdura.abi.plugin.security import OpaqueSecretRef
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter, field_validator
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
+
+
+class ProviderAppConfigDefinition(BaseModel):
+    """The configuration payload of one Provider, as a package of v0.1.4 states it.
+
+    No Host interface takes one; a package declares its configuration with its
+    config surface.
+    """
+
+    model_config = ConfigDict(
+        frozen=True,
+        extra="forbid",
+        arbitrary_types_allowed=True,
+    )
+
+    provider_id: str
+    payload_model: type[BaseModel]
+    static_paths: tuple[str, ...]
+    secret_paths: tuple[str, ...]
+
+    @field_validator("provider_id")
+    @classmethod
+    def _validate_provider_id(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized or "." in normalized:
+            raise ValueError(
+                "ProviderAppConfigDefinition.provider_id: expected one non-empty "
+                f"path segment; received provider_id={value!r}"
+            )
+        return normalized
 
 
 @dataclass(frozen=True)
@@ -145,4 +175,5 @@ class PluginConfigProvider(RegisteredPluginConfigProvider):
 
 __all__ = [
     "PluginConfigProvider",
+    "ProviderAppConfigDefinition",
 ]

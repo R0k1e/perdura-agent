@@ -105,6 +105,8 @@ await suspend()""",
 _SETTLE_AND_STOP_PROGRAM = execute_python_turn(
     "Showing the challenge, then stopping the session.",
     """challenge = await setup_handle
+# The name a package of v0.1.4 reads the same answer by.
+assert await setup_handle.get() == challenge
 settlement_handle = await setup_handle.settle().handle()
 first_cancel = await settlement_handle.cancel()
 second_cancel = await settlement_handle.cancel()

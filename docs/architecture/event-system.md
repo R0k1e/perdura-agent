@@ -325,6 +325,17 @@ nothing and answers `already_ended`. The cancellation decides against the
 committed row, not the caller's read: a timer whose last firing commits between
 the two is still cancelled.
 
+Personal ends a subscription of a workspace with
+`AgentHandle.cancel_subscription(subscription_id)`, by the same command and with
+the same answer. A subscription that the runtime set up for its own work is not
+the user's to cancel and is refused.
+
+The Handle's `history(limit=, before=)` lists the runs of the one subscription,
+the newest `limit` of them in order of time. Each names the firing's Message and
+time and what the code or the released command it ran came to. It reads the
+Context's Event state and CodeRuns through the query `me.history` uses;
+`me.history` itself does not select by subscription.
+
 A subscription states who set it up: `EventSubscription.origin` is `agent` for
 one an Agent's `events.subscribe` registered and `runtime` for one the runtime
 registered for a Context. Upgraded stores can retain former default instruction

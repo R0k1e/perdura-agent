@@ -1111,6 +1111,9 @@ delivered, whoever gave that work, and only the Agent that opened it may call
 them. fetch copies the stored version, not the live file, through the Host
 download authority: by default into `me.agentdir/downloads`, with a numbered
 suffix when the name is taken. The other Agent's directories stay closed.
+`capabilities()` answers what `me.capabilities()` tells that Agent itself, also
+only for the Agent that opened it. In Personal, `cancel_subscription(id)` ends
+an active subscription of a workspace; `state()` lists the ids.
 Its `search`, which `me.context.search` uses, reads the Context's recorded
 history, including native Inferences and CodeRuns and retained historical
 Step records, through the Context's history query authority.

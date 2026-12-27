@@ -20,6 +20,7 @@ from perdura.primitive.identities import (
     PluginVersion,
     RunId,
     SecretName,
+    SubscriptionId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -161,6 +162,9 @@ class ContextHistoryRequest(ContextTargetRequest):
     work_item_id: WorkItemId | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None
     )
+    subscription_id: SubscriptionId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The exact records some context entries cite, by their sources: message,
     # CodeRun, inference or WorkItem ids. Read alone, not with a cursor.
     refs: tuple[str, ...] = Field(
@@ -252,6 +256,10 @@ class ContextReviseRequest(ContextTargetRequest):
         return self
 
 
+class ContextSubscriptionRequest(ContextTargetRequest):
+    subscription_id: SubscriptionId
+
+
 class ContextSecretRequest(ContextTargetRequest):
     name: SecretName
 
@@ -304,6 +312,7 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.REGISTER_MCP_SERVER: ContextRegisterMcpServerRequest,
     ContextHostOperation.RENAME: ContextRenameRequest,
     ContextHostOperation.REVISE: ContextReviseRequest,
+    ContextHostOperation.CANCEL_SUBSCRIPTION: ContextSubscriptionRequest,
     ContextHostOperation.DELETE: ContextTargetRequest,
     ContextHostOperation.DELETE_SECRET: ContextSecretRequest,
     ContextHostOperation.INSTANCE_DELETE_SECRET: InstanceSecretRequest,

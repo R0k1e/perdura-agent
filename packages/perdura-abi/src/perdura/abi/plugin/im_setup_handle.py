@@ -122,6 +122,11 @@ class IMSetupHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
             validate_json_object_projection(committed, location="IMSetupHandle.get")
         ).model_dump(mode="json")
 
+    async def get(self) -> object:
+        """Await this Handle, as a package of v0.1.4 does."""
+
+        return await self
+
     class settle(HandleTool):
         async def __call__(self) -> IMSetupHandle:
             handle = _require_setup_handle(self._handle, method="settle")

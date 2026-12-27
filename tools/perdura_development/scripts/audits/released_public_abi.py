@@ -1,19 +1,26 @@
-"""Single loader and AST validator for the shared released public ABI list.
+"""The released public ABI that no unused-code check may report.
 
 Both `.github/ci/checks/check_unused_callables.py` and
-`tools/perdura_development/scripts/audits/audit_abi_reachability.py` read the
-same explicit list at `.github/ci/checks/released_public_abi.toml`. Wildcards
-are refused, and every entry is verified against the target module's AST.
+`tools/perdura_development/scripts/audits/audit_abi_reachability.py` read it
+here. The Plugin interface comes whole from the stored reading of the release's
+own source, `released_plugin_interface.json`; a test holds every name of it in
+the present modules. Symbols of other modules are listed one by one in
+`released_public_abi.toml`. Wildcards are refused there, and every entry is
+verified against the target module's AST.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 RELEASED_PUBLIC_ABI_RELPATH = Path(".github/ci/checks/released_public_abi.toml")
+RELEASED_PLUGIN_INTERFACE_RELPATH = Path(
+    ".github/ci/checks/released_plugin_interface.json"
+)
 _ABI_PREFIX = "packages/perdura-abi/src/perdura/abi/"
 _WILDCARD_CHARS = frozenset("*?[]")
 
@@ -113,11 +120,30 @@ def _parse_entry(raw: str) -> tuple[ReleasedAbiEntry | None, str | None]:
     ), None
 
 
+def _plugin_interface_entries(repository: Path) -> tuple[ReleasedAbiEntry, ...]:
+    reading_path = repository / RELEASED_PLUGIN_INTERFACE_RELPATH
+    if not reading_path.exists():
+        return ()
+    reading = json.loads(reading_path.read_text(encoding="utf-8"))
+    return tuple(
+        ReleasedAbiEntry(
+            raw=f"{path}:{symbol}{'' if member is None else f'.{member}'}",
+            relative_path=path,
+            symbol=symbol,
+            member=member,
+        )
+        for path, names in reading["modules"].items()
+        for symbol, declared in names.items()
+        for member in (None, *(declared if isinstance(declared, dict) else ()))
+    )
+
+
 def load_released_public_abi(repository: Path) -> ReleasedPublicAbi:
-    """Load and AST-verify `.github/ci/checks/released_public_abi.toml`."""
+    """The Plugin interface as released, and the AST-verified list of the rest."""
+    interface = _plugin_interface_entries(repository)
     list_path = repository / RELEASED_PUBLIC_ABI_RELPATH
     if not list_path.exists():
-        return ReleasedPublicAbi(entries=(), errors=())
+        return ReleasedPublicAbi(entries=interface, errors=())
     with list_path.open("rb") as handle:
         document = tomllib.load(handle)
 
@@ -190,4 +216,4 @@ def load_released_public_abi(repository: Path) -> ReleasedPublicAbi:
                     continue
             entries.append(parsed)
 
-    return ReleasedPublicAbi(entries=tuple(entries), errors=tuple(errors))
+    return ReleasedPublicAbi(entries=(*interface, *entries), errors=tuple(errors))

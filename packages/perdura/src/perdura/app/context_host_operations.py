@@ -22,6 +22,7 @@ from perdura.abi.execution.context_operations import (
     ContextSearchRequest,
     ContextSecretRequest,
     ContextStoreSecretRequest,
+    ContextSubscriptionRequest,
     ContextTargetRequest,
     DeliveredFile,
     context_caller,
@@ -596,6 +597,14 @@ class ContextHostOperations:
                     context_id=request.context_id,
                     arguments=arguments,
                     instructions=request.instructions,
+                )
+            case ContextHostOperation.CANCEL_SUBSCRIPTION:
+                request = require_context_request(request, ContextSubscriptionRequest)
+                return await self._workspaces.cancel_subscription(
+                    caller,
+                    context_id=request.context_id,
+                    subscription_id=request.subscription_id,
+                    arguments=arguments,
                 )
             case ContextHostOperation.DELETE_SECRET:
                 request = require_context_request(request, ContextSecretRequest)

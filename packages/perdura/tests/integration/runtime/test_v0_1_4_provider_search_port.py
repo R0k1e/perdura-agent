@@ -137,4 +137,5 @@ Path("report.json").write_text(json.dumps(report), encoding="utf-8")
     assert report.pop("product") == ["https://search.example/result"]
     assert set(report) == set(_WAYS)
     assert not [way for way, answer in report.items() if answer["sent"]], report
+    assert report["own_call"]["reached"] == "bind", report
     assert len(sent) == 1 and "the product's own search" in sent[0]

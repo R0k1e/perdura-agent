@@ -167,18 +167,9 @@ class LocalContextExecutionAccess:
         )
         if isinstance(operation, ContextHostOperation):
             availability = registry.resolve_syscall_availability(operation.value)
-            if availability is None and operation is ContextHostOperation.CAPABILITIES:
-                # Only `me` calls it, and only for the caller's own Context.
-                allowed = (
-                    arguments.get("context_id", caller.context_id) == caller.context_id
-                )
-            else:
-                allowed = availability is not None and availability.allows(
-                    configuration.layer,
-                    caller=caller.context_id,
-                    arguments=arguments,
-                )
-            if not allowed:
+            if availability is None or not availability.allows(
+                configuration.layer, caller=caller.context_id, arguments=arguments
+            ):
                 raise ContextAccessDenied(
                     "Context operation is not available to this caller and target"
                 )

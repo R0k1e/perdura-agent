@@ -112,6 +112,11 @@ class IMActivationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
             )
         ).model_dump(mode="json")
 
+    async def get(self) -> object:
+        """Await this Handle, as a package of v0.1.4 does."""
+
+        return await self
+
 
 def build_activation_handle(result: JsonObject) -> IMActivationHandle:
     """Build the Handle from what the activation kernel operation answered."""

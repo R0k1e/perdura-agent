@@ -17,6 +17,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_execution_port import ContextExecutionAccess
@@ -26,11 +27,17 @@ from perdura.app.reclaimed_workspace_reopening import (
     reaching,
 )
 from perdura.kernel.context.display_title import project_context_title
+from perdura.kernel.context.events.commands import (
+    cancel_subscription_command,
+    ended_before_cancel,
+)
+from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
 from perdura.kernel.context.now import ContextNow
+from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
     ContextDirectory,
@@ -183,6 +190,43 @@ class ContextAgentWorkspaces:
         return await deliver_to_workspace(
             self._coordinator.hold, self._senders(caller), admit, deliver
         )
+
+    async def cancel_subscription(
+        self,
+        caller: ContextCaller,
+        *,
+        context_id: ContextId,
+        subscription_id: SubscriptionId,
+        arguments: JsonObject,
+    ) -> JsonObject:
+        """Cancel a subscription of the workspace, as the person's cancel does."""
+
+        operation = ContextHostOperation.CANCEL_SUBSCRIPTION
+        async with self._coordinator.hold():
+            await self._access.validate_call(caller, operation, arguments)
+            require_personal_workspace(self._directory(), caller, context_id)
+            await self._access.target(caller, context_id, FileAccess.READ_ONLY)
+            record = await self._access.read(
+                context_id, lambda rows: readable_subscription(rows, subscription_id)
+            )
+            if record is None:
+                raise LookupError(
+                    f"This workspace has no subscription {subscription_id!r}; "
+                    "its state() lists active_subscriptions"
+                )
+            ended = ended_before_cancel(record)
+            if not ended:
+                await self._access.submit_target(
+                    caller,
+                    context_id,
+                    cancel_subscription_command(
+                        _command_id(f"context.{operation.value}", caller, context_id),
+                        subscription_id,
+                        self._clock(),
+                    ),
+                )
+        state = ControlState.ALREADY_ENDED if ended else ControlState.CANCELLED
+        return {"subscription_id": str(subscription_id), **control_status(state)}
 
     async def deletion_target(
         self, caller: ContextCaller, *, context_id: ContextId

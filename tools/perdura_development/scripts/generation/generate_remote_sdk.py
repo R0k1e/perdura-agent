@@ -14,10 +14,12 @@ from typing import Literal, get_args, get_origin
 from datamodel_code_generator import DataModelType, InputFileType, generate
 from datamodel_code_generator.format import CodeFormatter, Formatter
 from datamodel_code_generator.types import PythonVersion
+from perdura.abi.json import JsonObject, JsonScalar
 from perdura.abi.plugin.events import FileEventSource
 from perdura.abi.plugin.interaction_protocol import CollectSecretRequest
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import PermissionActionKind, PermissionObjectKind
+from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.contracts.public.problem import RemoteProblemRefusal
 from pydantic import TypeAdapter
 
@@ -46,6 +48,12 @@ EXTERNAL_JSON_SCHEMA_REFERENCES = frozenset(
         "#/components/schemas/JsonValue",
     }
 )
+GENERAL_SDK_TYPES: dict[str, object] = {
+    "CostBasis": CostBasis,
+    "JsonObject": JsonObject,
+    "JsonScalar": JsonScalar,
+    "UsageMetrics": UsageMetrics,
+}
 EXTERNAL_JSON_SCHEMA_NAMES = tuple(
     reference.rsplit("/", maxsplit=1)[-1]
     for reference in sorted(EXTERNAL_JSON_SCHEMA_REFERENCES)
@@ -432,6 +440,39 @@ def _replace_discriminator_literals(
     return transformed
 
 
+def _without_null_defaults(value: object) -> object:
+    """The schema as the Public document states one: a null default is left out."""
+
+    if isinstance(value, list):
+        return [_without_null_defaults(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _without_null_defaults(item)
+        for key, item in value.items()
+        if key != "default" or item is not None
+    }
+
+
+def _general_schemas() -> dict[str, object]:
+    """The released general types, from the types the product uses.
+
+    No Public operation names them, so the Public document does not hold them.
+    """
+
+    mode: Literal["serialization"] = "serialization"
+    _references, document = TypeAdapter.json_schemas(
+        [(name, mode, TypeAdapter(kind)) for name, kind in GENERAL_SDK_TYPES.items()],
+        ref_template="#/components/schemas/{model}",
+    )
+    definitions = TypeAdapter(dict[str, object]).validate_python(document["$defs"])
+    return {
+        name: _replace_external_json_schemas(_without_null_defaults(definition))
+        for name, definition in definitions.items()
+        if name not in EXTERNAL_JSON_SCHEMA_NAMES
+    }
+
+
 def _render_models(schema: dict[str, object]) -> str:
     normalized = TypeAdapter(dict[str, object]).validate_python(
         _replace_external_json_schemas(schema)
@@ -440,6 +481,7 @@ def _render_models(schema: dict[str, object]) -> str:
         normalized["components"]
     )
     schemas = TypeAdapter(dict[str, object]).validate_python(components["schemas"])
+    schemas.update(_general_schemas())
     missing = tuple(name for name in EXTERNAL_JSON_SCHEMA_NAMES if name not in schemas)
     if missing:
         raise ValueError(

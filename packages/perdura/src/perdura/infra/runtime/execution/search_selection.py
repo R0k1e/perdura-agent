@@ -71,6 +71,7 @@ from perdura.kernel.context.resolution import (
     ContextLineage,
 )
 from perdura.kernel.instance.rows import InstanceRows
+from perdura.primitive.identities import OperationId
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,10 @@ class _PreparedProviderSearch:
         [str, int, LocalDeadline | None],
         Awaitable[tuple[ProviderSearchRow, ...]],
     ] = field(repr=False)
+
+    def bind(self, operation_id: OperationId) -> PreparedProviderSearchPort:
+        del operation_id
+        return self
 
     async def invoke(
         self, query: str, num_results: int, deadline: LocalDeadline | None

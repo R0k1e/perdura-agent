@@ -12,7 +12,11 @@ from typing import ClassVar, Literal
 
 from perdura.abi.context_observation import UnreadableSubscription
 from perdura.abi.execution.code_run_notify import CodeRunNotify
-from perdura.abi.execution.current_context import get_sandbox_ctx_optional
+from perdura.abi.execution.context_operation_names import ContextHostOperation
+from perdura.abi.execution.current_context import (
+    get_sandbox_ctx,
+    get_sandbox_ctx_optional,
+)
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject, project_boundary_models, validate_json_value
@@ -45,6 +49,7 @@ from perdura.abi.tool.availability import (
     WORKERS_ONLY,
     CallableAvailability,
 )
+from perdura.abi.tool.context_history import read_context_history
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import (
     Tool,
@@ -192,6 +197,23 @@ class EventSubscriptionHandle(BaseHandle):
                 kernel_ops=frozenset({_RESUME_OP}),
                 result_authority=MessageAuthority.RUNTIME,
             ),
+            handle_method_contract(
+                "history",
+                description=(
+                    "List what this subscription's firings ran, the newest "
+                    "limit of them; pass next_before as before for older ones. "
+                    "An item has fired_message_id, fired_at, status, result and "
+                    "error, with the code_run_id and code of its action; "
+                    "me.history(refs=[code_run_id]) reads all of one. A firing "
+                    "without an action wakes you and ran nothing."
+                ),
+                signature="async def history(*, limit: int = 50, before: str | None = None) -> dict[str, object]",
+                executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
+                return_kind=ToolReturnKind.VALUE,
+                gist=ToolGist.VALUE,
+                kernel_ops=frozenset({ContextHostOperation.HISTORY.value}),
+                result_authority=MessageAuthority.RUNTIME,
+            ),
         ),
     )
 
@@ -248,6 +270,20 @@ class EventSubscriptionHandle(BaseHandle):
             return SubscriptionResumedView.model_validate(
                 {"status": result.get("status")}
             ).model_dump(mode="json")
+
+    class history(HandleTool):
+        async def __call__(
+            self, *, limit: int = 50, before: str | None = None
+        ) -> JsonObject:
+            handle = self._handle
+            if not isinstance(handle, EventSubscriptionHandle):
+                raise TypeError("history requires a subscription Handle")
+            return await read_context_history(
+                get_sandbox_ctx().context_id,
+                limit=limit,
+                before=before,
+                subscription_id=handle.subscription_id,
+            )
 
     class unsubscribe(HandleTool):
         async def __call__(self) -> JsonObject:

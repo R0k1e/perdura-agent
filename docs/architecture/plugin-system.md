@@ -471,6 +471,13 @@ is a warning of admission, and the package is accepted. The Plugin detail page
 shows the same for a catalogued package, also for one an
 earlier version admitted.
 
+No name, member or parameter that a release published in `perdura.abi.plugin`
+disappears from it. `.github/ci/checks/released_plugin_interface.json` is the
+reading of the release's own source, written by
+`read_released_plugin_interface.py` and never by hand.
+`test_released_plugin_interface.py` compares the present modules with it, and
+the two checks for unused public code leave every name of the reading alone.
+
 An operation name belongs to Perdura when a package it ships declares it. The
 nearest owner of a name answers its calls, so another package that declares such
 a name would do the work of Perdura in its place without anyone being told.

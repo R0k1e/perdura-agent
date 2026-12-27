@@ -34,6 +34,7 @@ class ContextHostOperation(StrEnum):
     # Personal's operations on a workspace it reaches through its AgentHandle.
     RENAME = "agents.rename"
     REVISE = "agents.revise"
+    CANCEL_SUBSCRIPTION = "agents.cancel_subscription"
     DELETE = "agents.delete"
     DELETE_SECRET = ".".join(("workspace", "secrets", "delete"))
     # Personal's operations on the instance, each behind the person's card.

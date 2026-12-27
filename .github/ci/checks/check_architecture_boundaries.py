@@ -514,7 +514,7 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
-        4,
+        6,
         "external-protocol",
     ),
 }

@@ -32,6 +32,12 @@ from perdura.kernel.context.code_run_state import (
     CodeRunFigures,
     CodeRunId,
 )
+from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.events.projections import occurrences
+from perdura.kernel.context.events.released_commands import (
+    command_end,
+    released_command,
+)
 from perdura.kernel.context.observation_rows import (
     context_read_observation,
     with_recorded_result,
@@ -45,6 +51,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     WORK_ITEM,
 )
+from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.submitted_code import code_of
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.end_rows import last_end
@@ -64,6 +71,8 @@ from perdura.primitive.identities import (
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
+# What a run is called that has not ended.
+_RUNNING = "running"
 
 
 class ContextAgentReads:
@@ -223,6 +232,69 @@ class ContextHistoryPage:
         return response
 
 
+def _firing_item(
+    rows: RowReader, fired: EventOccurrence | StoredRowInvalid
+) -> JsonObject | None:
+    """What one firing ran and how it ended, None when it ran nothing."""
+
+    if isinstance(fired, StoredRowInvalid):
+        return {"fired_message_id": fired.key, "unreadable": str(fired)}
+    ran: JsonObject
+    if (command := released_command(rows, fired)) is not None:
+        outcome, error = command_end(command)
+        ran = {
+            "result": None if command.result is None else command.result.value,
+            "error": error,
+            "status": _RUNNING if outcome is None else outcome.value,
+        }
+    elif (ended := ended_or_unreadable(rows, fired.code_run_id)) is not None:
+        ran = _history_item(rows, ended)
+    elif rows.get(CODE_RUN_RECORD, str(fired.code_run_id)) is not None:
+        ran = {
+            "code_run_id": fired.code_run_id,
+            "code": code_of(rows, fired.code_run_id),
+            "status": _RUNNING,
+        }
+    else:
+        return None
+    return {
+        "fired_message_id": fired.message_id,
+        "fired_at": float(fired.occurred_at),
+        **ran,
+    }
+
+
+def _firings_page(
+    rows: RowReader,
+    subscription_id: SubscriptionId,
+    *,
+    limit: int,
+    before: MessageId | None,
+) -> ContextHistoryPage:
+    """The last firings of a subscription before one of them, that ran something."""
+
+    found: list[JsonObject] = []
+    while len(found) <= limit:
+        page = occurrences(
+            rows, subscription_id=subscription_id, before=before, limit=limit
+        )
+        if not page:
+            break
+        for fired in page:
+            before = MessageId(
+                fired.key if isinstance(fired, StoredRowInvalid) else fired.message_id
+            )
+            if (item := _firing_item(rows, fired)) is not None:
+                found.append(item)
+    shown = found[:limit]
+    return ContextHistoryPage(
+        items=list(reversed(shown)),
+        next_before=MessageId(str(shown[-1]["fired_message_id"]))
+        if len(found) > limit
+        else None,
+    )
+
+
 def _ref_record(rows: RowReader, ref: str, reader: InputReader) -> JsonObject:
     """The exact record one context-entry source names, or that it is damaged."""
 
@@ -331,6 +403,7 @@ async def context_execution_history(
     step_seq: int | None = None,
     before: MessageId | None = None,
     work_item_id: WorkItemId | None = None,
+    subscription_id: SubscriptionId | None = None,
     refs: tuple[str, ...] = (),
     timezone_name: str | None,
 ) -> ContextHistoryPage:
@@ -356,6 +429,13 @@ async def context_execution_history(
             ]
         )
 
+    if subscription_id is not None:
+        return await reads.read(
+            context_id,
+            lambda rows: _firings_page(
+                rows, subscription_id, limit=limit, before=before
+            ),
+        )
     return await reads.read(
         context_id,
         partial(_history_page, limit=limit, before=before, work_item_id=work_item_id),

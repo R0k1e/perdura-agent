@@ -28,6 +28,7 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.secret_input import SecretInput
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -209,6 +210,24 @@ class ChannelMessageOriginView(BaseModel, frozen=True):
     inference_id: InferenceAddress | None
     code_run_id: str
 
+    @property
+    def kind(self) -> CommunicationOriginKind:
+        """The kind a package of v0.1.4 tells origins apart by."""
+
+        return CommunicationOriginKind.STEP
+
+    @property
+    def run_id(self) -> RunId:
+        """The Run a package of v0.1.4 reads: the Inference, or the code itself."""
+
+        return RunId(str(self.inference_id or self.code_run_id))
+
+    @property
+    def step_id(self) -> StepId:
+        """The Step a package of v0.1.4 reads: the CodeRun."""
+
+        return StepId(self.code_run_id)
+
 
 class ChannelMessageMeta(BaseModel, frozen=True):
     name: str
@@ -219,6 +238,17 @@ class ChannelMessageMeta(BaseModel, frozen=True):
     origin: ChannelMessageOriginView | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def _read_step_origin(cls, value: object) -> object:
+        if not isinstance(value, CommunicationOrigin | OperationCommunicationOrigin):
+            return value
+        return ChannelMessageOriginView(
+            context_id=value.context_id,
+            inference_id=InferenceAddress(str(value.run_id)),
+            code_run_id=str(value.step_id),
+        )
 
 
 class AddressableCommunicationOrigin(BaseModel, frozen=True, extra="forbid"):
@@ -234,6 +264,34 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
     origin: AddressableCommunicationOrigin | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
+
+
+class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
+    """A delivery as a package of v0.1.4 reads it: an Inference is its Run and Step."""
+
+    context_id: ContextId
+    run_id: RunId
+    phase: RunInboxDeliveryPhase
+    step_id: StepId | None
+    # The receiving Run failed and nothing will replace it by itself, so the
+    # Message it took in stays answered by that failure.
+    run_failed: bool
+
+    @model_validator(mode="after")
+    def _validate_phase_step(self) -> Self:
+        if self.phase is RunInboxDeliveryPhase.PENDING:
+            if self.step_id is not None:
+                raise ValueError(
+                    "ChannelRunInboxDeliveryView: pending delivery forbids step_id; "
+                    f"run_id={self.run_id!r} step_id={self.step_id!r}"
+                )
+            return self
+        if self.step_id is None:
+            raise ValueError(
+                "ChannelRunInboxDeliveryView: reserved or consumed delivery requires "
+                f"step_id; run_id={self.run_id!r} phase={self.phase.value!r}"
+            )
+        return self
 
 
 class ChannelInferenceInboxDeliveryPhase(StrEnum):
@@ -271,6 +329,43 @@ class ChannelInferenceInboxDeliveryView(BaseModel, frozen=True):
         if receivers != (1 if consumed else 2):
             raise ValueError("Only a consumed delivery names its one receiver")
         return self
+
+    def as_run_delivery(self) -> ChannelRunInboxDeliveryView:
+        """This delivery as a package of v0.1.4 reads it."""
+
+        phase = RunInboxDeliveryPhase(self.phase.value)
+        return ChannelRunInboxDeliveryView(
+            context_id=self.context_id,
+            run_id=RunId(str(self.inference_id)),
+            phase=phase,
+            step_id=None
+            if phase is RunInboxDeliveryPhase.PENDING
+            else StepId(str(self.read_by_inference_id or self.inference_id)),
+            run_failed=self.inference_failed,
+        )
+
+
+class _PackageBuiltDelivery(ChannelInferenceInboxDeliveryView):
+    """A delivery a package of v0.1.4 built, which reads back as it was built."""
+
+    built: ChannelRunInboxDeliveryView = Field(exclude=True)
+
+    @classmethod
+    def of(cls, delivery: ChannelRunInboxDeliveryView) -> Self:
+        consumed = delivery.phase is RunInboxDeliveryPhase.CONSUMED
+        return cls(
+            context_id=delivery.context_id,
+            inference_id=InferenceAddress(str(delivery.run_id)),
+            phase=ChannelInferenceInboxDeliveryPhase(delivery.phase.value),
+            read_by_inference_id=InferenceAddress(str(delivery.step_id))
+            if consumed
+            else None,
+            inference_failed=delivery.run_failed,
+            built=delivery,
+        )
+
+    def as_run_delivery(self) -> ChannelRunInboxDeliveryView:
+        return self.built
 
 
 class ChannelMessageDataKind(StrEnum):
@@ -350,10 +445,18 @@ class ChannelInteractionRequestData(BaseModel, frozen=True):
     )
     context_id: ContextId
     # None for a card a subscription raised, which no Inference owns.
-    inference_id: InferenceAddress | None
+    inference_id: InferenceAddress | None = Field(
+        validation_alias=AliasChoices("inference_id", "run_id")
+    )
     subscription_id: SubscriptionId | None = None
     request: InteractionRequest
     lifecycle: InteractionRequestLifecycleView
+
+    @property
+    def run_id(self) -> RunId | None:
+        """The Run a package of v0.1.4 reads: the Inference that asked."""
+
+        return None if self.inference_id is None else RunId(str(self.inference_id))
 
 
 class ChannelInteractionResponseData(BaseModel, frozen=True):
@@ -436,10 +539,32 @@ class ChannelMessageView(BaseModel, frozen=True):
         default_factory=list,
         json_schema_extra={"default": []},
     )
-    inference_inbox_deliveries: list[ChannelInferenceInboxDeliveryView]
+    inference_inbox_deliveries: list[ChannelInferenceInboxDeliveryView] = Field(
+        validation_alias=AliasChoices(
+            "inference_inbox_deliveries", "run_inbox_deliveries"
+        )
+    )
     # The damaged stored row for which nobody answers this Message.
     unreadable: UnreadableRecord | None = None
     created_at: float
+
+    @property
+    def run_inbox_deliveries(self) -> list[ChannelRunInboxDeliveryView]:
+        """The deliveries as a package of v0.1.4 reads them."""
+
+        return [item.as_run_delivery() for item in self.inference_inbox_deliveries]
+
+    @field_validator("inference_inbox_deliveries", mode="before")
+    @classmethod
+    def _read_run_deliveries(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return [
+            _PackageBuiltDelivery.of(item)
+            if isinstance(item, ChannelRunInboxDeliveryView)
+            else item
+            for item in value
+        ]
 
     @model_validator(mode="after")
     def _validate_unique_inference_inbox_deliveries(self) -> Self:
@@ -598,6 +723,7 @@ __all__ = (
     "ChannelMessageView",
     "ChannelOperation",
     "ChannelReplyThreadPage",
+    "ChannelRunInboxDeliveryView",
     "ChannelSenderIdentity",
     "ChannelTextMessageData",
     "CommunicationOrigin",

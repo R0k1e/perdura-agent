@@ -32,5 +32,8 @@ This directory holds immutable plugin packages written against the released `v0.
   facts of their execution through `StepKernelCtx`.
 - `released_notebook/`: written against and run on `v0.1.4`. Its Tools use `ISandboxCtx`: they
   copy a value, restore a Handle and read one message by its id.
+- `released_types/`: written against and run on `v0.1.4`. Its Tool builds the Channel views, the
+  Provider configuration definition and the map of visible Tools, reads their fields and has wrong
+  ones refused. No interface of `v0.1.4` gave a package one of them, so that is all it could do.
 
 Every package here must continue to admit, load, and work unchanged on newer Hosts.

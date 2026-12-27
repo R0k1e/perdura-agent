@@ -856,3 +856,40 @@ async def test_v0_1_4_gateway_provider_memory_hook_api_ui_and_scaffold_in_real_h
         assert ext_payload["port_run_id"] is None
         assert ext_payload["received"] == {"probe": True}
         assert ext_payload["summary"]["misc"]["binding_run_id"] is None
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Calls a v0.1.4 fixture that only builds and reads data types.",
+)
+def _reads_the_types_of_a_v014_package():
+    return execute_python_turn(
+        "Build and read the released types.",
+        """report = await released_types()
+assert report == {
+    "deliveries": [
+        ["context-1", "run-1", "pending", None, False],
+        ["context-1", "run-2", "consumed", "step-2", True],
+        ["context-1", "run-3", "reserved", "step-3", False],
+    ],
+    "origin": ["step", "context-1", "run-1", "step-1"],
+    "card_run_id": "run-1",
+    "provider": ["mail", "_Account", "host", "password"],
+    "links": ["web", "show", "web.search"],
+    "refused": [True, True, True],
+}, report""",
+    )
+
+
+async def test_a_v014_package_builds_and_reads_the_types_it_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the same package answers on a v0.1.4 Host."""
+
+    _isolate_home(tmp_path, monkeypatch)
+    await _payloads_of_a_run_with(
+        "released_types",
+        _reads_the_types_of_a_v014_package(),
+        tmp_path / "instance",
+        monkeypatch,
+    )

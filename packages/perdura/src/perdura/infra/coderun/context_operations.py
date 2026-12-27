@@ -308,11 +308,18 @@ class CodeContextOperations:
     async def _capabilities(
         self, request: ContextTargetRequest, _ctx: StepKernelCtx
     ) -> JsonValue:
-        if request.context_id != self.call.context_id:
-            raise PermissionError("A CodeRun reads only its own Context's capabilities")
         async with self.call.coordinator.hold():
             state = await self._current_held(ContextHostOperation.CAPABILITIES, request)
-            view = await self.capabilities.read_held(state)
+            if not await self._is_own_held(request.context_id):
+                raise PermissionError(
+                    "Only an Agent itself and the one that opened it read its "
+                    "capabilities"
+                )
+            view = await self.capabilities.read_held(
+                state
+                if request.context_id == self.call.context_id
+                else await self.runtime.contexts.now(request.context_id)
+            )
         return view.model_dump(mode="json")
 
     async def _history(
@@ -340,6 +347,7 @@ class CodeContextOperations:
                 step_seq=request.step_seq,
                 before=request.before,
                 work_item_id=request.work_item_id,
+                subscription_id=request.subscription_id,
                 refs=request.refs,
                 timezone_name=reader.settings.user_timezone,
             )

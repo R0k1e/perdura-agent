@@ -95,11 +95,6 @@ names = [
 ]
 
 [[group]]
-reason = "Sandbox process commands dispatched by message type or scheduled as tasks by name"
-names = [
-]
-
-[[group]]
 reason = "Public SDK surface for external callers, and code generated from the OpenAPI document"
 names = [
   "packages/perdura-sdk/src/perdura/sdk/_client.py:with_call_options",
@@ -111,9 +106,6 @@ names = [
 [[group]]
 reason = "Plugin-authoring ABI with in-repo callers outside the source roots (examples and the plugin scaffold)"
 names = [
-  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_data_plane_surface",
-  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_hook_surface",
-  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_port_surface",
   "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_data_plane_surface",
   "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_hook_surface",
   "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_port_surface",
@@ -191,7 +183,6 @@ names = [
 [[group]]
 reason = "A Plugin package declares its message guides here, as the authoring guide states; no builtin Plugin does"
 names = [
-  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_message_guide_surface",
   "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_message_guide_surface",
 ]
 

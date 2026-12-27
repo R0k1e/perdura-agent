@@ -2090,6 +2090,118 @@ class Upload(BaseModel):
     ]
 
 
+class CostBasis(StrEnum):
+    """
+    How a reported cost was obtained.
+
+    A price-table figure and a local estimate answer different questions and
+    must never be summed as one number. NONE means the cost is unknown, which
+    is not the same as a cost of zero.
+    """
+
+    NONE = "none"
+    PRICE_TABLE = "price_table"
+    ESTIMATED = "estimated"
+
+
+class JsonObject(RootModel[dict[str, Any]]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: dict[str, Any]
+
+
+class JsonScalar(RootModel[bool | int | float | str | None]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: bool | int | float | str | None
+
+
+class InputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Input Tokens")]
+
+
+class CachedInputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Cached Input Tokens")]
+
+
+class CacheWriteInputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Cache Write Input Tokens")]
+
+
+class OutputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Output Tokens")]
+
+
+class TotalTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Total Tokens")]
+
+
+class ReasoningTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Reasoning Tokens")]
+
+
+class UsageMetrics(BaseModel):
+    """
+    Token usage and cost returned by one provider call or aggregate.
+
+    input_tokens counts every input token including the cached ones, so a
+    cache-hit rate is comparable across providers. Adapters convert to this
+    convention at their boundary.
+
+    Every token field is ``None`` when a provider did not report it, or when
+    this adapter does not collect it -- distinct from an explicit provider-
+    reported ``0``. No adapter may substitute an estimate for a missing count.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    input_tokens: Annotated[InputTokens | None, Field(title="Input Tokens")] = None
+    cached_input_tokens: Annotated[
+        CachedInputTokens | None, Field(title="Cached Input Tokens")
+    ] = None
+    cache_write_input_tokens: Annotated[
+        CacheWriteInputTokens | None, Field(title="Cache Write Input Tokens")
+    ] = None
+    output_tokens: Annotated[OutputTokens | None, Field(title="Output Tokens")] = None
+    total_tokens: Annotated[TotalTokens | None, Field(title="Total Tokens")] = None
+    reasoning_tokens: Annotated[
+        ReasoningTokens | None, Field(title="Reasoning Tokens")
+    ] = None
+    total_cost: Annotated[float, Field(ge=0.0, title="Total Cost")] = 0.0
+    cost_basis: CostBasis = CostBasis.NONE
+
+
 class AlwaysAllowEntry(BaseModel):
     """
     One grant of a leaving: a stored Always allow, or a task or once grant.

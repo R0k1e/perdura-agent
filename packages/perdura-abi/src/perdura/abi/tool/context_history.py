@@ -1,4 +1,4 @@
-"""Shared typed Context history reader used by both ``me.history`` and ``AgentHandle.history``."""
+"""The Context history reader behind ``me.history`` and the ``history`` of Handles."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ async def read_context_history(
     limit: int = 20,
     before: str | None = None,
     work_item_id: str | None = None,
+    subscription_id: str | None = None,
     refs: Sequence[str] | None = None,
 ) -> JsonObject:
     """Read exact records of ``context_id`` through ``ContextHostOperation.HISTORY``."""
@@ -36,6 +37,8 @@ async def read_context_history(
         arguments["before"] = before
     if work_item_id is not None:
         arguments["work_item_id"] = work_item_id
+    if subscription_id is not None:
+        arguments["subscription_id"] = subscription_id
     result = _JSON_OBJECT.validate_python(
         await get_sandbox_ctx().sys_call(
             ContextHostOperation.HISTORY.value,

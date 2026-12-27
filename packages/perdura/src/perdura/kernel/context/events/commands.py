@@ -10,6 +10,8 @@ from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
+    EventSubscriptionOrigin,
+    EventSubscriptionStatus,
     FireOrdinal,
     RecurringTimerEventSource,
     ResumeEventSubscription,
@@ -21,6 +23,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
+    RuntimeSubscriptionNotCancellable,
     timer_fires_once,
 )
 from perdura.kernel.context.scheduling.models import (
@@ -28,6 +31,7 @@ from perdura.kernel.context.scheduling.models import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -158,6 +162,23 @@ def cancel_subscription_command(
     )
 
 
+def ended_before_cancel(record: EventSubscriptionRecord | StoredRowInvalid) -> bool:
+    """Whether the cancel of an Agent finds this subscription over already.
+
+    A damaged one is not over: its cancel removes it. One the runtime set up is
+    refused.
+    """
+
+    if isinstance(record, StoredRowInvalid):
+        return False
+    if record.subscription.origin is EventSubscriptionOrigin.RUNTIME:
+        raise RuntimeSubscriptionNotCancellable(record.subscription.subscription_id)
+    return record.status not in {
+        EventSubscriptionStatus.ACTIVE,
+        EventSubscriptionStatus.PAUSED,
+    }
+
+
 def resume_subscription_command(
     command_id: CommandId, subscription_id: SubscriptionId, at: OccurredAt
 ) -> Command:
@@ -208,6 +229,7 @@ __all__ = [
     "RECORD_MISSED_EVENT_TIMER",
     "RecordMissedEventTimer",
     "cancel_subscription_command",
+    "ended_before_cancel",
     "first_event_timer_due",
     "next_recurring_due",
     "resume_subscription_command",

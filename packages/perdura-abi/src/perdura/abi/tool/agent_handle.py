@@ -333,6 +333,12 @@ class AgentHandle(BaseHandle):
                 "Copy one delivered file, as it was delivered, into your own files and return its path. delivery is an item of deliveries() or its id. to is an absolute file path under me.workspace, me.userdir or me.agentdir, or a directory ending with '/'; by default me.agentdir/downloads. A taken name gets a numbered suffix. Read the path, or pass it on in files= of a send.",
             ),
             context_control_method_contract(
+                "capabilities",
+                ContextHostOperation.CAPABILITIES,
+                "async def capabilities() -> dict[str, object]",
+                "The Plugins and applications this Agent can use now, as me.capabilities() gives your own. Only the Agent that opened it reads them.",
+            ),
+            context_control_method_contract(
                 "search",
                 ContextHostOperation.SEARCH,
                 "async def search(query: str, plane: Literal['messages', 'code', 'results'] = 'messages', limit: int | None = None) -> list[dict[str, object]]",
@@ -398,6 +404,13 @@ class AgentHandle(BaseHandle):
                 ContextHostOperation.REVISE,
                 'async def revise(instructions: str) -> {"context_id": str, "title": str, "instructions": str, "lifecycle": str, "revision": int}',
                 "Replace this workspace's instructions with the revised ones; the workspace is told of the change.",
+                availability=PERSONAL_ONLY,
+            ),
+            context_control_method_contract(
+                "cancel_subscription",
+                ContextHostOperation.CANCEL_SUBSCRIPTION,
+                'async def cancel_subscription(subscription: str | dict[str, object]) -> {"subscription_id": str, "status": str}',
+                "Cancel one of this workspace's subscriptions: an item of state()['active_subscriptions'] or its subscription_id. status is cancelled, or already_ended.",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
@@ -490,6 +503,12 @@ class AgentHandle(BaseHandle):
             if not isinstance(result, str):
                 raise TypeError("A fetch returns the written path")
             return result
+
+    class capabilities(HandleTool):
+        async def __call__(self) -> JsonObject:
+            return _JSON_OBJECT.validate_python(
+                await _context_call(self._handle, ContextHostOperation.CAPABILITIES)
+            )
 
     class search(HandleTool):
         async def __call__(
@@ -609,6 +628,26 @@ class AgentHandle(BaseHandle):
                     self._handle,
                     ContextHostOperation.REVISE,
                     {"instructions": instructions},
+                )
+            )
+
+    class cancel_subscription(HandleTool):
+        async def __call__(self, subscription: str | JsonObject) -> JsonObject:
+            identity = (
+                subscription
+                if isinstance(subscription, str)
+                else subscription.get("subscription_id")
+            )
+            if not isinstance(identity, str) or not identity:
+                raise ValueError(
+                    "cancel_subscription takes an item of "
+                    "state()['active_subscriptions'] or its subscription_id"
+                )
+            return _JSON_OBJECT.validate_python(
+                await _context_call(
+                    self._handle,
+                    ContextHostOperation.CANCEL_SUBSCRIPTION,
+                    {"subscription_id": identity},
                 )
             )
 

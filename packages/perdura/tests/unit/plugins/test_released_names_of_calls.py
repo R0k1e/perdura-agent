@@ -18,12 +18,9 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 # to act on, and its package is told so.
 _WITHOUT_A_SUCCESSOR = {
     "agents.attach_reference",
-    "agents.cancel_subscription",
-    "agents.capabilities",
     "agents.result",
     "events.action.msg",
     "events.action.spawn",
-    "events.subscription.history",
     "suspend",
     "verify",
     "work.item.wait",
