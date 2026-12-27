@@ -792,8 +792,12 @@ def _apply_context_edit(
                 )
             }
         )
-    head, stored = sections_head(tx), read_tail(tx)
-    tail = tuple(item.entry for item in stored)
+    head = sections_head(tx)
+    tail = (
+        tuple(item.entry for item in read_tail(tx))
+        if head.pending is None
+        else head.pending
+    )
     origin, staged = submission.inference_origin, head.maintenance
     maintaining = (
         staged.inference_id

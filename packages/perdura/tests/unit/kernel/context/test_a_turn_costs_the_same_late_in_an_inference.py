@@ -54,21 +54,28 @@ async def _reads(context: LivedContext, claim: CodeRunClaim, name: str) -> str:
 
 
 async def _note(context: LivedContext) -> ContextEntry:
-    tail = (await context.store.read(read_sections)).tail
-    return next(entry for entry in tail if (entry.text or "").startswith("noted"))
+    """The entry as the edits leave it for the next Maintenance."""
+
+    pending = (await context.store.read(sections_head)).pending or ()
+    return next(
+        entry
+        for entry in pending
+        if isinstance(entry, ContextEntry) and entry.text.startswith("noted")
+    )
 
 
 async def _edits(context: LivedContext, claim: CodeRunClaim, text: str) -> None:
     await context.ends(claim, edit=await _rewritten(context, text))
 
 
-async def _rewritten(context: LivedContext, text: str) -> ContextEdit:
-    """The whole list as code read it, in which it rewrote the note."""
+async def _rewritten(
+    context: LivedContext, text: str, sources: tuple[str, ...] | None = None
+) -> ContextEdit:
+    """The whole list as code read it, in which it rewrote the first entry."""
 
     head, tail = await context.store.read(
         lambda rows: (sections_head(rows), read_sections(rows).tail)
     )
-    noted = (await _note(context)).id
     return ContextEdit(
         version=head.version,
         tail=ContextSegmentEdit(
@@ -77,8 +84,8 @@ async def _rewritten(context: LivedContext, text: str) -> ContextEdit:
                 for entry in tail
             ),
             entries=tuple(
-                ContextEditEntry(id=entry.id, text=text)
-                if entry.id == noted
+                ContextEditEntry(id=entry.id, text=text, sources=sources)
+                if entry is tail[0]
                 else ContextEditEntry(id=entry.id)
                 for entry in tail
             ),
@@ -101,14 +108,7 @@ async def _long_inference(context: LivedContext) -> InferenceAdmission:
     inference = await context.answers(await context.hears("a long task"))
     claim = await context.runs("turn-0", inference, turn=0)
     read = await _reads(context, claim, "v0")
-    head = await context.store.read(sections_head)
-    first = ContextEditEntry(kind="note", text="noted first", sources=(read,))
-    await context.ends(
-        claim,
-        edit=ContextEdit(
-            version=head.version, tail=ContextSegmentEdit(entries=(first,))
-        ),
-    )
+    await context.ends(claim, edit=await _rewritten(context, "noted first", (read,)))
     assert (await _note(context)).reads == (_version("v0"),)
     return inference
 
