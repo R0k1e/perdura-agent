@@ -157,6 +157,7 @@ def _apply_segment[EntryT: HeldEntry](
     author: str,
     links: EditSources = NO_EDIT_SOURCES,
     notes: list[str],
+    unshown: frozenset[str],
 ) -> tuple[EntryT | ContextEntry, ...]:
     """The list after one edit. `shown` gives the text of an entry it rewrites."""
 
@@ -238,6 +239,7 @@ def _apply_segment[EntryT: HeldEntry](
         )
     kept: list[EntryT] = []
     removed: list[str] = []
+    staying: list[str] = []
     for entry_id in base:
         if entry_id in seen or entry_id not in by_id:
             continue
@@ -248,11 +250,20 @@ def _apply_segment[EntryT: HeldEntry](
                 "was not removed."
             )
             kept.append(present)
+        elif entry_id in unshown:
+            kept.append(present)
+            staying.append(entry_id)
         else:
             removed.append(entry_id)
     if segment is ContextSegment.TAIL:
         if removed:
             notes.append(f"Tail removed: {clip_list(removed, _TAIL_IDS_PER_LINE)}")
+        if staying:
+            notes.append(
+                f"Tail staying: {clip_list(staying, _TAIL_IDS_PER_LINE)}. "
+                "These entries stay because no page showed them. "
+                "They come with a later Maintenance."
+            )
         if rewritten:
             notes.append(f"Tail rewritten: {clip_list(rewritten, _TAIL_IDS_PER_LINE)}")
         if added:
@@ -453,6 +464,9 @@ def apply_context_edit(
             author=author,
             links=links,
             notes=notes,
+            unshown=frozenset(staged.unshown)
+            if staged is not None and segment is ContextSegment.TAIL
+            else frozenset(),
         )
         if staged is None:
             if updated != pending:

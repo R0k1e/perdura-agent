@@ -806,7 +806,13 @@ async def test_maintenance_shows_every_entry_it_retires(
             )
         if case == "several":
             inference.answer_when(
-                _MAINTENANCE, code_tool_turn("Clear.", "me.context.tail[:] = []")
+                _MAINTENANCE,
+                code_tool_turn(
+                    "Clear.",
+                    "hidden = next(e for e in me.context.tail if 'More 0:' in e['text'])\n"
+                    "me.context.tail[:] = [e for e in me.context.tail if e['id'] == hidden['id']]\n"
+                    "del me.context.tail[0]",
+                ),
             )
         async with open_lane_host(tmp_path) as host:
             await converse(host, context, "What next?")
@@ -843,6 +849,17 @@ async def test_maintenance_shows_every_entry_it_retires(
         if case == "result":
             assert any("result line. " * 50 in entry.text for entry in gone)
         if case == "several":
+            hidden = next(e for e in before.sections.tail if "More 0:" in e.text)
+            (edit,) = state.code_run_ends
+            removed = next(
+                line for line in edit.context_notes if line.startswith("Tail removed")
+            )
+            assert gone[0].id in removed and hidden.id not in removed, (
+                edit.context_notes
+            )
+            staying = next(line for line in edit.context_notes if hidden.id in line)
+            assert "no page" in staying and "later Maintenance" in staying
+            assert staying in pages[1]
             assert all(
                 any(f"More {i}:" in e.text for e in state.sections.tail)
                 for i in range(3)
