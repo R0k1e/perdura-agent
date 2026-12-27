@@ -255,7 +255,7 @@ async def test_only_a_trigger_that_keeps_failing_pauses_until_it_is_resumed(
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         async with open_lane_host(store) as host:
-            person = Person(host, may_fail="door")
+            person = Person(host)
             context = await person.workspace("Archive")
 
             async def pauses(after: int) -> Json:

@@ -71,7 +71,7 @@ async def test_a_damaged_function_and_a_damaged_firing_pause_their_trigger(
     with AgentScript() as script:
         await configure_local_provider(root, script.port, monkeypatch)
         async with open_lane_host(root) as host:
-            person = Person(host, may_fail="door")
+            person = Person(host)
             context = await person.workspace("Archive")
             events = f"/ui-api/v1/contexts/{context}/events"
 
@@ -187,7 +187,7 @@ async def test_a_function_damaged_after_its_code_was_submitted_pauses_once(
     with AgentScript() as script:
         await configure_local_provider(root, script.port, monkeypatch)
         async with open_lane_host(root) as host:
-            person = Person(host, may_fail="door")
+            person = Person(host)
             context = await person.workspace("Archive")
             events = f"/ui-api/v1/contexts/{context}/events"
 

@@ -96,7 +96,6 @@ async def _agent(
             script.when(said, _TRY + program)
         async with open_lane_host(root) as host:
             person = Person(host)
-            person.may_fail = "none"
             yield person, await person.workspace("Files")
 
 

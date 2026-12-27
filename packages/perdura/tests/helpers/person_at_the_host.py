@@ -110,9 +110,10 @@ class AgentScript(QueuedInferenceServer):
 @dataclass
 class Person:
     host: LaneHost
-    # The title of a program that a test lets end in an error.
-    may_fail: str | None = None
     _keys: count[int] = field(default_factory=lambda: count(1))
+    # Programs that had failed before the person wrote again: what is waited for
+    # since then does not come from them.
+    _over: set[object] = field(default_factory=set)
 
     async def get(self, path: str, **query: object) -> object:
         response = await self.host.http.get(path, params=query)
@@ -156,22 +157,28 @@ class Person:
     ) -> T:
         """Read again until there is an answer.
 
-        With `context`, a program of that Agent that ended in an error ends the
-        wait at once, unless it `may_fail`: nothing it was asked for can follow.
+        With `context`, a program that failed since the person last wrote to
+        that Agent ends the wait at once: nothing it was asked for can follow.
         """
 
         deadline = anyio.current_time() + RUNTIME_OBSERVATION_BUDGET_SECONDS
         while (found := await read()) is None:
-            runs = [] if context is None else await self.code_runs(context)
-            errors = [
-                run
-                for run in runs
-                if run["status"] == "failed" and run["title"] != self.may_fail
-            ]
+            failed = [] if context is None else await self._failed(context)
+            errors = [run for run in failed if run["id"] not in self._over]
             if errors or anyio.current_time() > deadline:
-                raise AssertionError(f"Never observed: {what}. {errors or runs}")
+                seen = errors or (context and await self.code_runs(context))
+                raise AssertionError(f"Never observed: {what}. {seen}")
             await anyio.sleep(0.05)
         return found
+
+    async def _failed(self, context: str) -> list[Json]:
+        """The programs the model wrote for that Agent that ended in an error."""
+
+        return [
+            run
+            for run in await self.code_runs(context)
+            if run["status"] == "failed" and run["origin"] == "inference"
+        ]
 
     async def damage_told(self, context: str) -> set[tuple[str, str]]:
         """The damaged records, kind and key, that the activity says it told of."""
@@ -209,6 +216,7 @@ class Person:
 
     async def write(self, context: str, text: str) -> str:
         channel = await self.channel(context)
+        self._over |= {run["id"] for run in await self._failed(context)}
         posted = await self.change(
             "POST",
             f"/ui-api/v1/contexts/{context}/channels/{channel}/messages",
@@ -308,7 +316,7 @@ class Person:
             phases = {row["phase"] for row in rows}
             return phases <= {"succeeded", "failed", "cancelled"} or None
 
-        await self.until(resting, "the Agent at rest", context=context)
+        await self.until(resting, "the Agent at rest")
 
     async def code_runs(self, context: str) -> list[Json]:
         page = await self.view(f"/ui-api/v1/contexts/{context}/code-runs")
@@ -316,7 +324,9 @@ class Person:
         assert isinstance(rows, list), rows
         return [
             {
+                "id": row["code_run_id"],
                 "title": row["title"],
+                "origin": row["origin"],
                 "status": row["status"],
                 "error": row["error"],
                 "calls": [
