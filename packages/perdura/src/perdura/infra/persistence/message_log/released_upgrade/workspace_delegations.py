@@ -78,6 +78,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
+    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -242,6 +243,22 @@ def delegate_open_hand_offs(connection: sqlite3.Connection) -> None:
     sent = () if root is None else tuple(_hand_offs_of(connection, root, own))
     if sent:
         _record(connection, sent)
+
+
+def handed_work(connection: sqlite3.Connection) -> dict[ContextId, WorkItemId]:
+    """The WorkItem of each open hand-off this Context made, by who received it."""
+
+    owner = released_owner(connection)
+    if owner is None or owner.scope != "context":
+        return {}
+    own = ContextId(owner.owner_id)
+    root = _instance_root(connection, own)
+    if root is None:
+        return {}
+    return {
+        hand_off.receiver: hand_off.key.work_item_id
+        for hand_off in _hand_offs_of(connection, root, own)
+    }
 
 
 def _latest_time(connection: sqlite3.Connection) -> OccurredAt:
@@ -602,4 +619,4 @@ def _owed_in(
     )
 
 
-__all__ = ["delegate_open_hand_offs"]
+__all__ = ["delegate_open_hand_offs", "handed_work"]

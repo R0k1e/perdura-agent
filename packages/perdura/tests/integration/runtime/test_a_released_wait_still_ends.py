@@ -9,6 +9,7 @@ Maintenance while the Agents were suspended, after which it woke none of them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -213,6 +214,48 @@ async def test_a_wait_on_a_work_item_ends_at_its_time(
     )
     assert (kept.phase.value == "active") is not ended
     assert _told(after, _WAIT_OVER) == (0 if ended else 1)
+
+
+async def test_a_wait_for_an_answer_ends_with_the_answer(
+    lived: LivedInstance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person sees that the work needs them, and the answer ends its wait."""
+
+    watching = lived.ids["watch_id"]
+    with DelegatedWorkInference(*["Seen."] * 30, tasks={}) as inference:
+        await configure_local_provider(lived.root, inference.port, monkeypatch)
+        async with lived.opened() as host:
+
+            async def receipt() -> dict[str, object]:
+                page = await host.http.get(
+                    f"/ui-api/v1/contexts/{watching}/receipts?include_open=true"
+                )
+                (item,) = (
+                    item
+                    for item in page.json()["items"]
+                    if item["goal"] == "Wait for the answer"
+                )
+                return item
+
+            waiting = await receipt()
+            (asked,) = json.loads(json.dumps(waiting["pending_requests"]))
+            answer = await host.http.post(
+                f"/ui-api/v1/contexts/{watching}/channels/messages/respond",
+                json={
+                    "channel_id": asked["channel_id"],
+                    "reply_to_message_id": asked["message_id"],
+                    "response": {"intent": "confirmation", "confirmed": True},
+                },
+                headers=headers("ship", "ship"),
+            )
+            assert answer.status_code == 200, answer.text
+            state = await view_context(
+                host_server_state(host.app).services.runtime, ContextId(watching)
+            )
+            answered = await receipt()
+    assert waiting["outcome"] == "needs_you"
+    assert answered["pending_requests"] == []
+    assert [item.waiting_for for item in state.work_items if item.waiting_for] == []
 
 
 @pytest.fixture

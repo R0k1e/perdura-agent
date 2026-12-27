@@ -195,7 +195,6 @@ class _HeldMemory:
     runtime: MemoryRuntime | None
     policy: MemoryRecallPolicy
     resource: MemoryFilesystemResource | None = None
-    initialization_failed: bool = False
     closed: bool = False
 
 
@@ -582,12 +581,6 @@ class MemoryRuntimes:
         if held.resource is None or held.closed:
             raise RuntimeError("Memory provider resource is unavailable")
         return OperatorMemoryRuntime(held.runtime, held.resource, principal)
-
-    def is_bound(self, configuration: ResolvedContext) -> bool:
-        held = self._held.get(configuration.model_dump_json())
-        if held is not None and held.initialization_failed:
-            raise RuntimeError("Context memory provider initialization failed")
-        return held is not None and not held.closed
 
     async def _shutdown(self, runtime: MemoryRuntime) -> None:
         with fail_after(

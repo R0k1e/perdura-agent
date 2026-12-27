@@ -132,7 +132,7 @@ from ..record_payload import pack_record_payload, unpack_record_payload
 from ..retired_partitions import RetiredPartition
 from .inbox import ReleasedInput
 from .namespace_owner import give_generation_to_code_run, store_directory
-from .open_requests import give_open_requests_to_context
+from .open_requests import give_open_requests_to_context, waiting_on_none
 from .retired import captured_payload, decode_retired, drop_retired, write_retired
 
 _LEGACY = "context.legacy_execution"
@@ -1404,12 +1404,13 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
         RetiredPartition.CODE_RUN_ARCHIVE,
         [(str(item.code_run_id), item, position) for item in work.archive],
     )
+    given = give_open_requests_to_context(connection, work.open_run_ids)
     for partition, kept in work.operations.items():
         _rewrite_operations(
             connection,
             partition,
             {
-                str(operation.operation_id): operation
+                str(operation.operation_id): waiting_on_none(operation, given)
                 for operation in kept
                 # Only Operations still open are current ones.
                 if partition != _CURRENT_OPERATIONS
@@ -1417,7 +1418,6 @@ def convert_retired_work(connection: sqlite3.Connection) -> None:
             },
             position=position,
         )
-    give_open_requests_to_context(connection, work.open_run_ids)
     inference_of = {
         item.origin.run_id: item.origin.operation_id
         for item in work.admissions

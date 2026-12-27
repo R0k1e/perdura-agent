@@ -29,7 +29,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.delegation import DELEGATION_SETTLED, DelegationSettled
 from perdura.kernel.context.section_rows import read_sections
-from perdura.kernel.context.work.records import WorkPhase
+from perdura.kernel.context.work.records import WorkPhase, WorkWait, WorkWaitKind
 from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
@@ -135,6 +135,12 @@ async def test_the_open_hand_off_goes_on_and_reports_once_across_stops(
         async with packed.opened() as host:
             server = host_server_state(host.app)
             (item,) = (await view_context(server.services.runtime, customs)).work_items
+            creator = await view_context(server.services.runtime, delegator)
+            assert [
+                mine.waiting_for for mine in creator.work_items if mine.waiting_for
+            ] == [
+                WorkWait(kind=WorkWaitKind.WORK_ITEM, target_id=str(item.work_item_id))
+            ]
             inference.answer_when(
                 "work.delegation_settled",
                 code_tool_turn(

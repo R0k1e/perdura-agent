@@ -1,4 +1,7 @@
-"""Keep the time a released Agent asked to be woken at.
+"""Keep what a released Agent waited for, and the time it asked to be woken at.
+
+A WorkItem that waited for the answer to one Message, or for one hand-off that
+is still open, declares that wait in its current form.
 
 A released Agent could wait on a WorkItem with a time limit, and suspend itself
 for some seconds. Each stored a deadline the Host fired, after a restart too.
@@ -57,6 +60,7 @@ from perdura.kernel.context.events.models import (
     event_action_id,
 )
 from perdura.kernel.context.events.occurrences import EventOccurrence
+from perdura.kernel.context.work.records import WorkWait, WorkWaitKind
 from perdura.kernel.messaging.command import Command
 from perdura.primitive.identities import (
     CommandId,
@@ -80,6 +84,7 @@ from .stored_records import (
     released_records,
     rewrite_record,
 )
+from .workspace_delegations import handed_work
 
 # How much of a goal, or of what the Agent said, the sentence quotes.
 _QUOTED_CHARS = 300
@@ -135,8 +140,22 @@ class _Deadline(_Shape):
     target: _WorkTarget | _SuspendTarget
 
 
+class _Awaited(_Shape):
+    context_id: str | None = None
+
+
+class _Match(_Shape):
+    reply_to: str | None = None
+    awaited_identity: _Awaited | None = None
+
+
+class _Condition(_Shape):
+    matches: tuple[_Match, ...] = ()
+
+
 class _Wait(_Shape):
     registration_id: str
+    wait: _Condition
 
 
 class _Item(_Shape):
@@ -331,18 +350,38 @@ def carry_timed_waits(connection: sqlite3.Connection) -> None:
         return
     now = OccurredAt(time())
     wakes = _wakes(connection)
-    _forget_waits(connection)
+    _declare_waits(connection)
     for wake in wakes:
         _register(connection, ContextId(owner.owner_id), wake, now)
 
 
-def _forget_waits(connection: sqlite3.Connection) -> None:
-    """Take the wait out of each WorkItem; a timer holds what is left of it."""
+def _declared(connection: sqlite3.Connection, wait: _Wait) -> WorkWait | None:
+    """The wait a WorkItem can declare: one Message, or one open hand-off."""
+
+    if len(wait.wait.matches) != 1:
+        return None
+    (match,) = wait.wait.matches
+    if match.reply_to is not None:
+        return WorkWait(kind=WorkWaitKind.MESSAGE, target_id=match.reply_to)
+    if match.awaited_identity is None or match.awaited_identity.context_id is None:
+        return None
+    handed = handed_work(connection).get(ContextId(match.awaited_identity.context_id))
+    if handed is None:
+        return None
+    return WorkWait(kind=WorkWaitKind.WORK_ITEM, target_id=str(handed))
+
+
+def _declare_waits(connection: sqlite3.Connection) -> None:
+    """Put each wait in its current form; a timer or a subscription holds the rest."""
 
     for record in tuple(released_records(connection, RetiredPartition.WORK_ITEM)):
         fields = record.fields
         if "active_wait" in fields:
+            held = _Item.model_validate_json(record.body).active_wait
             del fields["active_wait"]
+            declared = None if held is None else _declared(connection, held)
+            if declared is not None:
+                fields["waiting_for"] = declared.model_dump(mode="json")
             rewrite_record(connection, RetiredPartition.WORK_ITEM, record.key, fields)
 
 

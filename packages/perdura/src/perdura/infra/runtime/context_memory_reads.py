@@ -1,5 +1,6 @@
 """Read the same resident Context memory provider the execution graph owns."""
 
+from perdura.abi.context import ContextLifecycle
 from perdura.app.application_boundary import BoundaryCallContext
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.memory_queries import ContextMemoryRead
@@ -32,8 +33,10 @@ class LocalContextMemoryReads:
             )
         state = await self._reads.now(call, context_id)
         configuration = await self._configurations.configuration_for(state)
-        if not self._memory.is_bound(configuration):
+        if state.record.lifecycle is not ContextLifecycle.OPEN:
             return ContextMemoryRead(runtime=None, memory_root=None)
+        # A Context at rest since the Host started has not opened its memory yet.
+        await self._memory.ensure(configuration)
         root = self._directories.memory_relative(context_id)
         return ContextMemoryRead(
             runtime=self._memory.operator_runtime_for(configuration, call.principal_id),

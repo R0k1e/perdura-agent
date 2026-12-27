@@ -5,7 +5,8 @@ for the approval of a command, once paused with the message it was working
 on. The stores upgrade when the Host opens them. The Task that waited goes
 on, as it went on after a restart of the released build: its code was
 interrupted by the upgrade, which its next model turn reads once. The card
-no longer waits, and an answer to it is refused. The paused Agent resumes
+stays open, as it did after a restart of the released build: the Agent reads
+the answer, and a second answer is refused. The paused Agent resumes
 when the person resumes it, and reads the message it held. Code that reads a
 card a released Task kept learns it is unanswerable.
 """
@@ -127,28 +128,33 @@ async def test_a_task_that_waited_for_a_card_goes_on_once(
             )
             attention = await host.http.get("/ui-api/v1/attention")
             assert attention.status_code == 200, attention.text
-            assert attention.json()["pending_requests"] == []
-            answer = await host.http.post(
-                f"/api/v1/contexts/{context}/channels/messages/respond",
-                json={
-                    "channel_id": str(card.channel_id),
-                    "reply_to_message_id": str(card.message_id),
-                    "response": {"intent": "approval", "decision": "for_task"},
-                },
-                headers=headers("answer-released-card", "answer-released-card"),
-            )
-            assert answer.status_code == 409, answer.text
-            assert inference.request_count == 1
-            await post_directed_message(host, context, "What happened?")
+            assert [
+                asked["message_id"] for asked in attention.json()["pending_requests"]
+            ] == [str(card.message_id)]
+
+            async def answer(decision: str) -> int:
+                sent = await host.http.post(
+                    f"/api/v1/contexts/{context}/channels/messages/respond",
+                    json={
+                        "channel_id": str(card.channel_id),
+                        "reply_to_message_id": str(card.message_id),
+                        "response": {"intent": "approval", "decision": decision},
+                    },
+                    headers=headers(f"answer-{decision}", f"answer-{decision}"),
+                )
+                return sent.status_code
+
+            assert await answer("approve") == 200
             answered = await _reached(
                 server,
                 context_id=context,
                 predicate=lambda state: len(_inferences(state)) == 2 and parked(state),
-                what="the Agent to answer the next message",
+                what="the Agent to read the answer",
             )
+            assert await answer("deny") == 409
     assert answered.latest_phase is RunPhase.SUCCEEDED
     _, request = inference.received_payloads
-    assert _reads(request, "What happened?")
+    assert _reads(request, f"replying to {card.message_id}")
     assert _reads(request, "Mark the ledger.")
 
 
