@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import select
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -16,6 +15,7 @@ from helpers.file_watch_authority import (
     file_watch_authority,
     prepared_host_watch_source,
 )
+from helpers.quiet_kernel_queue import KERNEL_NOTIFICATIONS, quiet_kernel_queue
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import tell_every_outage
 from helpers.watched_context import WatchedContext, open_watched_context
@@ -50,7 +50,6 @@ from perdura.primitive.identities import (
 )
 from watchfiles import Change
 
-_KERNEL_NOTIFICATIONS = hasattr(select, "kqueue")
 _CONTEXT = ContextId("context-reconcile-work")
 
 
@@ -219,26 +218,6 @@ class _Watchers:
         return Observed(roots)
 
 
-if _KERNEL_NOTIFICATIONS:
-
-    class _QuietKernelQueue:
-        """A kernel queue that takes every watch and reports none."""
-
-        def __init__(self) -> None:
-            self._idle = _new_kernel_queue()
-
-        def fileno(self) -> int:
-            return self._idle.fileno()
-
-        def control(self, *_asked: object) -> list[object]:
-            return []
-
-        def close(self) -> None:
-            self._idle.close()
-
-    _new_kernel_queue = select.kqueue
-
-
 async def _measure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -255,10 +234,9 @@ async def _measure(
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", watchers
     )
-    if _KERNEL_NOTIFICATIONS:
-        # The change below is one notification. A kernel that reports it too is
-        # a second reader, and the cost of both depends on which comes first.
-        monkeypatch.setattr(select, "kqueue", _QuietKernelQueue)
+    # The change below is one notification. A kernel that reports it too is a
+    # second reader, and the cost of both depends on which comes first.
+    quiet_kernel_queue(monkeypatch)
     bindings = _watch_bindings(runtime=runtime)
     counted = count_path_calls(monkeypatch, "resolve", "is_dir", "exists", "stat")
     async with anyio.create_task_group() as task_group:
@@ -630,7 +608,7 @@ async def test_a_path_no_listing_holds_fires_from_a_notification_or_the_kernel(
         # Where the platform offers kqueue, the kernel reports the directories
         # these patterns name and the census they run finds both files; with
         # none, only a notification fires them.
-        if _KERNEL_NOTIFICATIONS:
+        if KERNEL_NOTIFICATIONS:
             assert len(_fires(runtime.submitted)) == 2
         else:
             assert runtime.submitted == []
@@ -1208,7 +1186,7 @@ async def test_a_directory_over_the_limit_follows_a_notification_or_the_kernel(
             await _after_code_ran(bindings, runtime)
         # The comparison does not hold this directory; where the platform
         # offers kqueue the kernel's notification for it runs the census.
-        assert len(runtime.submitted) == (1 if _KERNEL_NOTIFICATIONS else 0)
+        assert len(runtime.submitted) == (1 if KERNEL_NOTIFICATIONS else 0)
 
         batch = watchers.batch({(Change.added, str(hit))})
         assert {relative for _, relative, _ in batch} == {"inbox/hit.txt"}

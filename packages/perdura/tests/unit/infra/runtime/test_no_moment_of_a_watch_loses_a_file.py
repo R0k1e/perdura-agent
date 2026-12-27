@@ -2,7 +2,8 @@
 
 FSEvents can lose a notification without saying so. On macOS the watcher here
 therefore delivers none, and only the kernel's directory notifications and the
-binding's own readings can find the file.
+binding's own readings can find the file. Where a test asks for names, it reports
+each file by name and nothing else does, as inotify on Linux.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from helpers.file_watch_authority import (
     file_watch_authority,
     prepared_host_watch_source,
 )
+from helpers.quiet_kernel_queue import KERNEL_NOTIFICATIONS, quiet_kernel_queue
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.source_delays import record_source_delays
 from helpers.watched_context import WatchedContext, open_watched_context
@@ -37,15 +39,16 @@ from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.native_notification import (
     NativeNotificationHint,
+    NativeNotificationRoot,
     NativeNotifications,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.now import ContextNow
 from perdura.primitive.identities import ContextId
+from watchfiles import Change
 
 pytestmark = pytest.mark.anyio
 
-_KERNEL_NOTIFICATIONS = hasattr(select, "kqueue")
 _CONTEXT = ContextId("context-every-moment")
 # More than a watch takes to start.
 _READINGS = 6
@@ -58,14 +61,37 @@ class _Watcher(NativeNotifications):
 
     ready: anyio.Event
     after_census: Callable[[], None]
+    names: tuple[NativeNotificationHint, ...] | None
+    named: anyio.Event
+    token: str | None
+
+    def __init__(self, roots: tuple[NativeNotificationRoot, ...]) -> None:
+        super().__init__(roots)
+        type(self).token = roots[0].token
+
+    @classmethod
+    def report(cls, change: Change, *files: str) -> None:
+        """Name each file where the test asked for names and the kernel gives none."""
+
+        if cls.names is not None and cls.token is not None:
+            cls.names += tuple(
+                NativeNotificationHint(cls.token, file, change) for file in files
+            )
+            cls.named.set()
 
     def retain_directories(self, paths: frozenset[tuple[str, str]]) -> None:
         super().retain_directories(paths)
         type(self).after_census()
 
     async def receive(self) -> tuple[NativeNotificationHint, ...]:
-        type(self).ready.set()
-        if _KERNEL_NOTIFICATIONS:
+        cls = type(self)
+        cls.ready.set()
+        if cls.names is not None:
+            await cls.named.wait()
+            cls.named = anyio.Event()
+            names, cls.names = cls.names, ()
+            return names
+        if KERNEL_NOTIFICATIONS:
             await anyio.sleep_forever()
         return await super().receive()
 
@@ -90,7 +116,7 @@ async def _until_fired(runtime: WatchedContext, count: int) -> list[str]:
 
 @asynccontextmanager
 async def _watched(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, monkeypatch: pytest.MonkeyPatch, *, named: bool = False
 ) -> AsyncIterator[
     tuple[WatchedContext, EventSourceBindingRuntime, FileWatchAuthority, Path]
 ]:
@@ -98,6 +124,11 @@ async def _watched(
 
     _Watcher.ready = anyio.Event()
     _Watcher.after_census = staticmethod(lambda: None)
+    _Watcher.named = anyio.Event()
+    _Watcher.token = None
+    _Watcher.names = () if named and KERNEL_NOTIFICATIONS else None
+    if named:
+        quiet_kernel_queue(monkeypatch)
     monkeypatch.setattr(
         "perdura.infra.runtime.event_source_binding.NativeNotifications", _Watcher
     )
@@ -141,7 +172,7 @@ async def _watching() -> None:
         await _Watcher.ready.wait()
 
 
-@pytest.mark.skipif(not _KERNEL_NOTIFICATIONS, reason="the watcher loses no report")
+@pytest.mark.skipif(not KERNEL_NOTIFICATIONS, reason="the watcher loses no report")
 async def test_a_file_that_lands_behind_any_reading_of_its_watch_is_told_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,13 +247,19 @@ async def _with_one_failed_read(
     failing: int,
     watched: bool,
     refused: bool,
+    named: bool,
 ) -> tuple[bool, list[str], list[str]]:
     """Whether read `failing` of the policy was made, what fired and what is owed."""
 
     reads = 0
     # A listing of the folder reads the first, only a census reads the second.
     owed = ["export.csv", "nightly/export.csv"]
-    async with _watched(root, monkeypatch) as (runtime, bindings, authority, folder):
+    async with _watched(root, monkeypatch, named=named) as (
+        runtime,
+        bindings,
+        authority,
+        folder,
+    ):
         policy = authority.configurations.runtime_file_policy
 
         async def fails_once(state: ContextNow) -> CurrentFilePolicy:
@@ -232,6 +269,7 @@ async def _with_one_failed_read(
                 for name in ("next.csv", "nightly/next.csv"):
                     (folder / name).write_text("date\n")
                     owed.append(name)
+                _Watcher.report(Change.added, "next.csv", "nightly/next.csv")
                 if not refused:
                     raise OSError("the policy cannot be read")
                 allowed = await policy(state)
@@ -249,10 +287,12 @@ async def _with_one_failed_read(
         for name in tuple(owed):
             (folder / name).write_text("date,amount\n")
         if watched:
+            _Watcher.report(Change.added, *owed)
             # Before its first reading nobody knows of a file that goes.
             for name in ("old.csv", "nightly/old.csv"):
                 (folder / name).unlink()
                 owed.append(name)
+            _Watcher.report(Change.deleted, "old.csv", "nightly/old.csv")
         await bindings.reconcile(_CONTEXT)
         with anyio.move_on_after(_TOLD_SECONDS):
             # The read that fails can be one of the last, which adds to `owed`.
@@ -264,10 +304,15 @@ async def _with_one_failed_read(
         return reads >= failing, _fired(runtime), sorted(owed)
 
 
+@pytest.mark.parametrize("named", [False, True], ids=("unnamed", "named"))
 @pytest.mark.parametrize("refused", [False, True], ids=("unreadable", "refused"))
 @pytest.mark.parametrize("watched", [False, True], ids=("starting", "running"))
 async def test_a_file_is_told_once_although_any_one_read_of_its_watch_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, watched: bool, refused: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    watched: bool,
+    refused: bool,
+    named: bool,
 ) -> None:
     """Each read of the policy fails in its turn, and another file lands then.
 
@@ -283,7 +328,12 @@ async def test_a_file_is_told_once_although_any_one_read_of_its_watch_fails(
         root.mkdir()
         with monkeypatch.context() as patched:
             failed, fired, owed = await _with_one_failed_read(
-                root, patched, failing=failing, watched=watched, refused=refused
+                root,
+                patched,
+                failing=failing,
+                watched=watched,
+                refused=refused,
+                named=named,
             )
         if fired != owed:
             wrong[failing] = fired

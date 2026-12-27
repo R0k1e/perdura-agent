@@ -1895,8 +1895,10 @@ class _Binding:
         The census reads again what `scope` names, or the whole tree for
         `None`. The census, the comparison and the matching share one pass, so
         a notification derives each watch profile once; the next notification
-        derives afresh. The frame takes the census once every change it found
-        waits to be told: until then a failure leaves them to the next census.
+        derives afresh. A hint in a folder this census could not read tells
+        nothing: the next census that can read it finds the change. The frame
+        takes the census once every change it found waits to be told: until then
+        a failure leaves them to the next census.
         """
 
         with self._file_sources.compilation_pass(), self._telling():
@@ -1919,6 +1921,7 @@ class _Binding:
                     hint.source_token is not None
                     and hint.relative is not None
                     and hint.change is not None
+                    and not self._kept_reading(hint.source_token, hint.relative)
                 ):
                     key = (hint.source_token, hint.relative)
                     if key not in changed and (
@@ -1945,6 +1948,17 @@ class _Binding:
             await self._settle()
         if await self._rewatch_after_census():
             await self._follow_hints(frame, (), self._take_owed_census())
+
+    def _kept_reading(self, token: str, relative: str) -> bool:
+        """Whether the last census kept an earlier reading of this path's folder."""
+
+        folders = {"", *_ancestors(relative)}
+        read = [
+            subscription_id not in self._unread and tree.unread.isdisjoint(folders)
+            for subscription_id, tree in self._census_trees.items()
+            if tree.token == token
+        ]
+        return bool(read) and not any(read)
 
     async def _notification_census(
         self,
