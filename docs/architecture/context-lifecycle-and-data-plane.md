@@ -323,8 +323,9 @@ Maintenance and arrivals after the freeze. Each step starts immediately
 after the previous answer. Messages and results arriving between answers
 belong to the later step. Earlier messages leave with the rest of the tail. The suffix takes at most half the budget, keeping at least one
 step for a positive window. Publication limits notes to the space left within three quarters of
-the budget after the frozen beginning and retained tail. Those alone
-can already exceed that allowance. The input
+the budget after the frozen beginning and retained tail. When a retained
+step would consume that space, notes can use up to a quarter of the budget
+within the room left by the fixed prefix. The input
 states the number of departing entries and retained steps and the room in
 characters for standing context and history. A failed or interrupted Maintenance discards them all, keeps the
 previous revision and returns its requests. A Host that was killed discards
@@ -335,8 +336,10 @@ the next crossing counts new steps or growth in the request from that point.
 After publication or failure, the mark is the larger of the budget and
 the whole size of the first request after Maintenance plus a quarter of
 the budget. The
-answer reserves at most half the model window. When the full catalog exceeds
-the budget, the system section lists names and points to `man(target)`.
+answer reserves at most half the model window. At the first request and
+publication, the system section lists names and points to `man(target)`
+when the full catalog would crowd out notes or history. A change of layout
+alone does not announce a capability change.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving

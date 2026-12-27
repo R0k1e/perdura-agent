@@ -15,12 +15,13 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from helpers.context_view import ContextView
-from helpers.conversation_runs import converse
+from helpers.context_view import ContextView, view_context
+from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -31,6 +32,8 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    code_tool_turn,
+    input_text,
     write_scripted_models,
 )
 from helpers.released_request import lost_sections, rebuilt_request, system_message
@@ -107,6 +110,9 @@ def _named_as_readable(view: ContextView, request: str) -> set[str]:
         if left_out
         else set()
     )
+    if "[Tail continues:" in request:
+        assert "me.context.tail" in request
+        named.update(ids)
     return {
         source
         for entry in (*sections.history, *sections.tail)
@@ -184,8 +190,11 @@ async def test_every_section_of_the_last_released_request_has_its_place(
             packed.root, inference.port, (ScriptedModel(context_window=window),)
         )
         async with packed.opened() as host:
+            original = await view_context(
+                host_server_state(host.app).services.runtime, context
+            )
             await converse(host, str(context), "What did you do?")
-            state = await wait_for_context_state(
+            await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=_rests,
@@ -196,7 +205,7 @@ async def test_every_section_of_the_last_released_request_has_its_place(
         for text in map(_text, inference.received_payloads)
         if f"\n[Agent]\nContext {context}," in text
     )
-    readable = _named_as_readable(state, first)
+    readable = _named_as_readable(original, first)
     assert lost_sections(f"{told}\n\n{before}", first) == []
     assert [
         (fact.kind, fact.record, fact.text[:80])
@@ -239,14 +248,19 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
         )
         async with open_lane_host(packed.root) as host:
             assert inference.request_count == 0
+            original = await view_context(
+                host_server_state(host.app).services.runtime, context
+            )
             await converse(host, str(context), "What did you do?")
-            state = await wait_for_context_state(
+            await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda view: "answer" in inference.order and _rests(view),
                 what="the Agent to answer",
             )
             assert inference.order == order
+            first = _text(inference.received_payloads[0])
+            assert order[0] == "answer" or "[Tail continues:" in first
             await converse(host, str(context), "And before that?")
             await wait_for_context_state(
                 host_server_state(host.app),
@@ -256,8 +270,7 @@ async def test_the_first_request_has_what_the_last_released_one_showed(
             )
     # One crossing has one Maintenance, and each message one answer.
     assert inference.order == [*order, "answer"]
-    first = _text(inference.received_payloads[order.index("answer")])
-    readable = _named_as_readable(state, first)
+    readable = _named_as_readable(original, first)
     missing = [
         (fact.kind, fact.record, fact.text[:80])
         for fact in shown
@@ -299,3 +312,96 @@ async def test_a_permission_request_left_open_is_still_answered(
     (request,) = map(_text, inference.received_payloads)
     (reply,) = re.findall(rf"replying to {asked['message_id']}:\n(.*)", request)
     assert f'"decision": "{decision}"' in reply
+
+
+@pytest.mark.parametrize("window", [8000, 16000, 26000, 32000, 64000])
+@pytest.mark.parametrize("upgrade", [True, False])
+async def test_catalog_leaves_room_for_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: int, upgrade: bool
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    packed = PackedInstance(_FIXTURE, tmp_path, monkeypatch) if upgrade else None
+    root = packed.root if packed else tmp_path
+    setup = (
+        code_tool_turn("Remember.", "await me.maintain('record')"),
+        "Requested.",
+        code_tool_turn(
+            "Record.",
+            "me.context.standing.append({'kind': 'note', 'text': 'Keep the ledger.'})\nme.context.history.append({'kind': 'history', 'text': 'Counted the boxes.'})",
+        ),
+        "Published.",
+    )
+    provider = (
+        _Maintained(("Seen.", "Confirmed."))
+        if packed
+        else QueuedInferenceServer((*setup, "Seen.", "Confirmed."))
+    )
+    with provider as server:
+        await write_scripted_models(
+            root, server.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(root) as host:
+            context = (
+                packed.ids["compaction_then_more_id"]
+                if packed
+                else await personal_context_id(host)
+            )
+            if packed:
+                await converse(host, context, "Read the ledger")
+            else:
+                await converse(host, context, "Remember the ledger")
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state: (
+                        state.sections.head.published_version > 0 and _rests(state)
+                    )
+                    or bool(server.exhausted_requests),
+                    what="the notes to publish",
+                )
+                await converse(host, context, "Read the ledger")
+            await converse(host, context, "Check the ledger")
+        requests = [
+            p for p in server.received_payloads if f"Context {context}," in _text(p)
+        ]
+        first, last = [
+            p for p in requests if "This inference is Maintenance" not in _text(p)
+        ][-2:]
+        end = next(
+            i
+            for i, m in enumerate(first["messages"])
+            if "[Current state]" in str(m["content"])
+        )
+        if "earlier tail entries omitted" in _text(last):
+            assert first["messages"][:2] == last["messages"][:2]
+            assert "me.context.tail" in _text(last)
+        else:
+            assert first["messages"][:end] == last["messages"][:end]
+        assert all("update]\n[Capabilities]" not in _text(p) for p in requests)
+        for before, after in pairwise(requests):
+            if "This inference is Maintenance" not in _text(before):
+                assert before["messages"][0] == after["messages"][0]
+        system = first["messages"][0]["content"]
+        assert "module " in system
+        assert ("Use man(target)" in system) == (
+            window <= (32000 if packed else 16000)
+        ), (
+            window,
+            upgrade,
+            len(system),
+        )
+        assert "Read the ledger" in input_text(first), (
+            _text(first)[-500:],
+            len(requests),
+        )
+        notes = (
+            ("Early rounds: notes were written, read and added up.",)
+            if packed
+            else ("Keep the ledger.", "Counted the boxes.")
+        )
+        assert all(note in _text(first) for note in notes), (
+            window,
+            len(system),
+            _text(first)[len(system) : len(system) + 1200],
+        )
+        assert not server.unserved_turns

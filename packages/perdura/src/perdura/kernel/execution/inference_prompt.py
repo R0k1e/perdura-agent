@@ -301,9 +301,9 @@ def _section(title: str, body: str) -> str:
     return f"[{title}]\n{body}" if body else f"[{title}]\n(empty)"
 
 
-def _system_text(
-    facts: InferenceFacts, budget_chars: int | None
-) -> tuple[str, PromptSection]:
+def _system_text(facts: InferenceFacts, room: int | None) -> tuple[str, PromptSection]:
+    """The system text and the capabilities it describes, independent of layout."""
+
     def catalog(*, names_only: bool) -> PromptSection:
         entries = tuple(
             PromptEntry(name=entry.name, text="\n".join(entry.lines))
@@ -318,9 +318,9 @@ def _system_text(
     if not full.entries:
         return EXECUTION_PROTOCOL, full
     system = f"{EXECUTION_PROTOCOL}\n\n{full.render()}"
-    if budget_chars is not None and len(system) > budget_chars:
+    if room is not None and len(system) > room:
         short = catalog(names_only=True)
-        return f"{EXECUTION_PROTOCOL}\n\n{short.render()}", short
+        system = f"{EXECUTION_PROTOCOL}\n\n{short.render()}"
     return system, full
 
 
@@ -497,7 +497,13 @@ def _notes_room(
     budget: int, fixed_prefix: int, tail: tuple[ContextEntry, ...], leaving: set[str]
 ) -> int:
     retained = sum(_entry_chars(entry) for entry in tail if entry.id not in leaving)
-    return max(0, budget * 3 // 4 - fixed_prefix - retained)
+    # A retained step can itself exceed the allowance. Leave room for notes
+    # before fitting the tail to the model's input limit.
+    return max(
+        0,
+        budget * 3 // 4 - fixed_prefix - retained,
+        min(budget // 4, budget - fixed_prefix),
+    )
 
 
 def _fit_tail(
@@ -589,7 +595,6 @@ def render_inference_prompt(
     )
     named = _NamedInputs(rows, reading.reader)
     tail = view.tail
-    system, catalog = _system_text(facts, budget_chars)
     agent_parts = _agent_section(rows, facts)
     agent = SEGMENT_SEPARATOR.join(part.render() for part in agent_parts)
     contributed = _contributed_sections(facts)
@@ -609,17 +614,13 @@ def render_inference_prompt(
     keep, departing = retirement(rows, head) if maintenance else ((), ())
     leaving = tuple(row.entry.id for row in departing)
     fixed_prefix = (
-        len(system)
-        + len(agent)
+        len(agent)
         + len(contributed_standing)
         + len(_render_entries((instructions,)))
         + _LAYOUT_CHARS
     )
-    notes_room = None
-    if budget_chars is not None and (maintenance or view.head.refresh):
-        notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
     current = (
-        _maintenance_input(rows, changed_sources, leaving, len(keep), notes_room)
+        ""
         if maintenance
         else _current_input(
             rows,
@@ -637,6 +638,25 @@ def render_inference_prompt(
         place="me.context.state",
     )
     state_text = _section("Current state", _render_state(current_state))
+    asked = sum(len(entry.text) for entry in named.entries.values())
+    notes = (*view.standing, *view.history)
+    publishing = maintenance or view.head.refresh
+    room = budget_chars
+    if budget_chars is not None and publishing:
+        room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
+    elif budget_chars is not None and view.head.prefix is None:
+        room = budget_chars - fixed_prefix - len(state_text) - len(current) - asked
+    if room is not None and notes:
+        room -= len(_render_entries(notes))
+    system, catalog = _system_text(facts, room)
+    fixed_prefix += len(system)
+    notes_room = None
+    if budget_chars is not None and publishing:
+        notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
+    if maintenance:
+        current = _maintenance_input(
+            rows, changed_sources, leaving, len(keep), notes_room
+        )
     input_text = "\n".join(
         (
             f"[Input]\n{current}",
@@ -665,8 +685,6 @@ def render_inference_prompt(
         )
     )
     fixed = fixed_prefix + sum(map(len, changing)) + len(facts.media) * MEDIA_CHARS
-    asked = sum(len(entry.text) for entry in named.entries.values())
-    notes = (*view.standing, *view.history)
     shown_notes = notes
     if budget_chars is not None and (view.head.prefix is None or view.head.refresh):
         available = budget_chars - fixed
