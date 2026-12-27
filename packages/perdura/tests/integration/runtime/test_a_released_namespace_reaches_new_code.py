@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
@@ -33,6 +34,11 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.api.http.deps import HostServerState
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.instance.generation_upgrade_runner import (
+    run_message_log_generation_upgrades,
+)
+from perdura.infra.persistence.message_log.object_rows import SQLiteRows
 from perdura.infra.persistence.message_log.record_payload import (
     unpack_record_payload,
 )
@@ -40,7 +46,10 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.kernel.communication.models import TextMessageContent
-from perdura.primitive.identities import ContextId
+from perdura.kernel.context.rows import NAMESPACE
+from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import ContextId, LogPosition
 
 pytestmark = pytest.mark.anyio
 
@@ -153,6 +162,24 @@ def _listed(state: ContextView) -> frozenset[str] | None:
     return frozenset(json.loads(listed[-1].removeprefix("names: ")))
 
 
+async def _upgraded_heads(
+    root: Path, contexts: tuple[ContextId, ...]
+) -> dict[ContextId, NamespaceLineageEntry | None]:
+    """The head of each store as the upgrade leaves it, before any Agent runs."""
+
+    stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
+    report = await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *stores)
+    )
+    assert report.not_upgraded == ()
+    heads = {}
+    for context_id in contexts:
+        with closing(sqlite3.connect(context_store_path(root, context_id))) as store:
+            rows = RowReader(SQLiteRows(store, LogPosition(0)))
+            heads[context_id] = rows.get(NAMESPACE, "singleton")
+    return heads
+
+
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 async def test_new_code_finds_every_name_a_released_namespace_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
@@ -161,6 +188,18 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
     shutil.copytree(_RELEASED / scenario / "instance", root)
     contexts = _context_ids(scenario)
     assert contexts
+    heads = await _upgraded_heads(root, contexts)
+    for context_id in contexts:
+        held, head = _released_names(scenario, context_id), heads[context_id]
+        if held is None:
+            assert head is None
+        else:
+            # The CodeRun the last Step became owns the generation.
+            assert head is not None and head.code_run_claim_id is not None
+            read = FilesystemNamespaceGenerationStore(root).read(
+                context_id, head.owner, (head.generation,)
+            )
+            assert read is not None, context_id
     turns = (_LISTS_NAMES,) * (2 * len(contexts))
     async with scripted_inference(root, monkeypatch, turns) as inference:
         # An Agent that rests beside open work is reminded of it a little later,
@@ -173,16 +212,6 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
             for context_id in contexts:
                 held = _released_names(scenario, context_id)
                 state = await _state(server, context_id)
-                head = state.namespace
-                if held is None:
-                    assert head is None
-                else:
-                    # The CodeRun the last Step became owns the generation.
-                    assert head is not None and head.code_run_claim_id is not None
-                    read = FilesystemNamespaceGenerationStore(root).read(
-                        context_id, head.owner, (head.generation,)
-                    )
-                    assert read is not None, context_id
                 if state.record.lifecycle is not ContextLifecycle.OPEN:
                     continue
                 # A released Run that goes on ends first; then the Agent is asked.
@@ -216,6 +245,8 @@ async def test_new_code_finds_every_name_a_released_namespace_held(
                 )
                 names = _listed(listed)
                 assert names is not None
+                if held is None:
+                    assert names == frozenset()
                 kept, unkept = held or (frozenset(), frozenset())
                 assert kept <= names, (context_id, kept, names)
                 assert not unkept & names, (context_id, unkept, names)

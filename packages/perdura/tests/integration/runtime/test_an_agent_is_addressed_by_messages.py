@@ -23,6 +23,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.person_at_the_host import Person
 from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
@@ -31,6 +32,8 @@ from helpers.queued_inference import (
     configure_local_provider,
     scripted_inference,
 )
+from helpers.scripted_chat_vendors import TelegramPhone
+from helpers.scripted_vendors import ScriptedVendors
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
 from perdura.abi.json import JsonObject
 from perdura.app.application_boundary import (
@@ -552,11 +555,16 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
             assert stale.status_code in {400, 409}, stale.text
 
 
+async def _asked_for_updates(vendors: ScriptedVendors) -> bool | None:
+    return any(item.path.endswith("/getUpdates") for item in vendors.requests) or None
+
+
 @pytest.mark.anyio
 async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "local-creation-secret-recovery"
+    phone = TelegramPhone()
 
     async def interrupt(self, call, request, context_id, *, im_profile=None):
         del self, call, request, im_profile
@@ -584,7 +592,7 @@ async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
                     spec=ContextCreateSpec(model_id="model", mcp_servers=()),
                 ),
                 im_profile=ContextCreationIMProfile(
-                    platform="telegram", fields={"token": "local-bootstrap-credential"}
+                    platform="telegram", fields={"token": phone.token}
                 ),
             )
         assert isinstance(refused, Failure)
@@ -595,12 +603,19 @@ async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
             if row.intent.creation_preparation is not None
         ]
         child_id = entry.intent.context_id
-    async with open_lane_host(root) as recovered:
-        state = await view_context(
-            host_server_state(recovered.app).services.runtime, child_id
-        )
-        assert state.record.creation_message_id is not None
-        assert len(state.record.declarations.secret_bindings) == 1
+    # The finished creation connects its account.
+    with ScriptedVendors(tmp_path / "vendors", {phone.host: phone.answer}) as vendors:
+        vendors.route(monkeypatch)
+        async with open_lane_host(root) as recovered:
+            state = await view_context(
+                host_server_state(recovered.app).services.runtime, child_id
+            )
+            assert state.record.creation_message_id is not None
+            assert len(state.record.declarations.secret_bindings) == 1
+            await Person(recovered).until(
+                lambda: _asked_for_updates(vendors), "the account to connect"
+            )
+        assert vendors.refused == []
 
 
 @pytest.mark.anyio

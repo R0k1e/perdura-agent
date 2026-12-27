@@ -14,7 +14,6 @@ import json
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -25,6 +24,7 @@ from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.limited_operations import limit_operations
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.execution.effect_admission import EffectClaim
 from perdura.abi.execution.handle_work import PreparedHandleWork
@@ -34,10 +34,7 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
     OperationPhase,
 )
-from perdura.abi.execution.syscall_budget import SyscallCeiling
 from perdura.abi.execution.verified_route import GrantedObject
-from perdura.abi.plugin.host_ports import KernelOperationRegistration
-from perdura.abi.plugin.ownership import PluginContributionOwner
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
     FilesystemRefusalAliases,
@@ -55,7 +52,6 @@ from perdura.infra.runtime.execution.live_step_context import LiveStepKernelCont
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -79,26 +75,7 @@ _SETTLE_DEFAULT = 5.0
 
 @pytest.fixture(autouse=True)
 def _two_operations_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    original = VFSDispatcher.register_kernel_ops
-
-    def limited(
-        self: VFSDispatcher,
-        ops: tuple[KernelOperationRegistration, ...],
-        *,
-        owner: PluginContributionOwner,
-    ) -> None:
-        original(
-            self,
-            tuple(
-                replace(operation, ceiling=SyscallCeiling.SETTLE)
-                if operation.name in {_STORE, _WRITE}
-                else operation
-                for operation in ops
-            ),
-            owner=owner,
-        )
-
-    monkeypatch.setattr(VFSDispatcher, "register_kernel_ops", limited)
+    limit_operations(monkeypatch, {_STORE, _WRITE})
 
 
 @local_launch_effect(

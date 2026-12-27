@@ -30,6 +30,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
+from helpers.limited_operations import limit_operations
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ExecutePythonTurn,
@@ -440,6 +441,7 @@ async def test_a_call_stopped_at_its_limit_is_exported_as_the_code_saw_it(
 ) -> None:
     root = tmp_path / "instance"
     release = Event()
+    limit_operations(monkeypatch, {"workspace.secrets.store"})
     _hold_the_secret_store(monkeypatch, release)
     code = (
         "try:\n"
