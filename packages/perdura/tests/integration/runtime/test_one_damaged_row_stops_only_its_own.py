@@ -23,7 +23,7 @@ from helpers.conversation_runs import (
 )
 from helpers.damaged_rows import damaged_rows
 from helpers.delegated_work import DelegatedWorkInference
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import (
     LaneHost,
@@ -63,7 +63,9 @@ pytestmark = pytest.mark.anyio
 
 _COUNTS = code_tool_turn("Counting.", "total = 6 * 7", title="Count")
 _ADDS = code_tool_turn("Adding.", "total = 40 + 2", title="Add")
-_FORGETS = code_tool_turn("Tidying.", "me.context.tail[:] = []\nNone", title="Tidy")
+_FORGETS = code_tool_turn(
+    "Tidying.", "me.context.tail[:] = []\nawait me.maintain('Tidy up')", title="Tidy"
+)
 _LOOKS_BACK = (
     "agent = me.get(me.context_id)\n"
     "report = {\n"
@@ -140,8 +142,13 @@ async def test_old_code_that_is_damaged_stops_nothing(
             await converse(host, workspace, "Add it")
             await converse(host, workspace, "Tidy up")
             state = await _state(
-                host, workspace, lambda state: len(state.code_run_ends) == 3, "the code"
+                host,
+                workspace,
+                lambda state: state.sections.head.published_version > 0
+                and parked(state),
+                "Maintenance to publish what the code left of the tail",
             )
+            assert len(state.code_run_ends) == 3
             old = str(state.code_runs[1].code_run_id)
 
         async def works(host: LaneHost) -> None:

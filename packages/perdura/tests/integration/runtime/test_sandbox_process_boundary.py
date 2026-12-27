@@ -23,7 +23,6 @@ from typing import Any
 import anyio
 import pytest
 from helpers.context_view import view_context
-from helpers.idle_maintenance import worth_folding
 from helpers.native_external_runs import native_external_runs
 from helpers.native_run_execution import (
     CallbackCodeRuns,
@@ -76,6 +75,7 @@ from perdura.app.code_run_submission import (
     record_inference_end,
     submit_model_code,
 )
+from perdura.app.context_maintenance import request_maintenance
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
@@ -1510,7 +1510,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             route_anchor,
                             channel_id=operator_channel_id(owner),
                             sender=dashboard_endpoint_id(owner),
-                            says=worth_folding("Check an invoice"),
+                            says="Check an invoice",
                             at=OccurredAt(time.time()),
                         ),
                     ),
@@ -1533,6 +1533,16 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     await subscription.aclose()
                 subscription = contexts.subscribe(owner)
                 try:
+                    await request_maintenance(
+                        opened.commands,
+                        context_id=owner,
+                        request_id=MessageId("invoice-maintenance"),
+                        reason="The invoice was routed",
+                        occurred_at=OccurredAt(time.time()),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
                     await opened.conversation.reconcile_idle_maintenance(
                         owner, OccurredAt(time.time() + 3600)
                     )
