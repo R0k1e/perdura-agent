@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -27,15 +25,12 @@ from helpers.usage_outputs import (
 )
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
-from tzlocal import reload_localzone
 
 pytestmark = [
     pytest.mark.anyio,
     pytest.mark.no_dashboard_release_input,
 ]
 
-# The zone of the machine the recording was made on; the Host reads it at start.
-_RECORDED_ZONE = "Asia/Singapore"
 _UNPRICED = "unpriced-model"
 _TWO_ITEMS = """report = await work.create("Write the report", done_when="It is written.")
 index = await work.create("Write the index", done_when="It is written.")
@@ -46,20 +41,6 @@ await index.complete()
 _CANCELLED_ITEM = """check = await work.create("Check the report", done_when="It is checked.")
 await check.cancel()
 """
-
-
-@pytest.fixture
-def recorded_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """This process runs in the recorded zone, whatever the machine is set to."""
-
-    with monkeypatch.context() as scoped:
-        scoped.setenv("TZ", _RECORDED_ZONE)
-        time.tzset()
-        # The zone's name is read once per process and kept.
-        reload_localzone()
-        yield
-    time.tzset()
-    reload_localzone()
 
 
 async def _unpriced_context(host: LaneHost) -> str:

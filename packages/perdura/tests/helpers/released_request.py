@@ -167,12 +167,18 @@ def _subscriptions(body: str, new: str) -> Missing:
     )
 
 
+_CONFINEMENT = "Your code runs in an OS sandbox: "
+
+
 def _bindings(body: str, new: str) -> Missing:
     for line in _lines(body):
         said = line.partition("  # ")[0]
         if said.startswith("me.goal = "):
             # The instructions, an entry of the standing context.
             said = ast.literal_eval(said.removeprefix("me.goal = "))
+        elif said.startswith(_CONFINEMENT):
+            # What confines the code is a fact of the machine the Host runs on.
+            said = _CONFINEMENT
         if not said.startswith("# ") and said not in new:
             yield line
 

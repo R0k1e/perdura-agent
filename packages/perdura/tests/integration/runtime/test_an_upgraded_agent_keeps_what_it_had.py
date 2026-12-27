@@ -153,6 +153,7 @@ class _Agreeing(_Maintained):
         *((name, _LARGE) for name in ("personal", "watch", "restored", "asleep")),
     ],
 )
+@pytest.mark.usefixtures("recorded_zone")
 async def test_every_section_of_the_last_released_request_has_its_place(
     conversation: str, window: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
