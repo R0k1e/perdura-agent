@@ -5,6 +5,9 @@ person's rename, or the one the Run's naming inference proposed -- comes
 first; else the name the Run's caller gave it; else, for a conversation Run
 no caller named, an excerpt of the Message it answers.
 
+An Inference that goes on for one that ran full is shown as that one: a
+person asked for one thing, whatever number of Inferences it took.
+
 An Inference the end of a CodeRun opened is shown by that CodeRun's title: one
 task's parallel CodeRuns open several, and each answers another result.
 
@@ -21,6 +24,7 @@ from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.inference_parts import inference_parts
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
     INFERENCE,
@@ -116,6 +120,16 @@ class InferenceDisplays:
         self._served: dict[int, RunDisplay | None] = {}
 
     def of(self, admission: InferenceAdmission) -> RunDisplay:
+        parts = inference_parts(self._rows, admission.origin)
+        next(parts)
+        for part in parts:
+            earlier = self._rows.sound_row(INFERENCE, str(part.operation_id))
+            if admission.name is not None or earlier is None:
+                break
+            admission = earlier
+        return self._of_one(admission)
+
+    def _of_one(self, admission: InferenceAdmission) -> RunDisplay:
         own = _own_text(self._rows, admission)
         if own is not None:
             display = _display(self._instructions, admission.name, own, None)

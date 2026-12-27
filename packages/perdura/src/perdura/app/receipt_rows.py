@@ -64,6 +64,7 @@ from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.subscription_reads import sound_subscription
+from perdura.kernel.context.inference_parts import first_part
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.reply_wait import rests_on_events
 from perdura.kernel.context.rows import (
@@ -829,9 +830,9 @@ def _firing_of_run(
     if address is None:
         return None
     woken = shown_inference(rows, address)
-    waker = None if woken is None else woken.origin.input_message_id
-    if waker is None:
+    if woken is None:
         return None
+    waker = first_part(rows, woken.origin).input_message_id
     entry = sound_input(rows, waker)
     if entry is None or entry.name != EVENT_FIRED:
         return None

@@ -76,6 +76,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
     CodeRunSettled,
     CodeRunStillRunning,
+    ContextInferenceOrigin,
     InferenceAdmission,
     InferenceContextFull,
 )
@@ -87,6 +88,7 @@ from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.projections import readable_occurrence
 from perdura.kernel.context.events.subscription_reads import sound_subscription
+from perdura.kernel.context.inference_parts import first_part, inference_parts
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -787,8 +789,10 @@ def _returned(rows: RowReader, run_id: InferenceAddress) -> _Returned | None:
     released = admission.origin.run_id
     changed: dict[WorkItemId, None] = {}
     completions: list[MessageId] = []
-    for record in rows.where(
-        CODE_RUN_RECORD, "inference", str(admission.origin.operation_id)
+    for record in (
+        record
+        for part in inference_parts(rows, admission.origin)
+        for record in rows.where(CODE_RUN_RECORD, "inference", str(part.operation_id))
     ):
         if released is not None:
             changed.update(dict.fromkeys(_items_of_step(rows, record)))
@@ -929,7 +933,11 @@ class _ScopedFacts:
 
     def inference_wake_message_id(self, run_id: InferenceAddress) -> MessageId | None:
         admission = shown_inference(self.rows, run_id)
-        return None if admission is None else admission.origin.input_message_id
+        return (
+            None
+            if admission is None
+            else first_part(self.rows, admission.origin).input_message_id
+        )
 
     def code_run(self, code_run_id: str) -> CodeRunFact | None:
         return find_code_run(self.rows, code_run_id)
@@ -952,12 +960,13 @@ class _ScopedFacts:
         return None
 
     def waits_for_code(
-        self, inference_id: OperationId, recorded_at: OccurredAt
+        self, origin: ContextInferenceOrigin, recorded_at: OccurredAt
     ) -> bool:
         return any(
             record.settled_at is None or record.settled_at > recorded_at
+            for part in inference_parts(self.rows, origin)
             for record in self.rows.where(
-                CODE_RUN_RECORD, "inference", str(inference_id)
+                CODE_RUN_RECORD, "inference", str(part.operation_id)
             )
         )
 

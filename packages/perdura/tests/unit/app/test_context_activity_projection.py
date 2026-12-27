@@ -79,6 +79,7 @@ from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
 )
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -116,7 +117,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     RunId,
     RuntimeComponentId,
@@ -209,7 +209,7 @@ class ExactFacts:
         raise AssertionError("No Inference returns in these facts")
 
     def waits_for_code(
-        self, inference_id: OperationId, recorded_at: OccurredAt
+        self, origin: ContextInferenceOrigin, recorded_at: OccurredAt
     ) -> bool:
         return False
 

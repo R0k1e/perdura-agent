@@ -646,7 +646,9 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             "Return the completed review.", return_expression('{"done": True}')
         ),
     )
-    async with scripted_inference(store_root, monkeypatch, turns):
+    async with scripted_inference(store_root, monkeypatch, turns) as inference:
+        # So many steps cross the observation ceiling once.
+        inference.answer_when("This inference is Maintenance", "Maintained.")
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(

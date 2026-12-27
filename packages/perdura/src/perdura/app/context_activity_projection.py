@@ -87,6 +87,7 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunSettled,
+    ContextInferenceOrigin,
     inference_public_id,
 )
 from perdura.kernel.context.events.messages import (
@@ -128,7 +129,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     WorkItemId,
 )
@@ -179,7 +179,7 @@ class ActivityFactReads(Protocol):
         ...
 
     def waits_for_code(
-        self, inference_id: OperationId, recorded_at: OccurredAt
+        self, origin: ContextInferenceOrigin, recorded_at: OccurredAt
     ) -> bool: ...
 
     def inference_wake_message_id(
@@ -353,7 +353,7 @@ def _project_inference_ended(
     origin = payload.inference_origin
     # An Inference that left code running is not done: the one its CodeRun
     # wakes carries the answer.
-    if origin is None or facts.waits_for_code(origin.operation_id, message.meta.at):
+    if origin is None or facts.waits_for_code(origin, message.meta.at):
         return None
     return _returned(positioned, context_id, inference_public_id(origin), facts)
 

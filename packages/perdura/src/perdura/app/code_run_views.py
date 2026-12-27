@@ -50,6 +50,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.subscription_reads import sound_subscription
+from perdura.kernel.context.inference_parts import first_part
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -134,7 +135,7 @@ def _code_run_wake_kind(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunW
         return DashboardCodeRunWakeKind.CODE
     if admission.maintenance:
         return DashboardCodeRunWakeKind.MAINTENANCE
-    wake_id = str(admission.origin.input_message_id)
+    wake_id = str(first_part(rows, admission.origin).input_message_id)
     if (
         admission.communication_origin is not None
         or rows.get(MESSAGE, wake_id) is not None

@@ -25,6 +25,7 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
     event_code_command_id,
 )
+from perdura.kernel.context.inference_parts import first_part
 from perdura.kernel.context.rows import shown_inference
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import LogPosition, MessageId, OccurredAt
@@ -48,7 +49,7 @@ class ReceiptCodeRunIndex:
         woken_by = {
             identity: None
             if (woken := shown_inference(rows, identity)) is None
-            else woken.origin.input_message_id
+            else first_part(rows, woken.origin).input_message_id
             for run in ordered
             if (identity := code_run_public_execution_id(run)) is not None
         }
