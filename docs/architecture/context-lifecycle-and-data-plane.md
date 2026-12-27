@@ -321,8 +321,9 @@ them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
 budget request is dropped. When Maintenance ends with a mark still exceeded,
 the next crossing counts new steps or growth in the request from that point.
-A continuing inference measures its new work against the model window.
-The answer reserves at most half the model window. When the full catalog exceeds
+After a Maintenance the mark is the larger of the budget and the size of
+the first request after Maintenance plus a quarter of the budget. The
+answer reserves at most half the model window. When the full catalog exceeds
 the budget, the system section lists names and points to `man(target)`.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary

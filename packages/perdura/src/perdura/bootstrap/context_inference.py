@@ -169,7 +169,6 @@ _CHARS_PER_TOKEN = 3
 class _PromptRoom(NamedTuple):
     budget: int
     input_limit: int
-    window: int
 
 
 def _prompt_room(configured: SystemRuntimeConfig, model_id: str) -> _PromptRoom:
@@ -181,7 +180,7 @@ def _prompt_room(configured: SystemRuntimeConfig, model_id: str) -> _PromptRoom:
         configured.context_budget_measured_factor,
         configured.context_budget_estimated_factor,
     )
-    return _PromptRoom(min(int(window * factor), input_limit), input_limit, window)
+    return _PromptRoom(min(int(window * factor), input_limit), input_limit)
 
 
 @dataclass(frozen=True)
@@ -357,7 +356,6 @@ class ContextCodeInferenceExecutor:
                     inference_origin=origin,
                     maintenance=maintenance,
                     budget_chars=room.budget,
-                    window_chars=room.window,
                     progress_limit=self.execution.max_code_runs_without_progress,
                     continues=asked.continues,
                     skill_pins=admission.execution_skills,

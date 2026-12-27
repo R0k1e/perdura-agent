@@ -534,7 +534,12 @@ async def test_large_steps_after_maintenance_count_only_new_work(
                 and not state.sections.head.requests,
                 what="completion",
             )
-        assert len(_maintenance_runs(state)) <= 4
+        assert (
+            max(_size(p) for p in server.received_payloads)
+            <= (100000 - 32000) * _CHARS_PER_TOKEN
+        )
+        assert _maintenance_runs(state)
+        assert not server.unserved_turns
         assert all(end.outcome.value == "succeeded" for end in state.code_run_ends)
 
 
