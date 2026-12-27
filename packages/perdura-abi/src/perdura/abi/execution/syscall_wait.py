@@ -108,7 +108,10 @@ def tell_waits_for_others() -> None:
 
 
 async def off_the_event_loop[T](call: Callable[[], T]) -> T:
-    """Run a blocking call in its own thread, preserving the caller's context."""
+    """Run a blocking call in its own thread, preserving the caller's context.
+
+    The threads the Host shares are few, and its process ends only after them.
+    """
 
     loop = asyncio.get_running_loop()
     answer: asyncio.Future[T] = loop.create_future()
