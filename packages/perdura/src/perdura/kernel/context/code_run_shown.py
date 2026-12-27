@@ -98,10 +98,10 @@ def undelivered_shown(
     inference that ran full brings what that inference was given and never
     sent in an answered request: what the code of its last answered call
     showed inline, or, when no request of it was answered, what its own
-    input brought.
+    input brought. A damaged input brings nothing: the prompt names it as lost.
     """
 
-    entry = rows.get(INPUT, str(input_message_id))
+    entry = rows.sound_row(INPUT, str(input_message_id))
     if entry is None:
         return ()
     if entry.name == CODE_RUN_SETTLED:

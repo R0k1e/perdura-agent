@@ -453,17 +453,21 @@ async def test_search_runs_on_after_its_code_is_cancelled(
                     "await me.dashboard.send('Search started')\n"
                     "await search_handle",
                 ),
-                "Cancelled.",
-                code_tool_turn(
-                    "Read search handle after cancellation.",
-                    "envelope = await search_handle\n"
-                    "(envelope['query'], envelope['results'][0]['url'])",
-                ),
-                "Read.",
+                *("Noted.",) * 4,
             ),
-        ),
+        ) as inference,
         open_lane_host(root) as host,
     ):
+        # The end of the search may wake an inference before the message comes,
+        # or be read by the one that answers it.
+        inference.answer_when(
+            "Read the finished search",
+            code_tool_turn(
+                "Read search handle after cancellation.",
+                "envelope = await search_handle\n"
+                "(envelope['query'], envelope['results'][0]['url'])",
+            ),
+        )
         await configure_search(
             host.app, provider=WebSearchProvider.TAVILY, api_key=_TAVILY_FIXTURE
         )
@@ -526,17 +530,21 @@ async def test_search_runs_on_after_its_code_fails(
                     f"search_handle = await web.search({_QUERY!r}, num_results=1, timeout=60).handle()\n"
                     "raise ValueError('submitting code failed')",
                 ),
-                "Failed.",
-                code_tool_turn(
-                    "Read search handle after failure.",
-                    "envelope = await search_handle\n"
-                    "(envelope['query'], envelope['results'][0]['url'])",
-                ),
-                "Read.",
+                *("Noted.",) * 4,
             ),
-        ),
+        ) as inference,
         open_lane_host(root) as host,
     ):
+        # The end of the search may wake an inference before the message comes,
+        # or be read by the one that answers it.
+        inference.answer_when(
+            "Read the finished search",
+            code_tool_turn(
+                "Read search handle after failure.",
+                "envelope = await search_handle\n"
+                "(envelope['query'], envelope['results'][0]['url'])",
+            ),
+        )
         await configure_search(
             host.app, provider=WebSearchProvider.TAVILY, api_key=_TAVILY_FIXTURE
         )
