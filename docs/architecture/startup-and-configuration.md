@@ -668,8 +668,11 @@ or takeover. The last choice wins: "Local only" is recorded in the Instance
 before anything is waited for, stops every opening that was asked for earlier,
 and stays recorded until Tailscale confirms that the mapping is gone. The Host
 repeats the closing when the request that asked for it ends early, and the next
-Host ends one that was left. The command that opens access may wait for an
-approval, so it runs under the process broker and is recorded while it runs:
+Host ends one that was left. The process broker starts the commands of a
+serving Host, so a start does not hold the event loop. Requests of the page that
+arrive while a check runs take its answer; nothing stands after it has ended.
+The command that opens access may wait for an approval and is recorded while it
+runs:
 the next Host ends one that is left, then a recorded closing, and only then
 serves. Until the mapping is confirmed gone the status says that the computer may
 still be public. Tailscale owns the external Funnel state and TLS

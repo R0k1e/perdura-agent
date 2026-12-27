@@ -265,7 +265,6 @@ class TailscaleFunnelController:
         self._opening = False
         self._given_runner = command_runner
         self._command_runner = command_runner or run_tailscale_command
-        self._opening_runner = self._command_runner
         self._was_open = False
         self._origin_probe = origin_probe
         self._state = TailscaleFunnelState()
@@ -310,6 +309,11 @@ class TailscaleFunnelController:
         )
         return self._state
 
+    async def run_command(self, argv: tuple[str, ...]) -> tuple[int, str, str]:
+        """Run a command as this Host does; the broker starts it once taken over."""
+
+        return await self._command_runner(argv)
+
     async def take_over(self, path: Path, registry: ProcessRegistry) -> None:
         """End what an earlier Host of this Instance left, before serving.
 
@@ -319,7 +323,7 @@ class TailscaleFunnelController:
 
         self._record_path = path
         if self._given_runner is None:
-            self._opening_runner = partial(
+            self._command_runner = partial(
                 run_owned_tailscale_command, registry=registry
             )
         try:
@@ -529,7 +533,7 @@ class TailscaleFunnelController:
         self._was_open = True
         self._note_opening(True)
         try:
-            returncode, stdout, stderr = await self._opening_runner(
+            returncode, stdout, stderr = await self._command_runner(
                 build_funnel_enable_argv(self._target)
             )
         finally:

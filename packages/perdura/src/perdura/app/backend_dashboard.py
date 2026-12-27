@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
+import anyio
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundaryError,
@@ -172,6 +173,30 @@ _PREREQUISITE_ACTIONS: Mapping[
 }
 
 
+class _JoinedCheck:
+    """One check at a time, and its end is the answer of all who came meanwhile.
+
+    A request that leaves ends its check unfinished; one that waited runs the next.
+    """
+
+    def __init__(self) -> None:
+        self._running: anyio.Event | None = None
+        self._finished: anyio.Event | None = None
+
+    async def run(self, check: Callable[[], Awaitable[None]]) -> None:
+        while (running := self._running) is not None:
+            await running.wait()
+            if self._finished is running:
+                return
+        self._running = ended = anyio.Event()
+        try:
+            await check()
+            self._finished = ended
+        finally:
+            self._running = None
+            ended.set()
+
+
 @dataclass(frozen=True)
 class BackendSurfaceService:
     server_state: BackendServerState
@@ -180,6 +205,7 @@ class BackendSurfaceService:
     diagnostics_reader: Callable[[], DashboardRuntimeDiagnosticsView]
     account_usage_reader: Callable[[], Awaitable[DashboardRuntimeAccountUsageView]]
     pairing: BackendPairingPort | None = None
+    _page_check: _JoinedCheck = field(default_factory=_JoinedCheck, init=False)
 
     async def dashboard_pending_pairing(
         self, context: BoundaryCallContext, *, on_loopback: bool
@@ -658,7 +684,6 @@ class BackendSurfaceService:
         *,
         actions_allowed: bool,
         local_url: str,
-        on_loopback: bool = True,
     ) -> BackendAccessView:
         """Re-take both observations, so neither conclusion can be stale.
 
@@ -669,15 +694,16 @@ class BackendSurfaceService:
         rather than wait.
         """
 
+        await self._check_access()
+        return self.read_access_view(
+            actions_allowed=actions_allowed, local_url=local_url
+        )
+
+    async def _check_access(self) -> None:
         await self.server_state.remote_login.refresh()
         await self.server_state.remote_listener.refresh()
         if self.server_state.remote_listener.state().enabled:
             await self.server_state.remote_login.withdraw_open_wish()
-        return self.read_access_view(
-            actions_allowed=actions_allowed,
-            local_url=local_url,
-            on_loopback=on_loopback,
-        )
 
     async def issue_pairing_code(
         self,
@@ -703,7 +729,8 @@ class BackendSurfaceService:
         surface_kind: ProductSurfaceKind,
         on_loopback: bool = True,
     ) -> BackendSectionView:
-        access = await self.refresh_access_view(
+        await self._page_check.run(self._check_access)
+        access = self.read_access_view(
             actions_allowed=actions_allowed,
             local_url=local_url,
             on_loopback=on_loopback,

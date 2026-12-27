@@ -406,3 +406,21 @@ async def test_a_host_sends_every_command_to_the_runner_it_was_given(
 
     assert ("tailscale", "funnel", "--yes") in [argv[:3] for argv in sent]
     assert not client.file("enable_tried").exists()
+
+
+async def test_a_serving_host_starts_no_command_of_a_check_itself(
+    client: Client, tmp_path: Path
+) -> None:
+    """A process started by the Host itself holds its event loop meanwhile."""
+
+    async with _host(tmp_path / "remote-access.json") as host:
+        for step in ("status", "funnel_status"):
+            client.hold(step)
+            host.tasks.start_soon(host.look)
+            await client.reached(step)
+            own = {child.pid for child in psutil.Process().children()}
+            commands = {process.pid for process in _commands_of(client)}
+            assert commands
+            assert commands.isdisjoint(own)
+            client.release(step)
+            await _until(lambda: _commands_of(client) == [])

@@ -15,6 +15,7 @@ import subprocess
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
+from functools import partial
 from typing import Protocol
 
 import anyio
@@ -29,6 +30,7 @@ from perdura.contracts.dashboard.backend import (
 from pydantic import BaseModel, ConfigDict
 
 from .command import (
+    TailscaleCommandRunner,
     end_process,
     extract_tailscale_authorization_url,
     run_tailscale_command,
@@ -143,7 +145,9 @@ def parse_tailscale_login_name(payload: Mapping[str, object]) -> str | None:
     return login_name
 
 
-async def read_tailscale_authentication_state() -> TailscaleAuthenticationObservation:
+async def read_tailscale_authentication_state(
+    command_runner: TailscaleCommandRunner = run_tailscale_command,
+) -> TailscaleAuthenticationObservation:
     """The single authority on whether the Tailscale daemon is answering.
 
     A command that does not exit zero, does not emit JSON, or emits JSON that
@@ -152,9 +156,7 @@ async def read_tailscale_authentication_state() -> TailscaleAuthenticationObserv
     evidence that produced it.
     """
 
-    returncode, stdout, stderr = await run_tailscale_command(
-        ("tailscale", "status", "--json")
-    )
+    returncode, stdout, stderr = await command_runner(("tailscale", "status", "--json"))
     if returncode != 0:
         return TailscaleAuthenticationObservation(
             state=TailscaleAuthenticationState.UNAVAILABLE,
@@ -291,7 +293,11 @@ def build_remote_access_runtime(
         target=TailscaleFunnelTarget(port=port),
     )
     remote_login = RemoteLoginController(
-        task_group=task_group, on_signed_in=remote_listener.open_if_wanted
+        task_group=task_group,
+        status_reader=partial(
+            read_tailscale_authentication_state, remote_listener.run_command
+        ),
+        on_signed_in=remote_listener.open_if_wanted,
     )
     return remote_listener, remote_login
 
