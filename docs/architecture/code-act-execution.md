@@ -46,8 +46,10 @@ from submission to settlement. Its `origin` is `inference`, `subscription` or
    live reminder. If nobody waits and the CodeRun still runs, a
    `code_run.still_running` reminder gives the count, first traceback and
    distinct lines for the failures in that turn while the other coroutines
-   continue, subject to `notify`. Later failures share the next timed reminder,
-   on the same doubling schedule. A later read can
+   continue, subject to `notify`. The first batch is told immediately. Failures
+   during the next 30 seconds share a reminder at the end of that interval.
+   Each such reminder doubles the next interval. An empty interval resets
+   the wait, so the next failure is told immediately. A later read can
    still take the exception. At settlement the first task failure still unread
    fails an otherwise successful CodeRun with its traceback. Cancellation of
    a task alone adds no failure.

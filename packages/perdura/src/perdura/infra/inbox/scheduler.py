@@ -290,6 +290,7 @@ class ExecutionConfigurations(Protocol):
 _CODE_CANCEL_GRACE_SECONDS = 10.0
 # How often the Host reads whether a CodeRun's synchronous code holds the loop.
 _CODE_LOOP_POLL_SECONDS = 1.0
+_FAILURE_QUIET_SECONDS = 30.0
 _CODE_CONTEXT_CLOSING = "The Context is closing"
 _PROCESS_STOPPED = "The CodeRun process stopped"
 _HOST_STOPPED = "The Host stopped while this CodeRun ran"
@@ -357,7 +358,7 @@ class _RunningCode:
     execute: ExecuteCodeRun
     started: float = field(default_factory=anyio.current_time)
     reminder_ordinal: int = 0
-    failure_reported: bool = False
+    failure_ready: anyio.Event = field(default_factory=anyio.Event)
     pending_failure: CodeRunTaskFailure | None = None
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
     cancel_requested: anyio.Event = field(default_factory=anyio.Event)
@@ -1911,6 +1912,7 @@ class ContextLanes:
             async with anyio.create_task_group() as watchers:
                 watchers.start_soon(self._enforce_code_cancellation, active, settle)
                 watchers.start_soon(self._remind_code_progress, active)
+                watchers.start_soon(self._remind_task_failures, active)
                 watchers.start_soon(self._tell_blocked_loop, active)
                 with active.scope:
                     await self._observe_code_cancellation()
@@ -1985,13 +1987,6 @@ class ContextLanes:
         while True:
             await anyio.sleep(wait)
             wait *= 2
-            if active.pending_failure is not None:
-                failure, active.pending_failure = active.pending_failure, None
-                if not await self._remind_code(
-                    active, failure.stopped_at, failure=failure
-                ):
-                    return
-                continue
             try:
                 stopped_at = active.execute.stop_points().get(
                     str(active.claim.claim_id)
@@ -2030,13 +2025,30 @@ class ContextLanes:
             return
         if active.submission.effective_notify is CodeRunNotify.NEVER:
             return
-        if not active.failure_reported:
-            active.failure_reported = True
-            await self._remind_code(active, failure.stopped_at, failure=failure)
-        elif active.pending_failure is None:
+        if active.pending_failure is None:
             active.pending_failure = failure
+            active.failure_ready.set()
         else:
             active.pending_failure = active.pending_failure.followed_by(failure)
+
+    async def _remind_task_failures(self, active: _RunningCode) -> None:
+        """Report a first batch immediately, then double each busy interval."""
+
+        while True:
+            await active.failure_ready.wait()
+            quiet = _FAILURE_QUIET_SECONDS
+            while active.pending_failure is not None:
+                failure, active.pending_failure = active.pending_failure, None
+                active.failure_ready = anyio.Event()
+                if active.cancel_requested.is_set():
+                    return
+                due = anyio.current_time() + quiet
+                if not await self._remind_code(
+                    active, failure.stopped_at, failure=failure
+                ):
+                    return
+                await anyio.sleep_until(due)
+                quiet *= 2
 
     async def _remind_code(
         self,

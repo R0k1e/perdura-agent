@@ -1,5 +1,6 @@
 """A producer can fail while the Agent keeps working on the same queue."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -295,3 +296,74 @@ await stop.wait()
             await person.write(agent, "Stop downloads")
             runs = await _settled(person, agent, 3)
             assert any(run["status"] == "failed" for run in runs)
+
+
+async def test_failure_reminders_keep_their_own_quiet_intervals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with AgentScript() as script:
+        await configure_local_provider(tmp_path, script.port, monkeypatch)
+        script.when(
+            "Start jobs",
+            """import asyncio
+requests = asyncio.Queue()
+async def job(number):
+    raise ValueError(f"job {number}")
+await me.dashboard.send("Ready")
+while (number := await requests.get()) is not None:
+    asyncio.create_task(job(number))
+    await asyncio.sleep(0)
+    await me.dashboard.send(f"Attempt {number}")
+""",
+            background=True,
+            progress_reminder=0,
+        )
+        for number in range(6):
+            script.when(f"Run job {number}", f"await requests.put({number})")
+        script.when("Stop jobs", "await requests.put(None)")
+        async with open_lane_host(tmp_path) as host:
+            person = Person(host)
+            agent = await person.workspace("Jobs")
+            await person.write(agent, "Start jobs")
+            await person.told(agent, "Ready")
+            loop = asyncio.get_running_loop()
+            now = loop.time
+            offset = 0.0
+            monkeypatch.setattr(loop, "time", lambda: now() + offset)
+
+            async def attempt(number: int) -> None:
+                await person.write(agent, f"Run job {number}")
+                await person.told(agent, f"Attempt {number}")
+                await person.rests(agent)
+
+            async def advance(seconds: float, expected: int) -> None:
+                nonlocal offset
+                offset += seconds
+                await asyncio.sleep(0)
+
+                async def heard() -> bool | None:
+                    return len(_reminders(script)) >= expected or None
+
+                await person.until(heard, f"{expected} reminders")
+                await person.rests(agent)
+
+            await attempt(0)
+            assert len(_reminders(script)) == 1
+            await attempt(1)
+            await attempt(2)
+            assert len(_reminders(script)) == 1
+            await advance(30, 2)
+            assert [item["failure_count"] for item in _reminders(script)] == [1, 2]
+            await attempt(3)
+            await advance(30, 2)
+            assert len(_reminders(script)) == 2
+            await advance(30, 3)
+            assert len(_reminders(script)) == 3
+            await advance(3 * 3600, 3)
+            await attempt(4)
+            assert len(_reminders(script)) == 4
+            await attempt(5)
+            await advance(30, 5)
+            assert len(_reminders(script)) == 5
+            await person.write(agent, "Stop jobs")
+            await _settled(person, agent, 8)

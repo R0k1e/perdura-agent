@@ -66,12 +66,17 @@ class AgentScript(QueuedInferenceServer):
         *,
         background: bool = False,
         notify: str | None = None,
+        progress_reminder: float | None = None,
     ) -> None:
         """Answer the next inference whose input holds `said` with `code`."""
 
         turn = code_tool_turn(
             "Do what was asked.", code, background=background, notify=notify
         )
+        if progress_reminder is not None:
+            turn = replace(
+                turn, options={**turn.options, "progress_reminder": progress_reminder}
+            )
         self._programs[id(turn)] = said
         self.answer_when(said, turn)
 
