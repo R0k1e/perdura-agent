@@ -24,6 +24,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     HeldDirectoryAnchor,
     HeldMissingPath,
@@ -32,6 +33,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     walk_anchored,
 )
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.primitive.identities import ContextId
 
 
@@ -172,6 +174,8 @@ class HostMemoryResource:
 
     def require_current(self) -> None:
         if self._closed:
+            if provider_stop_marked():
+                raise StepInterruptedByHostStop("Host stop closed the memory resource")
             raise PermissionError("Memory filesystem resource has ended")
         self._host.require_current()
         if self._root is not None:

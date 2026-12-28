@@ -47,6 +47,7 @@ async def run_tailscale_command(
     argv: tuple[str, ...],
     *,
     timeout_seconds: float = TAILSCALE_COMMAND_TIMEOUT_SECONDS,
+    raise_on_timeout: bool = False,
 ) -> tuple[int, str, str]:
     """Run one Tailscale CLI observation or action with bounded cleanup."""
 
@@ -96,6 +97,8 @@ async def run_tailscale_command(
             if stderr.strip()
             else timeout_message
         )
+        if raise_on_timeout:
+            raise TimeoutError(combined_stderr)
         return 124, stdout, combined_stderr
     return process.returncode if process.returncode is not None else 1, stdout, stderr
 

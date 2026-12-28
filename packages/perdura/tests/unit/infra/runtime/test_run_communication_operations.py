@@ -48,10 +48,32 @@ from perdura.infra.runtime.execution.run_communication_operations import (
     required_text,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.communication.channel_commands import ADD_MEMBER, AddChannelMember
 from perdura.kernel.communication.context_opening import operator_channel_id
-from perdura.kernel.communication.models import ImEndpointDescriptor
+from perdura.kernel.communication.endpoint_commands import (
+    REGISTER_ENDPOINT,
+    RegisterEndpoint,
+)
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
+    EmailEndpointDescriptor,
+    ImEndpointDescriptor,
+    MessageContentKind,
+    TextMessageContent,
+)
 from perdura.kernel.communication.queries import ChannelHistoryResolution
-from perdura.primitive.identities import ChannelId, ContextId, RunId
+from perdura.kernel.messaging.command import Command
+from perdura.primitive.identities import (
+    ChannelId,
+    CommandId,
+    ContextId,
+    MessageId,
+    RunId,
+)
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
     context_id=ContextId("context"), run_id=RunId("run")
@@ -331,6 +353,65 @@ async def test_email_intent_retains_recipient_roles_and_exact_origin(tmp_path):
     assert target.to_endpoint_ids == (email_endpoint_id("to@example.test"),)
     assert target.cc_endpoint_ids == (email_endpoint_id("cc@example.test"),)
     assert target.bcc_endpoint_ids == (email_endpoint_id("bcc@example.test"),)
+
+
+async def test_a_reply_to_a_mail_is_refused_and_names_the_way_to_answer(tmp_path):
+    context, communication, _ = families(tmp_path)
+    channel_id = operator_channel_id(context.context_id)
+    sender = email_endpoint_id("lin@example.test")
+    mail = MessageId("arrived-mail")
+    for name, data in (
+        (
+            REGISTER_ENDPOINT,
+            RegisterEndpoint(
+                endpoint=CommunicationEndpoint(
+                    endpoint_id=sender,
+                    descriptor=EmailEndpointDescriptor(
+                        kind=EndpointKind.EMAIL, mailbox_address="lin@example.test"
+                    ),
+                ),
+                message_id=MessageId("sender-known"),
+                occurred_at=context.clock(),
+            ),
+        ),
+        (
+            ADD_MEMBER,
+            AddChannelMember(
+                channel_id=channel_id,
+                endpoint_id=sender,
+                message_id=MessageId("sender-joined"),
+                occurred_at=context.clock(),
+            ),
+        ),
+        (
+            POST_MESSAGE,
+            PostCommunicationMessage(
+                channel_id=channel_id,
+                sender_endpoint_id=sender,
+                content=TextMessageContent(
+                    kind=MessageContentKind.TEXT, text="Which day?"
+                ),
+                message_id=mail,
+                occurred_at=context.clock(),
+                reply_to=None,
+                origin=None,
+                attachments=(),
+            ),
+        ),
+    ):
+        await context.submit(
+            Command(command_id=CommandId(f"arrival:{name}"), name=name, data=data)
+        )
+    arrived = len(context.commands)
+
+    with pytest.raises(ValueError, match=r"lin@example\.test.*reply\(body=") as refused:
+        await _channel(
+            communication,
+            ChannelOperation.SEND,
+            {"channel_id": channel_id, "text": "Tuesday", "reply_to_message_id": mail},
+        )
+    assert "nothing was sent" in str(refused.value)
+    assert len(context.commands) == arrived
 
 
 async def test_channel_history_refuses_nonmember_and_withdrawal_keeps_watermark(

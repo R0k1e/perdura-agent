@@ -295,7 +295,12 @@ class SandboxStepAdapter:
         )
 
     async def start(self) -> None:
-        await self._process.start()
+        try:
+            await self._process.start()
+        except SandboxCrashError as crash:
+            if crash.interruption is not None:
+                raise crash.interruption from crash
+            raise
 
     async def execute(
         self,

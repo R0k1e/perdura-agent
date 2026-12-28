@@ -232,12 +232,13 @@ export const settings = {
         funnelPortConflict: "The HTTPS port is served by another target.",
         funnelStatusUnavailable: "Access-from-anywhere status could not be read.",
         funnelStatusMalformed:
-          "Access-from-anywhere status was not readable JSON.",
+          "Tailscale returned an invalid access status.",
         funnelCommandFailed: "Enabling access from anywhere failed.",
         funnelOriginNotReady:
           "Opening public access. First use may take one minute…",
         funnelOriginTimeout: "The public address did not become ready. Check your connection and try again.",
       },
+      maybePublic: "This computer may still be reachable from the internet. Choose Local only to try to close access, then select Re-check.",
       connectAnotherDevice: "Connect a new device",
       openDashboardQr: "Open Perdura Dashboard",
       pairingCodeLabel: "Code {code}",

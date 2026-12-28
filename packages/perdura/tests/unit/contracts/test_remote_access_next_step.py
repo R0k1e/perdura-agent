@@ -70,7 +70,7 @@ def test_an_absent_client_outranks_every_daemon_observation() -> None:
 def test_an_unreachable_daemon_is_reported_with_its_recorded_failure() -> None:
     recorded = RemoteAccessReason(
         kind=RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
-        detail="failed to connect to local Tailscale daemon",
+        detail="failed to connect to local Tailscale service; is Tailscale running?",
     )
 
     reason = remote_access_prerequisite_reason(

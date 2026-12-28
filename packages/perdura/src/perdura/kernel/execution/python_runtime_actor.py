@@ -162,10 +162,9 @@ class PythonRuntimeActor:
                     execution_deadline=execution_deadline,
                 )
             )
-        except StepInterruptedByHostStop:
-            # No report: the Step stays open for restart recovery.
-            raise
         except Exception as error:
+            if StepInterruptedByHostStop.matches(error):
+                raise StepInterruptedByHostStop(str(error)) from error
             report = _executor_failure_report(error)
         prepared_execution = _PreparedExecution(
             directive=directive,

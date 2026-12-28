@@ -7,7 +7,6 @@ import json
 import os
 import re
 from functools import lru_cache
-from json import JSONDecodeError
 from pathlib import Path
 from typing import NamedTuple
 
@@ -427,17 +426,29 @@ def _is_redactable_secret_value(value: str) -> bool:
     return len(value) >= _MIN_REDACTABLE_SECRET_LEN
 
 
+class SecretsUnreadable(RuntimeError):
+    """What must be masked is not known, so no text may leave unmasked."""
+
+
 def load_registered_secret_replacements(
     store_root: Path,
 ) -> tuple[tuple[str, str], ...]:
-    """Build replacements from Instance and consumer credential authorities."""
+    """Build replacements from Instance and consumer credential authorities.
+
+    Raises ``SecretsUnreadable`` when an authority that is there cannot be read.
+    """
 
     replacements_by_plaintext: dict[str, str] = {}
 
     try:
         api_token = InstanceApiToken(store_root).read()
-    except (OSError, ValueError):
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError) as error:
+        raise SecretsUnreadable(
+            "The API token of this Instance, which must be masked, could not be "
+            f"read ({type(error).__name__})."
+        ) from error
     else:
         replacements_by_plaintext[api_token] = "<secret:instance-api-token>"
 
@@ -456,15 +467,17 @@ def load_registered_secret_replacements(
         store_root / "secrets" / "secrets.json",
         store_root / "_instance" / "secrets" / "secrets.json",
     ):
-        if not backend_path.is_file():
-            continue
         try:
-            raw = backend_path.read_text(encoding="utf-8")
-            loaded = json.loads(raw)
-        except (OSError, JSONDecodeError):
+            loaded = json.loads(backend_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("the secrets file must contain a JSON object")
+        except FileNotFoundError:
             continue
-        if not isinstance(loaded, dict):
-            continue
+        except (OSError, ValueError) as error:
+            raise SecretsUnreadable(
+                "The stored secrets, which must be masked, could not be read "
+                f"({type(error).__name__})."
+            ) from error
         for value in loaded.values():
             if not isinstance(value, str) or not _is_redactable_secret_value(value):
                 continue
@@ -486,7 +499,11 @@ def redact_text_value(
 
 
 def redact_instance_text(store_root: Path, value: str) -> str:
-    return redact_text_value(value, load_registered_secret_replacements(store_root))
+    try:
+        replacements = load_registered_secret_replacements(store_root)
+    except SecretsUnreadable as error:
+        return f"This text is withheld. {error}"
+    return redact_text_value(value, replacements)
 
 
 def is_text_content_type(content_type: str) -> bool:
@@ -494,6 +511,7 @@ def is_text_content_type(content_type: str) -> bool:
 
 
 __all__ = [
+    "SecretsUnreadable",
     "is_text_content_type",
     "load_registered_secret_replacements",
     "redact_text_value",

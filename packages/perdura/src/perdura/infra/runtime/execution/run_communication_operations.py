@@ -73,6 +73,7 @@ from perdura.kernel.communication.message_commands import (
     DirectDeliveryTarget,
     PostCommunicationMessage,
 )
+from perdura.kernel.communication.message_sender import email_reply_guide
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     EmailDeliveryTarget,
@@ -238,6 +239,22 @@ class RunCommunicationOperations:
             level=level,
         )
 
+    def _require_reply_reaches_its_author(self, intent: ChannelSendIntent) -> None:
+        if not intent.reply_to_message_id:
+            return
+        answered = message_by_id(
+            self.context.snapshot().communication,
+            MessageId(intent.reply_to_message_id),
+        )
+        if answered is None:
+            return
+        guide = email_reply_guide(answered.sender_endpoint_id)
+        if guide is not None:
+            raise ValueError(
+                f"This message came by mail. A Channel reply cannot reach its "
+                f"sender, so nothing was sent. {guide}"
+            )
+
     async def prepare_channel(
         self, operation: ChannelOperation, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
@@ -298,6 +315,7 @@ class RunCommunicationOperations:
             )
         if operation is ChannelOperation.SEND:
             intent = ChannelSendIntent.model_validate(arguments)
+            self._require_reply_reaches_its_author(intent)
             requirements, ownership, targets, members = await self.channel_requirements(
                 ctx, intent.channel_id, PermissionLevel.READ_WRITE
             )

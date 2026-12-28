@@ -503,10 +503,14 @@ function DashboardAccessGroup({
   const remoteEnabled = liveAccess?.phase === "enabled";
   const remoteOpening = liveAccess?.phase === "opening";
   const projectedAction = liveAccess?.primary_action ?? null;
-  const scopeCommand =
-    projectedAction === "enable" || projectedAction === "disable"
-      ? projectedAction
-      : null;
+  const maybePublic = liveAccess?.reason.kind === "funnel-status-unavailable" ||
+    liveAccess?.reason.kind === "funnel-status-malformed";
+  const scope = liveAccess === null || maybePublic
+    ? "unknown"
+    : remoteEnabled || remoteOpening || choosingRemote ? "remote" : "local";
+  const scopeCommand = projectedAction === "enable" || projectedAction === "disable"
+    ? projectedAction
+    : null;
   const pairingUrl = liveAccess?.pairing?.dashboard_url ?? null;
   const hostLoginName = liveAccess?.host_login_name ?? null;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;
@@ -515,7 +519,7 @@ function DashboardAccessGroup({
     queryError: sectionQuery.error,
   });
   const guideCommand = liveAccess?.guide?.[0] ?? null;
-  const showsNextStep = choosingRemote || remoteOpening || status.isFailure || localError !== null;
+  const showsNextStep = maybePublic || choosingRemote || remoteOpening || status.isFailure || localError !== null;
   // The raw CLI command is a way forward, so it appears only while remote access
   // is not running, and only when the host projects nothing in-app (e.g. tailscale
   // not installed) or as a fallback after a failure (e.g. needs root).
@@ -567,7 +571,7 @@ function DashboardAccessGroup({
       qrUrl={pairingUrl}
       showRecheck={!remoteEnabled}
       accessEnabled={remoteEnabled}
-      remoteChosen={remoteEnabled || remoteOpening || choosingRemote}
+      scope={scope}
       setupCommand={setupCommand}
       status={status}
       title={title}
@@ -601,7 +605,7 @@ function DashboardAccessBlock({
   onSelectRemote,
   pendingDevices,
   qrUrl,
-  remoteChosen,
+  scope,
   remoteUrl,
   setupCommand,
   showRecheck,
@@ -623,7 +627,7 @@ function DashboardAccessBlock({
   onSelectRemote: () => void;
   pendingDevices: ReturnType<typeof usePendingPairings>;
   qrUrl: string | null;
-  remoteChosen: boolean;
+  scope: "local" | "remote" | "unknown";
   remoteUrl: string | null;
   setupCommand: string | null;
   showRecheck: boolean;
@@ -640,20 +644,20 @@ function DashboardAccessBlock({
         </Grid>
         <Grid columns="implicit" gap="normal" aria-label={t("settings.backendSection.access.scopeAriaLabel")} className="settings-scope-switch" role="group">
           <Button
-            aria-pressed={!remoteChosen}
-            className={`settings-scope-option${!remoteChosen ? " is-active" : ""}`}
-            disabled={accessEnabled && !accessMutable}
-            onClick={() => { if (remoteChosen) onSelectLocal(); }}
+            aria-pressed={scope === "local"}
+            className={`settings-scope-option${scope === "local" ? " is-active" : ""}`}
+            disabled={busy || ((accessEnabled || scope === "unknown") && !accessMutable)}
+            onClick={() => { if (scope !== "local") onSelectLocal(); }}
             {...hint(t("settings.backendSection.access.localOnlyDetail"))}
             variant="row"
           >
             {t("settings.backendSection.access.localOnlyTitle")}
           </Button>
           <Button
-            aria-pressed={remoteChosen}
-            className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
-            disabled={busy}
-            onClick={() => { if (!remoteChosen) onSelectRemote(); }}
+            aria-pressed={scope === "remote"}
+            className={`settings-scope-option${scope === "remote" ? " is-active" : ""}`}
+            disabled={busy || scope === "unknown"}
+            onClick={() => { if (scope === "local") onSelectRemote(); }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}
             variant="row"
           >
@@ -665,6 +669,7 @@ function DashboardAccessBlock({
         <Grid align="center" columns="implicit" gap="normal" className="connection-row connection-row--next-step">
           <div className="connection-row-label" />
           <Grid columns="implicit" gap="tight" className="connection-next-step">
+            {scope === "unknown" ? <FailureNote failure={t("settings.backendSection.access.maybePublic")} /> : null}
             {status.failure !== null ? (
               <FailureNote context={status.sentence} failure={status.failure} />
             ) : status.isFailure ? (
@@ -692,7 +697,7 @@ function DashboardAccessBlock({
           </Row>
         </Grid>
       ) : null}
-      {hostLoginName !== null && remoteChosen ? (
+      {hostLoginName !== null && scope === "remote" ? (
         <Grid align="center" columns="implicit" gap="normal" className="connection-row">
           <div className="connection-row-label">{t("settings.backendSection.access.signedInAsLabel")}</div>
           <Grid columns="implicit" gap="tight" className="connection-row-identity"><IdentityValue>{hostLoginName}</IdentityValue></Grid>

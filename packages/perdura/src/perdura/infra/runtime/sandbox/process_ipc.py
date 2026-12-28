@@ -77,6 +77,7 @@ from perdura.kernel.execution.sandbox_errors import (
     EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION,
     SandboxCrashError,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
@@ -1106,7 +1107,7 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             else:
                 try:
                     reply = await proc._on_syscall(request)
-                except AuthorizationWaitSuspended:
+                except AuthorizationWaitSuspended as suspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.
                     logger.info(
@@ -1114,7 +1115,9 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                         "the authorization wait; no result sent",
                         request.operation_id,
                     )
-                    proc.abandon_step_for_suspended_authorization()
+                    proc.abandon_interrupted_step(
+                        StepInterruptedByHostStop(str(suspended))
+                    )
                     return
                 except SyscallHandlerStepAbort as abort:
                     # The operation already reached its terminal fact, so the
@@ -1137,6 +1140,11 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
                     step_abort = abort
                     reply = abort.reply
                 except Exception as exc:
+                    if StepInterruptedByHostStop.matches(exc):
+                        proc.abandon_interrupted_step(
+                            StepInterruptedByHostStop(str(exc))
+                        )
+                        return
                     logger.warning(
                         "[SandboxProcess._handle_syscall] dispatch failed | "
                         "operation_id={} | task_id={} | type={} | error={}",
