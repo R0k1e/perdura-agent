@@ -6,6 +6,9 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.infra.persistence.structure_digests.structure import PersistedStructure
 
 ROWS: dict[str, PersistedStructure] = {
+    "delivery_breaker": PersistedStructure(
+        digest="a1ea34251402a2df8b47ca65da574efb6042162ff97366fb8bb02cf90a510cfa"  # pragma: allowlist secret
+    ),
     "operation": PersistedStructure(
         digest="e7ba4628d7992d6a5090db20df6a2d1a32d8faa1630ed15908fb6f6bcaf2c871"  # pragma: allowlist secret
     ),

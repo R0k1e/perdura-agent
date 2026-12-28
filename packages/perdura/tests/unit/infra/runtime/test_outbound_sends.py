@@ -7,14 +7,17 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_store import reopen_context_store
 from helpers.outbound_sends import (
     ONE_TRY,
     SENDING_CONTEXT,
     AnsweringGateway,
+    SendingContexts,
     requested_send,
     sending_context,
     sending_contexts,
     sending_host,
+    state_requests,
 )
 from helpers.secret_resolver import secret_resolver_from_mapping
 from helpers.work_counters import async_executed_lines
@@ -32,7 +35,7 @@ from perdura.app.provider_request import (
     ProviderSendResult,
 )
 from perdura.kernel.context.now import ContextNow
-from perdura.kernel.context.rows import INPUT
+from perdura.kernel.context.rows import INPUT, ContextTransaction
 from perdura.kernel.context.section_rows import read_sections
 from perdura.kernel.delivery.models import (
     DeliveryError,
@@ -391,6 +394,40 @@ async def test_a_send_named_after_another_context_gets_no_secret(
 
     assert gateway.sent == []
     assert (await runtime.send()).operation.phase is OperationPhase.REQUEST_COMMITTED
+
+
+async def test_a_provider_pause_outlasts_the_host(tmp_path: Path) -> None:
+    runtime = await sending_contexts(tmp_path, sending_context(requested_send("1")))
+    gateway = AnsweringGateway(_not_sent(), _delivered())
+    policy = ONE_TRY.model_copy(
+        update={"breaker_failure_threshold": 1, "breaker_open_seconds": 30.0}
+    )
+    await sending_host(runtime, gateway, policy).reconcile(SENDING_CONTEXT)
+    assert (await runtime.send()).operation.outcome is OperationOutcome.FAILED
+    await runtime.stores[SENDING_CONTEXT].log.close()
+
+    store = await reopen_context_store(
+        tmp_path / f"{SENDING_CONTEXT}.db", context_id=SENDING_CONTEXT
+    )
+    try:
+        restarted = SendingContexts({SENDING_CONTEXT: store})
+        restarted.now = OccurredAt(20.0)
+        second = requested_send("2")
+        _, (_, *new) = sending_context(second)
+
+        def post(tx: ContextTransaction) -> None:
+            tx.put(*new)
+            state_requests(tx, waiting=[second])
+
+        await store.step(post)
+        host = sending_host(restarted, gateway, policy)
+        assert await host.reconcile(SENDING_CONTEXT) == 40.0
+        assert len(gateway.sent) == 1
+        restarted.now = OccurredAt(40.0)
+        assert await host.reconcile(SENDING_CONTEXT) is None
+        assert (await restarted.send("2")).delivered
+    finally:
+        await store.log.close()
 
 
 async def test_a_failing_gateway_is_left_alone_until_its_pause_is_over(

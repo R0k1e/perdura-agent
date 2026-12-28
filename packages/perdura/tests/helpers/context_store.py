@@ -114,7 +114,6 @@ class ContextStore:
         self.log = log
         self.context_id = context_id
         self.position = LogPosition(0)
-        self._steps = 0
 
     async def run(
         self,
@@ -139,7 +138,7 @@ class ContextStore:
     async def step(self, write: Callable[[ContextTransaction], None]) -> None:
         """Commit what `write` does, beside one fact that says nothing of it."""
 
-        self._steps += 1
+        number = int(self.position) + 1
 
         def stated(tx: ContextTransaction, data: _Step) -> None:
             write(tx)
@@ -158,8 +157,8 @@ class ContextStore:
         await self.run(
             {_STEP: row_command(_Step, stated)},
             _STEP,
-            _Step(number=self._steps),
-            command_id=f"step-{self._steps}",
+            _Step(number=number),
+            command_id=f"step-{number}",
         )
 
     async def read[ValueT](self, question: Callable[[ContextRows], ValueT]) -> ValueT:
@@ -216,4 +215,6 @@ async def reopen_context_store(
         scope=MessageScope.CONTEXT,
         owner_id=LogOwnerId(str(context_id)),
     )
-    return ContextStore(log, context_id)
+    store = ContextStore(log, context_id)
+    store.position = await store.read(lambda rows: rows.position)
+    return store

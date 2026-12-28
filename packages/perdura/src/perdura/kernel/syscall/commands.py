@@ -20,7 +20,7 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
-from perdura.kernel.delivery.models import DeliveryError
+from perdura.kernel.delivery.models import DeliveryBreaker, DeliveryError
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.records import (
     validate_native_source,
@@ -198,6 +198,7 @@ class RecordOperation(BaseModel):
     queued: RecordSyscallQueued | None = None
     started: RecordSyscallExecutionStarted | None = None
     end: OperationEnd | OperationPostponed | None = None
+    breaker: DeliveryBreaker | None = None
     end_message_id: MessageId | None = None
 
     @model_validator(mode="after")

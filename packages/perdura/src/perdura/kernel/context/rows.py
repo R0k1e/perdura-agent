@@ -110,6 +110,7 @@ from perdura.kernel.context.work.publications import (
 )
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.context.work.terminal import WorkTerminal
+from perdura.kernel.delivery.models import DeliveryBreaker
 from perdura.kernel.execution.grounded_write_gate import GroundedWriteVersion
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.inbox.models import InboxEntry
@@ -511,6 +512,9 @@ CODE_RUN_ARCHIVE = RecordKind(
     lookups={"figures": _archived_code_run_figures},
 )
 
+DELIVERY_BREAKER = RecordKind(
+    "delivery_breaker", (DeliveryBreaker,), lambda row: (row.provider,)
+)
 OPERATION = EndingKind(
     "operation",
     (NativeOperationRecord,),
@@ -708,6 +712,7 @@ CONTEXT_KINDS = KindTable[DeclaredKind[BaseModel]](
     CODE_RUN_RECORD,
     CODE_RUN_ARCHIVE,
     OPERATION,
+    DELIVERY_BREAKER,
     WORK_ITEM,
     WORK_TERMINAL,
     DELEGATION,
@@ -1053,6 +1058,7 @@ __all__ = [
     "CONTEXT_DECLARATION_KINDS",
     "CONTEXT_KINDS",
     "DELEGATION",
+    "DELIVERY_BREAKER",
     "ENDPOINT",
     "EVENT_ACTION",
     "EVENT_OCCURRENCE",

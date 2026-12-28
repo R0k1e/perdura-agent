@@ -238,12 +238,12 @@ async def sending_contexts(
             if isinstance(row, NativeOperationRecord) and row.outcome is None
         ]
         if waiting:
-            await store.step(partial(_state_requests, waiting=waiting))
+            await store.step(partial(state_requests, waiting=waiting))
         stores[context_id] = store
     return SendingContexts(stores)
 
 
-def _state_requests(
+def state_requests(
     tx: ContextTransaction, *, waiting: list[NativeOperationRecord]
 ) -> None:
     """The facts that asked for these sends, which their ends refer to."""

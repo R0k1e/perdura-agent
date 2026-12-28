@@ -33,8 +33,9 @@ returns the Operation to requested with the time of its next attempt, within the
 finite policy the provider declares. A send that may have arrived ends as unknown
 and is never made again, and an attempt a stop cut off ends the same way. Only a
 gateway that declares `delivery_supports_idempotency` is asked again in both cases,
-with the same key. The pause that spares a failing provider is
-kept in memory only. While a saved IM account connects or reconnects, a send
+with the same key. The Context commits a provider's failure count and pause
+with the attempt's end. After a restart the same pause applies to new sends
+and retries. While a saved IM account connects or reconnects, a send
 for it stays requested. Publishing the live adapter wakes the waiting Contexts
 before they start an attempt. Other recipients can go on in the meantime.
 

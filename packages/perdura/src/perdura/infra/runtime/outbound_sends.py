@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from typing import Protocol
 
 import anyio
@@ -34,7 +33,12 @@ from perdura.kernel.communication.messages import (
     delivery_provider_name,
 )
 from perdura.kernel.context.now import ContextNow, context_now
-from perdura.kernel.delivery.models import DeliveryError, ProviderReceipt
+from perdura.kernel.context.rows import DELIVERY_BREAKER
+from perdura.kernel.delivery.models import (
+    DeliveryBreaker,
+    DeliveryError,
+    ProviderReceipt,
+)
 from perdura.kernel.delivery.send_rows import sends_in_turn
 from perdura.kernel.delivery.sends import Send
 from perdura.kernel.messaging.command import Command
@@ -83,31 +87,29 @@ class SendTransports(Protocol):
     ) -> DeliveryPolicy: ...
 
 
-@dataclass(slots=True)
-class _Breaker:
-    """How long one Context leaves one failing provider alone.
-
-    The first attempt after that time is the probe: sends of a Context run one
-    after another, so no second one can start beside it.
-    """
-
-    failures: int = 0
-    opened_until: OccurredAt | None = None
-
-    def record(
-        self, result: ProviderSendResult, now: OccurredAt, policy: DeliveryPolicy
-    ) -> None:
-        if isinstance(result, ProviderReceipt) or (
-            not result.error.retryable and self.opened_until is not None
-        ):
-            self.failures, self.opened_until = 0, None
-        elif result.error.retryable:
-            self.failures += 1
-            if (
-                self.opened_until is not None
-                or self.failures >= policy.breaker_failure_threshold
-            ):
-                self.opened_until = OccurredAt(now + policy.breaker_open_seconds)
+def _after_attempt(
+    breaker: DeliveryBreaker,
+    result: ProviderSendResult,
+    now: OccurredAt,
+    policy: DeliveryPolicy,
+) -> DeliveryBreaker:
+    """The first attempt after a pause probes the provider on its own."""
+    if isinstance(result, ProviderReceipt) or (
+        not result.error.retryable and breaker.opened_until is not None
+    ):
+        return DeliveryBreaker(provider=breaker.provider)
+    if not result.error.retryable:
+        return breaker
+    failures = breaker.failures + 1
+    opened_until = (
+        OccurredAt(now + policy.breaker_open_seconds)
+        if breaker.opened_until is not None
+        or failures >= policy.breaker_failure_threshold
+        else None
+    )
+    return DeliveryBreaker(
+        provider=breaker.provider, failures=failures, opened_until=opened_until
+    )
 
 
 class OutboundSends:
@@ -128,7 +130,6 @@ class OutboundSends:
         self._transports = transports
         self._secret_resolvers = secret_resolvers
         self._locks: dict[ContextId, anyio.Lock] = {}
-        self._breakers: dict[tuple[ContextId, str], _Breaker] = {}
         self._bulkheads: dict[str, anyio.Semaphore] = {}
 
     async def reconcile(
@@ -179,7 +180,9 @@ class OutboundSends:
             return True
         now = self._runtime.command_time()
         provider = delivery_provider_name(target)
-        breaker = self._breakers.setdefault((context_id, provider), _Breaker())
+        breaker = await self._runtime.read(
+            context_id, lambda rows: rows.get(DELIVERY_BREAKER, provider)
+        ) or DeliveryBreaker(provider=provider)
         due = max(
             send.delivery.next_attempt_at or OccurredAt(0),
             breaker.opened_until or OccurredAt(0),
@@ -228,16 +231,17 @@ class OutboundSends:
             await row.start(None)
             result = await self._ask(request, policy)
         finished = self._runtime.command_time()
-        breaker.record(result, finished, policy)
+        updated = _after_attempt(breaker, result, finished, policy)
         with anyio.CancelScope(shield=True):
             await row.end(
                 self._stage(
                     result,
                     policy.retry_delay_after(send.delivery.attempts + 1),
                     now=finished,
-                    not_before=breaker.opened_until or OccurredAt(0),
+                    not_before=updated.opened_until or OccurredAt(0),
                     repeatable=self._providers(target).supports_idempotency,
-                )
+                ),
+                breaker=updated,
             )
         return True
 

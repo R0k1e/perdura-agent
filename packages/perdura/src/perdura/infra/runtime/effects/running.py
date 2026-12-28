@@ -38,6 +38,7 @@ from perdura.infra.runtime.effects.unrecorded import (
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import OPERATION
+from perdura.kernel.delivery.models import DeliveryBreaker
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
@@ -157,7 +158,12 @@ class EffectRow:
             raise EffectNotAdmitted(str(error)) from error
         self.started = True
 
-    async def end(self, end: OperationEnd | OperationPostponed) -> None:
+    async def end(
+        self,
+        end: OperationEnd | OperationPostponed,
+        *,
+        breaker: DeliveryBreaker | None = None,
+    ) -> None:
         """Commit the end. An end before the start is the call's only commit."""
 
         command_id = derive_syscall_command_id(
@@ -176,6 +182,7 @@ class EffectRow:
                         occurred_at=self._clock(),
                         request=request,
                         end=end,
+                        breaker=breaker,
                         end_message_id=derive_message_id(command_id, 0),
                     ),
                 )

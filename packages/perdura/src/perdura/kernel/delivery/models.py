@@ -106,6 +106,16 @@ class GreetedActivation(BaseModel):
     channel_id: ChannelId
 
 
+class DeliveryBreaker(BaseModel):
+    """A Context's current failure streak and pause for one provider."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: str
+    failures: int = Field(default=0, ge=0)
+    opened_until: OccurredAt | None = None
+
+
 class OutboundDelivery(BaseModel):
     """The recipient of one send and the attempts already made."""
 
@@ -126,6 +136,7 @@ class OutboundDelivery(BaseModel):
 
 __all__ = [
     "DELIVER_MESSAGE",
+    "DeliveryBreaker",
     "DeliveryError",
     "GreetedActivation",
     "OutboundDelivery",

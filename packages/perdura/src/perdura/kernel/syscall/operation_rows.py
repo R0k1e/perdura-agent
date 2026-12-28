@@ -21,6 +21,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
 )
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.kernel.communication.messages import delivery_provider_name
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
@@ -101,6 +102,17 @@ def record_operation(tx: ContextTransaction, data: RecordOperation) -> None:
     if held is None:
         return
     tx.index_values(held)
+    if data.breaker is not None:
+        if (
+            data.end is None
+            or held.delivery is None
+            or delivery_provider_name(held.delivery.provider_target)
+            != data.breaker.provider
+        ):
+            raise ValueError(
+                "A provider pause requires the end of its delivery attempt"
+            )
+        tx.put(data.breaker)
     if isinstance(data.end, OperationEnd):
         _write_end(tx, held, data.end)
     elif data.queued is not None or data.started is not None:
