@@ -62,6 +62,7 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
     SUBMIT_CODE_RUN,
     CodeRunClaim,
+    CodeRunId,
     CodeRunNameCollision,
     CodeRunOperationSummary,
     CodeRunOutcome,
@@ -76,6 +77,7 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
     NamespaceWriter,
     RequestFinish,
+    VariableLifetime,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_editing import (
@@ -155,6 +157,7 @@ from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.observation_deltas import (
+    NamespaceDiffKind,
     NamespaceItemDelta,
     code_head_call,
     step_namespace_change_counts,
@@ -981,6 +984,7 @@ def _observed_namespace(
     }
     view = NamespaceView(
         key=str(fact.claim.code_run_id),
+        lifetimes=_lifetimes(previous, variable_deltas, fact.claim.code_run_id),
         claim_id=fact.claim.claim_id,
         observation=observation.model_dump(mode="json"),
         writers=tuple(
@@ -993,6 +997,29 @@ def _observed_namespace(
     return _ObservedNamespace(
         view, _namespace_change(view, observation, earlier), counts
     )
+
+
+def _lifetimes(
+    prior: NamespaceView | None,
+    deltas: tuple[NamespaceItemDelta, ...],
+    code_run_id: CodeRunId,
+) -> tuple[VariableLifetime, ...]:
+    bound = (
+        {}
+        if prior is None
+        else {item.name: item for item in prior.lifetimes if item.removed_by is None}
+    )
+    for delta in deltas:
+        name = delta.public_path
+        earlier = bound.get(name)
+        if delta.kind is NamespaceDiffKind.ADDED:
+            bound[name] = VariableLifetime(name=name, created_by=code_run_id, writes=1)
+        elif earlier is not None:
+            if delta.kind is NamespaceDiffKind.REMOVED:
+                bound[name] = earlier.model_copy(update={"removed_by": code_run_id})
+            else:
+                bound[name] = earlier.model_copy(update={"writes": earlier.writes + 1})
+    return tuple(bound.values())
 
 
 def _namespace_change(

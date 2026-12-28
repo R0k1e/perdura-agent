@@ -18,6 +18,7 @@ const FIXTURE: DashboardNamespaceViewOutput = {
   observed_at: 1_700_000_500,
   left_by: { context_id: "ctx-1", inference_id: "inf-1", code_run_id: "r_abc" },
   total_bytes: 2_500_128,
+  removed: [],
   oversized_resident_bytes: 1_000_000,
   variables: [
     {

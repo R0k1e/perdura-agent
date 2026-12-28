@@ -95,10 +95,16 @@ async def code_run_prompt(
     operation_id="dashboard.context_namespace",
 )
 async def namespace(
-    request: Request, context_id: str, services: ApplicationServicesDep
+    request: Request,
+    context_id: str,
+    services: ApplicationServicesDep,
+    code_run_id: str | None = None,
 ) -> DashboardNamespaceView:
     return await invoke_application(
-        request, services.code_runs.namespace(_call(request), ContextId(context_id))
+        request,
+        services.code_runs.namespace(
+            _call(request), ContextId(context_id), code_run_id=code_run_id
+        ),
     )
 
 

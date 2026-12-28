@@ -10,7 +10,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="88b1e7ce35d982637b1fa154a506c7d2585c0361043b3262be916be73c485fa8"  # pragma: allowlist secret
     ),
     "namespace_view": PersistedStructure(
-        digest="f3efd2d6c2636d869b29384b9979c33afd8401b635e42b8841f165318db07586"  # pragma: allowlist secret
+        digest="636e04ebde9dc6cb7daadb37b5b985db69ee19cd04456d3ac34cf8364fe16b06"  # pragma: allowlist secret
     ),
 }
 

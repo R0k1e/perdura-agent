@@ -42,6 +42,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceVariableView,
     DashboardNamespaceView,
     DashboardOperationView,
+    DashboardRemovedVariable,
     DashboardVariableChange,
     DashboardWorkItemTransitionView,
     DashboardWorkTransitionKind,
@@ -50,6 +51,7 @@ from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     NamespaceWriter,
+    VariableLifetime,
     code_run_public_execution_id,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED
@@ -303,10 +305,21 @@ def namespace_changes(
 def namespace_view(
     rows: ContextRows,
     observed_at: OccurredAt,
+    code_run_id: str | None = None,
 ) -> DashboardNamespaceView:
-    """The variables the latest CodeRun that committed its namespace left."""
+    """The selected settlement or the live namespace of the Context."""
 
-    current = latest(rows, NAMESPACE_VIEW)
+    if code_run_id is None:
+        current = latest(rows, NAMESPACE_VIEW)
+    else:
+        record = rows.get(CODE_RUN_RECORD, code_run_id)
+        if record is None or record.claim_id is None:
+            raise LookupError("This CodeRun has no recorded namespace")
+        current = next(
+            iter(rows.where(NAMESPACE_VIEW, "claim", str(record.claim_id))), None
+        )
+        if current is None:
+            raise LookupError("This CodeRun has no recorded namespace")
     context_id = rows.context.context_id
     if current is None:
         return DashboardNamespaceView(
@@ -330,6 +343,8 @@ def namespace_view(
             inference_id=code_run_public_execution_id(record),
             code_run_id=DashboardCodeRunId(str(record.code_run_id)),
         ),
+        historical=code_run_id is not None,
+        lifetimes={item.name: item for item in current.lifetimes},
         writers={
             str(writer.claim_id): (_writer_ref(rows, writer), writer.title)
             for writer in current.writers
@@ -394,10 +409,15 @@ def _handle_view(
     item: AgentDataPlaneHandleObservation,
     *,
     observed_at: OccurredAt,
+    historical: bool,
 ) -> DashboardNamespaceHandleView:
     reported = item.state.states()
     identity: JsonObject = dict(item.state.identity)
-    answer = observe_handle_from_rows(rows, item, observed_at=observed_at)
+    answer = (
+        None
+        if historical
+        else observe_handle_from_rows(rows, item, observed_at=observed_at)
+    )
     resolved = (
         reported if answer is None else resolve_handle_states(reported, answer.states)
     )
@@ -411,10 +431,14 @@ def _handle_view(
         if answer is None or answer.operation is None
         else answer.operation.outcome
     )
-    since = _handle_since(
-        rows,
-        item,
-        has_operation_answer=answer is not None and answer.operation is not None,
+    since = (
+        None
+        if historical
+        else _handle_since(
+            rows,
+            item,
+            has_operation_answer=answer is not None and answer.operation is not None,
+        )
     )
     channel_closed = (
         item.handle_type in CHANNEL_HANDLE_TYPES and details.get("open") is False
@@ -450,6 +474,8 @@ def _namespace(
     observed_at: OccurredAt,
     left_by: DashboardCodeRunRef | None,
     writers: _Writers,
+    lifetimes: dict[str, VariableLifetime],
+    historical: bool,
 ) -> DashboardNamespaceView:
     def writer(identity: str | None) -> tuple[DashboardCodeRunRef | None, str | None]:
         return (None, None) if identity is None else writers.get(identity, (None, None))
@@ -458,8 +484,13 @@ def _namespace(
     for item in observation.variables:
         ref, title = writer(item.last_changed_step_id)
         omission = item.checkpoint_omission
+        life = lifetimes.get(item.public_path)
         variables.append(
             DashboardNamespaceVariableView(
+                created_by=None
+                if life is None or life.created_by is None
+                else DashboardCodeRunId(str(life.created_by)),
+                writes=None if life is None else life.writes,
                 name=item.public_path,
                 type_label=item.value_type,
                 excerpt=item.bounded_value_excerpt,
@@ -504,12 +535,25 @@ def _namespace(
         observed_at=observed_at,
         left_by=left_by,
         variables=tuple(variables),
+        removed=tuple(
+            DashboardRemovedVariable(
+                name=item.name,
+                created_by=None
+                if item.created_by is None
+                else DashboardCodeRunId(str(item.created_by)),
+                removed_by=DashboardCodeRunId(str(item.removed_by)),
+                writes=item.writes,
+            )
+            for item in lifetimes.values()
+            if item.removed_by is not None
+        ),
         functions=tuple(functions),
         handles=tuple(
             _handle_view(
                 rows,
                 item,
                 observed_at=observed_at,
+                historical=historical,
             )
             for item in observation.handles
             if item.public_path != _SELF_CONTEXT_PATH

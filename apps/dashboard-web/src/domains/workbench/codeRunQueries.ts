@@ -76,10 +76,10 @@ export function useCodeRunFiles(api: ApiClient | null, target: ContextTarget, co
   });
 }
 
-export function useContextNamespace(api: ApiClient | null, target: ContextTarget) {
+export function useContextNamespace(api: ApiClient | null, target: ContextTarget, codeRunId?: string) {
   return useQuery({
-    queryKey: queryKeys.contextNamespace(target.connectionId, target.contextId),
-    queryFn: ({ signal }) => dashboardContextNamespace(target.contextId, { signal }, requireApiClient(api, "Context namespace").fetch),
+    queryKey: [...queryKeys.contextNamespace(target.connectionId, target.contextId), codeRunId],
+    queryFn: ({ signal }) => dashboardContextNamespace(target.contextId, { code_run_id: codeRunId }, { signal }, requireApiClient(api, "Context namespace").fetch),
     enabled: api !== null,
   });
 }

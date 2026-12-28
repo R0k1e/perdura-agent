@@ -292,6 +292,8 @@ class DashboardCodeRunPromptView(_CodeRunView):
 
 
 class DashboardNamespaceVariableView(_CodeRunView):
+    created_by: DashboardCodeRunId | None = None
+    writes: int | None = Field(default=None, ge=1)
     name: str
     type_label: str
     excerpt: str
@@ -332,6 +334,13 @@ class DashboardNamespaceHandleView(_CodeRunView):
     open: bool = True
 
 
+class DashboardRemovedVariable(_CodeRunView):
+    name: str
+    created_by: DashboardCodeRunId | None
+    removed_by: DashboardCodeRunId
+    writes: int = Field(ge=1)
+
+
 class DashboardNamespaceView(_CodeRunView):
     """The Python namespace as the last CodeRun that committed it left it."""
 
@@ -341,6 +350,7 @@ class DashboardNamespaceView(_CodeRunView):
     # Absent before any CodeRun committed a namespace.
     left_by: DashboardCodeRunRef | None
     variables: tuple[DashboardNamespaceVariableView, ...] = ()
+    removed: tuple[DashboardRemovedVariable, ...] = ()
     functions: tuple[DashboardNamespaceFunctionView, ...] = ()
     handles: tuple[DashboardNamespaceHandleView, ...] = ()
     total_bytes: int = Field(default=0, ge=0)

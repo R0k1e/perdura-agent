@@ -365,13 +365,19 @@ class CodeRunQueries:
         return found
 
     async def namespace(
-        self, call: BoundaryCallContext, context_id: ContextId
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        *,
+        code_run_id: str | None = None,
     ) -> Result[DashboardNamespaceView, BoundaryError]:
         async def read() -> DashboardNamespaceView:
             return await self._port.read(
                 call,
                 context_id,
-                partial(namespace_view, observed_at=self._clock()),
+                partial(
+                    namespace_view, observed_at=self._clock(), code_run_id=code_run_id
+                ),
             )
 
         return await boundary_result(read)

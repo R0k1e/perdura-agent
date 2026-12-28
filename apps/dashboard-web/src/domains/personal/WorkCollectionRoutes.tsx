@@ -60,10 +60,12 @@ export function WorkExecutionRoute({ target, onNavigate, onClose }: { target: Co
   const { api } = useConnectionApi(target.connectionId);
   const query = useContextRunQuery(api, target);
   const codeRuns = useCodeRuns(api, target);
+  const runs = codeRuns.data?.pages.flatMap((page) => page.items) ?? [];
+  const settlement = runs.filter(run => run.namespace_change_counts != null).at(-1);
   const body = api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={query}>{(detail) => <WorkExecution receivedAt={query.dataUpdatedAt} detail={detail} showTitle={onClose === undefined}
-    namespace={<ContextNamespace target={target} onNavigate={onNavigate} />}
+    namespace={settlement === undefined ? null : <ContextNamespace codeRunId={settlement.code_run_id} target={target} onNavigate={onNavigate} />}
     requests={<InferenceRequests target={target} />}
-    codeRuns={codeRuns.data?.pages.flatMap((page) => page.items) ?? []} codeRunPaging={<ExecutionCodeRunPaging connectionId={target.connectionId} codeRuns={codeRuns} />}
+    codeRuns={runs} codeRunPaging={<ExecutionCodeRunPaging connectionId={target.connectionId} codeRuns={codeRuns} />}
     onOpenCodeRun={(codeRunId) => onNavigate(target, "records", { kind: "code_run", codeRunId })} />}</ContextQueryView>;
   if (onClose === undefined) return body;
   return <AppDialog open peek heightTier="document" title={query.data === undefined ? t("personal.activityExecutionRecord") : interactionTitle(query.data.inference.name)} onClose={onClose}

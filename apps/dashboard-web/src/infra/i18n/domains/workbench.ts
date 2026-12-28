@@ -150,6 +150,12 @@ export const workbench = {
       result: "result",
       outcome: "outcome",
     },
+    atSettlement: "Namespace at settlement",
+    oneWrite: "1 write",
+    createdBy: "Created by {id}",
+    writes: "{count} writes",
+    removed: "Removed variables",
+    removedBy: "Removed by {id}",
     writtenBy: "Last written by {title}",
   },
   identityChip: {

@@ -577,9 +577,13 @@ whether running code is writing it. A Handle is a Variable whose value is a
 Handle and uses the existing Handle renderer. Prompt composition uses recorded
 character counts and Provider-reported token measurements where available.
 
-The live namespace entry reads the Context's namespace snapshot at its newest
-CodeRun settlement. Variable focus reads the same snapshot. Function citations
-retain the CodeRun that defined them.
+Each settlement keeps its namespace observation under the CodeRun that left
+it. The live entry reads the newest observation and resolves current Handle
+states. Execution inspection reads the selected observation and its recorded
+Handle states. The Changes tab compares that observation with its immediate
+predecessor. Variable lifetimes count observed value changes including the
+initial binding, and show removals at the settlement that recorded them.
+Function citations retain the CodeRun that defined them.
 
 ## Settings and diagnostics
 

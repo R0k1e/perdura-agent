@@ -151,6 +151,12 @@ export const zhCNWorkbench = {
       result: "结果",
       outcome: "结局",
     },
+    atSettlement: "结算时的命名空间",
+    oneWrite: "写入 1 次",
+    createdBy: "创建者 {id}",
+    writes: "写入 {count} 次",
+    removed: "已移除的变量",
+    removedBy: "移除者 {id}",
     writtenBy: "最后写入：{title}",
   },
   identityChip: {

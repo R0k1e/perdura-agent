@@ -10937,6 +10937,17 @@
       "DashboardNamespaceVariableView": {
         "additionalProperties": false,
         "properties": {
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "estimated_bytes": {
             "minimum": 0.0,
             "title": "Estimated Bytes",
@@ -11008,6 +11019,18 @@
               }
             ],
             "title": "Unsaved Limit Bytes"
+          },
+          "writes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writes"
           },
           "written_by": {
             "anyOf": [
@@ -11089,6 +11112,14 @@
             "minimum": 1.0,
             "title": "Oversized Resident Bytes",
             "type": "integer"
+          },
+          "removed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DashboardRemovedVariable"
+            },
+            "title": "Removed",
+            "type": "array"
           },
           "total_bytes": {
             "default": 0,
@@ -13133,6 +13164,43 @@
         ],
         "title": "DashboardRemoteAccessPhase",
         "type": "string"
+      },
+      "DashboardRemovedVariable": {
+        "additionalProperties": false,
+        "properties": {
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "removed_by": {
+            "title": "Removed By",
+            "type": "string"
+          },
+          "writes": {
+            "minimum": 1.0,
+            "title": "Writes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "created_by",
+          "removed_by",
+          "writes"
+        ],
+        "title": "DashboardRemovedVariable",
+        "type": "object"
       },
       "DashboardReplayedCallView": {
         "additionalProperties": false,
@@ -36957,6 +37025,22 @@
             "schema": {
               "title": "Context Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code Run Id"
             }
           }
         ],

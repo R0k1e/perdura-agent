@@ -942,6 +942,15 @@ class NamespaceWriter(BaseModel):
     title: str | None = None
 
 
+class VariableLifetime(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    created_by: CodeRunId | None
+    writes: int = Field(ge=1)
+    removed_by: CodeRunId | None = None
+
+
 class NamespaceView(BaseModel):
     """The resident namespace as the CodeRun settling ``claim_id`` left it.
 
@@ -954,6 +963,9 @@ class NamespaceView(BaseModel):
     claim_id: MessageId
     # Earlier stores named the sole observation "singleton".
     key: str = Field(default="singleton", exclude_if=lambda key: key == "singleton")
+    lifetimes: tuple[VariableLifetime, ...] = Field(
+        default=(), exclude_if=lambda items: not items
+    )
     # The sandbox's own observation, as it reported it.
     observation: Annotated[
         JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")

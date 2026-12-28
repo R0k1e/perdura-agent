@@ -77,3 +77,43 @@ async def test_changes_show_both_sides_of_namespace_edits(
                 == run["work_item_transitions"][0]["work_item_id"]
             )
             assert handle["current"]["details"]["phase"] == "cancelled"
+
+
+async def test_namespace_is_the_selected_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn("Bind", "x = 1\ny = 9"),
+        "Bound.",
+        code_tool_turn("Edit", "x = 2\ndel y"),
+        "Edited.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Bind")
+            await converse(host, context, "Edit")
+            base = f"/ui-api/v1/contexts/{context}"
+            runs = (await host.http.get(f"{base}/code-runs")).json()["items"]
+            first, second = (run["code_run_id"] for run in runs)
+            past = (
+                await host.http.get(f"{base}/namespace", params={"code_run_id": first})
+            ).json()
+            assert past["left_by"]["code_run_id"] == first
+            x = next(row for row in past["variables"] if row["name"] == "x")
+            assert x["excerpt"] == "1"
+            assert x["written_by"]["code_run_id"] == first
+            live = (await host.http.get(f"{base}/namespace")).json()
+            x = next(row for row in live["variables"] if row["name"] == "x")
+            assert x["excerpt"] == "2"
+            assert x["created_by"] == first
+            assert x["written_by"]["code_run_id"] == second
+            assert x["writes"] == 2
+            removed = next(row for row in live["removed"] if row["name"] == "y")
+            assert removed["removed_by"] == second
+            assert removed["created_by"] == first
+            assert removed["writes"] == 1
+            missing = await host.http.get(
+                f"{base}/namespace", params={"code_run_id": "absent"}
+            )
+            assert missing.status_code == 404

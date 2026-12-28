@@ -188,6 +188,8 @@ function VariableRow({
             })}
           </Text>
         ) : null}
+        {variable.created_by == null ? null : <Text role="metadata">{t("workbench.namespace.createdBy", { id: variable.created_by })}</Text>}
+        {variable.writes == null ? null : <Text role="metadata">{t(variable.writes === 1 ? "workbench.namespace.oneWrite" : "workbench.namespace.writes", { count: variable.writes })}</Text>}
         <WrittenBy writer={variable.written_by} title={variable.written_by_title} onOpen={onOpen} />
       </Grid>
     </DisclosurePanel>
@@ -294,8 +296,8 @@ export function NamespaceContent({
   namespace: DashboardNamespaceViewOutput;
   onOpen: OpenCodeRun;
 }) {
-  const { variables, functions, handles } = namespace;
-  if (variables.length + functions.length + handles.length === 0) {
+  const { variables, functions, handles, removed } = namespace;
+  if (variables.length + functions.length + handles.length + removed.length === 0) {
     return (
       <Text as="p" role="supporting">
         {t("workbench.namespace.empty")}
@@ -331,6 +333,15 @@ export function NamespaceContent({
         )}
       </section>
 
+      {removed.length === 0 ? null : <section>
+        <h3>{t("workbench.namespace.removed")}</h3>
+        {removed.map(item => <Grid key={item.name} columns="single" gap="tight" className="namespace-entry">
+          <code title={item.name} className="namespace-variable-preview">{item.name}</code>
+          {item.created_by === null ? null : <Text role="metadata">{t("workbench.namespace.createdBy", { id: item.created_by })}</Text>}
+          <Text role="metadata">{t(item.writes === 1 ? "workbench.namespace.oneWrite" : "workbench.namespace.writes", { count: item.writes })}</Text>
+          <Text role="metadata">{t("workbench.namespace.removedBy", { id: item.removed_by })}</Text>
+        </Grid>)}
+      </section>}
       <section>
         <h3>
           <span>{t("workbench.namespace.handles")}</span>
@@ -375,14 +386,16 @@ export function ContextNamespacePanel({
   onNavigate,
   embedded = false,
   quietEmpty = false,
+  codeRunId,
 }: {
   api: ApiClient | null;
   target: ContextTarget;
   onNavigate: (target: ContextTarget, page: ContextPage, focus?: ContextFocus | null) => void;
   embedded?: boolean;
   quietEmpty?: boolean;
+  codeRunId?: string;
 }) {
-  const query = useContextNamespace(api, target);
+  const query = useContextNamespace(api, target, codeRunId);
   const open: OpenCodeRun = (ref) =>
     onNavigate(
       { connectionId: target.connectionId, contextId: ref.context_id, inferenceId: ref.inference_id },
@@ -402,7 +415,7 @@ export function ContextNamespacePanel({
     </ContextQueryView>
   );
   if (embedded) return content;
-  return <ProductSection title={t("workbench.namespace.heading")}>{content}</ProductSection>;
+  return <ProductSection title={t(codeRunId === undefined ? "workbench.namespace.heading" : "workbench.namespace.atSettlement")}>{content}</ProductSection>;
 }
 
 /** The variables, functions and Handles the Context's code holds now, as its last CodeRun left them. */
@@ -410,11 +423,13 @@ export function ContextNamespace({
   target,
   onNavigate,
   quietEmpty = false,
+  codeRunId,
 }: {
   target: ContextTarget;
   onNavigate: (target: ContextTarget, page: ContextPage, focus?: ContextFocus | null) => void;
   quietEmpty?: boolean;
+  codeRunId?: string;
 }) {
   const { api } = useConnectionApi(target.connectionId);
-  return <ContextNamespacePanel api={api} target={target} onNavigate={onNavigate} quietEmpty={quietEmpty} />;
+  return <ContextNamespacePanel api={api} codeRunId={codeRunId} target={target} onNavigate={onNavigate} quietEmpty={quietEmpty} />;
 }
