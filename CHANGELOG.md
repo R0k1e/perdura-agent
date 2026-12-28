@@ -4,10 +4,12 @@
 
 - Choosing "Local only" could leave the computer reachable from the internet
   when the page was closed or reloaded before the change was done. Perdura now
-  continues the request after the page closes. If Tailscale does not answer,
-  returns an unreadable status, or cannot report access while running,
-  Settings > Connection warns that your computer may still be reachable
-  from the internet. Choose "Local only" to try to close access, then recheck.
+  continues the request after the page closes. Settings > Connection warns
+  that your computer may still be reachable from the internet when a public
+  mapping remains after a failed attempt or while approval is pending, or
+  when Perdura cannot confirm whether access is closed. If the public address
+  times out, choose "Anywhere" to retry or "Local only" to try to close access,
+  then recheck. If another service owns the port, check the mapping in Tailscale.
   If you have ever used access from anywhere, open Settings > Connection
   after the update, while Tailscale is running, and check the setting. The
   update does not close access that an older version left open.

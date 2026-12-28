@@ -78,6 +78,8 @@ _RUNNING = """echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}'"""
 _STARTING = """echo '{"BackendState":"Starting"}'"""
 _OFF = """echo '{"Web":{}}'"""
 _ON = """echo '{"Web":{"test.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}},"AllowFunnel":{"test.example.ts.net:8443":true}}'"""
+_SIGNED_OUT = """echo '{"BackendState":"NeedsLogin"}'"""
+_MIXED = _ON.replace('"/":', '"/other":{"Proxy":"http://127.0.0.1:9999"},"/":')
 _DOWN = f"echo '{_STATUS_STDERR}' >&2; exit 1"
 _UNKNOWN = "funnel-status-unavailable"
 _BAD = "funnel-status-malformed"
@@ -89,8 +91,8 @@ _BAD = "funnel-status-malformed"
     [
         pytest.param(None, "exit 1", "client-not-installed", None, id="absent"),
         pytest.param(
-            """echo '{"BackendState":"NeedsLogin"}'""",
-            "exit 1",
+            _SIGNED_OUT,
+            _OFF,
             "device-not-signed-in",
             "login",
             id="signed-out",
@@ -103,6 +105,12 @@ _BAD = "funnel-status-malformed"
             id="stopped",
         ),
         pytest.param(_DOWN, "exit 1", "daemon-not-running", "setup", id="no-daemon"),
+        pytest.param(
+            _SIGNED_OUT, "exit 1", _UNKNOWN, "disable", id="idle-listener-failure"
+        ),
+        pytest.param(
+            _RUNNING, _MIXED, "funnel-port-conflict", "disable", id="mixed-conflict"
+        ),
         pytest.param(_RUNNING, _OFF, "daemon-ready", "enable", id="off"),
         pytest.param(_RUNNING, _ON, "daemon-ready", "disable", id="on"),
         pytest.param(_STARTING, _OFF, "daemon-ready", "enable", id="starting-off"),
@@ -188,6 +196,14 @@ fi
             access = section.raise_for_status().json()["access"]
             assert access["reason"]["kind"] == reason, access
             assert access["primary_action"] == action
+            expected_mapping = (
+                "open"
+                if funnel in (_ON, _MIXED)
+                else "unknown"
+                if reason in (_UNKNOWN, _BAD)
+                else "closed"
+            )
+            assert access["mapping"] == expected_mapping
             if action == "disable":
                 closed = await client.post(
                     "/ui-api/v1/backend/remote-access/disable",
@@ -197,6 +213,75 @@ fi
                 assert attempts.read_text().splitlines() == ["off"]
             else:
                 assert not attempts.exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("approval", [True, False], ids=["approval", "failed"])
+@pytest.mark.parametrize(
+    ("after", "mapping"),
+    [
+        (_OFF, "closed"),
+        (_ON, "open"),
+        ("exit 1", "unknown"),
+        ("echo broken", "unknown"),
+    ],
+)
+async def test_enable_reads_the_mapping_after_an_unsuccessful_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    approval: bool,
+    after: str,
+    mapping: str,
+) -> None:
+    executable = tmp_path / "tailscale"
+    commands = tmp_path / "commands"
+    url = "https://login.tailscale.com/a/funnel"
+    detail = f"authorize at {url}" if approval else "permission denied"
+    executable.write_text(
+        f"""#!/bin/sh
+if [ "$1" = "status" ]; then
+  {_RUNNING}
+elif [ "$2" = "status" ]; then
+  echo status >> '{commands}'
+  if [ -f '{tmp_path / "attempted"}' ]; then
+    {after}
+  else
+    {_OFF}
+  fi
+else
+  echo enable >> '{commands}'
+  touch '{tmp_path / "attempted"}'
+  echo '{detail}' >&2
+  exit 1
+fi
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    app = create_test_http_app(tmp_path / "instance", dashboard_port=8765)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            base_url="http://perdura.test",
+            transport=httpx.ASGITransport(app=app),
+            headers={"Authorization": f"Bearer {http_app_token(app)}"},
+        ) as client:
+            response = await client.post(
+                "/ui-api/v1/backend/remote-access/enable",
+                headers={"Idempotency-Key": "enable", "X-Request-ID": "enable"},
+            )
+            access = response.raise_for_status().json()
+            assert access["mapping"] == mapping
+            assert commands.read_text().splitlines()[-3:] == [
+                "status",
+                "enable",
+                "status",
+            ]
+            assert access["phase"] == ("approval-required" if approval else "failed")
+            assert access["authorization_url"] == (url if approval else None)
+            assert access["primary_action"] == "enable"
+            assert access["pairing"] is None
+            if not approval:
+                assert access["reason"]["detail"] == detail
 
 
 async def _backend_access(

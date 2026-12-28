@@ -172,6 +172,12 @@ class DashboardDeviceRenameRequest(BaseModel):
     label: str = Field(min_length=1, max_length=120)
 
 
+class FunnelMapping(StrEnum):
+    CLOSED = "closed"
+    OPEN = "open"
+    UNKNOWN = "unknown"
+
+
 class BackendAccessView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -179,6 +185,7 @@ class BackendAccessView(BaseModel):
     remote_url: str | None
     authorization_url: str | None
     phase: DashboardRemoteAccessPhase
+    mapping: FunnelMapping
     reason: RemoteAccessReason
     guide: tuple[str, ...]
     primary_action: DashboardRemoteAccessAction | None = None
@@ -207,6 +214,7 @@ __all__ = [
     "DashboardPendingDeviceView",
     "DashboardRemoteAccessAction",
     "DashboardRemoteAccessPhase",
+    "FunnelMapping",
     "RemoteAccessDiagnostic",
     "RemoteAccessReason",
     "RemoteAccessReasonKind",
