@@ -965,3 +965,30 @@ async def test_recall_covers_a_batch_and_skips_an_old_conversation_anchor(
     assert "green drawer" in rest
     _, _, continued = _last(inference)
     assert "red safe" not in continued.rpartition("[Input]")[2]
+
+
+async def test_model_receives_standing_rules_for_evidence_and_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(tmp_path, monkeypatch, ("Read.",)) as inference:
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, await personal_context_id(host), "Review the results")
+    system, _, _ = _last(inference)
+    protocol = system.partition("[Capabilities]")[0]
+    assert len(protocol) < 3000
+    concepts = [
+        (r"check|verify", r"outcome|result"),
+        (r"uncertain|unknown", r"effect", r"success|claim"),
+        (r"memory|remember", r"live|current|observed"),
+        (r"save|record|write", r"preference"),
+        (r"never|not", r"repeat|rerun|re-run", r"more|larger"),
+    ]
+    sentences = re.split(r"[.\n]", protocol.lower())
+    missing = [
+        rule
+        for rule in concepts
+        if not any(
+            all(re.search(term, sentence) for term in rule) for sentence in sentences
+        )
+    ]
+    assert not missing, missing
