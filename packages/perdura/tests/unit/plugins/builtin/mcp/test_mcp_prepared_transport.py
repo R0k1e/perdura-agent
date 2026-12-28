@@ -207,13 +207,6 @@ async def test_stored_server_none_while_call_is_queued_refuses_before_contact(
                             resource.tool_call_future(call_id),
                             RUNTIME_OBSERVATION_BUDGET_SECONDS,
                         )
-                # The transport cancelled the session; that cancels nobody who
-                # closes it.
-                closing = asyncio.create_task(resource.close())
-                await asyncio.wait(
-                    {closing}, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
-                )
-                assert closing.done() and not closing.cancelled()
                 assert contacts == ["hold"]
             finally:
                 release.set()

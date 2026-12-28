@@ -1373,28 +1373,28 @@ class MCPSessionResource(FDResource):
         if self._closed:
             return
         self._closed = True
-        if not self._worker_task.done():
-            # `close` always blocks regardless of the configured
-            # backpressure policy: shedding a close request would orphan
-            # the worker task and its subprocess, defeating cleanup.
-            await self._queue.put(
-                _MCPRequest(
-                    _MCPRequestOperation.CLOSE,
-                    {},
-                    asyncio.get_running_loop().create_future(),
-                    LocalDeadline.idle_only(),
+        close_future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        try:
+            if not self._worker_task.done():
+                # `close` always blocks regardless of the configured
+                # backpressure policy: shedding a close request would orphan
+                # the worker task and its subprocess, defeating cleanup.
+                await self._queue.put(
+                    _MCPRequest(
+                        _MCPRequestOperation.CLOSE,
+                        {},
+                        close_future,
+                        LocalDeadline.idle_only(),
+                    )
                 )
-            )
-        # A failed transport cancels the worker. Awaiting the worker itself would
-        # raise that here, as if whoever closes the session had been cancelled.
-        await asyncio.wait({self._worker_task})
-        error = None if self._worker_task.cancelled() else self._worker_task.exception()
-        if isinstance(error, PermissionError):
+                await asyncio.shield(close_future)
+            await asyncio.shield(self._worker_task)
+        except PermissionError:
             logger.debug(f"[mcp] session ended by revocation name={self.server_name!r}")
-        elif error is not None:
+        except Exception as exc:
             logger.warning(
                 self.secret_mask.text(
-                    f"[mcp] session close error name={self.server_name!r}: {type(error).__name__}: {error}"
+                    f"[mcp] session close error name={self.server_name!r}: {type(exc).__name__}: {exc}"
                 )
             )
         on_close = self._on_close

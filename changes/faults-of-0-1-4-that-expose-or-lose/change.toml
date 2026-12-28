@@ -17,13 +17,13 @@ approved_base = "b3077220f66d1c591f11afe37a3d3dac3a27e76a" # pragma: allowlist s
 
 [[change.contract.requirements]]
 id = "REQ-001"
-outcome = "Each fault of the list that is reproduced on 0.1.4 and needs only a small repair no longer occurs."
+outcome = "Each reproduced fault on the list that needs only a small repair and preserves the built-in Plugin digests is fixed. The MCP session close fault is deferred because changing tool-mcp would strand unfinished turns pinned to the 0.1.4 package."
 acceptance = ["Every repaired fault has a test that fails on 0.1.4 and passes with its repair.", "A fault that does not reproduce, or that needs more than a small repair, is left as it is and reported."]
 
 [[change.contract.requirements]]
 id = "REQ-002"
 outcome = "An Instance used by the fixed version stays readable by the versions that read one of 0.1.4."
-acceptance = ["No repair changes a stored format."]
+acceptance = ["No repair changes a stored format.", "Every built-in Plugin has the same canonical package digest as in 0.1.4."]
 
 [change.contract.autonomy]
 allowed = ["Choose the smallest repair for each fault", "Leave a fault out and report why"]
