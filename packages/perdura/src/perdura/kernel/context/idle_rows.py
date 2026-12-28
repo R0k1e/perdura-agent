@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -107,8 +108,9 @@ def awaits_nothing(
     """Whether nothing an Agent started can still bring it anything.
 
     No code, call, timer or trigger of its own is open, no work it delegated,
-    and no card of it waits for the person. `waits_for` says of an open trigger
-    whether it counts; every one does without it. A damaged one brings nothing.
+    and no card of it waits for the person. `waits_for` says which of the Agent's
+    triggers count. All count by default. A runtime watch or a damaged trigger
+    does not keep the Agent waiting.
     """
 
     return not (
@@ -118,6 +120,7 @@ def awaits_nothing(
         or any(
             waits_for is None or waits_for(record.subscription)
             for record in sound_subscriptions(rows)
+            if record.subscription.origin is EventSubscriptionOrigin.AGENT
         )
         or unanswered_requests(rows)
     )

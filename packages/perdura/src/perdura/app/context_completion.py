@@ -118,9 +118,7 @@ def _ends_by_itself(source: RuntimeEventSourceSpec) -> bool:
 def _goes_on(trigger: HeldSubscription) -> bool:
     """Whether the Context still waits for a trigger the Agent set."""
 
-    return trigger.origin is EventSubscriptionOrigin.AGENT and _ends_by_itself(
-        trigger.source
-    )
+    return _ends_by_itself(trigger.source)
 
 
 def _remaining(rows: RowReader) -> tuple[ContextRemainingTrigger, ...]:

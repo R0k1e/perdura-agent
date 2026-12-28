@@ -17,6 +17,7 @@ from helpers.conversation_rows import (
     endpoint_row,
     post,
 )
+from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.inbox_entries import inbox_entry
 from helpers.row_commands import commit
 from helpers.work_rows import completes, queued_inference, work_item
@@ -27,6 +28,11 @@ from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
+)
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    FileEventSource,
+    SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.channel_rows import channel_owner
@@ -57,6 +63,10 @@ from perdura.kernel.context.delegation import (
     WorkIdleReminded,
 )
 from perdura.kernel.context.delegation_records import Delegation
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.flag_rows import refused_inputs
 from perdura.kernel.context.idle_rows import work_at_hand
 from perdura.kernel.context.lost_inferences import has_begun
@@ -628,6 +638,33 @@ async def test_an_agent_stopped_once_the_turn_of_its_reminder_ended(
     assert await store.read(lambda rows: forgotten_work(rows, _DEFINITIONS)) is None
     await _says(store, "one")
     assert await _stops(store) is None
+    await store.log.close()
+
+
+@pytest.mark.parametrize("origin", list(EventSubscriptionOrigin))
+async def test_only_a_watch_the_agent_set_keeps_its_work_from_resting(
+    tmp_path: Path, origin: EventSubscriptionOrigin
+) -> None:
+    watch = EventSubscriptionRecord(
+        subscription=HeldSubscription(
+            subscription_id=SubscriptionId("watch"),
+            owner_context_id=CONTEXT,
+            origin=origin,
+            source=FileEventSource(paths=("AGENTS.md",), recursive=False),
+            filesystem_source=prepared_host_watch_source(tmp_path),
+        ),
+        registered_message_id=MessageId("registered"),
+        registered_at=OccurredAt(1.0),
+    )
+    store = await _agent(
+        tmp_path,
+        _ended("first", request_message_id=MessageId("reminded")),
+        work_item("task"),
+        _reminded(),
+        watch,
+    )
+    stopped = await _stops(store)
+    assert (stopped is not None) == (origin is EventSubscriptionOrigin.RUNTIME)
     await store.log.close()
 
 
