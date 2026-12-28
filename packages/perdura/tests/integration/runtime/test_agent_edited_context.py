@@ -797,10 +797,13 @@ async def test_maintenance_shows_every_entry_it_retires(
             before = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
             )
+        # The result case requests Maintenance in code. Leave room for that
+        # request so the size limit does not start an earlier publication.
+        window = 200_000 if case == "result" else 12_000
         await write_scripted_models(
             tmp_path,
             inference.port,
-            (ScriptedModel(context_window=12000, max_tokens=1024),),
+            (ScriptedModel(context_window=window, max_tokens=1024),),
         )
         inference.load(("Published.", "Answered."))
         if case == "result":
@@ -823,10 +826,12 @@ async def test_maintenance_shows_every_entry_it_retires(
                 host_server_state(host.app),
                 context_id=context,
                 predicate=lambda state: state.active_inference is None
-                and not state.sections.head.requests
                 and (
-                    any(note.text == "Answered." for note in state.notes)
-                    or bool(inference.exhausted_requests)
+                    bool(inference.exhausted_requests)
+                    or (
+                        not state.sections.head.requests
+                        and any(note.text == "Answered." for note in state.notes)
+                    )
                 ),
                 what="the answer after Maintenance",
             )
