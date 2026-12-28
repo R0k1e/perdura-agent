@@ -139,10 +139,10 @@ def get_module_docs() -> ModuleDocs:
             "    print(event['text'])\n"
             "sub = await events.subscribe(events.source.messages(), "
             "on_message, name='Message filing')",
-            "Each firing runs `await on_message(event)` as a background run in this "
+            "Each admitted firing calls the registered definition in this "
             "same Python process, so the action reads and changes the names "
             "you defined; event holds the firing's facts. The action is "
-            "registered by name and definition: define it with async def at "
+            "fixed at registration even if you redefine its name. Define it with async def at "
             "the top level of your code. notify says when the end of a firing's "
             "run wakes you: on_failure (the default), always or never. It also "
             "holds for a call the run leaves running: a firing that starts long "

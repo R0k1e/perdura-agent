@@ -362,8 +362,7 @@ class ListSubscriptionsTool(Tool):
 def event_function_action(action: object) -> EventFunctionAction:
     """Read an action function's registered form: its name and definition.
 
-    Each firing calls the function by name in this namespace; the definition
-    defines it again when the namespace no longer holds it.
+    Each firing uses this definition with the Agent's current globals.
     """
 
     if not callable(action) or not inspect.iscoroutinefunction(action):

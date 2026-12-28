@@ -15,11 +15,10 @@ earlier release continues under the Context's current Event authority.
 `action` is a top-level `async def` taking the occurrence or
 message; a lambda, a plain function, a nested function or one whose source
 cannot be read is refused before anything is registered. On a match the Runtime
-submits one CodeRun with `origin=subscription` whose body is
-`await action(event)`, run in the Agent's resident process against the
-namespace as it is then. Registration records the function's name and source;
-a rebuilt process whose namespace lacks the function defines it again from
-that source. With `action=None` no code runs: the occurrence is an Inbox input
+submits a CodeRun with `origin=subscription` that calls the registered
+definition with the event. The function reads the Agent's current globals.
+Registering a different function under the same name leaves the original
+subscription's definition in place until that subscription is updated. With `action=None` no code runs: the occurrence is an Inbox input
 and the wake table decides whether the model wakes. `notify` sets when the
 action's settlement wakes the model, by default only on failure,
 `needs_decision` or an unknown outcome; the action's return value is written to

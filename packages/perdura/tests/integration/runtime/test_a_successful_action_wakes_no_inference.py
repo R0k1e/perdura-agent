@@ -116,6 +116,46 @@ await events.subscribe(events.source.timer.every(1, max_fires=4), tick)""",
             assert _action_outcomes(ended) == [CodeRunOutcome.SUCCEEDED] * 2
 
 
+async def test_a_firing_uses_the_registered_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = (
+        code_tool_turn(
+            "Register two definitions.",
+            """(me.workspace / "inbox").mkdir()
+async def tick(event):
+    (me.workspace / "first").touch()
+await events.subscribe(events.source.file.watch(["inbox/*.txt"], changes=["created"]), tick)
+async def tick(event):
+    (me.workspace / "second").touch()
+await events.subscribe(events.source.file.watch(["inbox/*.txt"], changes=["created"]), tick)""",
+        ),
+        "Registered.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await post_directed_message(host, context, "Run both definitions")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(state.subscriptions) == 2
+                and bool(state.code_run_ends),
+                what="both subscriptions to register",
+            )
+            workspace = context_workspace_root(tmp_path, ContextId(context))
+            (workspace / "inbox" / "trigger.txt").touch()
+            ended = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(_action_outcomes(state)) == 2,
+                what="both subscriptions to finish",
+            )
+            assert _action_outcomes(ended) == [CodeRunOutcome.SUCCEEDED] * 2
+            assert (workspace / "first").is_file()
+            assert (workspace / "second").is_file()
+
+
 async def test_timer_file_and_webhook_actions_wake_no_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

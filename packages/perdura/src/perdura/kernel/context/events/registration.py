@@ -139,15 +139,15 @@ def subscription_list_row(
 def action_program(action: EventFunctionAction) -> str:
     """The program one firing's CodeRun runs: call the action with the event.
 
-    The Agent's namespace normally still holds the function. When it does
-    not, as after its process was rebuilt, the registered definition defines
-    it again first.
+    Bind the registered definition locally so it can read the shared namespace
+    without replacing a later definition there.
     """
 
     return (
-        f"if {action.name!r} not in globals():\n"
+        "async def _perdura_action():\n"
         f"{indent(action.code.rstrip(), '    ')}\n"
-        f"await {action.name}(args['event'])\n"
+        f"    return await {action.name}(args['event'])\n"
+        "await globals().pop('_perdura_action')()\n"
     )
 
 
