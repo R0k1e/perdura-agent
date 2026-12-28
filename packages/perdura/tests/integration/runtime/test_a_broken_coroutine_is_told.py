@@ -311,7 +311,9 @@ async def job(number):
     raise ValueError(f"job {number}")
 await me.dashboard.send("Ready")
 while (number := await requests.get()) is not None:
-    asyncio.create_task(job(number))
+    task = asyncio.create_task(job(number))
+    while not task.done():
+        await asyncio.sleep(0)
     await asyncio.sleep(0)
     await me.dashboard.send(f"Attempt {number}")
 """,
@@ -336,18 +338,21 @@ while (number := await requests.get()) is not None:
                 await person.told(agent, f"Attempt {number}")
                 await person.rests(agent)
 
-            async def advance(seconds: float, expected: int) -> None:
-                nonlocal offset
-                offset += seconds
-                await asyncio.sleep(0)
-
+            async def heard_count(expected: int) -> None:
                 async def heard() -> bool | None:
                     return len(_reminders(script)) >= expected or None
 
                 await person.until(heard, f"{expected} reminders")
                 await person.rests(agent)
 
+            async def advance(seconds: float, expected: int) -> None:
+                nonlocal offset
+                offset += seconds
+                await asyncio.sleep(0)
+                await heard_count(expected)
+
             await attempt(0)
+            await heard_count(1)
             assert len(_reminders(script)) == 1
             first = _reminders(script)[0]
             assert member(first, "stopped_at")["line"] == 5
@@ -364,6 +369,7 @@ while (number := await requests.get()) is not None:
             assert len(_reminders(script)) == 3
             await advance(3 * 3600, 3)
             await attempt(4)
+            await heard_count(4)
             assert len(_reminders(script)) == 4
             await attempt(5)
             await advance(30, 5)
