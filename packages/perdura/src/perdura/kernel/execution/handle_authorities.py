@@ -39,11 +39,15 @@ from perdura.kernel.context.observation_rows import (
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import (
     CHANNEL,
+    DELEGATION,
     MESSAGE,
     OPERATION,
     WORK_ITEM,
 )
-from perdura.kernel.context.work.projection import work_item_handle_data
+from perdura.kernel.context.work.projection import (
+    delegated_handle_data,
+    work_item_handle_data,
+)
 from perdura.kernel.delivery.send_rows import (
     sends_of,
     shown_on_dashboard,
@@ -203,19 +207,24 @@ class ResourceAuthorityIndex(Protocol):
 def observe_work_item_handle(
     rows: RowReader, work_item_id: str
 ) -> DurableControlObservation | None:
-    """Read one WorkItemHandle's current state from Context rows."""
+    """The owner holds the WorkItem and the delegator holds its delegation."""
 
     item = rows.get(WORK_ITEM, work_item_id)
-    if item is None:
+    if item is not None:
+        return DurableControlObservation(
+            refresh_details=True, data=work_item_handle_data(rows, item)
+        )
+    delegation = next(iter(rows.where(DELEGATION, "work_item", work_item_id)), None)
+    if delegation is None:
         return None
     return DurableControlObservation(
-        refresh_details=True, data=work_item_handle_data(rows, item)
+        refresh_details=True, data=delegated_handle_data(delegation)
     )
 
 
 @dataclass(frozen=True)
 class WorkItemAuthority:
-    """The WorkItem's own record answers for one WorkItemHandle."""
+    """Resolve a WorkItemHandle from the caller's work and delegations."""
 
     reader: ContextReads
     context_id: ContextId

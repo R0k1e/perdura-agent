@@ -11,12 +11,22 @@ from pathlib import Path
 
 import pytest
 from helpers.context_view import ContextView
-from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import configure_local_provider, execute_python_turn
+from helpers.queued_inference import (
+    configure_local_provider,
+    execute_python_turn,
+    input_text,
+    request_text,
+)
+from perdura.abi.tool.handle_status import ReferenceState
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.work.records import WorkWaitKind
@@ -57,8 +67,9 @@ mine = await work.create("Reconcile both", done_when="Both results are in.")
 alpha = await alpha_ws.delegate('alpha-' + 'task')
 beta = await beta_ws.delegate('beta-' + 'task')
 await mine.update(waiting_for=alpha)
-await mine.update(waiting_for=beta.work_item_id)
-results = await asyncio.gather(alpha, beta)
+await mine.update(waiting_for=beta.work_item_id)"""
+
+_GATHER = """results = await asyncio.gather(alpha, beta)
 item = await mine.state()
 ledger = await alpha_ws.state()
 [results, item.get("waiting_for"), "current" in item, "current" in ledger, len(ledger["plan"])]"""
@@ -104,7 +115,7 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             inference.answer_when(
                 "delegate-now", execute_python_turn("Delegate both.", _DELEGATE)
             )
-            await post_directed_message(host, personal_id, "delegate-now")
+            await converse(host, personal_id, "delegate-now")
             declared = await wait_for_context_state(
                 server,
                 context_id=personal_id,
@@ -137,6 +148,35 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             )
             assert opened.value_excerpt == repr("AgentHandle")
 
+            await converse(host, personal_id, "check-held-work")
+            (request,) = (
+                request_text(payload)
+                for payload in inference.received_payloads
+                if "check-held-work" in input_text(payload)
+            )
+            handles = [
+                line for line in request.splitlines() if "WorkItemHandle" in line
+            ]
+            for name in ("mine", "alpha", "beta"):
+                matching = [
+                    line for line in handles if f"{name}: WorkItemHandle" in line
+                ]
+                assert matching, handles
+                (line,) = matching
+                reference = next(
+                    (
+                        word.split("=")[1]
+                        for word in line.split()
+                        if word.startswith("reference=")
+                    ),
+                    ReferenceState.PRESENT.value,
+                )
+                assert reference == ReferenceState.PRESENT.value, line
+
+            inference.answer_when(
+                "gather-now", execute_python_turn("Gather both.", _GATHER)
+            )
+            await post_directed_message(host, personal_id, "gather-now")
             for delegation in (alpha, beta):
                 workspace = str(delegation.receiver_context_id)
                 waiting = await wait_for_context_state(
@@ -164,7 +204,7 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             gathered = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_run_ends) == 2,
+                predicate=lambda state: len(state.code_run_ends) == 3,
                 what="Personal's gather to return both results",
             )
             # Each declared wait cleared when the delegated item it named
@@ -188,7 +228,7 @@ async def test_a_delegator_waits_for_gathers_and_gets_its_delegated_work(
             read = await wait_for_context_state(
                 server,
                 context_id=personal_id,
-                predicate=lambda state: len(state.code_run_ends) == 3,
+                predicate=lambda state: len(state.code_run_ends) == 4,
                 what="Personal to get its delegated item after the restart",
             )
             assert read.code_run_ends[-1].value_excerpt == repr(

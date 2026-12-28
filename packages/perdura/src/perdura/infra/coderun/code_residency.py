@@ -248,14 +248,12 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.work.end_rows import current_end, next_end, read_end
 from perdura.kernel.context.work.projection import (
+    delegated_handle_data,
     work_item_handle_data,
     work_terminal_data,
 )
 from perdura.kernel.context.work.publications import PublishedResult
-from perdura.kernel.context.work.records import (
-    WorkItemRecord,
-    WorkPhase,
-)
+from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.execution.current_state_rows import (
     WorkspaceReading,
@@ -1288,16 +1286,7 @@ class ContextCodeEffects:
     async def _delegated_object(self, delegated: Delegation) -> ResolvedObject:
         """A WorkItem this Agent delegated, read from its owner when it serves."""
 
-        fields: JsonObject = {
-            "context_id": str(delegated.receiver_context_id),
-            "work_item_id": str(delegated.work_item_id),
-            "goal": delegated.task,
-            "phase": (
-                WorkPhase.ACTIVE.value
-                if delegated.outcome is None
-                else delegated.outcome.phase.value
-            ),
-        }
+        fields = delegated_handle_data(delegated)
 
         def current(rows: ContextRows) -> JsonObject | None:
             item = rows.get(WORK_ITEM, str(delegated.work_item_id))

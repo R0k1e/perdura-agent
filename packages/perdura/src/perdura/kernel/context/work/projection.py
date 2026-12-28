@@ -8,9 +8,15 @@ from perdura.kernel.communication.models import (
     MessageContent,
     TextMessageContent,
 )
+from perdura.kernel.context.delegation_records import Delegation
 from perdura.kernel.context.rows import MESSAGE, RESULT_PUBLICATION, context_of
 from perdura.kernel.context.work.publications import ResultPublication
-from perdura.kernel.context.work.records import WorkItemRecord, WorkRef, WorkResultHead
+from perdura.kernel.context.work.records import (
+    WorkItemRecord,
+    WorkPhase,
+    WorkRef,
+    WorkResultHead,
+)
 from perdura.kernel.context.work.result_rows import result_version
 from perdura.kernel.context.work.terminal import WorkTerminal
 from perdura.kernel.inbox.claims import find_input, is_opening_input
@@ -18,6 +24,21 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.text import clip_cell
 
 _REF_EXCERPT_CHARACTERS = 60
+
+
+def delegated_handle_data(delegation: Delegation) -> JsonObject:
+    """What the delegator's own record states about the receiver's item."""
+
+    return {
+        "context_id": str(delegation.receiver_context_id),
+        "work_item_id": str(delegation.work_item_id),
+        "goal": delegation.task,
+        "phase": (
+            WorkPhase.ACTIVE.value
+            if delegation.outcome is None
+            else delegation.outcome.phase.value
+        ),
+    }
 
 
 def work_item_handle_data(
