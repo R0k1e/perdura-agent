@@ -11,6 +11,7 @@ from helpers.histories_on_rows import (
     upgraded_model_calls,
 )
 from helpers.mock_provider import execute_python_completion
+from helpers.work_rows import queued_inference
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -247,6 +248,21 @@ async def test_observations_are_bucketed_by_the_operation_clock() -> None:
     populated = [bucket for bucket in view.history if bucket.model_call_count > 0]
     assert len(populated) == 2
     assert sum(bucket.model_call_count for bucket in populated) == 2
+
+
+@pytest.mark.anyio
+async def test_a_prefix_fault_is_visible_without_counting_it_as_a_call() -> None:
+    context = upgraded_model_calls()
+    context.write(
+        lambda tx: tx.put(
+            queued_inference("fault", context_id=_CONTEXT_ID, prefix_changed=True),
+            queued_inference("stable", context_id=_CONTEXT_ID),
+        )
+    )
+    view = await build_usage_view(HeldInstance((context,)), _resolve_model)
+
+    assert [fault.inference_id for fault in view.unstable_prefixes] == ["fault"]
+    assert view.summary.model_call_count == 0
 
 
 @pytest.mark.anyio

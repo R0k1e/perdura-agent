@@ -67,7 +67,6 @@ from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
     InferenceTurnRecord,
-    TurnFigures,
     inference_public_id,
 )
 from perdura.kernel.context.reads import ContextRows
@@ -823,13 +822,11 @@ def _inference_totals(rows: RowReader, admission: InferenceAdmission) -> _Infere
     """Sum one Inference's totals from figures without decoding every turn or CodeRun."""
 
     op_id = admission.origin.operation_id
-    run_id = admission.origin.run_id
     work = _InferenceWork(admission=admission)
     for request in recorded_requests(rows, work.inference_id):
         work.spent.add_calls(request.calls)
-    for turn in rows.figures(TURN, TurnFigures):
-        if turn.inference_id == op_id or (run_id is not None and turn.run_id == run_id):
-            _add_turns(work, (turn,))
+        if request.duration_ms is not None:
+            work.model_ms.append(request.duration_ms)
     failed = {
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
@@ -1001,9 +998,8 @@ def _context_work(
         # The work of an Inference whose row is damaged is counted for no one.
         if (asked := by_address.get(request.inference_id)) is not None:
             asked.spent.add_calls(request.calls)
-    for turn in rows.figures(TURN, TurnFigures):
-        if (took := works.get(turn.inference_id)) is not None:
-            _add_turns(took, (turn,))
+            if request.duration_ms is not None:
+                asked.model_ms.append(request.duration_ms)
     failed = {
         code_run_id
         for _number, (code_run_id,) in rows.keys(CODE_RUN_SETTLEMENT, "failed", "1")
@@ -1036,14 +1032,6 @@ def _context_work(
         elif run.claim_id is not None:
             work.calls.extend(_figured_calls(calls[run.claim_id]))
     return tuple(works.values()), others
-
-
-def _add_turns(
-    work: _InferenceWork, turns: Iterable[InferenceTurnRecord | TurnFigures]
-) -> None:
-    work.model_ms.extend(
-        spent for turn in turns if (spent := turn_duration_ms(turn)) is not None
-    )
 
 
 def _add_code_run(work: _CodeWork, spent: int | None, *, failed: bool) -> None:

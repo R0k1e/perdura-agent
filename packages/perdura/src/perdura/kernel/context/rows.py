@@ -56,11 +56,11 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunSubmission,
     InferenceAdmission,
+    InferenceFigures,
     InferenceNote,
     InferencePhase,
     InferenceTurnRecord,
     NamespaceView,
-    NamingFigures,
     ReleasedRunState,
     TurnFigures,
     code_run_source,
@@ -185,16 +185,17 @@ def _archived_code_run_figures(row: ArchivedCodeRun) -> str:
     ).model_dump_json(exclude_defaults=True)
 
 
-def _naming_figures(row: InferenceAdmission) -> str | None:
-    if row.name is None or row.origin.run_id is None:
+def _inference_figures(row: InferenceAdmission) -> str | None:
+    if row.name is None and not row.prefix_changed:
         return None
     ended = None if row.lifecycle is None else row.lifecycle.settled_at
-    return NamingFigures(
+    return InferenceFigures(
+        prefix_changed=row.prefix_changed,
         inference_id=row.origin.operation_id,
         run_id=row.origin.run_id,
         at=row.admitted_at if ended is None else ended,
-        model_id=row.name.model_id,
-        usage=row.name.usage,
+        model_id=row.model_id if row.name is None else row.name.model_id,
+        usage=None if row.name is None else row.name.usage,
     ).model_dump_json(exclude_defaults=True)
 
 
@@ -437,10 +438,9 @@ INFERENCE = EndingKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
-        "prefix_changed": lambda row: _when(row.prefix_changed),
         # The message, event or control that started it.
         "request": lambda row: _text(row.request_message_id),
-        "figures": _naming_figures,
+        "figures": _inference_figures,
         "legacy_run": lambda row: _text(row.origin.run_id),
         "owes_results": lambda row: _when(
             row.at_upgrade in {ReleasedRunState.STOPPED, ReleasedRunState.GOES_ON}

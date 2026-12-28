@@ -129,17 +129,18 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
-class NamingFigures(BaseModel):
-    """What naming a released Run cost, kept beside the Inference it became."""
+class InferenceFigures(BaseModel):
+    """Sparse evidence of a prefix change or the naming call of a released Run."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     inference_id: OperationId
-    run_id: RunId
+    run_id: RunId | None = None
+    prefix_changed: bool = False
     # When the Inference ended, or was admitted while it is open.
     at: OccurredAt
-    model_id: str
-    usage: UsageMetrics
+    model_id: str | None
+    usage: UsageMetrics | None = None
 
 
 def inference_public_id(origin: ContextInferenceOrigin) -> InferenceAddress:

@@ -25,10 +25,10 @@ from perdura.abi.observability import (
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.infra.telemetry.usage_file import OutsideCalls
-from perdura.kernel.context.code_run_state import inference_public_id
+from perdura.kernel.context.code_run_state import InferenceFigures
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.request_rows import recorded_requests
-from perdura.kernel.context.rows import INFERENCE, addressed_inference
+from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelCall,
@@ -36,7 +36,6 @@ from perdura.kernel.execution.usage import (
     RecordedRequest,
     UsageTally,
 )
-from perdura.kernel.messaging.rows import RowPage
 from perdura.primitive.identities import ContextId, InferenceAddress
 
 type ModelIdentityResolver = Callable[[str], tuple[str, str]]
@@ -139,21 +138,26 @@ async def build_usage_view(
 def _requests(
     rows: ContextRows, *, inference_id: InferenceAddress | None
 ) -> tuple[tuple[RecordedRequest, ...], UnstablePrefixView | None]:
-    if inference_id is None:
-        page = rows.page(
-            INFERENCE,
-            RowPage(lookup=("prefix_changed", "1"), newest_first=True, limit=1),
-        )
-        fault = page[0][1] if page else None
-    else:
-        fault = addressed_inference(rows, inference_id)
-    return recorded_requests(rows, inference_id), (
+    figures = rows.figures(INFERENCE, InferenceFigures)
+    fault = max(
+        (
+            item
+            for item in figures
+            if item.prefix_changed
+            and (
+                inference_id is None or inference_id in (item.run_id, item.inference_id)
+            )
+        ),
+        key=lambda item: item.at,
+        default=None,
+    )
+    return recorded_requests(rows, inference_id, figures=figures), (
         UnstablePrefixView(
-            context_id=str(fault.context_id),
-            inference_id=str(inference_public_id(fault.origin)),
+            context_id=str(rows.context.context_id),
+            inference_id=str(fault.inference_id),
             model_id=fault.model_id,
         )
-        if fault is not None and fault.prefix_changed
+        if fault is not None
         else None
     )
 

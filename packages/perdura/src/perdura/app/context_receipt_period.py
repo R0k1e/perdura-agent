@@ -22,7 +22,7 @@ from perdura.app.receipt_sums import (
 from perdura.app.receipt_times import exchange_times, result_times
 from perdura.contracts.dashboard.contexts import DashboardJobCostBasis
 from perdura.contracts.dashboard.receipts import DashboardReceiptPeriod
-from perdura.kernel.context.code_run_state import NamingFigures
+from perdura.kernel.context.code_run_state import InferenceFigures
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.usage import (
@@ -60,7 +60,8 @@ class ReceiptPeriodFacts:
                     float(naming.at),
                     ModelCall(model_id=naming.model_id, usage=naming.usage),
                 )
-                for naming in rows.figures(INFERENCE, NamingFigures)
+                for naming in rows.figures(INFERENCE, InferenceFigures)
+                if naming.usage is not None and naming.run_id is not None
             ),
             received=received,
             answered=answered,

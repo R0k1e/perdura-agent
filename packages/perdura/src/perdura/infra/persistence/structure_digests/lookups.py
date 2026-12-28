@@ -25,7 +25,7 @@ CONTEXT_LOOKUPS: dict[str, PersistedStructure] = {
         digest="d8b7e1eea8c26721cc3145e1bb8c938935b9e448b478fb62c3ef3a46153a4808"  # pragma: allowlist secret
     ),
     "inference": PersistedStructure(
-        digest="e2a03908cea113aa23defbdcbadf66e649783ffa2546f912db8070c6d9353ed5"  # pragma: allowlist secret
+        digest="5e99e13404cc20f2643fe1fb790ba8145b8edb6e92a18c54ad2fcca63a7e468b"  # pragma: allowlist secret
     ),
     "turn": PersistedStructure(
         digest="008423e147e522f246ed6b5653ae57ebe465bd293894357dd1a43315ef8142cb"  # pragma: allowlist secret

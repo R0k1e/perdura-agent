@@ -140,6 +140,7 @@ class RecordedRequest:
     completed_at: float
     calls: tuple[ModelCall, ...]
     maintenance: bool = False
+    duration_ms: int | None = None
 
 
 _TOKEN_FIELDS = (
