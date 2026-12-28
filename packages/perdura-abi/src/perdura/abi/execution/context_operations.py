@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
+from perdura.abi.context import ReferenceMode
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
 from perdura.abi.execution.context_operation_names import ContextHostOperation
 from perdura.abi.json import JsonObject, JsonValue
@@ -14,6 +15,7 @@ from perdura.abi.plugin.security import OpaqueSecretRef, SecretArg
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.primitive.identities import (
     ContextId,
+    ExportId,
     MessageId,
     OperationId,
     PluginName,
@@ -151,6 +153,13 @@ class ContextRegisterMcpServerRequest(ContextRequest):
 class ContextStoreSecretRequest(ContextTargetRequest):
     name: SecretName
     secret_value: str = Field(repr=False)
+
+
+class ContextReferenceRequest(ContextTargetRequest):
+    source_context_id: ContextId
+    export_id: ExportId
+    mode: ReferenceMode
+    version: MessageId | None
 
 
 class ContextHistoryRequest(ContextTargetRequest):
@@ -306,6 +315,7 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.CANCEL: ContextTargetRequest,
     ContextHostOperation.PAUSE: ContextTargetRequest,
     ContextHostOperation.RESUME: ContextTargetRequest,
+    ContextHostOperation.REFERENCE: ContextReferenceRequest,
     ContextHostOperation.HISTORY: ContextHistoryRequest,
     ContextHostOperation.DELIVERIES: ContextTargetRequest,
     ContextHostOperation.FETCH: ContextFetchRequest,

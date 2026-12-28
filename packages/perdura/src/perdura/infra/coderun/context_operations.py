@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
 
+from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operation_names import (
@@ -20,6 +21,7 @@ from perdura.abi.execution.context_operations import (
     ContextDelegateRequest,
     ContextFetchRequest,
     ContextHistoryRequest,
+    ContextReferenceRequest,
     ContextRequest,
     ContextSendRequest,
     ContextTargetRequest,
@@ -33,6 +35,8 @@ from perdura.abi.json import (
     JsonValue,
     validate_json_object_projection,
 )
+from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.host_ports import (
     PermissionTargetEvidence,
     PreparedEffect,
@@ -59,9 +63,15 @@ from perdura.infra.coderun.host_services import CodeHostServices
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 from perdura.infra.runtime.execution.recorded_call import RecordedCall
 from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.context.export_commands import (
+    ATTACH_CONTEXT_REFERENCE,
+    AttachContextReference,
+)
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.work.records import WorkItemRecord
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.runtime_projection import (
     flags_for_a_child,
     instance_flags,
@@ -75,6 +85,7 @@ _PREPARED_HERE = frozenset(
         *CONTEXT_CREATION_OPERATIONS,
         ContextHostOperation.SEND,
         ContextHostOperation.DELEGATE,
+        ContextHostOperation.REFERENCE,
         ContextHostOperation.HISTORY,
         ContextHostOperation.CAPABILITIES,
     }
@@ -194,6 +205,8 @@ class CodeContextOperations:
                 return effect(request, self._send)
             case ContextDelegateRequest():
                 return effect(request, self._delegate)
+            case ContextReferenceRequest():
+                return effect(request, self._reference)
             case ContextHistoryRequest():
                 return effect(request, self._history)
             case ContextTargetRequest() if (
@@ -321,6 +334,50 @@ class CodeContextOperations:
                 else await self.runtime.contexts.now(request.context_id)
             )
         return view.model_dump(mode="json")
+
+    async def _reference(
+        self, request: ContextReferenceRequest, _ctx: StepKernelCtx
+    ) -> JsonObject:
+        call = self.call
+        async with call.coordinator.hold():
+            await self._current_held(ContextHostOperation.REFERENCE, request)
+            exports = self.runtime.authorities.exports
+            export = await exports.resolve_version_held(
+                request.source_context_id,
+                request.export_id,
+                request.version,
+                grantee=request.context_id,
+            )
+            command_id = call.command_id(ContextHostOperation.REFERENCE.value)
+            reference = ReferenceRecord(
+                reference_id=derive_message_id(command_id, 0),
+                owner_context_id=request.context_id,
+                source_context_id=request.source_context_id,
+                export_id=request.export_id,
+                mode=request.mode,
+                version=request.version,
+                label=export.label,
+            )
+            await call.access.submit_target(
+                call.caller,
+                request.context_id,
+                Command(
+                    command_id=command_id,
+                    name=ATTACH_CONTEXT_REFERENCE,
+                    data=AttachContextReference(
+                        reference=reference,
+                        message_id=reference.reference_id,
+                        occurred_at=call.clock(),
+                        source=EndpointMessageSource(
+                            kind=MessageSourceKind.ENDPOINT,
+                            endpoint_id=context_endpoint_id(call.context_id),
+                        ),
+                    ),
+                ),
+            )
+        return validate_json_object_projection(
+            reference.model_dump(mode="json"), location="Agent reference"
+        )
 
     async def _history(
         self, request: ContextHistoryRequest, _ctx: StepKernelCtx

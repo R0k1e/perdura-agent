@@ -27,6 +27,7 @@ class ContextHostOperation(StrEnum):
     CANCEL = "agents.cancel"
     PAUSE = "agents.pause"
     RESUME = "agents.resume"
+    REFERENCE = "agents.reference"
     HISTORY = "agents.history"
     DELIVERIES = "agents.deliveries"
     FETCH = "agents.fetch"

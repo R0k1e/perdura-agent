@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import ClassVar
 
-from perdura.abi.context import ContextAvailability, ContextLifecycle
+from perdura.abi.context import ContextAvailability, ContextLifecycle, ReferenceMode
 from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
@@ -52,6 +52,8 @@ from perdura.abi.tool.specification import (
 from perdura.abi.tool.submitted_handle import declared_handle_class
 from perdura.primitive.identities import (
     ContextId,
+    ExportId,
+    MessageId,
     OperationId,
 )
 from pydantic import ConfigDict, Field, TypeAdapter
@@ -312,6 +314,12 @@ class AgentHandle(BaseHandle):
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
+                "attach_reference",
+                ContextHostOperation.REFERENCE,
+                "async def attach_reference(source: AgentHandle, *, resource: ExportId, mode: ReferenceMode, version: MessageId | None = None) -> dict[str, object]",
+                "Attach an authorized export to this Agent. Use mode='pinned' with an exact version or mode='live' for the current publication. A reference grants no access.",
+            ),
+            context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
                 "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
@@ -447,6 +455,30 @@ class AgentHandle(BaseHandle):
                 await _context_call(
                     self._handle,
                     ContextHostOperation.RESUME,
+                )
+            )
+
+    class attach_reference(HandleTool):
+        async def __call__(
+            self,
+            source: AgentHandle,
+            *,
+            resource: ExportId,
+            mode: ReferenceMode,
+            version: MessageId | None = None,
+        ) -> JsonObject:
+            if (mode == ReferenceMode.PINNED) != (version is not None):
+                raise ValueError("Only a pinned reference requires an exact version")
+            return _JSON_OBJECT.validate_python(
+                await _context_call(
+                    self._handle,
+                    ContextHostOperation.REFERENCE,
+                    {
+                        "source_context_id": source.context_id,
+                        "export_id": resource,
+                        "mode": mode,
+                        "version": version,
+                    },
                 )
             )
 

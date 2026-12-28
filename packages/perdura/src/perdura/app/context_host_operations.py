@@ -633,6 +633,7 @@ class ContextHostOperations:
                 | ContextHostOperation.OPEN
                 | ContextHostOperation.SEND
                 | ContextHostOperation.DELEGATE
+                | ContextHostOperation.REFERENCE
                 | ContextHostOperation.HISTORY
                 | ContextHostOperation.CAPABILITIES
             ):

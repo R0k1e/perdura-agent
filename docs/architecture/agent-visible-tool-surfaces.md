@@ -1097,6 +1097,9 @@ workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
 `AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
+`await owner.attach_reference(source, resource=export_id, mode="pinned", version=version)`
+attaches an exact publication to the owner. A live reference follows the
+current publication. The source must grant the owner read access to the export.
 `deliveries()` and `fetch(delivery, *, to=None)` read what the work of an Agent
 delivered, whoever gave that work, and only the Agent that opened it may call
 them. fetch copies the stored version, not the live file, through the Host

@@ -830,30 +830,41 @@ async def test_code_opens_the_content_a_reference_names(
                     ).record.revision,
                     "resource_grants": [
                         {
+                            "resource": "context",
+                            "export_id": None,
+                            "audience": "context",
+                            "grantee_context_id": reader,
+                            "access": "read_only",
+                        },
+                        {
                             "resource": "export",
                             "audience": "context",
                             "grantee_context_id": reader,
                             "export_id": "prices",
                             "access": "read_only",
-                        }
+                        },
                     ],
                 },
                 headers=headers("grant", "grant"),
             )
             assert granted.status_code == 200, granted.text
-            pinned = await host.http.post(
-                f"/ui-api/v1/contexts/{reader}/references",
-                json={
-                    "source_context_id": source,
-                    "export_id": "prices",
-                    "mode": "pinned",
-                    "version": first_version,
-                    "label": "Pinned price list",
-                },
-                headers=headers("attach-pinned", "attach-pinned"),
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Pin the first publication.",
+                        f"owner = me.get(me.context_id)\n"
+                        f"source = me.get({source!r})\n"
+                        f"pinned = await owner.attach_reference(source, resource='prices', "
+                        f"mode='pinned', version={first_version!r})\n"
+                        "pinned['reference_id']",
+                    ),
+                    "Pinned.",
+                )
             )
-            assert pinned.status_code == 200, pinned.text
-            pinned_id = pinned.json()["reference_id"]
+            pinned_id = _value(
+                await _run_code(host, reader, "Pin the first price list")
+            )
+            assert isinstance(pinned_id, str)
             attached = await host.http.post(
                 f"/ui-api/v1/contexts/{reader}/references",
                 json={

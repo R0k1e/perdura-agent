@@ -17,7 +17,6 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 # What v0.1.4 offered and nothing does any more: a hook on it has nothing left
 # to act on, and its package is told so.
 _WITHOUT_A_SUCCESSOR = {
-    "agents.attach_reference",
     "agents.result",
     "events.action.msg",
     "events.action.spawn",
