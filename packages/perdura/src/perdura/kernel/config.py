@@ -45,9 +45,7 @@ _DEFAULT_SETTLEMENT_TIMEOUT_SECONDS = 5.0
 # `runtime_operation_timeout_seconds` itself, matching this field's pre-split
 # effective value exactly.
 _SHIPPED_DECISION_PHASE_TIMEOUT_SECONDS = 300.0
-# How long after the compute deadline the Host waits for a block's result
-# before it kills the sandbox.
-_COMPUTE_STOP_GRACE_SECONDS = 5.0
+_TASK_STOP_RESERVE_SECONDS = 5.0
 
 
 class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
@@ -71,8 +69,14 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     settlement_timeout_seconds: float = Field(
         default=_DEFAULT_SETTLEMENT_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
     )
+    compute_stop_grace_seconds: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     cancellation_escalation_seconds: float = Field(
-        default=370.0,
+        default_factory=lambda values: (
+            values["decision_phase_timeout_seconds"]
+            + values.get("runtime_operation_timeout_seconds", 0.0)
+            + _TASK_STOP_RESERVE_SECONDS
+            + values["settlement_timeout_seconds"]
+        ),
         gt=0,
         allow_inf_nan=False,
     )
@@ -85,25 +89,12 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     @model_validator(mode="before")
     @classmethod
     def _resolve_unstated_decision_phase_timeout(cls, data: object) -> object:
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or "decision_phase_timeout_seconds" in data:
             return data
         ceiling = data.get("runtime_operation_timeout_seconds")
         if not isinstance(ceiling, int | float):
             return data  # Let the field validator report the real problem.
-        decision = data.get("decision_phase_timeout_seconds", ceiling)
-        settlement = data.get(
-            "settlement_timeout_seconds", _DEFAULT_SETTLEMENT_TIMEOUT_SECONDS
-        )
-        resolved = {**data, "decision_phase_timeout_seconds": decision}
-        if (
-            "cancellation_escalation_seconds" not in data
-            and isinstance(decision, int | float)
-            and isinstance(settlement, int | float)
-        ):
-            resolved["cancellation_escalation_seconds"] = (
-                decision + ceiling + _COMPUTE_STOP_GRACE_SECONDS + settlement
-            )
-        return resolved
+        return {**data, "decision_phase_timeout_seconds": ceiling}
 
 
 class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):

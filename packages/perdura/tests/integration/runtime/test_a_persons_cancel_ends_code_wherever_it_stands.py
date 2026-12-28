@@ -40,7 +40,12 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     SandboxCodeRunResult,
 )
 from perdura.infra.runtime.sandbox.process import SandboxProcess
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_STILL_RUNNING,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+)
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
@@ -240,6 +245,31 @@ async def test_cancelled_code_sends_nothing_more(
         ended = await _state(host, context, lambda _: True, "what the code sent")
     assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback
     assert not _said("Too late")(ended)
+
+
+async def test_stop_ends_code_that_never_yields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _running_code(tmp_path, monkeypatch, "while True: pass") as (
+        host,
+        context,
+    ):
+        await _state(
+            host,
+            context,
+            lambda state: any(
+                frame.meta.name == CODE_RUN_STILL_RUNNING
+                and CodeRunStillRunning.model_validate(frame.body).blocked_loop_seconds
+                is not None
+                for frame in state.inputs
+            ),
+            "the running code to block its event loop",
+        )
+        await _cancel(host, context)
+        # product-budget: The default ten seconds of grace and five seconds for settlement.
+        with anyio.fail_after(15):
+            stopped = await _settled(host, context)
+        assert stopped.outcome is CodeRunOutcome.CANCELLED, stopped.traceback
 
 
 @pytest.mark.parametrize(

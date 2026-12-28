@@ -286,7 +286,6 @@ class ExecutionConfigurations(Protocol):
     ) -> InferenceExecution: ...
 
 
-# How long a cancelled CodeRun may take to end before its process is closed.
 # How often the Host reads whether a CodeRun's synchronous code holds the loop.
 _CODE_LOOP_POLL_SECONDS = 1.0
 _FAILURE_QUIET_SECONDS = 30.0
@@ -2124,7 +2123,7 @@ class ContextLanes:
                 return
         except Exception:
             logger.exception("Code cancellation failed: {}", active.claim.claim_id)
-        await anyio.sleep(self._execution.cancellation_escalation_seconds)
+        await anyio.sleep(self._execution.compute_stop_grace_seconds)
         active.scope.cancel()
 
     async def _observe_code_cancellation(self) -> None:

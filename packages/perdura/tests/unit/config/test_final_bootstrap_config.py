@@ -411,12 +411,8 @@ def test_package_defaults_escalate_after_every_phase_can_settle() -> None:
 
     execution = read_final_bootstrap_config(defaults_path).runtime.execution
 
-    assert execution.cancellation_escalation_seconds == (
-        execution.decision_phase_timeout_seconds
-        + execution.runtime_operation_timeout_seconds
-        + 5.0
-        + execution.settlement_timeout_seconds
-    )
+    assert execution.compute_stop_grace_seconds == 10.0
+    assert execution.cancellation_escalation_seconds == 370.0
 
 
 def test_experiment_config_requires_an_observation_ceiling() -> None:
@@ -594,6 +590,7 @@ def test_removed_keys_load_with_a_log_line_and_no_writeback(tmp_path: Path) -> N
         logger.remove(sink)
 
     assert config.runtime.execution.runtime_operation_timeout_seconds == 30
+    assert config.runtime.execution.compute_stop_grace_seconds == 5.0
     assert config.runtime.execution.cancellation_escalation_seconds == 900
     logged = "".join(messages)
     for name in (

@@ -24,7 +24,6 @@ _REMOVED_KEYS = (
     "runtime.syscall_limits",
     "runtime.execution.code_context_keep_steps",
     "runtime.execution.max_system_recovery_restarts",
-    "runtime.execution.compute_stop_grace_seconds",
     "runtime.security.variable_memory_estimate_max_depth",
     "runtime.security.variable_memory_estimate_max_nodes",
     "runtime.security.variable_memory_full_recompute_interval_steps",

@@ -93,6 +93,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
 )
 from perdura.kernel.actor.log_advance import LogAdvanceHub
+from perdura.kernel.config import ExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
@@ -464,6 +465,43 @@ async def test_closing_context_allows_active_cancellation_and_cleanup(tmp_path):
                 await finished.wait()
         closing = await contexts.now(_OWNER)
         assert closing.record.lifecycle is ContextLifecycle.CLOSING
+
+
+@pytest.mark.anyio
+async def test_stopping_a_task_escalates_at_the_configured_deadline(
+    tmp_path: Path,
+) -> None:
+    started = anyio.Event()
+    cancelled = anyio.Event()
+
+    async def infer(_context_id: ContextId, execution: InferenceExecution) -> None:
+        started.set()
+        try:
+            await anyio.sleep_forever()
+        finally:
+            cancelled.set()
+
+    config = ExecutionConfig(
+        runtime_operation_timeout_seconds=60, cancellation_escalation_seconds=1
+    )
+    async with _context(tmp_path) as contexts:
+        await _admit_inference(contexts)
+        async with build_native_scheduler(
+            contexts,
+            tmp_path,
+            owner=_OWNER,
+            execute_inference=infer,
+            execution_config=config,
+        ) as scheduler:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await scheduler.start(_OWNER)
+                await started.wait()
+                before = anyio.current_time()
+                await scheduler.stop(_OWNER)
+            assert cancelled.is_set()
+            assert (
+                anyio.current_time() >= before + config.cancellation_escalation_seconds
+            )
 
 
 @pytest.mark.anyio

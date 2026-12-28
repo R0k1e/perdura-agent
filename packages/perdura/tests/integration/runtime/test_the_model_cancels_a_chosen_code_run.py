@@ -39,12 +39,14 @@ _MARKER = "written-by-cancelled-code"
 _WAIT = "import asyncio\nawait asyncio.sleep(3600)"
 
 
-async def test_cleanup_uses_the_configured_cancellation_allowance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("grace", [None, 20], ids=["default", "extended"])
+async def test_cleanup_uses_the_code_stop_grace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grace: int | None
 ) -> None:
-    (tmp_path / "config.yml").write_text(
-        "runtime:\n  execution:\n    cancellation_escalation_seconds: 900\n"
-    )
+    if grace is not None:
+        (tmp_path / "config.yml").write_text(
+            f"runtime:\n  execution:\n    compute_stop_grace_seconds: {grace}\n"
+        )
     turns = (
         code_tool_turn(
             "Wait for cancellation.",
@@ -89,7 +91,7 @@ finally:
                 ),
                 what="the cancelled code to settle",
             )
-            assert (root / "cleaned").is_file()
+            assert (root / "cleaned").is_file() is (grace is not None)
 
 
 async def test_the_model_cancels_the_code_run_it_names(
