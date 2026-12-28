@@ -1118,7 +1118,7 @@ class RunInteractionOperations:
                 rows,
                 requirements=permission.requirements,
                 blocks=blocks,
-                waits_for_decision=waits_for_decision,
+                waits_for_decision=True if waits_for_decision else None,
                 among=cards_of_call(rows, self.source.operation_id)
                 if waits_for_decision and identity is None
                 else None,

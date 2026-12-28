@@ -23,7 +23,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.runtime.execution.approval_wait import finish_posted_approvals
 from perdura.kernel.context.rows import context_record
-from perdura.primitive.identities import InstanceId, MessageId
+from perdura.primitive.identities import InstanceId
 
 
 class UnansweredSubscription:
@@ -60,6 +60,20 @@ async def test_a_negative_answer_terminates_without_waiting_for_other_cards(
                     (requirement,), reason="Read the mailbox"
                 )
         [card] = asked.value.request_message_ids
+        second = requirement.model_copy(
+            update={
+                "object": requirement.object.model_copy(
+                    update={"profile_name": "other"}
+                )
+            }
+        )
+        async with context.coordinator.hold():
+            with pytest.raises(PermissionRequiredError) as another:
+                await executor.require_permissions(
+                    (second,), reason="Read the other mailbox"
+                )
+        [pending] = another.value.request_message_ids
+        assert pending != card
         await answer(
             context,
             card,
@@ -81,8 +95,8 @@ async def test_a_negative_answer_terminates_without_waiting_for_other_cards(
                 context_id=context.context_id,
                 validate_source=lambda rows: None,
                 subscription=UnansweredSubscription(),
-                message_ids=(card, MessageId("other-pending-card")),
-                requirements=(requirement,),
+                message_ids=(card, pending),
+                requirements=(requirement, second),
                 disclosure=PUBLIC_PERMISSION_DISCLOSURE,
             )
         assert isinstance(refused.value, PermissionCancelledError) is (

@@ -5,11 +5,16 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_store import CONTEXT
-from helpers.lived_context import LivedContext, open_lived_context
+from helpers.code_call_cards import require
+from helpers.code_call_operations import CodeCallContext, open_code_call_context
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox import AuthorizationWaitSuspended
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
+    FilesystemPermissionObject,
+    PermissionLevel,
+    PermissionRequiredError,
+    PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
@@ -18,16 +23,35 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.infra.runtime.execution.approval_wait import finish_posted_approvals
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import LogPosition, MessageId
+from perdura.primitive.identities import InstanceId, LogPosition, MessageId
 
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def context(tmp_path: Path) -> AsyncIterator[LivedContext]:
-    lived = await open_lived_context(tmp_path / "domain.db")
-    yield lived
-    await lived.close()
+async def context(tmp_path: Path) -> AsyncIterator[CodeCallContext]:
+    context = await open_code_call_context(tmp_path)
+    try:
+        yield context
+    finally:
+        await context.held.close()
+
+
+@pytest.fixture
+async def pending(context: CodeCallContext) -> MessageId:
+    requirement = PermissionRequirement(
+        object=FilesystemPermissionObject(
+            instance_id=InstanceId("local"),
+            namespace=FilesystemNamespace.HOST,
+            owner_context_id=None,
+            path="/srv/perdura-outside/notes.txt",
+        ),
+        level=PermissionLevel.READ_WRITE,
+    )
+    with pytest.raises(PermissionRequiredError) as asked:
+        await require(context, requirement, reason="Write the notes")
+    (card,) = asked.value.request_message_ids
+    return card
 
 
 class _Unanswered:
@@ -65,7 +89,8 @@ def _is_live(rows: RowReader) -> None:
 
 
 async def test_host_stop_ends_the_pending_call_and_joins_its_subscription(
-    context: LivedContext,
+    context: CodeCallContext,
+    pending: MessageId,
 ) -> None:
     coordinator = ContextAdmissionCoordinator()
     subscription = _Unanswered()
@@ -77,10 +102,10 @@ async def test_host_stop_ends_the_pending_call_and_joins_its_subscription(
             await finish_posted_approvals(
                 coordinator=coordinator,
                 contexts=context,
-                context_id=CONTEXT,
+                context_id=context.context_id,
                 validate_source=_is_live,
                 subscription=subscription,
-                message_ids=(MessageId("pending-approval"),),
+                message_ids=(pending,),
                 requirements=(),
                 disclosure=PUBLIC_PERMISSION_DISCLOSURE,
             )
@@ -101,7 +126,7 @@ async def test_host_stop_ends_the_pending_call_and_joins_its_subscription(
 
 @pytest.mark.parametrize("bound", (False, True))
 async def test_subscription_failure_keeps_its_original_exception(
-    context: LivedContext, bound: bool
+    context: CodeCallContext, pending: MessageId, bound: bool
 ) -> None:
     failure = LookupError("subscription failed")
 
@@ -110,10 +135,10 @@ async def test_subscription_failure_keeps_its_original_exception(
             await finish_posted_approvals(
                 coordinator=ContextAdmissionCoordinator(),
                 contexts=context,
-                context_id=CONTEXT,
+                context_id=context.context_id,
                 validate_source=_is_live,
                 subscription=_Broken(failure),
-                message_ids=(MessageId("pending-approval"),),
+                message_ids=(pending,),
                 requirements=(),
                 disclosure=PUBLIC_PERMISSION_DISCLOSURE,
             )
@@ -127,7 +152,8 @@ async def test_subscription_failure_keeps_its_original_exception(
 
 
 async def test_a_dead_approval_source_stays_a_structural_refusal(
-    context: LivedContext,
+    context: CodeCallContext,
+    pending: MessageId,
 ) -> None:
     def closed(rows: RowReader) -> None:
         raise ContextCommandRefused("the originating context is closed")
@@ -136,10 +162,10 @@ async def test_a_dead_approval_source_stays_a_structural_refusal(
         await finish_posted_approvals(
             coordinator=ContextAdmissionCoordinator(),
             contexts=context,
-            context_id=CONTEXT,
+            context_id=context.context_id,
             validate_source=closed,
             subscription=_Broken(AssertionError("refused before the next advance")),
-            message_ids=(MessageId("pending-approval"),),
+            message_ids=(pending,),
             requirements=(),
             disclosure=PUBLIC_PERMISSION_DISCLOSURE,
         )
