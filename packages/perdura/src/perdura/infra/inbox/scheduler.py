@@ -724,7 +724,8 @@ class ContextLanes:
         if isinstance(error, ExceptionGroup):
             # A stop can close one search while a sibling fails independently.
             _, independent = error.split(ProviderRequestStopped)
-        if provider_stop_marked() and independent is None:
+        request = error if isinstance(error, InferenceRequestFailed) else None
+        if provider_stop_marked() and independent is None and request is None:
             logger.info(
                 "[context-execution] host stop left a queued inference context_id={} inference_id={} after={!r}",
                 self.context_id,
@@ -734,7 +735,6 @@ class ContextLanes:
             return
         if not await self._is_active(admission):
             return
-        request = error if isinstance(error, InferenceRequestFailed) else None
         summary = str(error)
         if independent is not None:
             summary = f"ExceptionGroup: {_root_cause(independent)}"
@@ -1238,7 +1238,13 @@ class ContextLanes:
         await self._end_unstarted_code(claim, work)
         return True
 
-    async def _end_unstarted_code(self, claim: CodeRunClaim, work: LaneWork) -> None:
+    async def _end_unstarted_code(
+        self,
+        claim: CodeRunClaim,
+        work: LaneWork,
+        *,
+        start_failure: SandboxCrashError | None = None,
+    ) -> None:
         """Settle a claim whose code was not sent to its process.
 
         A Context that moved on, or a person who stopped it, cancelled it. The
@@ -1254,6 +1260,9 @@ class ContextLanes:
             detail = asked
         elif ended_by_cancel(work.now.record, claim):
             detail = _OPERATOR_CANCELLED
+        elif start_failure is not None:
+            outcome = CodeRunOutcome.INTERRUPTED
+            detail = _start_failure_detail(start_failure)
         else:
             outcome = CodeRunOutcome.INTERRUPTED
             by_host = provider_stop_marked()
@@ -1699,6 +1708,18 @@ class ContextLanes:
                                 await self._take_place()
                                 opened = execute
                             except Exception as error:
+                                if provider_stop_marked() and isinstance(
+                                    error, SandboxCrashError
+                                ):
+                                    # A child already reported its own exit. Give
+                                    # that outcome priority over a concurrent stop.
+                                    with anyio.CancelScope(shield=True):
+                                        await self._end_unstarted_code(
+                                            opening,
+                                            await self._work(),
+                                            start_failure=error,
+                                        )
+                                    break
                                 changed = await self._authority_changed_since(
                                     now, current
                                 )

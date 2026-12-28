@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Never
 
@@ -37,6 +38,7 @@ from perdura.infra.runtime.execution.memory_runtimes import (
 )
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
+from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 
 pytestmark = pytest.mark.anyio
 
@@ -208,6 +210,84 @@ async def test_stop_during_recall_distinguishes_an_independent_failure(
             else:
                 assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
         assert inference.request_count == (0 if mixed else 1)
+
+
+@pytest.mark.parametrize(
+    ("stopping", "closed"), [(True, True), (False, True), (True, False)]
+)
+async def test_only_a_resource_lost_to_shutdown_leaves_the_turn_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopping: bool, closed: bool
+) -> None:
+    root = tmp_path / "instance"
+    entered = anyio.Event()
+
+    async def refuse(
+        runtime: AuthorizedMemoryRuntime, query: str, **options: object
+    ) -> Never:
+        entered.set()
+        with anyio.CancelScope(shield=True):
+            if stopping:
+                await wait_for_provider_stop(math.inf)
+            runtime.resource.close()
+            if closed:
+                runtime.resource.require_current()
+            raise PermissionError("This context cannot read the file")
+
+    async with scripted_inference(root, monkeypatch, ("I am here.",)) as inference:
+        with monkeypatch.context() as patched:
+            patched.setattr(AuthorizedMemoryRuntime, "search", refuse)
+            if stopping:
+                context = await _stop_while_held(root, patched, entered)
+            else:
+                async with open_lane_host(root) as host:
+                    context = await personal_context_id(host)
+                    await post_directed_message(host, context, "Are you there?")
+                    await _answered(host, context)
+                    assert entered.is_set()
+        async with open_lane_host(root) as host:
+            (answer,) = (await _answered(host, context)).inferences
+            assert answer.lifecycle is not None
+            if stopping and closed:
+                assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
+                assert inference.request_count == 1
+            else:
+                assert answer.lifecycle.phase is InferencePhase.FAILED
+                assert answer.lifecycle.failure is not None
+                reason = "resource has ended" if closed else "cannot read the file"
+                assert reason in answer.lifecycle.failure.developer.summary
+                assert inference.request_count == 0
+
+
+async def test_an_independent_sandbox_failure_during_shutdown_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    entered = anyio.Event()
+
+    @asynccontextmanager
+    async def fail_boot(*args: object, **kwargs: object) -> AsyncIterator[object]:
+        entered.set()
+        with anyio.CancelScope(shield=True):
+            await wait_for_provider_stop(math.inf)
+            raise SandboxCrashError("The child exited", returncode=7)
+        yield
+
+    async with scripted_inference(
+        root, monkeypatch, (code_tool_turn("Say it.", "print('it ran')"), "It did not.")
+    ) as inference:
+        with monkeypatch.context() as patched:
+            patched.setattr(ContextCodeRuntimeFactory, "__call__", fail_boot)
+            context = await _stop_while_held(root, patched, entered)
+        async with open_lane_host(root) as host:
+            state = await _answered(host, context)
+            (ended,) = state.code_run_ends
+            assert ended.outcome is CodeRunOutcome.INTERRUPTED
+            assert not ended.stopped_by_host
+            assert "could not start" in ended.detail
+            assert "could not start" in json.dumps(inference.received_payloads[-1])
+            (answer,) = state.inferences
+            assert answer.lifecycle is not None
+            assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
 
 
 async def test_the_next_host_answers_a_turn_whose_configuration_the_stop_took(

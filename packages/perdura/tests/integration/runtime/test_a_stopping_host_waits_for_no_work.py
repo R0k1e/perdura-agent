@@ -17,6 +17,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import ScriptedTurn, code_tool_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.persistence.instance.store_layout import (
@@ -26,8 +27,14 @@ from perdura.infra.runtime.stop_budget import (
     HOST_STOP_CONTEXT_UNWIND_CEILING_SECONDS,
     HOST_STOP_DEADLINE_SECONDS,
 )
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 from perdura.primitive.identities import ContextId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -189,6 +196,45 @@ async def test_code_finishing_during_shutdown_keeps_its_end_and_values(
         assert len(state.code_run_ends) == 2
         assert (private / "result").read_text() == "42"
         assert len(provider.received_payloads) == 3
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed echo command waits for approval and is never admitted.",
+)
+async def test_stopping_an_approval_wait_interrupts_the_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    work = code_tool_turn(
+        "Request approval.",
+        'await shell.external(["/bin/echo", "one"], justification="Print one.", cwd=me.workspace)',
+        wait=_WINDOW_SECONDS,
+    )
+    async with scripted_inference(
+        root, monkeypatch, (work, "It was interrupted.")
+    ) as inference:
+        async with open_lane_host(root) as host:
+            context = await permitted_personal_context(host)
+            await post_directed_message(host, context, "Print one")
+            waiting = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(
+                    isinstance(item.content, InteractionRequestContent)
+                    and isinstance(item.content.request, ApprovalRequest)
+                    for item in state.messages
+                ),
+                what="the approval card",
+            )
+            assert waiting.open_code_runs
+        async with open_lane_host(root) as host:
+            recovered = await _settled(host, context, 1)
+            (ended,) = recovered.code_run_ends
+            assert ended.outcome is CodeRunOutcome.INTERRUPTED
+            assert ended.stopped_by_host
+            assert "interrupted" in str(inference.received_payloads[-1])
+            assert len(inference.received_payloads) == 2
 
 
 async def test_an_unfinished_environment_build_is_left_to_the_next_start(

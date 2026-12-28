@@ -98,6 +98,7 @@ from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import is_opening_input, sound_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.run.failure import InferenceRequestFailed
 from perdura.kernel.run.generation_recovery import (
     namespace_checkpoint_notes,
     read_latest_namespace_generation,
@@ -458,11 +459,19 @@ class ContextInferenceFacts:
         at = datetime.fromtimestamp(float(now), UTC)
         hits: list[AgentVisibleMessageMemoryHit] = []
         for query in queries:
-            hits.extend(
-                await recall_text_memory(
+            try:
+                found = await recall_text_memory(
                     query, runtimes=memory.runtimes, policy=memory.recall_policy, now=at
                 )
-            )
+            except PermissionError as error:
+                # A refusal is a result even if a concurrent stop closed the
+                # resource. A resource lost to the stop raises ProviderRequestStopped.
+                raise InferenceRequestFailed(
+                    f"Memory recall failed: {error}",
+                    agent_sentence="This Agent could not read its memory.",
+                    model_failure=None,
+                ) from error
+            hits.extend(found)
         return tuple(hits)
 
     def _images(
