@@ -471,7 +471,7 @@ class LiveAgentStepExecution:
     ) -> StepExecutionReport | None:
         if not self._started:
             if provider_stop_marked():
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
             try:
@@ -776,20 +776,8 @@ class LiveAgentStepExecution:
         except SandboxComputeCeilingExceeded:
             raise
         except SandboxCrashError as crash:
-            # SANDBOX-DEATH-001: the subprocess is gone. A fresh sandbox may
-            # still finish the work; repeating the identical death observes
-            # nothing new, which is what the no-progress limit ends.
-            logger.warning(
-                "LiveAgentStepExecution stage=sandbox_execute outcome=sandbox_stopped "
-                "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-                execution.run.invocation.run_id,
-                execution.step_id,
-                execution.step_index,
-                (time.perf_counter() - execution_started_at) * 1000,
-            )
-            await self._close_dead_sandbox(execution, stage="sandbox_execute")
-            return self._sandbox_death_report(
-                crash, await self._lost_process_facts(execution)
+            return await self._recover_dead_sandbox(
+                execution, crash, stage="sandbox_execute"
             )
         logger.debug(
             "LiveAgentStepExecution stage=sandbox_execute outcome=ok "
@@ -1202,7 +1190,7 @@ class LiveAgentStepExecution:
         if not self._started:
             if provider_stop_marked():
                 await self._sandbox.close()
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
             await self._sandbox.start()

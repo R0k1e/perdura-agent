@@ -20,6 +20,7 @@ from perdura.kernel.execution.models import (
     StepError,
     StepExecutionRecord,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 
 
@@ -45,12 +46,14 @@ class SandboxCrashError(RuntimeError):
         signal: AgentSignal | None = None,
         text_output: str = "",
         execution: StepExecutionRecord | None = None,
+        interruption: StepInterruptedByHostStop | None = None,
     ) -> None:
         super().__init__(message)
         self.returncode = returncode
         self.signal = signal
         self.text_output = text_output
         self.execution = execution
+        self.interruption = interruption
 
 
 class SandboxComputeCeilingExceeded(SandboxCrashError):

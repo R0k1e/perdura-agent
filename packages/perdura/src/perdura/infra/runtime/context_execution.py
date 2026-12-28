@@ -97,8 +97,6 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
-    RecordStepExit,
-    RunFail,
     StartRun,
     StartStep,
 )
@@ -419,27 +417,6 @@ class ContextRunLoop:
     async def _submit_retry(
         self, command: Command, *, required_message_id: MessageId | None = None
     ) -> None:
-        # A stopped Host can lose a dependency during preparation or inside
-        # the executor. Leave the open Step to recovery before the first
-        # submission. Once submitted, a lost receipt still needs its retry.
-        data = command.data
-        if provider_stop_marked() and (
-            isinstance(data, FailRun)
-            or (
-                isinstance(data, RecordStepExit)
-                and data.terminal.error is not None
-                and not (
-                    isinstance(data.transition, RunFail)
-                    and data.transition.origin is RunFailureClaimOrigin.AGENT_CLAIMED
-                )
-            )
-        ):
-            logger.info(
-                "[context-execution] host stop left work unsettled context_id={} run_id={}",
-                self.context_id,
-                data.run_id,
-            )
-            return
         first_error: Exception | None = None
         for _ in range(self._execution.max_kernel_recovery_attempts + 1):
             try:
@@ -980,9 +957,6 @@ class ContextRunLoop:
             ) and is_dead_residency_error(report.exit.error):
                 await self._close_resident()
         except StepInterruptedByHostStop:
-            # The Host stop ended this Step's model request. Its Step and
-            # Run stay unsettled, and the next start recovers them as it
-            # recovers a Step lost with its process.
             logger.info(
                 "[context-execution] host stop left an interrupted Step "
                 "context_id={} run_id={}",

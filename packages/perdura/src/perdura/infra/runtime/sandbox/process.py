@@ -231,6 +231,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxExecDeadlineExceeded,
     TaskEnvironmentUnavailable,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.durable_io import make_directories
@@ -1573,9 +1574,7 @@ class SandboxProcess:
             # already finished is not in NEW, and this refusal does not kill it.
             if self._lifecycle.state is SandboxProcessState.NEW:
                 await self.aclose()
-            raise SandboxCrashError(
-                f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
-            )
+            raise self._stopped_boot()
         if self._lifecycle.state is SandboxProcessState.CLOSED:
             if not self._allocation_domain_retired:
                 raise MachineError("Sandbox allocation domain release is unconfirmed")
@@ -1829,9 +1828,11 @@ class SandboxProcess:
                 reason=_HOST_STOP_BOOT_REASON,
                 observed_condition=observed_condition,
             )
-        raise SandboxCrashError(
-            f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
-        )
+        raise self._stopped_boot()
+
+    def _stopped_boot(self) -> SandboxCrashError:
+        reason = f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
+        return SandboxCrashError(reason, interruption=StepInterruptedByHostStop(reason))
 
     async def _wait_boot_or_host_stop[T](
         self,
@@ -2533,7 +2534,7 @@ class SandboxProcess:
         pending = self._pending_exec
         if pending is not None and not pending.done():
             pending.set_exception(
-                SandboxCrashError(
+                StepInterruptedByHostStop(
                     "SandboxProcess: host stop suspended an authorization wait; "
                     f"task_id={self._runtime_identity!r}"
                 )
