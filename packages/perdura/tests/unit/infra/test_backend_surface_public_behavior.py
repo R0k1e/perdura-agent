@@ -24,13 +24,10 @@ _LOCAL_URL = "http://127.0.0.1:8126/dashboard/ui"
 _VIEW_ARGS = {"local_url": _LOCAL_URL}
 _READ_VIEW_ARGS = {"actions_allowed": True, **_VIEW_ARGS}
 
-_DAEMON_EVIDENCE = (
-    "failed to connect to local Tailscale daemon for /localapi/v0/status; "
-    "is Tailscale running?"
-)
+_DAEMON_EVIDENCE = "failed to connect to local Tailscale service; is Tailscale running?"
 _SERVE_EVIDENCE = (
-    "getting serve config: Failed to connect to local Tailscale daemon "
-    "for /localapi/v0/serve-config"
+    "Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; "
+    "not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory"
 )
 
 _IDLE_LISTENER = TailscaleFunnelState()

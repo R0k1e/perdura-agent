@@ -162,10 +162,11 @@ async def read_tailscale_authentication_state(
     """
 
     returncode, stdout, stderr = await command_runner(("tailscale", "status", "--json"))
-    if returncode != 0:
+    if returncode == 124 or (returncode != 0 and not stdout.strip()):
         diagnostic = stderr.strip().casefold()
         no_daemon = (
-            diagnostic.startswith("failed to connect to local tailscale")
+            returncode != 124
+            and diagnostic.startswith("failed to connect to local tailscale")
             and "appears to be running" not in diagnostic
         )
         return TailscaleAuthenticationObservation(
