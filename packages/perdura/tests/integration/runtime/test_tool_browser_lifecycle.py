@@ -846,12 +846,8 @@ await page.evaluate("new Promise(r => setTimeout(r, 400))")
 await page.evaluate("void fetch('/waits-settled').then(() => {{ window.waitsSettled = true }})")
 while not await page.evaluate("window.waitsSettled === true"):
     await asyncio.sleep(0.1)
-# A limit of 0 is raised to the floor, so this wait ends by itself.
+# Both waits remain pending until their session closes.
 waits["zero"] = await page.locator("#never").wait_for(timeout=0).handle()
-try:
-    await waits["zero"]
-except Exception:
-    pass
 # Observe the default deadline without leaving its intentionally unsatisfied
 # wait alive to wake a new Run after the final report.
 waits["default"] = await page.locator("#never").wait_for().handle()
@@ -1173,28 +1169,20 @@ async def test_an_omitted_wait_timeout_is_the_native_default_and_short_ones_are_
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A native wait's limit: its own timeout first, then the default, never under the floor.
-
-    The Context names no operation_timeout here, so an omitted timeout is the
-    native default; timeout=0 and timeout=300 (milliseconds) are both below
-    the floor and are raised to it.
-    """
+    """An omitted wait uses Playwright's default, zero waits until close."""
 
     observed = await _observed_browser_waits(module_temp_root, monkeypatch, "delivered")
-    assert _wait_operation(observed, "default")["deadline"] == (
-        _NATIVE_DEFAULT_WAIT_SECONDS
-    )
-    assert _wait_operation(observed, "zero")["deadline"] == MIN_SECONDS
+    assert _wait_operation(observed, "default")["deadline"] == 30
+    assert _wait_operation(observed, "zero")["deadline"] is None
 
     assert _wait_operation(observed, "short_timeout")["outcome"] == "timed_out"
     timed_out = _wait_read(observed, "short_timeout")
     assert "value" not in timed_out, timed_out
     assert _timeout_named(timed_out["message"]) == MIN_SECONDS
 
-    assert _wait_operation(observed, "zero")["outcome"] == "timed_out"
+    assert _wait_operation(observed, "zero")["outcome"] == "cancelled"
     unlimited = _wait_read(observed, "zero")
     assert "value" not in unlimited, unlimited
-    assert _timeout_named(unlimited["message"]) == MIN_SECONDS
 
     # Closing the actual session ends this deliberately unsatisfied wait
     # before the report's later CodeRuns; no delayed timeout can start another
@@ -1425,10 +1413,6 @@ _BUDGET_STEP_DEADLINE_SECONDS = 2 * _STEP_DEADLINE_SECONDS
 # machine stretches: a button that must outlast the click appears this long
 # after the in-Step bound, not at it.
 _LATE_BUTTON_MS = IN_STEP_BOUND_MS + 2000
-
-# A native wait that names no timeout, in a Context with no operation_timeout,
-# gets the in-call ceiling.
-_NATIVE_DEFAULT_WAIT_SECONDS = IN_STEP_BOUND_MS / 1000
 
 _WAIT_TIMEOUT = re.compile(r"timed out after ([\d.]+) seconds")
 

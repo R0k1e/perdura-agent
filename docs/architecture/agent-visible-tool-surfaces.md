@@ -461,11 +461,10 @@ that timeout, the `TimeoutError` raised in the Agent's code says what did not
 happen -- how many elements the locator matched, counted once right after, or
 that the page did not reach its state -- and keeps Playwright's call log. A
 wait returns a `BrowserWaitHandle` immediately. A wait's `timeout` is
-Playwright's milliseconds and reaches Playwright as the Agent wrote it;
-`operation_budget.durable_timeout` is the one place that admits it. An omitted
-durable `timeout` is the pinned Playwright's own default, which the
-`operation_budget` states as `PLAYWRIGHT_DEFAULT_TIMEOUT_MS`; a
-named `timeout` (milliseconds, at least 1) is used as named; either fails the
+Playwright's milliseconds. `operation_budget.durable_timeout` resolves it,
+then the Context's `operation_timeout` when omitted, then Playwright's
+30-second default. Positive limits below one second rise to one second.
+An expired limit fails the
 wait as an Operation outcome whose deadline is that many milliseconds after it
 was requested, and that timeout failure is the result its readiness delivers.
 `timeout=0` is Playwright's no-limit: the wait runs until its condition holds,

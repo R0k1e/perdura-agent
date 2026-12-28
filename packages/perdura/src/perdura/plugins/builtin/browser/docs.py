@@ -24,7 +24,7 @@ _WATCH_BY_WAKE = (
     "express it as a JavaScript condition against a baseline passed in "
     "arg, start the wait with a timeout as long as the watch should last, in "
     "milliseconds (a timeout under "
-    f"{operation_budget.NATIVE_MIN_TIMEOUT_MS} ms, 0 included, is raised to "
+    f"{operation_budget.NATIVE_MIN_TIMEOUT_MS} ms is raised to "
     f"{operation_budget.NATIVE_MIN_TIMEOUT_MS} ms), and re-arm from the new "
     "baseline. A result whose held_at_start "
     "is true was already true when the wait started, so its wake is no new "
@@ -60,8 +60,10 @@ def get_module_docs() -> ModuleDocs:
             "content() is the raw HTML. A call waits at most its timeout in "
             "milliseconds, else the Context's operation_timeout, else "
             "${in_step_bound_ms} milliseconds; a timeout under "
-            "${native_min_timeout_ms} milliseconds, 0 included, is raised to it, "
-            "and a wait that returns a Handle takes the same timeout. Observe a "
+            "${native_min_timeout_ms} milliseconds is raised to it. A wait that "
+            "returns a Handle defaults to ${playwright_default_timeout_ms} milliseconds "
+            "and timeout=0 removes its "
+            "deadline. Observe a "
             "page change with page.wait_for_function or locator.wait_for. "
             "A read that returns a string -- inner_text, content, "
             "aria_snapshot, a string from evaluate -- is returned whole at "
@@ -80,6 +82,11 @@ def get_module_docs() -> ModuleDocs:
                 "browser_read_chars", browser_results, "BROWSER_READ_CHAR_BUDGET"
             ),
             DeclaredBound("in_step_bound_ms", operation_budget, "IN_STEP_BOUND_MS"),
+            DeclaredBound(
+                "playwright_default_timeout_ms",
+                operation_budget,
+                "PLAYWRIGHT_DEFAULT_TIMEOUT_MS",
+            ),
             DeclaredBound(
                 "native_min_timeout_ms", operation_budget, "NATIVE_MIN_TIMEOUT_MS"
             ),

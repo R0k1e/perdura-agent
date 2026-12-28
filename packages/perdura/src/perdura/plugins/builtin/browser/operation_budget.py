@@ -8,11 +8,10 @@ the Agent wrote it; this module is the one place that admits it. A durable
 wait's Operation deadline is perdura's own clock, in seconds, and is converted
 here too.
 
-In native CodeRun execution every browser call, a durable wait included, is
-bounded by the shared operation limit: its own ``timeout`` in Playwright
-milliseconds, else the Context's ``operation_timeout`` in seconds, else
-``IN_STEP_BOUND_MS``; a limit under ``NATIVE_MIN_TIMEOUT_MS``, 0 included, is
-raised to it. A durable wait returns a Handle immediately and runs on the Host
+In native CodeRun execution a browser call takes its own ``timeout`` in Playwright
+milliseconds, else the Context's ``operation_timeout`` in seconds, else its
+declared default. A positive limit under ``NATIVE_MIN_TIMEOUT_MS`` is raised
+to it. A durable wait returns a Handle immediately and runs on the Host
 until its condition holds or that limit passes; the Agent awaits the Handle. A
 page condition wait also checks at a cadence, which has a default and a floor.
 """
@@ -64,11 +63,13 @@ _NATIVE_TIMEOUT_SENTENCE = (
     "The timeout argument is milliseconds, as in Playwright, and overrides the "
     "Context's "
     "operation_timeout (seconds); with neither, the call waits at most "
-    f"{IN_STEP_BOUND_MS} ms. A timeout under {NATIVE_MIN_TIMEOUT_MS} ms, 0 "
-    f"included, is raised to {NATIVE_MIN_TIMEOUT_MS} ms, so a long watch names "
-    "a long timeout."
+    f"{IN_STEP_BOUND_MS} ms. A timeout below {NATIVE_MIN_TIMEOUT_MS} ms "
+    f"is raised to {NATIVE_MIN_TIMEOUT_MS} ms."
 )
 _DURABLE_OUTCOME_SENTENCE = (
+    "A wait takes timeout in milliseconds, else the Context's operation_timeout "
+    f"in seconds, else {PLAYWRIGHT_DEFAULT_TIMEOUT_MS} ms. Positive limits under "
+    f"{NATIVE_MIN_TIMEOUT_MS} ms rise to it. timeout=0 waits without a deadline."
     " Await the returned Handle for the wait's result, or its timeout failure."
 )
 
@@ -79,7 +80,9 @@ def timeout_sentence(*, durable: bool) -> str:
     A durable wait's also says how its outcome is read.
     """
 
-    return _NATIVE_TIMEOUT_SENTENCE + (_DURABLE_OUTCOME_SENTENCE if durable else "")
+    if durable:
+        return _DURABLE_OUTCOME_SENTENCE
+    return _NATIVE_TIMEOUT_SENTENCE
 
 
 def member_ceiling(member: LocatorMember) -> SyscallCeiling:
@@ -142,23 +145,28 @@ class DurableTimeout:
     """None submits the Operation with no deadline."""
 
 
-def durable_timeout(raw: object, *, call: str) -> DurableTimeout:
+def durable_timeout(
+    raw: object, *, call: str, setting: float | None = None
+) -> DurableTimeout:
     """A durable wait's ``timeout`` in milliseconds: omitted is Playwright's default.
 
     0 is Playwright's no-limit, and the Operation then has no deadline.
     """
 
     named_ms = requested_timeout_ms(raw, call=call)
-    requested_ms = PLAYWRIGHT_DEFAULT_TIMEOUT_MS if named_ms is None else named_ms
-    if requested_ms == 0:
+    if named_ms == 0:
         return DurableTimeout(playwright_ms=0, operation_seconds=None)
-    if requested_ms < 1:
+    if named_ms is not None and named_ms < 1:
         raise ValueError(
-            f"{call}: timeout={requested_ms:g} ms is below Playwright's 1 ms "
+            f"{call}: timeout={named_ms:g} ms is below Playwright's 1 ms "
             "resolution; pass 0 to wait without a limit"
         )
-    return DurableTimeout(
-        playwright_ms=requested_ms, operation_seconds=requested_ms / 1000
+    return native_timeout(
+        named_ms,
+        call=call,
+        setting=setting
+        if setting is not None
+        else PLAYWRIGHT_DEFAULT_TIMEOUT_MS / 1000,
     )
 
 

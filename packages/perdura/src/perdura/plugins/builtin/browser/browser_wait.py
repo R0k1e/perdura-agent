@@ -20,6 +20,7 @@ from perdura.abi.tool.specification import (
     HandleSpec,
     ToolGist,
 )
+from perdura.plugins.builtin.browser.operation_budget import timeout_sentence
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
@@ -52,10 +53,7 @@ class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
         description=(
             "A durable Playwright Page event, Locator DOM-state, or JavaScript "
             "condition wait, returned at once while the wait runs on the Host. "
-            "It runs until its condition holds, its timeout passes (the one you "
-            "named in milliseconds, else the Context's operation_timeout, else "
-            "5000 ms; under 1000 ms, 0 included, is raised to 1000 ms), or its "
-            "page closes. Await the Handle for its result or failure; an outcome "
+            f"{timeout_sentence(durable=True)} The page closing ends its wait. An outcome "
             "that nothing awaits arrives as a new input, with a large value as "
             "its size and shape. A page condition wait's result carries value, "
             "the truthy JSON its "

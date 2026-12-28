@@ -163,6 +163,7 @@ from perdura.plugins.builtin.browser.operation_budget import (
     CLOSE_BOUND_MS,
     PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     DurableTimeout,
+    durable_timeout,
     member_ceiling,
     native_timeout,
     requested_timeout_ms,
@@ -1653,7 +1654,7 @@ class BrowserDriver(ResourceDriver):
         """The one limit of a wait: Playwright's own, and the Operation's."""
 
         if ctx.run_id is None:
-            return native_timeout(
+            return durable_timeout(
                 arguments.get("timeout") if isinstance(arguments, dict) else None,
                 call=member.operation,
                 setting=ctx.settings.operation_timeout,
