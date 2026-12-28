@@ -25,7 +25,10 @@ from perdura.kernel.communication.pending_requests import (
 from perdura.kernel.context.code_run_state import InferencePhase
 from perdura.kernel.context.events.firing_rows import a_firing_waits, waiting_firings
 from perdura.kernel.context.events.models import HeldSubscription
-from perdura.kernel.context.events.subscription_reads import sound_subscriptions
+from perdura.kernel.context.events.subscription_reads import (
+    LIVE_SUBSCRIPTIONS,
+    sound_subscriptions,
+)
 from perdura.kernel.context.failed_inference import failed_inference
 from perdura.kernel.context.lost_inferences import has_begun
 from perdura.kernel.context.open_code import has_open_code
@@ -97,9 +100,17 @@ def _waits(
     A damaged row counts too, but for a firing that will never run.
     """
 
-    return rows.count(kind, *unfinished) > 0 and (
-        kind.name != EVENT_OCCURRENCE.name or a_firing_waits(rows)
-    )
+    if not rows.count(kind, *unfinished):
+        return False
+    if kind.name == EVENT_OCCURRENCE.name:
+        return a_firing_waits(rows)
+    if kind.name == SUBSCRIPTION.name:
+        return any(
+            isinstance(record, StoredRowInvalid)
+            or record.subscription.origin is EventSubscriptionOrigin.AGENT
+            for _, record in rows.readable(SUBSCRIPTION, LIVE_SUBSCRIPTIONS)
+        )
+    return True
 
 
 def awaits_nothing(

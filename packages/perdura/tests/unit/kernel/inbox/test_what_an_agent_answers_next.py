@@ -667,6 +667,12 @@ async def test_only_a_watch_the_agent_set_keeps_its_work_from_resting(
     assert (stopped is not None) == (origin is EventSubscriptionOrigin.RUNTIME)
     await store.log.close()
 
+    idle = await _agent(tmp_path / "idle", _ended("first"), watch)
+    reason = await idle.read(lambda rows: work_at_hand(rows, lambda entry: False))
+    expected = "subscription" if origin is EventSubscriptionOrigin.AGENT else None
+    assert reason == expected
+    await idle.log.close()
+
 
 @pytest.mark.parametrize(
     "awaited",

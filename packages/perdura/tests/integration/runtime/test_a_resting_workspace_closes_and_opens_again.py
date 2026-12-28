@@ -30,7 +30,8 @@ from helpers.resident_contexts import (
 )
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.kernel.context.reads import ContextRows
-from perdura.kernel.context.rows import INFERENCE, SUBSCRIPTION
+from perdura.kernel.context.reply_wait import rests_on_events
+from perdura.kernel.context.rows import INFERENCE
 from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = pytest.mark.anyio
@@ -112,7 +113,7 @@ async def test_a_message_opens_a_workspace_and_a_timer_keeps_one_open(
             await _answered_once_more(host, timed, subscribed, "its timer")
 
             def timer_is_over(rows: ContextRows) -> bool:
-                return not rows.where(SUBSCRIPTION, "live", "1")
+                return not rests_on_events(rows)
 
             await until(host, timed, timer_is_over, "the last firing")
             await residency.closes(timed, rested + 1)
