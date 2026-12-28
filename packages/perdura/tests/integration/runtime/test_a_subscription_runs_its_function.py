@@ -87,10 +87,11 @@ async def _subscribed(host, context: ContextId) -> ContextView:
 
 
 async def _fire(
-    runtime: ContextHostRuntime, context: ContextId, ordinal: int, *, last: bool
+    runtime: ContextHostRuntime, context: ContextId, ordinal: int, *, name: str | None
 ) -> None:
     timers = (await view_context(runtime, context)).waiting_timers
-    timer = sorted(timers, key=lambda item: item.due_at)[-1 if last else 0]
+    [timer] = [item for item in timers if item.subscription.name == name]
+    assert timer.due_at is not None
     await runtime.commands.submit(
         context,
         Command(
@@ -188,7 +189,7 @@ await events.subscribe(events.source.timer.every(14400), check, name="Other", no
                 )
                 assert response.status_code == 200, response.text
             person = Person(host)
-            await _fire(runtime, context, 1, last=False)
+            await _fire(runtime, context, 1, name="Ledger")
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context),
@@ -215,7 +216,7 @@ await events.subscribe(events.source.timer.every(14400), check, name="Other", no
             ), cards[0]
             for ordinal in (1, 2):
                 if ordinal == 2:
-                    await _fire(runtime, context, ordinal, last=False)
+                    await _fire(runtime, context, ordinal, name="Ledger")
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=str(context),
@@ -244,7 +245,7 @@ await events.subscribe(events.source.timer.every(14400), check, name="Other", no
                 assert state.code_run_ends[-1].value_excerpt == repr("ledger")
             if access == "network":
                 assert len(origin.requests_for("/get")) == 2
-            await _fire(runtime, context, 3, last=True)
+            await _fire(runtime, context, 3, name="Other")
             [other] = await person.asked(str(context))
             assert "Other" in str(other)
             await person.approve(str(context), other, decision="deny")
@@ -267,7 +268,7 @@ await events.subscribe(events.source.timer.every(3600), check, notify="never")""
         runtime, context = await _open_workspace(host, "check-ledger")
         opened = await _subscribed(host, context)
         for ordinal in range(1, 4):
-            await _fire(runtime, context, ordinal, last=False)
+            await _fire(runtime, context, ordinal, name=None)
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context),
@@ -302,7 +303,7 @@ async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_on
             opened = await _subscribed(host, context)
             requests = await _requests_settle(inference)
 
-            await _fire(runtime, context, 1, last=False)
+            await _fire(runtime, context, 1, name="Hourly tally")
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context),
@@ -319,7 +320,7 @@ async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_on
             assert firing["execution"]["kind"] == "code"
 
             inference.enqueue_response("The second tick failed; I will look.")
-            await _fire(runtime, context, 2, last=True)
+            await _fire(runtime, context, 2, name="Hourly tally")
             second = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=str(context),
@@ -359,7 +360,7 @@ async def test_a_subscription_without_an_action_wakes_the_model_with_the_event(
             requests = await _requests_settle(inference)
 
             inference.enqueue_response("The hour passed.")
-            await _fire(runtime, context, 1, last=True)
+            await _fire(runtime, context, 1, name="Hourly check-in")
             assert await _requests_settle(inference) == requests + 1
             woken = str(inference.received_payloads[-1]["messages"])
             assert '"fire_ordinal": 1' in woken
