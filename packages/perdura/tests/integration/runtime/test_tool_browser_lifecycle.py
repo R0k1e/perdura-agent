@@ -58,6 +58,7 @@ from helpers.queued_inference import (
     written_report_return,
     written_report_turn,
 )
+from helpers.recorded_step import RecordedStep
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     create_agent_context,
@@ -85,6 +86,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission_refusal import DeniedPermissionRefusal
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.api.http.deps import HostServerState
+from perdura.contracts.dashboard.code_runs import DashboardOperationView
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
@@ -161,6 +163,20 @@ def _idle(state: ContextView) -> bool:
 
 async def _run_steps(store_root: Path, run: RunOutcome):
     return await read_test_context_steps(store_root, ContextId(run.context_id))
+
+
+def _recorded_calls(steps: list[RecordedStep]) -> list[DashboardOperationView]:
+    """Check the operation links and return the calls in their own order."""
+
+    records = [item for step in steps for item in step.tool_calls]
+    calls = [item for item in records if item.tool_call]
+    parents = {call.operation_id: call for call in calls}
+    for operation in records:
+        if not operation.tool_call and operation.name.startswith("browser."):
+            assert operation.parent_operation_id is not None
+            parent = parents[operation.parent_operation_id]
+            assert parent.name == operation.name
+    return calls
 
 
 _PAGE_BODY = (
@@ -1871,7 +1887,7 @@ async def _browser_read_rows_observation(
                     ContextId(run.context_id),
                     context="browser read rows run output",
                 )
-                calls = [call for step in steps for call in step.tool_calls]
+                calls = _recorded_calls(steps)
                 return {
                     "agent": report,
                     "step_count": run.step_count,
@@ -2734,8 +2750,7 @@ await scenario_work.complete()
                 steps = await _run_steps(store_root, run)
                 input_names = [
                     call.name
-                    for step in steps
-                    for call in step.tool_calls
+                    for call in _recorded_calls(steps)
                     if call.name.startswith(
                         ("browser.keyboard.", "browser.mouse.", "browser.touchscreen.")
                     )
