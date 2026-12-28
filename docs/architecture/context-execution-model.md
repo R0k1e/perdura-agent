@@ -279,6 +279,8 @@ the next result explains why. Adapters preserve empty and malformed
 responses, and item counts are structured completion evidence. Transport
 retry handles transport and capacity failures only. Streaming inference is
 bounded by idle time; healthy chunks do not consume a second total clock.
+A non-streaming decision uses `decision_phase_timeout_seconds`, which
+defaults to the operation limit.
 
 Every request is committed as `inference.prompt_recorded` just before it is
 sent: the messages and the tools, the inference, its turn, the model and the

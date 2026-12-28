@@ -348,8 +348,11 @@ class ContextCodeInferenceExecutor:
                     steps_left=rendered.steps_left,
                     inference_id=origin.operation_id,
                     goal_revision=goal_revision,
-                    deadline=lambda: create_local_deadline(
-                        self.execution.decision_phase_timeout_seconds
+                    deadline=LocalDeadline.idle_only
+                    if configured.models[model_id].stream
+                    else partial(
+                        create_local_deadline,
+                        self.execution.decision_phase_timeout_seconds,
                     ),
                     admission_deadline=self.admission_deadline,
                     conversation_anchor=anchor,

@@ -59,16 +59,8 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     maintenance_idle_min_tail_chars: int = Field(default=16_000, ge=0)
 
     runtime_operation_timeout_seconds: float = Field(gt=0)
-    # The decision phase (the model-completion call `_resolve_step_input`
-    # resolves) and the compute phase (the sandboxed `exec_step`/`exec_block`
-    # `runtime_operation_timeout_seconds` above bounds) are two sequential
-    # operations within one Step, not one shared clock. Each is minted its own fresh
-    # absolute deadline from its own budget, so a slow-but-progressing
-    # completion can no longer starve the compute phase's budget, or be
-    # starved by it. Unstated, this resolves to
-    # `runtime_operation_timeout_seconds` (the resolver below), matching this
-    # field's pre-split behavior exactly: decision and compute get equal
-    # budgets, just no longer a shared one.
+    # A non-streaming decision gets its own deadline, defaulting to the
+    # operation limit. Streaming decisions use the provider idle limit.
     decision_phase_timeout_seconds: float = Field(
         default=_SHIPPED_DECISION_PHASE_TIMEOUT_SECONDS, gt=0
     )

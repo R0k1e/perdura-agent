@@ -1794,6 +1794,7 @@ class StalledInferenceServer:
         *,
         chunk_deltas: Sequence[str] = ("pending",),
         chunk_interval_seconds: float = 0.0,
+        finish: bool = False,
     ) -> None:
         self.request_started = threading.Event()
         self._release = threading.Event()
@@ -1831,6 +1832,13 @@ class StalledInferenceServer:
                         time.sleep(outer._chunk_interval_seconds)
                 if not outer._chunk_deltas:
                     outer.request_started.set()
+                if finish:
+                    self.wfile.write(
+                        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                        b"data: [DONE]\n\n"
+                    )
+                    self.close_connection = True
+                    return
                 outer._release.wait()
 
             def log_message(self, format: str, *args: object) -> None:

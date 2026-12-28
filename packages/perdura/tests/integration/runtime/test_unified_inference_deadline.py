@@ -9,13 +9,18 @@ import anyio
 import httpx
 import pytest
 import yaml
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     StalledInferenceServer,
     configure_local_provider,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.sandbox_killing_inference import write_runtime_overlay
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.provider_usage import ProviderErrorCode
@@ -202,6 +207,38 @@ async def _await_second_provider_attempt(
             f"context=request_count={inference.request_count} "
             f"expected={_RETRY_MAX_ATTEMPTS}"
         ) from error
+
+
+@pytest.mark.anyio
+async def test_healthy_stream_finishes_past_the_decision_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    write_runtime_overlay(root, {"execution": {"decision_phase_timeout_seconds": 10.0}})
+    with StalledInferenceServer(
+        chunk_deltas=("one", "two", "three", "four", "five", "six"),
+        chunk_interval_seconds=2.5,
+        finish=True,
+    ) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch, stream=True)
+        async with open_lane_host(root) as host:
+            started = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Read the whole stream.",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("healthy-stream"),
+            )
+            assert isinstance(started, Success), started
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=started.unwrap().context_id,
+                predicate=lambda state: bool(state.inference_facts)
+                and state.active_inference is None,
+                what="the streaming inference to settle",
+            )
+        assert state.latest_phase is RunPhase.SUCCEEDED, state.inference_facts
+    assert inference.request_count == 1
 
 
 @pytest.mark.anyio
