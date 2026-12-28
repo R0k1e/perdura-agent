@@ -887,8 +887,10 @@ async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_t
                     and operation.outcome is OperationOutcome.SUCCEEDED
                     and state.active_inference is None
                     and not state.open_inputs
-                    and not state.open_code_runs,
-                    what="the connected conversation to rest",
+                    and not state.open_code_runs
+                    and not state.open_work
+                    and len(state.code_run_ends) == len(turns),
+                    what="the activation and its final WorkItem to finish",
                 )
 
             await rested()
@@ -914,7 +916,8 @@ async def test_a_message_refused_for_a_damaged_row_is_stated_once_until_one_is_t
             async with damaged_rows(root, context_id, CONFIGURATION.name):
                 await say("first-refused")
                 await say("second-refused")
-            (stated,) = refusals
+            assert len(refusals) == 1, [item.summary for item in refusals]
+            stated = refusals[0]
             assert stated.context_id == context_id
             assert "'Release room' on the feishu connection 'work'" in stated.summary
             assert "a stored record it needs is damaged" in stated.summary
