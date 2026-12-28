@@ -9,6 +9,7 @@ action wakes the model with the event itself.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 import anyio
@@ -143,6 +144,67 @@ def _waiting_or_ended(view: ContextView) -> bool:
         and call.authorization.state is OperationAuthorizationState.AWAITING
         for call in view.open_operations
     )
+
+
+@pytest.mark.anyio
+async def test_cancelling_one_firing_releases_all_four_access_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with ExitStack() as stack:
+        origins = [stack.enter_context(WireRecordingOrigin()) for _ in range(4)]
+        urls = [origin.url("/get") for origin in origins]
+        program = f"""import asyncio
+async def check(event):
+    return await asyncio.gather(*(web.request('GET', url) for url in {urls!r}))
+
+await events.subscribe(events.source.timer.every(3600), check, name="Ledger", notify="never")"""
+        async with (
+            scripted_inference(
+                tmp_path,
+                monkeypatch,
+                (execute_python_turn("Check", program), "Ready.", "Noted."),
+            ),
+            open_lane_host(tmp_path) as host,
+        ):
+            runtime, context = await _open_workspace(host, "four-accesses")
+            opened = await _subscribed(host, context)
+            response = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                headers=headers("network-off", "network-off"),
+                json={"execution": {"network": False}},
+            )
+            assert response.status_code == 200, response.text
+            await _fire(runtime, context, 1, name="Ledger")
+            person = Person(host)
+            cards = await person.asked(str(context), 4)
+            waiting = await view_context(runtime, context)
+            assert len(waiting.open_operations) == 4
+            assert {
+                identity
+                for op in waiting.open_operations
+                if op.authorization is not None
+                for identity in op.authorization.request_message_ids
+            } == {card["message_id"] for card in cards}
+            (timer,) = waiting.waiting_timers
+            await person.change(
+                "POST",
+                f"/ui-api/v1/contexts/{context}/events/{timer.subscription.subscription_id}/cancel",
+            )
+            ended = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context),
+                predicate=lambda view: not view.open_code_runs
+                and not view.open_operations,
+                what="all four access waits to end",
+            )
+            assert len(_subscription_runs(ended, opened)) == 1
+            assert not await person.cards(str(context))
+            assert all(
+                ended.operation(operation.operation_id).outcome
+                is not OperationOutcome.SUCCEEDED
+                for operation in waiting.open_operations
+            )
+            assert not any(origin.requests_for("/get") for origin in origins)
 
 
 @pytest.mark.anyio
@@ -363,6 +425,14 @@ await events.subscribe(events.source.timer.every(60), check, name="Ledger", noti
             state = await fire(ordinal)
             end = _subscription_runs(state, opened)[-1]
             assert end.outcome is CodeRunOutcome.FAILED, end.detail
+            response = await host.http.get(f"/ui-api/v1/contexts/{context}/events")
+            (event,) = [row for row in response.json() if row["origin"] == "agent"]
+            totals = event["command_summary"]
+            assert (totals["attempts"], totals["skipped"], totals["status"]) == (
+                ordinal,
+                0,
+                "failed",
+            )
             if decision == "other-error":
                 assert end.progress_limited == (ordinal == 3)
                 if ordinal == 3:
