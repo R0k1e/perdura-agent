@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "every-recorded-value-of-0-1-4-still-reads"
+
+[change.source]
+kind = "agent_direction"
+summary = "An upgraded conversation refuses a recorded boundary held by ready work. A delegator sees a gone reference for work its child holds."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A conversation recorded by v0.1.4 opens after upgrade, including a refusal to end beside unstarted work."
+acceptance = ["Exercise the released record models through upgrade and typed reads, and send a message through the upgraded Host."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The delegator sees a present reference for a delegated WorkItem that exists."
+acceptance = ["Read the handle in a model request while the child holds the work open."]
+
+[change.contract.autonomy]
+allowed = ["Generate test inputs from the released tag outside Git and extend existing regression tests"]
+requires_confirmation = ["A change to the policy for invalid history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the refusal and correct the conversion of released values at the reading boundary."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Reproduce the missing reference and resolve it from the delegator's existing evidence."
