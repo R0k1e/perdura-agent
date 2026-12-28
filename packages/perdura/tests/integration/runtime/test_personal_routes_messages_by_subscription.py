@@ -1,9 +1,9 @@
 """Personal hands its messages to a message-source subscription.
 
 A real Host runs Personal on the CodeRun path; the model's turns are scripted.
-Personal subscribes its own Dashboard channel with an action. Every message
-the subscription matches is claimed by it and runs the action as a
-subscription CodeRun, so the model is not woken; an action that raises
+Personal subscribes its own Dashboard channel with an action. Each message
+arriving after the last action settles is claimed by the subscription and
+runs its own CodeRun, so the model is not woken. An action that raises
 NeedsDecision hands that one message to the model with its reason.
 """
 
@@ -93,16 +93,19 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             requests = await _requests_settle(inference)
             before = len(subscribed.code_run_ends)
 
+            filed = subscribed
             for index in range(_MAILS):
                 await post_directed_message(
                     host, context, f"Invoice {index} from the supplier"
                 )
-            filed = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context,
-                predicate=lambda state: len(state.code_run_ends) >= before + _MAILS,
-                what="every mail to run the filing action",
-            )
+                filed = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda state, count=before + index + 1: (
+                        len(state.code_run_ends) >= count
+                    ),
+                    what=f"the filing action for invoice {index} to settle",
+                )
             actions = filed.code_run_ends[before:]
             assert [settled.outcome for settled in actions] == [
                 CodeRunOutcome.SUCCEEDED
