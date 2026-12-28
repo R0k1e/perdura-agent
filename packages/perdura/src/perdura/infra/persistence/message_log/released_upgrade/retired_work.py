@@ -1049,7 +1049,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         and runs[run_id].invocation.operation_id not in admitted
     )
     completions: dict[str, _Completion] = {}
-    requests: dict[str, MessageId] = {}
+    request_ids: dict[str, MessageId] = {}
     # When the model answered with code, for each Step whose code then ran.
     answered: dict[str, float] = {}
     turns: list[InferenceTurnRecord] = []
@@ -1057,7 +1057,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     for operation in sorted(models.values(), key=lambda item: item.requested_at):
         step = step_by_id[str(getattr(operation.origin, "step_id", ""))]
         run = runs.get(step.run_id)
-        requests[step.step_id] = operation.request_message_id
+        request_ids[step.step_id] = operation.request_message_id
         completion = (
             _completion(operation)
             if operation.outcome is OperationOutcome.SUCCEEDED
@@ -1119,7 +1119,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
             completions.get(step.step_id),
             lineage,
             summary_at,
-            requests.get(step.step_id),
+            request_ids.get(step.step_id),
         )
         for step in steps
     )
