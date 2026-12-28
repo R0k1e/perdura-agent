@@ -34,7 +34,6 @@ from perdura.abi.plugin.endpoint import (
     email_endpoint_id,
     im_session_endpoint_id,
     im_setup_person_endpoint_id,
-    parse_endpoint_id,
 )
 from perdura.abi.plugin.gateway import IMDiscoveredSession, gateway_profile_id
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
@@ -74,6 +73,7 @@ from perdura.kernel.communication.message_commands import (
     DirectDeliveryTarget,
     PostCommunicationMessage,
 )
+from perdura.kernel.communication.message_sender import email_reply_guide
 from perdura.kernel.communication.messages import (
     DeliveryTargetKind,
     EmailDeliveryTarget,
@@ -248,12 +248,11 @@ class RunCommunicationOperations:
         )
         if answered is None:
             return
-        author = parse_endpoint_id(answered.sender_endpoint_id)
-        if author is not None and author.kind is EndpointKind.EMAIL:
+        guide = email_reply_guide(answered.sender_endpoint_id)
+        if guide is not None:
             raise ValueError(
-                "This message came by mail, and a reply here would not reach "
-                f"{author.mailbox_address}: nothing was sent. Open the mail as its "
-                "text says and await message.reply(body=...) on it"
+                f"This message came by mail. A Channel reply cannot reach its "
+                f"sender, so nothing was sent. {guide}"
             )
 
     async def prepare_channel(

@@ -52,9 +52,8 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.communication.message_sender import (
-    context_sender_guide,
     is_sent_by_viewer,
-    other_context_sender,
+    sender_reply_guide,
 )
 from perdura.kernel.communication.messages import (
     MessagePosted,
@@ -455,11 +454,11 @@ def communication_message_guide(
     reply to itself.
 
     An item another Task sent -- the viewing Task's parent or a child -- is
-    ``agent`` data and names its sender instead (``context_sender_guide``): it is
+    ``agent`` data and names its sender instead: it is
     answered with ``reply(text)`` and carries none of the user interaction
     methods, because only a user approves.
 
-    For an ordinary inbound item, answering it is ``reply(text)`` on this
+    For an ordinary inbound Channel item, answering it is ``reply(text)`` on this
     item -- that is how the requester receives the answer. Yes/no and
     irreversible authorization the Agent needs FROM them still go through
     ``request_confirmation`` on this item. ``reply(...)`` is an in-band send
@@ -467,9 +466,6 @@ def communication_message_guide(
     the answer path before confirmation so a requester receives the result.
     """
 
-    channel_route = (
-        "Reply to this message with await me.mailbox[step][i].reply(text).",
-    )
     payload = _payload(message)
     if context.viewer_endpoint_id is None or is_sent_by_viewer(payload, context):
         return ()
@@ -486,9 +482,7 @@ def communication_message_guide(
             "waiting for it did not run and was not replayed; call it again if "
             "the operation is still needed.",
         )
-    if other_context_sender(payload, context) is not None:
-        return context_sender_guide(payload, context)
-    return channel_route
+    return sender_reply_guide(payload, context)
 
 
 def durable_attachments(
