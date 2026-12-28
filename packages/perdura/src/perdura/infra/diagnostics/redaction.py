@@ -453,11 +453,20 @@ def _require_secret_store(store_root: Path) -> None:
     path = instance_message_log_path(store_root)
     if not path.exists():
         return
-    with closing(sqlite3.connect(readonly_uri(path.resolve()), uri=True)) as connection:
-        bound = connection.execute(
-            "SELECT 1 FROM message_log WHERE name = ? LIMIT 1",
-            (INSTANCE_SECRET_BINDING_SET_NAME,),
-        ).fetchone()
+    try:
+        with closing(
+            sqlite3.connect(readonly_uri(path.resolve()), uri=True)
+        ) as connection:
+            bound = connection.execute(
+                "SELECT 1 FROM message_log WHERE name = ? LIMIT 1",
+                (INSTANCE_SECRET_BINDING_SET_NAME,),
+            ).fetchone()
+    except sqlite3.DatabaseError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
+            raise
+        # A non-database supplies no binding evidence. The bundle reports
+        # the unreadable Context directory as partial evidence separately.
+        return
     if bound is not None:
         raise SecretsUnreadable(
             "The Instance recorded secrets, but the secret store is missing. "
