@@ -183,8 +183,12 @@ async def test_a_package_with_a_message_of_its_own_installs_and_its_results_are_
     told = json.loads(inference.received_payloads[-1]["messages"][-1]["content"])
     assert told["outcome"] == "succeeded", told
     assert "{'configured': False}" in json.dumps(told), told
-    assert [
-        (call.outcome, call.result_excerpt)
-        for call in shown.tool_calls
-        if call.name == "example_status"
-    ] == [(OperationOutcome.SUCCEEDED, '{"configured":false}')]
+    call, operation = sorted(
+        (item for item in shown.tool_calls if item.name == "example_status"),
+        key=lambda item: not item.tool_call,
+    )
+    assert call.tool_call and not operation.tool_call
+    assert operation.parent_operation_id == call.operation_id
+    for item in (call, operation):
+        assert item.outcome == OperationOutcome.SUCCEEDED
+        assert item.result_excerpt == '{"configured":false}'
