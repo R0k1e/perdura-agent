@@ -274,7 +274,9 @@ path under `me.agentdir`, where code opens it.
 A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
 MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Markdown code blocks are text and
 carry no executable call. A malformed call is answered with a correction and
-re-requested within a bound of two. Length and filtered replies run nothing;
+re-requested within a bound of two. A third malformed call before code runs
+ends the inference with an invalid response failure. Attention and completion
+report the failure. Length and filtered replies run nothing;
 the next result explains why. Adapters preserve empty and malformed
 responses, and item counts are structured completion evidence. Transport
 retry handles transport and capacity failures only. Streaming inference is

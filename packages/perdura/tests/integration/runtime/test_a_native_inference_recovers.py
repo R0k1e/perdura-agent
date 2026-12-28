@@ -36,6 +36,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_limit import RunLimit
+from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
@@ -195,6 +196,47 @@ async def test_the_first_of_several_calls_runs_and_the_model_is_told(
         assert isinstance(calls, list)
         assert len(calls) == 1
         assert json.loads(str(result["content"]))["calls_not_run"] == 1
+
+
+async def test_a_third_malformed_call_ends_the_inference_without_a_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = ExecutePythonTurn("Add.", "1", raw_arguments='{"code": "tot')
+    script = (bad, bad, bad, code_tool_turn("Add.", "total = 3"), "Finished.")
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            message = await post_directed_message(host, context, "Add one and two")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: answered(snapshot, message),
+                what="the inference to end after its corrections",
+            )
+            attention = (await host.http.get("/ui-api/v1/attention")).json()
+            [failed] = attention["failed_inferences"]
+            assert failed["model_failure"]["code"] == "invalid_response"
+            completion = await host.http.get(f"/api/v1/contexts/{context}/completion")
+            assert completion.status_code == 200, completion.text
+            reason = state.inference_needing_attention
+            assert reason is not None and reason.lifecycle is not None
+            assert reason.lifecycle.failure is not None
+            assert (
+                completion.json()["error"]["message"]
+                == reason.lifecycle.failure.agent_sentence
+            )
+        assert inference.request_count == 3
+        first, second, third = map(messages, inference.received_payloads)
+        assert second[: len(first)] == first
+        assert third[: len(second)] == second
+        assert second[-1]["content"] and third[-1]["content"]
+        assert _phases(state) == [InferencePhase.FAILED]
+        assert len(state.turns) == 3
+        assert not state.code_run_ends
+        failure = state.inference_facts[0].error
+        assert failure is not None and failure.model_failure is not None
+        assert failure.model_failure.code is ProviderErrorCode.INVALID_RESPONSE
+        assert not any(m.reply_to == message for m in state.messages)
 
 
 async def test_repeated_invalid_answers_close_the_code_tool(

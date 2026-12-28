@@ -859,7 +859,7 @@ without a domain sentence takes one from the same module. A sentence never
 states an internal model, class, module, file or function name, an identifier
 or a pydantic rendering.
 
-- A malformed completion is a continuing input refusal. Its parser states
+- A malformed call receives up to two corrections before the inference fails. Its parser states
   how to supply a valid `code` call, including a non-empty code
   string; constructing the refusal never substitutes an empty sentence for
   an exception without its own wording. Empty or whitespace-only exception

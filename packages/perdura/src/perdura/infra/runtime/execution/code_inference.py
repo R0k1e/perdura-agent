@@ -19,6 +19,7 @@ from perdura.abi.plugin.ownership import ContributionOwnerChain
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     ProviderError,
+    ProviderErrorCategory,
     ProviderErrorCode,
 )
 from perdura.abi.plugin.provider_stream_liveness import (
@@ -93,6 +94,7 @@ from perdura.kernel.execution.media_history import (
     fold_media_reports,
     request_media_showings,
 )
+from perdura.kernel.execution.models import ModelRequestFailure
 from perdura.kernel.execution.profile_config import RetryConfig
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.run.failure import InferenceRequestFailed
@@ -105,6 +107,7 @@ from perdura.primitive.identities import (
 from returns.result import Failure, Result, Success
 
 CODE_TOOL_MAX_TURNS = 64
+_MALFORMED_CALL_CORRECTIONS = 2
 _REFUSED_FOR_SIZE = "the model provider refused the request for its size"
 
 
@@ -202,6 +205,7 @@ class RegistryCodeInference:
                 sent_media.extend((shown_now, report) for report in reports)
         service = None
         tools_open = not progress_limited
+        corrections = 0
         turn = 0
         inline: tuple[PromptChange, ...] = ()
         while True:
@@ -416,6 +420,10 @@ class RegistryCodeInference:
                 elif recorded.completion is not None:
                     if not offered:
                         raise _answer_after_close(limited=not tools_open)
+                    if recorded.completion.malformed_call is not None:
+                        if corrections == _MALFORMED_CALL_CORRECTIONS:
+                            raise _malformed_call_failure(request.problem)
+                        corrections += 1
                     tools_open = not request.progress_limited
                     told = answer_messages(
                         _rejected_answer(recorded.completion),
@@ -432,6 +440,7 @@ class RegistryCodeInference:
                 turn += 1
                 continue
             completion, receipt = recorded.completion, recorded.receipt
+            corrections = 0
             if (
                 receipt is None
                 or completion is None
@@ -660,6 +669,22 @@ def _ran_full(code: ProviderErrorCode, *, continues: bool, answered: bool) -> bo
     """
 
     return code is ProviderErrorCode.CONTEXT_OVERFLOW and (answered or not continues)
+
+
+def _malformed_call_failure(problem: str | None) -> InferenceRequestFailed:
+    summary = f"The model returned a malformed call after {_MALFORMED_CALL_CORRECTIONS} corrections"
+    return InferenceRequestFailed(
+        summary,
+        agent_sentence=stated_text_sentence(
+            None, summary, FailureClause.DID_NOT_COMPLETE, subject="This Agent"
+        ),
+        model_failure=ModelRequestFailure(
+            category=ProviderErrorCategory.RESPONSE,
+            code=ProviderErrorCode.INVALID_RESPONSE,
+            response_shape="malformed_call",
+            cause=problem,
+        ),
+    )
 
 
 def _answer_after_close(*, limited: bool) -> InferenceRequestFailed:
