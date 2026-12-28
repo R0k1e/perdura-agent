@@ -548,8 +548,10 @@ and listed at restore: the first CodeRun on the restored process carries, in
 its result's context notes, the names not restored, every Handle not
 reconciled, a newest commit that was lost, or the empty namespace
 that replaced an unreadable one. The notes never say the process restarted.
-The first inference after a process replacement sees the restore in the
-variable observation, and the interrupted settlements state their boundary
+Before a process opens, the inference reads the committed generation's
+recovery notes, including names omitted from the checkpoint. The first
+CodeRun also reports losses discovered while restoring Python values and
+Handles. Interrupted settlements state their boundary
 and any uncertain effect. An ordinary exception is not
 described as a rolled-back namespace.
 A Context keeps Resource bytes, result bodies, Python value graphs and long

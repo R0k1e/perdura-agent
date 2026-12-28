@@ -1,6 +1,6 @@
 """Gather what one inference reads from outside its Context's own sections."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -65,6 +65,9 @@ from perdura.infra.runtime.execution.eager_mcp_activation import (
 )
 from perdura.infra.runtime.execution.memory_runtimes import BoundMemory
 from perdura.infra.runtime.sandbox.boundary_notice import agent_boundary_notice
+from perdura.infra.runtime.sandbox.namespace_generation_store import (
+    FilesystemNamespaceGenerationStore,
+)
 from perdura.infra.runtime.sandbox.workdir_traversal import list_workdir
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
@@ -74,6 +77,7 @@ from perdura.kernel.context.code_run_state import InferenceExecution
 from perdura.kernel.context.context_sections import PromptChange
 from perdura.kernel.context.flag_rows import limit_beside_running_code
 from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.namespace_rows import namespace_lineage
 from perdura.kernel.context.rows import INPUT, MESSAGE, RESOURCE, context_of
 from perdura.kernel.execution.agent_prompt_instruction_entries import (
     instruction_section,
@@ -88,11 +92,17 @@ from perdura.kernel.execution.inference_prompt import (
     InferenceFacts,
     is_first_inference,
 )
+from perdura.kernel.execution.namespace_generation import NamespaceGenerationUnreadable
+from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import is_opening_input, sound_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.run.generation_recovery import (
+    namespace_restore_notes,
+    read_latest_namespace_generation,
+)
 from perdura.kernel.run.runtime_projection import instance_flags
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
@@ -183,6 +193,7 @@ class ContextInferenceFacts:
     """Read files, permissions, memory and deliveries as they are now."""
 
     runtime: CodeHostServices
+    holds_process: Callable[[ContextId], bool]
     guides: PluginMessageGuides = field(default_factory=PluginMessageGuides)
 
     async def __call__(
@@ -330,7 +341,34 @@ class ContextInferenceFacts:
             mcp_servers=effective_mcp_servers,
             mcp_connected_ahead=held.connected_ahead,
             initial_workspace=initial_workspace,
+            recovery=await self._recovery(context_id),
         )
+
+    async def _recovery(self, context_id: ContextId) -> tuple[str, ...]:
+        """What the committed generation can restore before the first code starts."""
+        if self.holds_process(context_id):
+            return ()
+        runtime = self.runtime
+        lineage = await runtime.contexts.read(
+            context_id,
+            partial(
+                namespace_lineage,
+                keep=runtime.bootstrap.runtime.residency.namespace_generation_keep,
+            ),
+        )
+        if not lineage:
+            return ()
+        store = FilesystemNamespaceGenerationStore(runtime.instance_root)
+        try:
+            stored = await read_latest_namespace_generation(store, context_id, lineage)
+        except NamespaceGenerationUnreadable as error:
+            return (str(error),)
+        generation = (
+            None
+            if stored is None
+            else await to_thread.run_sync(decode_generation, stored.payload)
+        )
+        return namespace_restore_notes(lineage, stored, generation)
 
     def skill_update(
         self,

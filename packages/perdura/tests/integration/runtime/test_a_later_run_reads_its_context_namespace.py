@@ -405,12 +405,13 @@ async def test_a_restore_states_every_name_it_could_not_keep(
     store_root = tmp_path / "instance"
     async with scripted_inference(
         store_root, monkeypatch, (_OPEN_HANDLES, _READ_HANDLES)
-    ):
+    ) as inference:
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "open a WorkItem")
             assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
         # A new Host restores the namespace from its latest commit.
+        before_restart = inference.request_count
         async with open_lane_host(store_root) as host:
             before = await _settled_count(host, context_id)
             later, later_report = await _follow_up(host, context_id, "How is it going?")
@@ -421,6 +422,14 @@ async def test_a_restore_states_every_name_it_could_not_keep(
                 "pending": False,
             }
             notes = _restore_notes(await _settled_since(host, context_id, before))
+            first_request = inference.received_payloads[before_restart]
+            assert isinstance(first_request, dict)
+            messages = first_request["messages"]
+            assert isinstance(messages, list)
+            text = "\n".join(str(item["content"]) for item in messages)
+            losses = text.partition("[Namespace Recovery]")[2].partition("\n[")[0]
+            assert "pending" in losses
+            assert "marker" not in losses
             assert any("pending" in note for note in notes), notes
             assert not any("marker" in note for note in notes), notes
 

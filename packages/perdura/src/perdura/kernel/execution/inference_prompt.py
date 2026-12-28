@@ -265,6 +265,7 @@ class InferenceFacts(BaseModel):
     mcp_connected_ahead: tuple[PromptEntry, ...] = ()
     # Bounded paths already in me.workspace when this Agent first runs.
     initial_workspace: WorkdirListing | None = None
+    recovery: tuple[str, ...] = ()
     # Memory found for this inference's input.
     recalled: tuple[AgentVisibleMessageMemoryHit, ...] = ()
     # What Plugins say about the Messages of its input, each naming its Plugin.
@@ -278,7 +279,6 @@ _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
     functions=(), handles=(), variables=(), variable_memory_total_bytes=0
 )
 # Room kept for naming what code showed that did not fit.
-_LEFT_OUT_RESERVE_CHARS = 2_000
 # Room kept for what stands between the parts of a prompt and for the count of
 # records it does not show.
 _LAYOUT_CHARS = 1_200
@@ -845,6 +845,9 @@ def render_inference_prompt(
             None,
             (
                 waiting_text,
+                _section("Namespace Recovery", "\n".join(facts.recovery))
+                if facts.recovery
+                else "",
                 render_data_plane_sections((changed_model,), describe=False)
                 if changed_model is not None
                 else "",

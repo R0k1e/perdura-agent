@@ -129,7 +129,7 @@ def compose_context_scheduler(
         running,
     )
     code_windows = CodeWindows()
-    return ContextScheduler(
+    scheduler = ContextScheduler(
         contexts=context.actors,
         code_windows=code_windows,
         admission=context.runtime.conversations,
@@ -152,7 +152,10 @@ def compose_context_scheduler(
             execution=host.bootstrap.runtime.execution,
             workspace_routes=code_runtime_factory.workspace_routes,
             changed_sources=code_runtime_factory.changed_sources,
-            facts=ContextInferenceFacts(python_runtime),
+            facts=ContextInferenceFacts(
+                python_runtime,
+                holds_process=lambda owner: scheduler.holds_process(owner),
+            ),
             contexts=context.actors,
             take_what_waits=context.runtime.conversations.take_what_waits,
             code_windows=code_windows,
@@ -171,3 +174,4 @@ def compose_context_scheduler(
         residency_config=host.bootstrap.runtime.residency,
         diagnostics=host.diagnostics,
     )
+    return scheduler
