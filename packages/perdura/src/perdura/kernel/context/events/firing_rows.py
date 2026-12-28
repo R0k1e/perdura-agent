@@ -199,7 +199,6 @@ def _fire(
     counted = record.model_copy(
         update={"fire_count": record.fire_count + 1, "last_fired_at": at}
     )
-    tx.put(counted)
     owner = tx.context.context_id
     occurrence = EventOccurrence(
         message_id=message_id,
@@ -208,7 +207,13 @@ def _fire(
         source=value,
         action=record.subscription.action,
     )
-    waits = not skip_action and occurrence.runs_for(counted, owner=owner)
+    waits = occurrence.runs_for(counted, owner=owner)
+    if waits and skip_action:
+        counted = counted.model_copy(
+            update={"commands": counted.commands.skipped_one()}
+        )
+        waits = False
+    tx.put(counted)
     tx.put(occurrence.model_copy(update={"waits": waits}))
     fired = EventFired(
         subscription_id=subscription_id,

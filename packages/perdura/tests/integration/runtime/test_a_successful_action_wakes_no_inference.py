@@ -17,7 +17,11 @@ import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
 from helpers.context_view import ContextView
-from helpers.conversation_runs import permitted_workspace_context, post_directed_message
+from helpers.conversation_runs import (
+    permitted_workspace_context,
+    post_directed_message,
+)
+from helpers.held_schedule_clock import HeldScheduleClock
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -72,9 +76,11 @@ def _action_outcomes(state: ContextView) -> list[CodeRunOutcome]:
     ]
 
 
+@pytest.mark.parametrize("ticks", [4, 5])
 async def test_a_timer_keeps_one_firing_while_its_action_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ticks: int
 ) -> None:
+    clock = HeldScheduleClock(monkeypatch)
     turns = (
         code_tool_turn(
             "Hold the first firing.",
@@ -82,7 +88,9 @@ async def test_a_timer_keeps_one_firing_while_its_action_runs(
 release = asyncio.Event()
 async def tick(event):
     await release.wait()
-await events.subscribe(events.source.timer.every(1, max_fires=4), tick)""",
+await events.subscribe(events.source.timer.every(1, max_fires=COUNT), tick)""".replace(
+                "COUNT", str(ticks)
+            ),
         ),
         "Waiting.",
         code_tool_turn("Release it.", "release.set()"),
@@ -96,12 +104,31 @@ await events.subscribe(events.source.timer.every(1, max_fires=4), tick)""",
             held = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda state: any(
-                    s.fire_count == 4 for s in state.subscriptions
-                )
-                and bool(state.running_code),
-                what="the fourth firing while the first is held",
+                predicate=lambda state: bool(
+                    state.waiting_timers and state.code_run_ends
+                ),
+                what="the counted timer to be registered",
             )
+            for count in range(1, ticks + 1):
+                (due,) = held.waiting_timers
+                assert due.due_at is not None
+                clock.move_to(due.due_at)
+                held = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state, count=count: any(
+                        s.fire_count == count for s in state.subscriptions
+                    )
+                    and bool(state.running_code),
+                    what=f"firing {count} while the first is held",
+                )
+            (timer,) = [
+                record for record in held.subscriptions if record.fire_count == ticks
+            ]
+            assert len(held.running_code) == 1
+            assert len(held.pending_firings) == 1
+            assert timer.commands.attempts == 0
+            assert timer.commands.skipped == ticks - 2
             await post_directed_message(host, context, "Release the first firing")
             ended = await wait_for_context_state(
                 server,
@@ -111,9 +138,37 @@ await events.subscribe(events.source.timer.every(1, max_fires=4), tick)""",
                 and not state.pending_firings,
                 what="the admitted firings to finish",
             )
-            assert len(held.running_code) == 1
-            assert len(held.pending_firings) == 1
             assert _action_outcomes(ended) == [CodeRunOutcome.SUCCEEDED] * 2
+            prefix = f"/ui-api/v1/contexts/{context}"
+            events = (await host.http.get(f"{prefix}/events")).json()
+            (event,) = [
+                row
+                for row in events
+                if row["event_id"] == timer.subscription.subscription_id
+            ]
+            summary = event["command_summary"]
+            assert (summary["attempts"], summary["skipped"]) == (2, ticks - 2)
+            activity = (
+                await host.http.get(f"{prefix}/activity", params={"filter": "events"})
+            ).json()
+            firings = [
+                row
+                for row in activity["items"]
+                if row["kind"] == "event_fired" and row["event_id"] == event["event_id"]
+            ]
+            assert len(firings) == ticks
+            assert all(row["command_summary"] == summary for row in firings)
+            personal = await host.http.post(
+                "/ui-api/v1/activity/query", json={"filter": "events"}
+            )
+            assert personal.status_code == 200, personal.text
+            global_firings = [
+                row
+                for row in personal.json()["items"]
+                if row["kind"] == "event_fired" and row["event_id"] == event["event_id"]
+            ]
+            assert len(global_firings) == ticks
+            assert all(row["command_summary"] == summary for row in global_firings)
 
 
 async def test_a_firing_uses_the_registered_definition(
