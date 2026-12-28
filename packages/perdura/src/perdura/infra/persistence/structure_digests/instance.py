@@ -91,6 +91,9 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("gateway.profile_registered"): PersistedStructure(
         digest="c689b5533a71e55c5cd332f679f1fc4f1451898dbb50575c71af906163f88ada"
     ),
+    MessageName("gateway.profile_removed"): PersistedStructure(
+        digest="0e4c6dc6eedecf00a9c5656ba04ddef078e414e8d6dadba34461373bf7546dbf"
+    ),
     MessageName("gateway.im_discovery_reserved"): PersistedStructure(
         digest="8fe6699b446bcb71afa4256ffc527451eee6ffe857797c0e555d11aec195252d"
     ),

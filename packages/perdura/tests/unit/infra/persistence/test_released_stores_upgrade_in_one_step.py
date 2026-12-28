@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from helpers.instance_actor import committed_rows, open_instance_log
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
@@ -121,6 +122,59 @@ def _work_phases(store: Path) -> dict[str, str]:
         ).fetchall()
     items = [json.loads(unpack_record_payload(payload)) for (payload,) in rows]
     return {str(item["goal"]): str(item["phase"]) for item in items}
+
+
+async def test_an_upgraded_instance_reads_a_removed_gateway_profile(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "instance_settings" / "instance", root)
+    store = root / "_instance/db/domain.db"
+    name = parse_message_name("gateway.profile_removed")
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute(
+            "UPDATE message_log SET name = ?, data_json = ? "
+            "WHERE seq = (SELECT max(seq) FROM message_log)",
+            (name, encode_payload_bytes('{"profile_id":"removed"}')),
+        )
+        connection.commit()
+
+    await run_message_log_generation_upgrades(root, (store,))
+    log = await open_instance_log(store)
+    try:
+        ((_, _, message),) = await log.read_by_name(name, after=LogPosition(0), limit=1)
+        assert message.data.model_dump() == {"profile_id": "removed"}
+    finally:
+        await log.close()
+
+
+async def test_work_completed_with_a_retired_wait_notice_survives(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "child_published" / "instance", root)
+    stores = tuple(sorted((root / "contexts").glob("*/domain.db")))
+    (store,) = (
+        path for path in stores if any(row[7] == "work.completed" for row in _log(path))
+    )
+    with closing(sqlite3.connect(store)) as connection:
+        (data,) = connection.execute(
+            "SELECT data_json FROM message_log WHERE name = 'work.completed'"
+        ).fetchone()
+        completed = json.loads(decode_payload_bytes(data))
+        completed["context_change"]["lines"][0]["transition"] = "wait_resolved"
+        connection.execute(
+            "UPDATE message_log SET data_json = ? WHERE name = 'work.completed'",
+            (encode_payload_bytes(json.dumps(completed)),),
+        )
+        connection.commit()
+
+    report = await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *stores)
+    )
+    assert report.not_upgraded == ()
+    with _rows(store) as rows:
+        assert any(item.phase is WorkPhase.COMPLETED for item in rows.all(WORK_ITEM))
 
 
 async def test_a_work_item_a_released_build_left_created_opens_active(

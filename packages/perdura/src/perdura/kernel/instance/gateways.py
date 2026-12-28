@@ -52,6 +52,7 @@ REMOVE_EMAIL_CONNECTION = CommandName("email.remove_connection")
 SET_EMAIL_BINDING = CommandName("email.set_binding")
 REMOVE_EMAIL_BINDING = CommandName("email.remove_binding")
 GATEWAY_PROFILE_REGISTERED = parse_message_name("gateway.profile_registered")
+GATEWAY_PROFILE_REMOVED = parse_message_name("gateway.profile_removed")
 GATEWAY_SESSION_REGISTERED = parse_message_name("gateway.session_registered")
 GATEWAY_SESSION_UPDATED = parse_message_name("gateway.session_updated")
 GATEWAY_SESSION_REMOVED = parse_message_name("gateway.session_removed")
@@ -173,6 +174,13 @@ class RemoveEmailBinding(BaseModel):
 class GatewayProfileRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     profile: GatewayProfile
+
+
+class GatewayProfileRemoved(BaseModel):
+    """A profile removal recorded before profiles became permanent."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    profile_id: GatewayProfileId
 
 
 class GatewaySessionRegistered(BaseModel):
@@ -410,6 +418,7 @@ __all__ = [
     "EMAIL_CONNECTION_REGISTERED",
     "EMAIL_CONNECTION_REMOVED",
     "GATEWAY_PROFILE_REGISTERED",
+    "GATEWAY_PROFILE_REMOVED",
     "GATEWAY_SESSION_REGISTERED",
     "GATEWAY_SESSION_REMOVED",
     "GATEWAY_SESSION_UPDATED",
@@ -426,6 +435,7 @@ __all__ = [
     "EmailConnectionRegistered",
     "EmailConnectionRemoved",
     "GatewayProfileRegistered",
+    "GatewayProfileRemoved",
     "GatewaySessionRegistered",
     "GatewaySessionRemoved",
     "GatewaySessionUpdated",

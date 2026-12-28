@@ -25,7 +25,6 @@ from perdura.abi.notice.json_migration import (
     JsonMigrationChain,
     JsonMigrationStep,
     JsonObjectMigration,
-    SequenceWalk,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.primitive.identities import SchemaVersion
@@ -91,7 +90,7 @@ def _fired(payload: JsonObject) -> JsonObject:
 
 
 def without_retired_boundary(error: JsonObject) -> JsonObject:
-    """`error` with no mention of a WorkItem wait in its boundary refusal."""
+    """Read a released boundary refusal under the current WorkItem lifecycle."""
 
     refusal = error.get("boundary_refusal")
     if not isinstance(refusal, dict):
@@ -103,16 +102,17 @@ def without_retired_boundary(error: JsonObject) -> JsonObject:
         for holder in holders
     ):
         return {**error, "boundary_refusal": None}
-    if not any(
-        isinstance(holder, dict) and "wait_kind" in holder for holder in holders
-    ):
-        return error
-    kept: list[JsonValue] = [
-        {key: value for key, value in holder.items() if key != "wait_kind"}
-        if isinstance(holder, dict)
-        else holder
-        for holder in holders
-    ]
+    kept: list[JsonValue] = []
+    for holder in holders:
+        if isinstance(holder, dict):
+            current = {
+                key: value for key, value in holder.items() if key != "wait_kind"
+            }
+            if current.get("phase") == "ready":
+                current["phase"] = "active"
+            kept.append(current)
+        else:
+            kept.append(holder)
     return {**error, "boundary_refusal": {**refusal, "held_by": kept}}
 
 
@@ -172,6 +172,17 @@ def _current_lines(payload: JsonObject) -> JsonObject:
         if not _is_wait_line(line)
     ]
     return {**payload, "lines": kept}
+
+
+def _work_change(payload: JsonObject) -> JsonObject:
+    change = payload.get("context_change")
+    if not isinstance(change, dict):
+        return payload
+    current = _current_lines(change)
+    return {
+        **payload,
+        "context_change": current if current.get("lines") != [] else None,
+    }
 
 
 def _subscription(payload: JsonObject) -> JsonObject:
@@ -255,10 +266,7 @@ _FIELDS_OF_A_MESSAGE = (
     "addressing",
     "alert",
 )
-_CHANGE_LINE_FIELDS: tuple[JsonFieldPath, ...] = tuple(
-    ("context_change", "lines", SequenceWalk.EACH_ELEMENT, field)
-    for field in _RETIRED_LINE_FIELDS
-)
+
 _RUN_WAIT_TIMEOUT: JsonFieldPath = ("run", "wait_reason", "timeout_seconds")
 # What the row of a call holds; version 1 of its facts repeated it.
 _FIELDS_OF_A_REQUEST = (
@@ -333,9 +341,9 @@ CONTEXT_MESSAGE_MIGRATIONS: Mapping[MessageName, JsonMigrationChain] = MappingPr
                 )
                 for end in _CALL_ENDS
             ),
-            _chain("work.completed", *_CHANGE_LINE_FIELDS),
-            _chain("work.created", *_CHANGE_LINE_FIELDS),
-            _chain("work.started", *_CHANGE_LINE_FIELDS),
+            _chain("work.completed", migrate=_work_change),
+            _chain("work.created", migrate=_work_change),
+            _chain("work.started", migrate=_work_change),
         )
     )
 )

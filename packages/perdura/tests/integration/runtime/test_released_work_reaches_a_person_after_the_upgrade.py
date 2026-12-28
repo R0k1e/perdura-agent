@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import anyio
@@ -33,6 +35,11 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.api.http.deps import HostServerState
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.payload_bytes import (
+    decode_payload_bytes,
+    encode_payload_bytes,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     TextMessageContent,
@@ -94,6 +101,43 @@ def _phase(admission: InferenceAdmission) -> InferencePhase | None:
 
 def _reads(request: dict[str, object], text: str) -> bool:
     return text in json.dumps(request, ensure_ascii=False)
+
+
+async def test_a_conversation_goes_on_after_a_refused_return_with_ready_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context = _released(tmp_path, "three_steps")
+    with closing(sqlite3.connect(context_store_path(root, context))) as store:
+        exits = store.execute(
+            "SELECT seq, data_json FROM message_log WHERE name = 'step.exit_recorded'"
+        )
+        ((seq, exit_record),) = (
+            (seq, record)
+            for seq, data in exits
+            if (record := json.loads(decode_payload_bytes(data)))["terminal"]["error"]
+        )
+        exit_record["terminal"]["error"]["boundary_refusal"] = {
+            "boundary": "succeed",
+            "compliant_open_items": 0,
+            "held_by": [
+                {
+                    "work_item_id": "wabcdefghijab",
+                    "goal": "Check the ledger",
+                    "phase": "ready",
+                    "wait_kind": None,
+                    "next_action": "never_started",
+                }
+            ],
+        }
+        store.execute(
+            "UPDATE message_log SET data_json = ? WHERE seq = ?",
+            (encode_payload_bytes(json.dumps(exit_record)), seq),
+        )
+        store.commit()
+
+    async with scripted_inference(root, monkeypatch, ("Read.",)):
+        async with open_lane_host(root) as host:
+            await post_directed_message(host, context, "What remains?")
 
 
 async def test_the_window_counts_released_and_native_answers_together(

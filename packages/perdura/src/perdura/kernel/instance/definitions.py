@@ -207,6 +207,7 @@ INSTANCE_FACTS: dict[MessageName, type[BaseModel]] = {
     im.IM_DISCOVERY_CONSUMED: im.IMDiscoveryConsumed,
     im.IM_DISCOVERY_DISCARDED: im.IMDiscoveryDiscarded,
     gateways.GATEWAY_PROFILE_REGISTERED: gateways.GatewayProfileRegistered,
+    gateways.GATEWAY_PROFILE_REMOVED: gateways.GatewayProfileRemoved,
     generations.GATEWAY_PROFILE_RUNTIME_FAILED: (
         generations.GatewayProfileRuntimeFailed
     ),
