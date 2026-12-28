@@ -27,6 +27,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.rows import (
     INFERENCE,
+    INPUT,
     addressed_inference,
     context_of,
     last_inference,
@@ -93,6 +94,23 @@ class InferencesAtArrival:
             if admission.admitted_at < min(times):
                 break
             self._before.append((number, admission))
+        self.handoffs = _handoffs(
+            rows,
+            (
+                *(admission for _, admission in self._before),
+                *(
+                    admission
+                    for holder in holders
+                    if (admission := rows.sound_row(INFERENCE, holder)) is not None
+                ),
+                *(
+                    admission
+                    for entry in received
+                    for input_id in _input_ids(entry)
+                    for admission in rows.sound_where(INFERENCE, "input", str(input_id))
+                ),
+            ),
+        )
 
     def before(self, number: int | None) -> Iterator[InferenceAdmission]:
         """Those admitted before one that took a Message of the page, newest first.
@@ -249,6 +267,41 @@ def _recorded_inference(rows: RowReader, run_id: RunId) -> InferenceAdmission | 
     return admission
 
 
+def _handoffs(
+    rows: RowReader, admissions: tuple[InferenceAdmission, ...]
+) -> dict[MessageId, tuple[InferenceAdmission, ...]]:
+    """Read the continuations of the whole page, one level at a time."""
+
+    following: dict[MessageId, tuple[InferenceAdmission, ...]] = {}
+    while admissions:
+        ends = {
+            admission.lifecycle.terminal_message_id
+            for admission in admissions
+            if admission.lifecycle is not None
+            and admission.lifecycle.terminal_message_id is not None
+        } - following.keys()
+        if not ends:
+            break
+        rows.read_ahead(RowSet(rows=tuple((INPUT, str(end)) for end in ends)))
+        continued = {
+            end
+            for end in ends
+            if (entry := rows.sound_row(INPUT, str(end))) is not None
+            and entry.name == INFERENCE_CONTEXT_FULL
+        }
+        rows.read_ahead(
+            RowSet(lookups=tuple((INFERENCE, "input", str(end)) for end in continued))
+        )
+        for end in ends:
+            following[end] = (
+                rows.sound_where(INFERENCE, "input", str(end))
+                if end in continued
+                else ()
+            )
+        admissions = tuple(item for end in continued for item in following[end])
+    return following
+
+
 def _readers(
     rows: RowReader,
     message: PostedCommunicationMessage,
@@ -280,10 +333,7 @@ def _readers(
         current = pending.pop()
         if current.lifecycle is None or current.lifecycle.terminal_message_id is None:
             continue
-        handoff = sound_input(rows, current.lifecycle.terminal_message_id)
-        if handoff is None or handoff.name != INFERENCE_CONTEXT_FULL:
-            continue
-        for following in rows.sound_where(INFERENCE, "input", str(handoff.message_id)):
+        for following in arrivals.handoffs[current.lifecycle.terminal_message_id]:
             key = str(following.origin.operation_id)
             if key not in took:
                 took[key] = following
