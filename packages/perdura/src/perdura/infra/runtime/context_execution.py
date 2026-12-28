@@ -97,6 +97,8 @@ from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
     PauseRun,
+    RecordStepExit,
+    RunFail,
     StartRun,
     StartStep,
 )
@@ -416,7 +418,28 @@ class ContextRunLoop:
 
     async def _submit_retry(
         self, command: Command, *, required_message_id: MessageId | None = None
-    ) -> AppendReceipt:
+    ) -> None:
+        # A stopped Host can lose a dependency during preparation or inside
+        # the executor. Leave the open Step to recovery before the first
+        # submission. Once submitted, a lost receipt still needs its retry.
+        data = command.data
+        if provider_stop_marked() and (
+            isinstance(data, FailRun)
+            or (
+                isinstance(data, RecordStepExit)
+                and data.terminal.error is not None
+                and not (
+                    isinstance(data.transition, RunFail)
+                    and data.transition.origin is RunFailureClaimOrigin.AGENT_CLAIMED
+                )
+            )
+        ):
+            logger.info(
+                "[context-execution] host stop left work unsettled context_id={} run_id={}",
+                self.context_id,
+                data.run_id,
+            )
+            return
         first_error: Exception | None = None
         for _ in range(self._execution.max_kernel_recovery_attempts + 1):
             try:
@@ -428,7 +451,7 @@ class ContextRunLoop:
                     raise ValueError(
                         "Run receipt requires its exact canonical terminal Message once"
                     )
-                return receipt
+                return
             except Exception as error:
                 if first_error is None:
                     first_error = error
@@ -485,21 +508,6 @@ class ContextRunLoop:
         directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
-        """Record why a Run failed, unless the Host stops.
-
-        The stop takes away what a Run needs, so a failure after it began says
-        nothing of the Run. It stays unsettled, and the next Host takes it up.
-        """
-
-        if provider_stop_marked():
-            logger.info(
-                "[context-execution] host stop left a Run unsettled "
-                "context_id={} run_id={} after={!r}",
-                self.context_id,
-                run.invocation.run_id,
-                error,
-            )
-            return
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
