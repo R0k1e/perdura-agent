@@ -2322,7 +2322,7 @@
       },
       "ContextCreateRequest": {
         "additionalProperties": false,
-        "description": "Create one workspace beneath Personal: its instructions and options.\n\nCreation carries no work; work reaches the workspace as delegated\nWorkItems.",
+        "description": "Create a workspace, or a child in a new empty workspace.\n\nCreation carries no work; work reaches the Agent as delegated\nWorkItems.",
         "properties": {
           "instructions": {
             "minLength": 1,
@@ -2384,6 +2384,10 @@
           "interaction_mode": {
             "$ref": "#/components/schemas/RunInteractionMode",
             "default": "interactive"
+          },
+          "layer": {
+            "$ref": "#/components/schemas/AgentRole",
+            "default": "workspace"
           },
           "mcp_eager_activation": {
             "default": false,

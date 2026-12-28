@@ -15,15 +15,15 @@ class ContextCreateSpec(ContextCreationDeclarations):
 
 
 class ContextCreateRequest(BaseModel):
-    """Create one workspace beneath Personal: its instructions and options.
+    """Create a workspace, or a child in a new empty workspace.
 
-    Creation carries no work; work reaches the workspace as delegated
+    Creation carries no work; work reaches the Agent as delegated
     WorkItems.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    # Who the workspace's Agent is and what it answers for.
+    # Who the Agent is and what it answers for.
     instructions: ContextInstructions = Field(min_length=1)
     spec: ContextCreateSpec
 

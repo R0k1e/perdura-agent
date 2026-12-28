@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
 from anyio.abc import ByteReceiveStream
 from fastapi import FastAPI
@@ -96,7 +97,7 @@ class _Cli:
     ) -> None:
         self.app = app
         self._store_root = store_root
-        self._base_url = base_url
+        self.base_url = base_url
         self._token_file = token_file
 
     @local_launch_effect(
@@ -122,7 +123,7 @@ class _Cli:
                     "[]",
                     *options,
                     "--connect",
-                    self._base_url,
+                    self.base_url,
                     "--api-token-file",
                     str(self._token_file),
                 ],
@@ -332,6 +333,56 @@ async def test_an_interrupted_run_states_the_answer_so_far_and_leaves_the_work(
     )
     assert isinstance(left, Success), left
     assert left.unwrap().stop is None
+
+
+@pytest.mark.parametrize("via_cli", [True, False])
+async def test_a_worker_runs_below_its_own_empty_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_cli: bool
+) -> None:
+    inference = QueuedInferenceServer([_says("Worker done.")])
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        if via_cli:
+            status, result = await cli.run("--worker")
+            assert (status, result["answer"]) == (0, "Worker done.")
+            worker_id = result["context_id"]
+        else:
+            request = {
+                "instructions": "Do the task",
+                "spec": {
+                    "layer": "child",
+                    "model_id": SCRIPTED_MODEL_ID,
+                    "mcp_servers": [],
+                },
+            }
+            async with httpx.AsyncClient(
+                base_url=cli.base_url,
+                trust_env=False,
+                headers={
+                    "Authorization": f"Bearer {http_app_token(cli.app)}",
+                    "Idempotency-Key": "worker",
+                },
+            ) as http:
+                created = await http.post("/api/v1/contexts", json=request)
+                assert created.is_success, created.text
+                worker_id = created.json()["context_id"]
+                repeated = await http.post("/api/v1/contexts", json=request)
+                assert repeated.json() == created.json()
+            report = await sdk.contexts.completion(ContextId(worker_id), wait=True)
+            assert report.unwrap().summary == "Worker done."
+        contexts = {
+            row.context_id: row for row in (await sdk.contexts.list()).unwrap().items
+        }
+        worker = contexts[worker_id]
+        assert worker.layer == AgentRole.CHILD
+        parent = contexts[worker.parent_context_id.root]
+        assert parent.layer == AgentRole.WORKSPACE
+        assert parent.instructions == ""
+        assert contexts[parent.parent_context_id.root].layer == AgentRole.PERSONAL
+        assert sum(row.layer == AgentRole.WORKSPACE for row in contexts.values()) == 1
+        workspace = (
+            await sdk.contexts.completion(ContextId(parent.context_id))
+        ).unwrap()
+        assert workspace.model_calls == 0
 
 
 async def test_a_run_ends_after_the_work_its_agent_delegated(

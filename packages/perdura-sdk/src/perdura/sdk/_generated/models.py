@@ -3435,6 +3435,7 @@ class ContextCreateSpec(BaseModel):
         list[InitialUserMessage], Field(title="Initial Messages", validate_default=True)
     ] = Field(default_factory=list)
     interaction_mode: RunInteractionMode = RunInteractionMode.INTERACTIVE
+    layer: AgentRole = AgentRole.WORKSPACE
     mcp_eager_activation: Annotated[bool, Field(title="Mcp Eager Activation")] = False
     mcp_servers: Annotated[list[MCPServerConfig], Field(title="Mcp Servers")]
     model_id: Annotated[str, Field(title="Model Id")]
@@ -3528,9 +3529,9 @@ class ApprovalRequest(BaseModel):
 
 class ContextCreateRequest(BaseModel):
     """
-    Create one workspace beneath Personal: its instructions and options.
+    Create a workspace, or a child in a new empty workspace.
 
-    Creation carries no work; work reaches the workspace as delegated
+    Creation carries no work; work reaches the Agent as delegated
     WorkItems.
     """
 

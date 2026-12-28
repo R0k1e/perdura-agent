@@ -179,6 +179,8 @@ Context creation uses each plane's own closed DTO and idempotent shared
 provisioning authority. It records the Context's instructions and carries no
 work, transfers authorized input/resources, and recovers its provisioning
 once. A reused idempotency key with different normalized inputs conflicts.
+Public creation accepts `spec.layer` as `workspace` (the default) or `child`.
+A child gets its own empty workspace beneath Personal and inherits its model.
 A supplied Context title is manual metadata. Dashboard and Public creation may name an existing
 Host folder as the new workspace's directory, admitted by the same folder rule;
 the folder is part of the normalized input. An existing Context receives

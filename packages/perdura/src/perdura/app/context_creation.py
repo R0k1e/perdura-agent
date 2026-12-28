@@ -7,7 +7,7 @@ starts with; no entry assembles a provisioning intent of its own. Creation
 records the Agent and its instructions, never work.
 """
 
-from typing import Literal, Protocol
+from typing import Protocol
 
 from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.context import ExecutionSettings
@@ -85,7 +85,7 @@ def workspace_responsible(
 def context_creation_intent(
     options: ContextCreateOptions,
     *,
-    role: Literal[AgentRole.WORKSPACE, AgentRole.CHILD],
+    role: AgentRole,
     context_id: ContextId,
     parent: ContextEndpointDescriptor,
     origin: ContextCreationOrigin,
@@ -104,6 +104,8 @@ def context_creation_intent(
     creation; a workspace starts with none.
     """
 
+    if role is AgentRole.PERSONAL:
+        raise ValueError("Personal has no parent")
     if role is AgentRole.CHILD and (
         options.folder is not None or options.model_id is not None
     ):

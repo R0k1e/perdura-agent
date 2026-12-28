@@ -1,4 +1,4 @@
-"""Provision an operator workspace before activating its first actionable input."""
+"""Provision an operator Context before activating its first actionable input."""
 
 from collections import Counter
 from collections.abc import Callable
@@ -216,14 +216,36 @@ class LocalExternalContextCreation:
                     responsible = await self.reads.read(
                         call.call, personal_id, responsible_endpoint
                     )
-                    intent = self._workspace_intent(
+                    if request.spec.layer is AgentRole.CHILD:
+                        workspace_key = derive_intent_digest(
+                            "public.context.worker.workspace", identity
+                        )
+                        workspace_id = directory.mint_context_id(
+                            workspace_key, (None, None, OperationId(workspace_key))
+                        )
+                        workspace = context_creation_intent(
+                            ContextCreateOptions(
+                                folder=folder, model_id=request.spec.model_id
+                            ),
+                            role=AgentRole.WORKSPACE,
+                            context_id=workspace_id,
+                            parent=responsible,
+                            origin=ContextCreationOrigin(
+                                operation_id=OperationId(workspace_key),
+                                source_request_digest=request_digest,
+                            ),
+                        )
+                        await self.provisioning.create_held(workspace)
+                        responsible = workspace.initial_responsible
+                        folder = None
+                    intent = self._intent(
                         call,
                         request,
                         context_id=context_id,
                         identity=identity,
                         request_digest=request_digest,
                         principal_id=principal_id,
-                        personal=responsible,
+                        parent=responsible,
                         folder=folder,
                     )
                 if retained is None and im_profile is not None:
@@ -261,7 +283,7 @@ class LocalExternalContextCreation:
 
         return await boundary_result_passthrough(operation)
 
-    def _workspace_intent(
+    def _intent(
         self,
         call: MutationCallContext,
         request: ContextCreateRequest,
@@ -270,7 +292,7 @@ class LocalExternalContextCreation:
         identity: str,
         request_digest: str,
         principal_id: PrincipalId,
-        personal: ContextEndpointDescriptor,
+        parent: ContextEndpointDescriptor,
         folder: str | None,
     ) -> ContextProvisioningIntent:
         spec = request.spec
@@ -282,15 +304,16 @@ class LocalExternalContextCreation:
             kind=PythonValueProducerKind.CONTEXT,
             producer_id=PythonValueProducerId(str(context_id)),
         )
+        model_id = spec.model_id if spec.layer is AgentRole.WORKSPACE else None
         return context_creation_intent(
             ContextCreateOptions(
                 instructions=request.instructions,
                 folder=folder,
-                model_id=spec.model_id,
+                model_id=model_id,
             ),
-            role=AgentRole.WORKSPACE,
+            role=spec.layer,
             context_id=context_id,
-            parent=personal,
+            parent=parent,
             origin=ContextCreationOrigin(
                 operation_id=OperationId(identity),
                 source_request_digest=request_digest,
@@ -310,7 +333,7 @@ class LocalExternalContextCreation:
             ),
             title=spec.name,
             settings=ExecutionSettings(
-                default_model_id=spec.model_id,
+                default_model_id=model_id,
                 user_timezone=spec.user_timezone,
                 sandbox=spec.sandbox,
                 approval=spec.approval,

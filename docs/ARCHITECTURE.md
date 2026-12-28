@@ -236,7 +236,9 @@ one `ContextCreateOptions` pipeline that fixes the role and its defaults:
 | Lifetime | Persists until the person archives or deletes it; idleness reclaims only its process | Closes once idle with no open WorkItem; a message, a delegation or `await child.reopen()` reopens it with its namespace and context restored from snapshots |
 | Model | May be chosen | Inherits its parent's by default |
 
-A Context created through the Public API is a workspace. `perdura settings
+Public creation defaults to a workspace. With `spec.layer=child` or
+`perdura run --worker`, the Host creates an empty workspace and gives its
+child the instructions. `perdura settings
 set --subagents-enabled` / `--no-subagents-enabled` and the Dashboard field
 `execution.subagents_enabled` state the instance value; a Context declaration
 replaces it by nearest-wins resolution. When it is false the catalog and

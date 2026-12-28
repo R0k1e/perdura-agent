@@ -16,6 +16,7 @@ import typer
 from loguru import logger
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.json import JsonObject
+from perdura.abi.tool.availability import AgentRole
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
 from perdura.cli.context import CliDependencies, cli_dependencies
 from perdura.cli.local_im_profile import LocalIMProfileInput
@@ -93,6 +94,10 @@ MCP_EAGER_ACTIVATION_OPTION = typer.Option(
         "leaves the existing/default value untouched; an explicit value here "
         "always wins."
     ),
+)
+WORKER_OPTION = typer.Option(
+    "--worker",
+    help="Run a child Agent in its own empty workspace. Equivalent to layer=child in --spec.",
 )
 PLUGIN_OPTION = typer.Option(
     "--plugin",
@@ -195,6 +200,7 @@ def _build_run_spec_data(
     name: str | None,
     user_timezone: str | None,
     target: RunTarget | None = None,
+    worker: bool = False,
 ) -> dict[str, object]:
     raw_spec = _load_json(spec, option="--spec")
     spec_data: dict[str, object] = {}
@@ -214,6 +220,7 @@ def _build_run_spec_data(
         spec_data["initial_messages"] = raw_messages
 
     scalar_overrides: dict[str, object | None] = {
+        "layer": AgentRole.CHILD.value if worker else None,
         "sandbox": sandbox,
         "approval": approval,
         "model_id": model_id,
@@ -608,7 +615,7 @@ def run_command(
     task: Annotated[
         str,
         typer.Argument(
-            help="The task: the instructions of a new workspace, or with --in a message."
+            help="The task: the instructions of a new Agent, or with --in a message."
         ),
     ],
     model_id: Annotated[str | None, MODEL_OPTION] = None,
@@ -623,6 +630,7 @@ def run_command(
     mcp_servers: Annotated[str | None, MCP_SERVERS_OPTION] = None,
     mcp_eager_activation: Annotated[bool | None, MCP_EAGER_ACTIVATION_OPTION] = None,
     non_interactive: Annotated[bool, NON_INTERACTIVE_OPTION] = False,
+    worker: Annotated[bool, WORKER_OPTION] = False,
     target: Annotated[RunTarget | None, IN_OPTION] = None,
     idempotency_key: Annotated[str | None, IDEMPOTENCY_KEY_OPTION] = None,
     connect: Annotated[str | None, CONNECT_OPTION] = None,
@@ -630,7 +638,7 @@ def run_command(
 ) -> int:
     """Run a task until its work has stopped and print one JSON result.
 
-    A new workspace runs the task. The run ends when nothing runs in it and
+    A new workspace runs the task. With --worker its child runs it. The run ends when nothing runs in it and
     nothing it started, such as a timer, a background command or delegated
     work, can still bring it back. A trigger that repeats without an end does
     not hold the run; the result names it under remaining. The result holds
@@ -660,6 +668,7 @@ def run_command(
             model_id=model_id,
             name=name,
             user_timezone=user_timezone,
+            worker=worker,
             target=target,
         )
     except ValueError as error:
