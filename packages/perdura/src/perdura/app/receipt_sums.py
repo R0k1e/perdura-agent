@@ -28,7 +28,12 @@ from perdura.kernel.context.code_run_state import (
     code_run_public_execution_id,
     inference_turn_public_id,
 )
-from perdura.kernel.context.rows import CODE_RUN_ARCHIVE, CODE_RUN_RECORD, TURN
+from perdura.kernel.context.rows import (
+    CODE_RUN_ARCHIVE,
+    CODE_RUN_RECORD,
+    INFERENCE,
+    TURN,
+)
 from perdura.kernel.execution.usage import (
     JobSpend,
     ModelCall,
@@ -37,7 +42,7 @@ from perdura.kernel.execution.usage import (
     turn_calls,
     turn_duration_ms,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import InferenceAddress, WorkItemId
 
 type Span = tuple[float, float]
@@ -102,10 +107,27 @@ def _answer_ms(turn: TurnFigures) -> int:
     return turn_duration_ms(turn) or 0
 
 
-def work_facts(rows: RowReader) -> tuple[WorkFact, ...]:
+def work_facts(rows: RowReader, *, after: int | None = None) -> tuple[WorkFact, ...]:
     """All work of the Context in the order it ended, the running code last."""
 
-    turns = {turn.message_id: turn for turn in rows.figures(TURN, TurnFigures)}
+    if after is None:
+        turns = {turn.message_id: turn for turn in rows.figures(TURN, TurnFigures)}
+        runs = rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+    else:
+        page = RowPage(after=after)
+        inferences = {
+            admission.origin.operation_id for _, admission in rows.page(INFERENCE, page)
+        }
+        turns = {
+            turn.message_id: TurnFigures.model_validate(turn)
+            for _, turn in rows.page(TURN, page)
+            if turn.inference_id in inferences
+        }
+        runs = tuple(
+            CodeRunFigures.model_validate(record)
+            for _, record in rows.page(CODE_RUN_RECORD, page)
+            if record.inference_id is None or record.inference_id in inferences
+        )
     archived = {
         archive.code_run_id: archive
         for archive in rows.figures(CODE_RUN_ARCHIVE, ArchivedCodeRunFigures)
@@ -118,7 +140,7 @@ def work_facts(rows: RowReader) -> tuple[WorkFact, ...]:
             else turns.pop(record.turn_message_id, None),
             archived.get(record.code_run_id),
         )
-        for record in rows.figures(CODE_RUN_RECORD, CodeRunFigures)
+        for record in runs
     ]
     facts.extend(_of_answer(turn) for turn in turns.values())
     return tuple(

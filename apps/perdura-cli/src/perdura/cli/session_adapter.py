@@ -154,6 +154,7 @@ class _SessionBinding:
     start_request_id: SessionRequestId
     phase: SessionBindingPhase = SessionBindingPhase.STARTING
     stream_scope: anyio.CancelScope | None = None
+    first_message_id: str | None = None
 
     def enter(self, phase: SessionBindingPhase) -> None:
         if self.phase not in _PHASES_BEFORE[phase]:
@@ -330,6 +331,8 @@ class _SessionAdapter:
             )
             return
         receipt = result.unwrap()
+        if binding.first_message_id is None:
+            binding.first_message_id = receipt.message_id
         await self.emit(
             MessageAcceptedOutput(
                 request_id=request.request_id,
@@ -346,7 +349,9 @@ class _SessionAdapter:
         if binding is None:
             return
         binding.enter(SessionBindingPhase.FINISHING)
-        result = await self._client.until_stopped(binding.context_id)
+        result = await self._client.until_stopped(
+            binding.context_id, message_id=binding.first_message_id
+        )
         if isinstance(result, Failure):
             binding.enter(SessionBindingPhase.ACTIVE)
             await self._emit_failure(
@@ -381,7 +386,9 @@ class _SessionAdapter:
         result = (
             cancelled
             if isinstance(cancelled, Failure)
-            else await self._client.until_stopped(binding.context_id)
+            else await self._client.until_stopped(
+                binding.context_id, message_id=binding.first_message_id
+            )
         )
         if isinstance(result, Failure):
             binding.enter(SessionBindingPhase.FAILED)

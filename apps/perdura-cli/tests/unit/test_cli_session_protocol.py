@@ -94,7 +94,7 @@ class _Contexts:
             )
         )
 
-    async def completion(self, context_id, *, wait, until_question):
+    async def completion(self, context_id, *, wait, until_question, message_id):
         assert wait
         self.completion_calls.append(context_id)
         self.completion_requested.set()

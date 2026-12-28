@@ -59,6 +59,7 @@ class ContextAPI:
         *,
         wait: bool = False,
         until_question: bool = False,
+        message_id: str | None = None,
     ) -> Result[ContextCompletionView, RemoteFailure]:
         """Why the Context stopped; ``wait`` returns once it did.
 
@@ -68,6 +69,7 @@ class ContextAPI:
             context_id,
             wait=wait,
             until_question=until_question,
+            message_id=message_id,
             call_options=stamped_options(self._options),
         )
 

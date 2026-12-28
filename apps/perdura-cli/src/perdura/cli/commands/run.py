@@ -442,13 +442,17 @@ async def _observe(
             read = await client.until_stopped(
                 started.context_id,
                 until_question=task.unattended,
+                message_id=started.message_id,
                 on_timeout=_note_wait,
             )
         watching.cancel_scope.cancel()
     if read is not None:
         return read
     return await client.completion(
-        started.context_id, wait=False, until_question=task.unattended
+        started.context_id,
+        wait=False,
+        until_question=task.unattended,
+        message_id=started.message_id,
     )
 
 

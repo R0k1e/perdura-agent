@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from math import inf
 from time import monotonic
 from typing import Protocol
@@ -20,7 +21,8 @@ from typing import Protocol
 import anyio
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.abi.execution.file_write_capture import CapturedFileChange
-from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscriptionOrigin,
@@ -40,6 +42,7 @@ from perdura.app.application_boundary import (
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_use_cases import ContextResultRuntime
 from perdura.app.file_diffs import captured_file_changes
+from perdura.app.receipt_sums import ReceiptSums, work_facts
 from perdura.contracts.public.context_completion import (
     ContextCompletionView,
     ContextFailureView,
@@ -62,7 +65,9 @@ from perdura.kernel.context.idle_rows import awaits_nothing
 from perdura.kernel.context.open_code import has_open_code
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
     DELEGATION,
+    INFERENCE,
     MESSAGE,
     OPERATION,
     active_inference,
@@ -72,13 +77,19 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.agent_projection import interaction_request_headline
 from perdura.kernel.execution.usage import UsageTally
+from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.inbox.next_inference import forgotten_work, next_inference
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
+from perdura.kernel.operation.records import OperationFigures
 from perdura.kernel.run.failure import RunFailure
-from perdura.primitive.identities import ContextId
+from perdura.kernel.vfs.policy.access_policy import (
+    FileOperationDirection,
+    file_operation_direction,
+)
+from perdura.primitive.identities import ContextId, MessageId
 from returns.result import Failure, Result
 
 
@@ -88,6 +99,7 @@ class ContextCompletionApplicationService(Protocol):
         call: BoundaryCallContext,
         context_id: ContextId,
         *,
+        message_id: MessageId | None = None,
         wait: bool = False,
         until_question: bool = False,
     ) -> Result[ContextCompletionView, BoundaryError]: ...
@@ -208,16 +220,16 @@ def _question(message: PostedCommunicationMessage) -> ContextOpenQuestion:
 class _Evidence:
     period: ReceiptPeriodFacts
     usage: UsageTally
-    delegates: tuple[ContextId, ...]
+    delegates: tuple[tuple[ContextId, MessageId], ...]
     changes: tuple[CapturedFileChange, ...]
     summary: str | None
 
 
-def _summary(rows: ContextRows) -> str | None:
+def _summary(rows: ContextRows, after: int) -> str | None:
     owner = rows.context.context_id
     sender = row_key(operator_channel_id(owner), context_endpoint_id(owner))
     for _, message in rows.page(
-        MESSAGE, RowPage(lookup=("sender", sender), newest_first=True)
+        MESSAGE, RowPage(lookup=("sender", sender), after=after, newest_first=True)
     ):
         match message.content:
             case TextMessageContent(text=text):
@@ -227,14 +239,74 @@ def _summary(rows: ContextRows) -> str | None:
     return None
 
 
-def _evidence(rows: ContextRows) -> _Evidence:
-    period = ReceiptPeriodFacts.of(rows)
+def _beginning(rows: ContextRows, message_id: MessageId | None) -> int:
+    """Use the caller's message, or the latest operator request on a plain read."""
+    owner = rows.context.context_id
+    if message_id is None:
+        sender = row_key(operator_channel_id(owner), dashboard_endpoint_id(owner))
+        requests = rows.page(
+            MESSAGE, RowPage(lookup=("sender", sender), newest_first=True, limit=1)
+        )
+        if not requests:
+            return 0
+        message_id = requests[0][1].message_id
+    entry = find_input(rows, message_id)
+    if entry is not None:
+        claim = entry.claimed_by
+        if claim is not None and claim.kind is InputClaimKind.INFERENCE:
+            number = rows.number(INFERENCE, claim.consumer_id)
+            if number is not None:
+                return number - 1
+        message_id = entry.message_id
+    number = rows.number(MESSAGE, str(message_id))
+    if number is not None:
+        return number
+    # An opening is recorded on its admission, without a Channel message.
+    openings = rows.keys(INFERENCE, "request", str(message_id))
+    if not openings:
+        raise LookupError("The requested message does not belong to this Context")
+    return openings[0][0] - 1
+
+
+def _writes(
+    rows: ContextRows, claims: tuple[MessageId, ...]
+) -> tuple[CapturedFileChange, ...]:
+    """Read bodies only for the writes of the selected claims."""
+    keys: list[str] = []
+    for claim in claims:
+        for number, (key,) in rows.keys(OPERATION, "claim", str(claim)):
+            figures = rows.found_by(OPERATION, number, "figures")
+            if figures is None:
+                raise ValueError("A CodeRun operation has no figures")
+            name = OperationFigures.model_validate_json(figures).name
+            if file_operation_direction(name) is FileOperationDirection.WRITE:
+                keys.append(key)
+    writes = rows.named(OPERATION, keys)
+    return captured_file_changes(writes[key] for key in keys)
+
+
+def _evidence(rows: ContextRows, message_id: MessageId | None) -> _Evidence:
+    after = _beginning(rows, message_id)
+    facts = work_facts(rows, after=after)
+    period = ReceiptPeriodFacts(
+        sums=ReceiptSums.of(facts), named=(), received=(), answered=(), recorded=()
+    )
+    codes = {fact.code_run_id for fact in facts if fact.code_run_id is not None}
+    claims = tuple(
+        record.claim_id
+        for record in rows.named(CODE_RUN_RECORD, codes).values()
+        if record.claim_id is not None
+    )
     return _Evidence(
         period=period,
         usage=period.measures.usage(0.0, inf),
-        delegates=tuple(item.receiver_context_id for item in rows.all(DELEGATION)),
-        changes=captured_file_changes(rows.all(OPERATION)),
-        summary=_summary(rows),
+        delegates=tuple(
+            (item.receiver_context_id, item.request_message_id)
+            for _, item in rows.page(DELEGATION, RowPage(after=after))
+            if item.code_run_id in codes
+        ),
+        changes=_writes(rows, claims),
+        summary=_summary(rows, after),
     )
 
 
@@ -248,15 +320,22 @@ class ContextCompletionUseCases:
         self._definitions = definitions
 
     async def _report(
-        self, call: BoundaryCallContext, view: ContextCompletionView
+        self,
+        call: BoundaryCallContext,
+        view: ContextCompletionView,
+        message_id: MessageId | None,
     ) -> ContextCompletionView:
         family = {
-            view.context_id: await self._runtime.read(call, view.context_id, _evidence)
+            view.context_id: await self._runtime.read(
+                call, view.context_id, lambda rows: _evidence(rows, message_id)
+            )
         }
         pending = list(family[view.context_id].delegates)
-        for member in pending:
+        for member, request in pending:
             if member not in family:
-                family[member] = await self._runtime.read(call, member, _evidence)
+                family[member] = await self._runtime.read(
+                    call, member, partial(_evidence, message_id=request)
+                )
                 pending.extend(family[member].delegates)
         own = family[view.context_id]
         usage = UsageTally()
@@ -297,6 +376,7 @@ class ContextCompletionUseCases:
         call: BoundaryCallContext,
         context_id: ContextId,
         *,
+        message_id: MessageId | None = None,
         wait: bool = False,
         until_question: bool = False,
     ) -> Result[ContextCompletionView, BoundaryError]:
@@ -342,7 +422,7 @@ class ContextCompletionUseCases:
                 )
                 if wait and stop is None:
                     return view
-                return await self._report(call, view)
+                return await self._report(call, view, message_id)
 
         if not wait:
             return await boundary_result(current)

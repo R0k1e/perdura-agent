@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: dd0c724bc7150f59a41feb18fcd5be7b58fe113b89a38e0bd7bc8009b584288e
+# Public OpenAPI SHA256: a69b56f50b76cb45d820de9114e5fe12678087e7d1b1ac51dc951b0af89175d0
 from __future__ import annotations
 
 import re
@@ -403,6 +403,7 @@ class GeneratedPublicTransport:
         *,
         wait: bool = False,
         until_question: bool = False,
+        message_id: str | None = None,
         call_options: ClientCallOptions,
     ) -> Result[ContextCompletionView, RemoteFailure]:
         return await self._request(
@@ -410,10 +411,11 @@ class GeneratedPublicTransport:
             path_parameters=_context_path(context_id),
             decode=TypeAdapter(ContextCompletionView).validate_json,
             call_options=call_options,
-            params={
-                "wait": str(wait).lower(),
-                "until_question": str(until_question).lower(),
-            },
+            params=_query(
+                wait=str(wait).lower(),
+                until_question=str(until_question).lower(),
+                message_id=message_id,
+            ),
         )
 
     async def delegate_work_item(

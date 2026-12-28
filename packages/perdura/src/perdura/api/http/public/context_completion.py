@@ -6,7 +6,7 @@ from perdura.api.http.deps import ApplicationServicesDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
 from perdura.app.application_boundary import BoundarySourcePlane
 from perdura.contracts.public.context_completion import ContextCompletionView
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, MessageId
 
 router = APIRouter(
     prefix="/api/v1", tags=["contexts"], responses=APPLICATION_PROBLEM_RESPONSES
@@ -22,6 +22,7 @@ async def get_context_completion(
     request: Request,
     context_id: str,
     services: ApplicationServicesDep,
+    message_id: str | None = None,
     wait: bool = False,
     until_question: bool = False,
 ) -> ContextCompletionView:
@@ -30,6 +31,7 @@ async def get_context_completion(
         services.context_completion.observe(
             request_call_context(request, source_plane=BoundarySourcePlane.PUBLIC),
             ContextId(context_id),
+            message_id=None if message_id is None else MessageId(message_id),
             wait=wait,
             until_question=until_question,
         ),

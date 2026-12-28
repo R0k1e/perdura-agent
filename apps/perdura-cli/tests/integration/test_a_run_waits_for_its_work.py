@@ -45,9 +45,11 @@ from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.sdk import (
     AgentRole,
+    ChannelId,
     Client,
     ContextId,
     InteractionIntent,
+    MessageRequest,
     PublicContextControlRequest,
 )
 from perdura.sdk import IdempotencyKey as RemoteKey
@@ -536,6 +538,75 @@ async def test_a_paused_context_ends_the_run_before_its_end(
         inference.release_first_response()
     ((status, result),) = ended
     assert (status, result["outcome"], result["answer"]) == (3, "paused", None)
+
+
+async def test_personal_reports_only_the_current_request_and_its_delegations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = DelegatedWorkInference(
+        execute_python_turn(
+            "Delegate.",
+            "ledger = await workspace.open('Keep the ledger')\n"
+            "task = await ledger.delegate('write-' + 'ledger')\n"
+            "await task\n"
+            "await me.dashboard.send('Written.')\n" + return_expression("None"),
+        ),
+        *("Noted.",) * 6,
+        tasks={
+            "write-ledger": "(me.workspace / 'old.txt').write_text('Old')\nawait item.complete(result='Written')"
+        },
+    )
+    inference.answer_when("Keep the ledger", "Ready.")
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        status, first = await cli.run("--in", "personal")
+        assert (status, first["answer"]) == (0, "Written.")
+        assert first["changed_files"]
+        inference.load([_says("New request.")])
+        status, second = await cli.run("--in", "personal")
+        assert (status, second["answer"]) == (0, "New request.")
+        report = (
+            await sdk.contexts.completion(ContextId(str(second["context_id"])))
+        ).unwrap()
+    assert second["changed_files"] == []
+    assert second["code_run_count"] == 1
+    assert second["usage"]["output_tokens"] == 5 * inference.request_count
+    assert report.changed_files == []
+    assert report.usage.output_tokens.root == 5 * inference.request_count
+
+
+async def test_a_second_message_starts_a_fresh_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = QueuedInferenceServer(
+        [
+            _says("First.", before="(me.workspace / 'first.txt').write_text('One')\n"),
+            _says(
+                "Second.", before="(me.workspace / 'second.txt').write_text('Two')\n"
+            ),
+        ]
+    )
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
+        status, first = await cli.run()
+        assert status == 0
+        owner = ContextId(str(first["context_id"]))
+        channels = (await sdk.channels.list_channels(owner)).unwrap()
+        channel = next(row for row in channels.root if row.is_default)
+        sent = await sdk.channels.send_message(
+            owner,
+            ChannelId(channel.channel_id),
+            MessageRequest(message="Second task"),
+            idempotency_key=RemoteKey("second-task"),
+        )
+        assert isinstance(sent, Success)
+        report = (
+            await sdk.contexts.completion(
+                owner, wait=True, message_id=sent.unwrap().message_id
+            )
+        ).unwrap()
+    assert report.summary == "Second."
+    assert [Path(change.path).name for change in report.changed_files] == ["second.txt"]
+    assert report.code_run_count == 1
+    assert report.usage.output_tokens.root == first["usage"]["output_tokens"]
 
 
 async def test_a_run_hands_its_task_to_personal(

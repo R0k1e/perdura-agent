@@ -35,6 +35,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
+    MessageId,
 )
 from perdura.sdk import (
     ChannelId as RemoteChannelId,
@@ -168,7 +169,12 @@ class SessionClient(ABC):
 
     @abstractmethod
     async def completion(
-        self, context_id: ContextId, *, wait: bool, until_question: bool
+        self,
+        context_id: ContextId,
+        *,
+        wait: bool,
+        until_question: bool,
+        message_id: str | None = None,
     ) -> Result[CompletionReading, SessionFailure]: ...
 
     async def until_stopped(
@@ -176,12 +182,16 @@ class SessionClient(ABC):
         context_id: ContextId,
         *,
         until_question: bool = False,
+        message_id: str | None = None,
         on_timeout: Callable[[ContextId], None] | None = None,
     ) -> Result[CompletionReading, SessionFailure]:
         """A single observation has a deadline. The work continues past it."""
         while True:
             read = await self.completion(
-                context_id, wait=True, until_question=until_question
+                context_id,
+                wait=True,
+                until_question=until_question,
+                message_id=message_id,
             )
             if not isinstance(read, Failure):
                 return read
@@ -323,10 +333,19 @@ class LocalSessionClient(SessionClient):
         )
 
     async def completion(
-        self, context_id: ContextId, *, wait: bool, until_question: bool
+        self,
+        context_id: ContextId,
+        *,
+        wait: bool,
+        until_question: bool,
+        message_id: str | None = None,
     ) -> Result[CompletionReading, SessionFailure]:
         return await self._services.context_completion.observe(
-            local_call_context(), context_id, wait=wait, until_question=until_question
+            local_call_context(),
+            context_id,
+            wait=wait,
+            until_question=until_question,
+            message_id=None if message_id is None else MessageId(message_id),
         )
 
     async def recent_messages(
@@ -440,10 +459,18 @@ class RemoteSessionClient(SessionClient):
         )
 
     async def completion(
-        self, context_id: ContextId, *, wait: bool, until_question: bool
+        self,
+        context_id: ContextId,
+        *,
+        wait: bool,
+        until_question: bool,
+        message_id: str | None = None,
     ) -> Result[CompletionReading, SessionFailure]:
         return await self._client.contexts.completion(
-            RemoteContextId(str(context_id)), wait=wait, until_question=until_question
+            RemoteContextId(str(context_id)),
+            wait=wait,
+            until_question=until_question,
+            message_id=message_id,
         )
 
     async def recent_messages(
