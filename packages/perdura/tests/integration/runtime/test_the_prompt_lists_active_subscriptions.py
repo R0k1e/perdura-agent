@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -46,7 +47,8 @@ async def test_unbound_active_subscription_appears_in_current_state_until_cancel
     cancel_code = (
         "async def _cancel():\n"
         "    for row in await events.list_subscriptions():\n"
-        '        await me.get(row["subscription_id"]).unsubscribe()\n'
+        '        if row["origin"] == "agent":\n'
+        '            await me.get(row["subscription_id"]).unsubscribe()\n'
         "await _cancel()\n"
         "del _cancel\n"
     )
@@ -66,13 +68,21 @@ async def test_unbound_active_subscription_appears_in_current_state_until_cancel
         context_id = await permitted_workspace_context(host)
         await converse(host, context_id, "Set up the hourly check.")
         await converse(host, context_id, "Inspect active subscriptions.")
+        runtime = host_server_state(host.app).services.runtime
+        before = await view_context(runtime, context_id)
         await converse(host, context_id, "Stop the hourly check.")
         await converse(host, context_id, "Confirm it is gone.")
+        after = await view_context(runtime, context_id)
+        (watch,) = [
+            row for row in before.subscriptions if row not in before.agent_subscriptions
+        ]
+        assert not watch.cancelled
+        assert not after.subscription(watch.subscription.subscription_id).cancelled
         payloads = list(inference.received_payloads)
 
     _, _, _, while_active = _prompt_parts(payloads[2])
     assert "[handle:" not in while_active
-    match = re.search(r"\[sub:([^\]]+)\]\s+(.*)", while_active)
+    match = re.search(r"\[sub:([^\]]+)\]\s+(.*hourly-check.*)", while_active)
     assert match is not None, while_active
     sub_id, line = match.groups()
     assert sub_id in line
