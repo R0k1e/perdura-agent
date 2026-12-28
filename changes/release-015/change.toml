@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "release-015"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare and publish the authorized 0.1.5 source and desktop release with the repairs of faults in 0.1.4."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-28
+statement = "Authorized on 2026-12-28 preparing and publishing 0.1.5 with the repairs of change faults-of-0-1-4-that-expose-or-lose, provided the complete gate passes."
+
+[change.contract]
+version = 1
+approved_base = "b3077220f66d1c591f11afe37a3d3dac3a27e76a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The 0.1.5 candidate carries consistent distribution metadata and release notes."
+acceptance = ["First-party Python and desktop versions resolve to 0.1.5 with synchronized locks and license metadata.", "The dated release notes describe the repairs made since 0.1.4 and what a person should check after the update."]
+
+[change.contract.autonomy]
+allowed = ["Prepare version metadata and release notes, validate the exact release candidate, integrate it through the delivery flow and publish it."]
+requires_confirmation = ["Changes in release scope beyond the repairs", "Publishing after a failed gate"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Align manifests, locks and license metadata, date the changelog, and run the existing release verification."
