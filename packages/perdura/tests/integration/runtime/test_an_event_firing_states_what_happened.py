@@ -90,12 +90,12 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             timer_fired = ToldFiring.model_validate(timer["body"])
             (watch_id,) = [
                 record.subscription.subscription_id
-                for record in state.subscriptions
+                for record in state.agent_subscriptions
                 if isinstance(record.subscription.source, FileEventSource)
             ]
             (timer_id,) = [
                 record.subscription.subscription_id
-                for record in state.subscriptions
+                for record in state.agent_subscriptions
                 if isinstance(record.subscription.source, TimerEventSource)
             ]
             assert file_fired.subscription_id == watch_id
