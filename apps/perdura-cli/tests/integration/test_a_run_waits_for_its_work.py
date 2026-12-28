@@ -111,6 +111,7 @@ class _Cli:
         self, app: FastAPI, store_root: Path, base_url: str, token_file: Path
     ) -> None:
         self.app = app
+        self.stderr = ""
         self._store_root = store_root
         self.base_url = base_url
         self._token_file = token_file
@@ -162,6 +163,7 @@ class _Cli:
                         await anyio.sleep(0.1)
                     process.send_signal(signal.SIGINT)
                 status = await process.wait()
+        self.stderr = received["stderr"].decode()
         assert received["stdout"], received["stderr"].decode("utf-8")[-4000:]
         result = json.loads(received["stdout"])
         assert set(result) == _RESULT_KEYS
@@ -676,6 +678,12 @@ async def test_a_run_hands_its_task_to_personal(
         before = (await sdk.contexts.list()).unwrap()
         first = await cli.run("--in", "personal")
         second = await cli.run("--in", "personal")
+        notices = [
+            line
+            for line in cli.stderr.splitlines()
+            if "Personal" in line and "--model" in line
+        ]
+        assert len(notices) == 1
         after = (await sdk.contexts.list()).unwrap()
     (personal,) = (item for item in before.items if item.layer is AgentRole.PERSONAL)
     assert [(status, result["answer"]) for status, result in (first, second)] == [

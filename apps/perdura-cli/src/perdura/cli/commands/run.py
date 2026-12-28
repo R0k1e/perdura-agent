@@ -573,6 +573,11 @@ async def _execute_reserved(
     if target is not None and im_profile is not None:
         raise typer.BadParameter("--im-profile creates a workspace; --in creates none")
     spec = _JSON_OBJECT.validate_python(run_spec_data)
+    if target is not None and "model_id" in spec:
+        typer.echo(
+            "perdura run: Personal uses its configured model and ignores --model.",
+            err=True,
+        )
     if target is None:
         _validate_input_model(
             ContextCreateRequest, {"instructions": task, "spec": run_spec_data}
