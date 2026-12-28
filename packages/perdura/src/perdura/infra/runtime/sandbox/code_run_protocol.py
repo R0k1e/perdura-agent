@@ -24,7 +24,6 @@ from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_primitives import (
-    OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
     CodeDecisionRequest,
     CodeRunStopPoint,
@@ -173,8 +172,8 @@ def parse_code_run_result(
             if raw_decision is None
             else CodeDecisionRequest.model_validate(raw_decision)
         ),
-        stdout_tail=str(msg.get("stdout_tail") or "")[-OUTPUT_TAIL_CHARS:],
-        stderr_tail=str(msg.get("stderr_tail") or "")[-OUTPUT_TAIL_CHARS:],
+        stdout_tail=str(msg.get("stdout_tail") or ""),
+        stderr_tail=str(msg.get("stderr_tail") or ""),
         printed_sha256=str(msg["printed_sha256"]),
         file_writes=tuple(
             CapturedFileWrite.model_validate(item) for item in raw_writes

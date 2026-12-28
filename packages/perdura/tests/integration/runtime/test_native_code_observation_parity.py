@@ -304,3 +304,42 @@ async def test_a_synthetic_secret_reference_is_displayed_by_name_and_placeholder
                 listed.result_excerpt,
             )
         )
+
+
+async def test_both_streams_keep_their_ends_and_name_the_whole_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Print the report.",
+            """import sys
+for stream in (sys.stdout, sys.stderr):
+    print("heading", "é" * 6000, "end", file=stream)""",
+        ),
+        code_tool_turn(
+            "Print the full report.",
+            """for stream in (sys.stdout, sys.stderr):
+    print("heading", "é" * 35000, "end", file=stream)""",
+        ),
+        code_tool_turn(
+            "Read the omitted characters.",
+            """for stream in ("stdout", "stderr"):
+    (path,) = (me.agentdir / stream).glob("*.txt")
+    assert path.read_text(encoding="utf-8") == "heading " + "é" * 35000 + " end\\n" """,
+        ),
+        "Read.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Read both reports")
+    short = _tool_result(inference.received_payloads[1])
+    long = _tool_result(inference.received_payloads[2])
+    for stream in ("stdout", "stderr"):
+        assert short[stream] == "heading " + "é" * 6000 + " end\n"
+        text = long[stream]
+        assert isinstance(text, str)
+        assert text.startswith("heading ") and text.endswith(" end\n")
+        assert 31000 < len(text) <= 32000
+        assert f"{stream}/{long['code_run_id']}.txt" in text
+    assert _tool_result(inference.received_payloads[3])["outcome"] == "succeeded"

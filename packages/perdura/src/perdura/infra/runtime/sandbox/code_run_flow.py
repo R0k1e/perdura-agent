@@ -140,79 +140,49 @@ def code_run_filename(token: str) -> str:
 # Captured at import, before the sandbox mediates `open`: the whole-output file
 # is runtime bookkeeping the Host names, not a write of the CodeRun's code.
 _REAL_OPEN = builtins.open
-# Room the omission line takes at the head of a folded output tail.
-_OMISSION_RESERVE_CHARS = 200
 
 
-class _TailBuffer(io.TextIOBase):
-    """Keep the last characters written to one output stream.
+class _OutputBuffer(io.TextIOBase):
+    """Keep bounded ends in memory and spool the whole stream on overflow."""
 
-    With a spool, an output longer than the tail is also written whole to that
-    file, and the tail opens with the omission line naming where it is.
-    """
-
-    def __init__(
-        self,
-        limit: int,
-        *,
-        spool_path: Path | None = None,
-        spool_place: str = "",
-    ) -> None:
-        self._limit = limit
+    def __init__(self, agentdir: Path, stream: str, code_run_id: str) -> None:
+        self._relative = f"{stream}/{code_run_id}.txt"
+        self._path = agentdir / self._relative
+        self._head = ""
+        self._tail = ""
+        self._length = 0
         self._digest = sha256()
-        self._text = ""
-        self._omitted = 0
-        self._spool_path = spool_path
-        self._spool_place = spool_place
         self._file: IO[str] | None = None
 
     def writable(self) -> bool:
         return True
 
     def write(self, text: str) -> int:
-        combined = self._text + text
-        if self._spool_path is not None and len(combined) > self._limit:
-            if self._file is None and self._omitted == 0:
-                make_directories(self._spool_path.parent)
-                self._file = _REAL_OPEN(self._spool_path, "w", encoding="utf-8")
-                self._file.write(self._text)
-            if self._file is not None:
-                self._file.write(text)
-        self._omitted += max(0, len(combined) - self._limit)
         self._digest.update(text.encode("utf-8", errors="surrogatepass"))
-        self._text = combined[-self._limit :]
+        self._length += len(text)
+        if self._file is None and self._length > OUTPUT_TAIL_CHARS:
+            make_directories(self._path.parent)
+            self._file = _REAL_OPEN(self._path, "w", encoding="utf-8")
+            self._file.write(self._tail)
+            self._head = (self._tail + text)[: OUTPUT_TAIL_CHARS // 2]
+        if self._file is not None:
+            self._file.write(text)
+        self._tail = (self._tail + text)[-OUTPUT_TAIL_CHARS:]
         return len(text)
 
     def digest(self) -> bytes:
         return self._digest.digest()
 
-    @property
-    def text(self) -> str:
+    def finish(self) -> str:
         if self._file is None:
-            return self._text
-        self._file.flush()
-        kept = self._text[-(self._limit - _OMISSION_RESERVE_CHARS) :]
-        omitted = self._omitted + len(self._text) - len(kept)
-        return f"{omission_line(omitted, whole_at(self._spool_place))}\n{kept}"
-
-    def release(self) -> None:
-        """Close the whole-output file once the CodeRun reported its output."""
-
-        if self._file is not None:
-            self._file.close()
-
-
-def _stdout_buffer(context: CodeRunContextBinding) -> _TailBuffer:
-    """The stdout of one CodeRun, folded whole to its file under me.agentdir."""
-
-    if context.code_run_id is None:
-        return _TailBuffer(OUTPUT_TAIL_CHARS)
-    relative = f"stdout/{context.code_run_id}.txt"
-    return _TailBuffer(
-        OUTPUT_TAIL_CHARS,
-        spool_path=context.agentdir / relative,
-        spool_place=f"me.agentdir / '{relative}'",
-    )
+            return self._tail
+        self._file.close()
+        where = whole_at(f"me.agentdir / {self._relative!r}")
+        reserve = len(omission_line(self._length, where)) + 4
+        kept = OUTPUT_TAIL_CHARS - reserve
+        marker = omission_line(self._length - kept, where)
+        head = kept // 2
+        return f"{self._head[:head]}\n\n{marker}\n\n{self._tail[head - kept :]}"
 
 
 @dataclass
@@ -223,9 +193,9 @@ class CodeRunTask(ContextHolder):
     filename: str
     source_lines: list[str]
     args: Mapping[str, object]
+    stdout: _OutputBuffer
+    stderr: _OutputBuffer
     started_at: float = field(default_factory=time.time)
-    stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
-    stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
     task_ended: asyncio.Event = field(default_factory=asyncio.Event)
     failed_tasks: list[asyncio.Task[object]] = field(default_factory=list)
@@ -560,7 +530,8 @@ def start_code_run(
         source_lines=code.splitlines(keepends=True),
         args=args,
         connect_mcp=context.connect_mcp,
-        stdout=_stdout_buffer(context),
+        stdout=_OutputBuffer(context.agentdir, "stdout", context.code_run_id or token),
+        stderr=_OutputBuffer(context.agentdir, "stderr", context.code_run_id or token),
     )
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()
@@ -597,7 +568,6 @@ def _report_unstarted(host: CodeRunHost, run: CodeRunTask, task: asyncio.Task) -
     _SCOPES.pop(run.token, None)
     cancelled = task.cancelled()
     error = None if cancelled else task.exception()
-    run.stdout.release()
     write_msg(
         host.ctx,
         {
@@ -1035,9 +1005,8 @@ async def _run(
         except Exception as error:
             logger.opt(exception=error).warning("me.context edit was unreadable")
             report["context_edit"] = {"invalid": True}
-    report["stdout_tail"] = run.stdout.text
-    run.stdout.release()
-    report["stderr_tail"] = run.stderr.text
+    report["stdout_tail"] = run.stdout.finish()
+    report["stderr_tail"] = run.stderr.finish()
     report["printed_sha256"] = run.printed_sha256()
     ctx.last_settled_code_run = StepId(run.token)
     write_msg(ctx, report)

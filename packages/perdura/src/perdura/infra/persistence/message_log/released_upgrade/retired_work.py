@@ -1206,14 +1206,14 @@ def _how_it_stopped(archived: ArchivedCodeRun, *, goes_on: bool) -> str:
 
 
 def _output_tail(archived: ArchivedCodeRun) -> str:
-    """The end of what the code printed, within the room of a settlement."""
+    """Both ends of what the code printed, within the room of a settlement."""
 
     if len(archived.stdout) <= OUTPUT_TAIL_CHARS:
         return archived.stdout
     where = read_whole(archived.code_run_id)
-    mark = len(omission_line(len(archived.stdout), where)) + len("\n\n")
+    mark = len(omission_line(len(archived.stdout), where)) + len("\n\n\n\n")
     return fold_text(
-        archived.stdout, limit=OUTPUT_TAIL_CHARS - mark, keep=Keep.END, where=where
+        archived.stdout, limit=OUTPUT_TAIL_CHARS - mark, keep=Keep.BOTH, where=where
     ).text
 
 

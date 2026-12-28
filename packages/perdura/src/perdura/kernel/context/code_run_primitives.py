@@ -9,13 +9,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from perdura.primitive.identities import MessageId
+from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 from pydantic import BaseModel, ConfigDict, Field
 
 # How long synchronous code may hold its Agent's event loop before the model is
 # told which CodeRun holds it and where.
 CODE_LOOP_BLOCKED_SECONDS = 5.0
-# The tail of each output stream a settlement keeps for its reader.
-OUTPUT_TAIL_CHARS = 4000
+OUTPUT_TAIL_CHARS = OBSERVATION_TEXT_CHAR_LIMIT
 TRACEBACK_CHARS = 8000
 
 

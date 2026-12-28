@@ -694,14 +694,10 @@ its file states the remaining range and the exact next call,
 `await show(path='<path>', offset=<next_offset>, limit=<limit>)`. The rule is applied once, when the
 CodeRun's settlement first reaches the model, and the rendered bytes are then fixed;
 The prompt contract is declared in `kernel/execution/agent_prompt.py`.
-Stdout is the display
-`render_step_output_text` folded once when the CodeRun's output was recorded, its
-head and tail within the limit declared by `perdura.primitive.text`, around
-one omission marker that names
-`whole at` the Agent path `me.agentdir / 'stdout/<CodeRun id>.txt'`, where the
-Host wrote the whole UTF-8 body; the observation section emits that display as
-it stands. An omission marker names `whole at` a mailbox gist or that stdout
-file. A shown window still grounds a
+Each output stream keeps both ends within 32,000 characters. On overflow
+the sandbox writes the whole UTF-8 stream to `me.agentdir / 'stdout/<CodeRun id>.txt'`
+or `me.agentdir / 'stderr/<CodeRun id>.txt'`. The omission marker counts
+the missing characters and names the file. A shown window still grounds a
 write to the whole file, because the recorded hash is of the full file,
 and a show listed as not shown grounds it
 too. A visible callable that changes something returns the state it
