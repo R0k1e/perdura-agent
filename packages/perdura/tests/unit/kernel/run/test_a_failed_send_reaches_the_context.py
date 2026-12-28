@@ -2,7 +2,7 @@
 
 Each case ends a send that an earlier, already ended execution made, through
 the Operation Command, and reads what the person's attention list holds: the
-failure until an Inference of the Context claims the notice.
+failure when no Agent can still act on it.
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ async def test_the_person_reads_whether_an_unread_send_may_have_arrived(
 
 
 @pytest.mark.anyio
-async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it(
+async def test_a_native_failed_send_waits_for_its_reader(
     tmp_path: Path,
 ) -> None:
     """The notice of code's send is the Context's input until it is read."""
@@ -139,8 +139,7 @@ async def test_a_native_failed_send_is_shown_until_a_consumer_claims_it(
     store = await _failed_send(tmp_path, native=True)
     assert await _inputs(store) == ((_NOTICE, False),)
 
-    (alert,) = await _alerts(store)
-    assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
+    assert await _alerts(store) == ()
 
     def claim(tx: ContextTransaction) -> None:
         notice = tx.get(INPUT, str(_NOTICE))

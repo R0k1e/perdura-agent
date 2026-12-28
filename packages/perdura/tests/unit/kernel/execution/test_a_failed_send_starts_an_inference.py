@@ -20,6 +20,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCategory,
     SyscallErrorCode,
 )
+from perdura.app.directory_rows import directory_facts
 from perdura.kernel.communication.models import (
     MessageContentKind,
     PostedCommunicationMessage,
@@ -115,6 +116,56 @@ async def _input_text(context: LivedContext, admission: InferenceAdmission) -> s
     line = segments.volatile.split("[Input]\n", 1)[1].splitlines()[0]
     json.loads(line)
     return line
+
+
+async def test_a_new_send_to_the_same_chat_supersedes_the_failure(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db", context_id=CONTEXT)
+    try:
+        reader = await context.goes_on(await _fails_to_send(context))
+        await context.store.step(
+            lambda tx: tx.put(
+                PostedCommunicationMessage(
+                    message_id=MessageId("retry"),
+                    channel_id=_ROOM,
+                    sender_endpoint_id=AGENT,
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text="Retry"
+                    ),
+                    occurred_at=OccurredAt(context.time),
+                    attachments=(),
+                    reply_to=None,
+                    origin=None,
+                    code_run_id=CodeRunId("r_retry"),
+                ),
+                message_send("retry", receipt="sent"),
+            )
+        )
+        await context.concludes(reader)
+        assert await context.store.read(lambda rows: directory_facts(rows).alerts) == ()
+    finally:
+        await context.close()
+
+
+async def test_personal_reports_a_failed_send_after_the_agent_finishes(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db", context_id=CONTEXT)
+    try:
+        failed = await _fails_to_send(context)
+
+        async def alerts():
+            return await context.store.read(lambda rows: directory_facts(rows).alerts)
+
+        assert await alerts() == ()
+        reader = await context.goes_on(failed)
+        assert await alerts() == ()
+        await context.concludes(reader)
+        (alert,) = await alerts()
+        assert alert.message_id == _REPORT and alert.delivery_failed
+    finally:
+        await context.close()
 
 
 async def test_a_failed_send_is_the_input_of_the_inference_it_wakes(

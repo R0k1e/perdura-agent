@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.channel import SentMessageDelivery, SentMessageDeliveryState
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, context_endpoint_id
@@ -23,6 +24,7 @@ from perdura.kernel.context.context_tail import fact_entry_id
 from perdura.kernel.context.entry_text import entry_showing
 from perdura.kernel.context.rows import (
     ENDPOINT,
+    INFERENCE,
     MESSAGE,
     OPERATION,
     ContextTransaction,
@@ -32,8 +34,7 @@ from perdura.kernel.context.section_rows import append_to_tail
 from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.delivery.notices import notice_of, refused_before_inbound
 from perdura.kernel.delivery.sends import Send, send_of
-from perdura.kernel.inbox.claims import receive_own_fact
-from perdura.kernel.inbox.damaged_inputs import sound_inputs
+from perdura.kernel.inbox.claims import receive_own_fact, sound_input
 from perdura.kernel.messaging.rows import RowReader, row_key
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallEnded
 from perdura.primitive.identities import EndpointId, MessageId
@@ -97,25 +98,55 @@ def sends_of(rows: RowReader, message_id: MessageId) -> tuple[Send, ...]:
 
 
 def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
-    """Each send that failed and whose end the Agent has not read, oldest first.
+    """Failed sends left to the person, oldest first."""
 
-    An end the Agent is told of is unread until its input is claimed. Nobody
-    but the person reads any other: a card, or what a retired Run sent.
-    """
-
-    unread = {
-        send.operation.operation_id: send
-        for entry in sound_inputs(rows, "unclaimed")
-        if (send := ended_send(rows, entry.name, entry.body)) is not None
-        and not send.delivered
-    }
-    for operation in rows.where(OPERATION, "failed_unread", "1"):
-        send = send_of(operation)
-        if send is not None and not _is_told(rows, send):
-            unread[operation.operation_id] = send
     return tuple(
-        sorted(unread.values(), key=lambda send: float(send.operation.terminal_at or 0))
+        sorted(
+            (
+                send
+                for operation in rows.where(OPERATION, "failed_unread", "1")
+                if (send := send_of(operation)) is not None
+                and _needs_attention(rows, send)
+            ),
+            key=lambda send: float(send.operation.terminal_at or 0),
+        )
     )
+
+
+def _needs_attention(rows: RowReader, send: Send) -> bool:
+    if not _is_told(rows, send):
+        return True
+    end = send.operation.terminal_message_id
+    notice = None if end is None else sound_input(rows, end)
+    if notice is None or notice.claimed_by is None:
+        return False
+    reader = notice.claimed_by
+    if reader.kind is not InputClaimKind.INFERENCE:
+        return False
+    inference = rows.sound_row(INFERENCE, reader.consumer_id)
+    if (
+        inference is None
+        or inference.lifecycle is None
+        or inference.lifecycle.settled_at is None
+    ):
+        return False
+    message = rows.get(MESSAGE, str(send.message_id))
+    if message is None:
+        return False
+    recipients = set(_recipients(send.delivery))
+    for later in reversed(
+        rows.where(
+            MESSAGE, "sender", row_key(message.channel_id, message.sender_endpoint_id)
+        )
+    ):
+        if later.message_id == send.message_id:
+            break
+        if any(
+            not recipients.isdisjoint(_recipients(retry.delivery))
+            for retry in sends_of(rows, later.message_id)
+        ):
+            return False
+    return True
 
 
 def shown_on_dashboard(rows: RowReader, message_id: MessageId) -> bool:
