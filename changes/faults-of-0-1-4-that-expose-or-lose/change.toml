@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "faults-of-0-1-4-that-expose-or-lose"
+
+[change.source]
+kind = "human_direction"
+summary = "Work on the next version found faults that version 0.1.4 also has: access from the internet that stays open, secrets that leave unmasked, and messages, waits and commands that are lost without a word."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-28
+statement = "On 2026-12-28 the coordinating Agent, not the owner, asked for a fix release of 0.1.4 to be prepared on its own branch. Nothing here is approved for pushing, tagging, merging or releasing; that approval is still to be given."
+
+[change.contract]
+version = 1
+approved_base = "b3077220f66d1c591f11afe37a3d3dac3a27e76a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Each fault of the list that is reproduced on 0.1.4 and needs only a small repair no longer occurs."
+acceptance = ["Every repaired fault has a test that fails on 0.1.4 and passes with its repair.", "A fault that does not reproduce, or that needs more than a small repair, is left as it is and reported."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An Instance used by the fixed version stays readable by the versions that read one of 0.1.4."
+acceptance = ["No repair changes a stored format."]
+
+[change.contract.autonomy]
+allowed = ["Choose the smallest repair for each fault", "Leave a fault out and report why"]
+requires_confirmation = ["Changing a stored format", "Pushing, tagging, merging or releasing"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "For each fault, write a test that fails on 0.1.4, make the smallest repair, and commit both together."
