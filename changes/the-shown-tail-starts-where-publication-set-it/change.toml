@@ -70,3 +70,8 @@ action = "Keep the frozen beginning on Maintenance pages, identify each input ch
 id = "STEP-009"
 requirements = ["REQ-001"]
 action = "Show final failures through attention, completion and the message's delivery, including work continued after Maintenance. Check the receiving Context and its delegator across restarts."
+
+[[change.execution.steps]]
+id = "STEP-010"
+requirements = ["REQ-001"]
+action = "Send contributed state by section changes and show the status counts of flat Handle containers."

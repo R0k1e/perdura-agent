@@ -14,6 +14,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlane,
     AgentDataPlaneContext,
     AgentDataPlaneContribution,
+    SectionPlacement,
     TimezonePolicy,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
@@ -265,5 +266,62 @@ async def test_claims_returning_to_the_first_channel_name_it(tmp_path: Path) -> 
             b,
             a,
         ]
+    finally:
+        await context.close()
+
+
+async def test_state_contributions_change_with_their_own_section(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        admission = await context.answers(await context.hears("Read the notes"))
+
+        async def render(*bodies: str) -> RenderedInference:
+            facts = InferenceFacts(
+                plane=AgentDataPlane(
+                    context=AgentDataPlaneContext(
+                        context_id=context.store.context_id, instructions="Read"
+                    ),
+                    skills=(),
+                    timezone_policy=TimezonePolicy(),
+                    contributions=tuple(
+                        AgentDataPlaneContribution(
+                            kind=kind,
+                            title=title,
+                            owner="notes",
+                            body=body,
+                            placement=SectionPlacement.STATE,
+                        )
+                        for (kind, title), body in zip(
+                            (
+                                ("memory_index", "Memory Index"),
+                                ("inventory", "Inventory"),
+                            ),
+                            bodies,
+                            strict=False,
+                        )
+                    ),
+                )
+            )
+            return await _rendered(context, admission, facts=facts)
+
+        first = await render("First note", "Unchanged inventory")
+        assert "First note" in _tail(first)
+        assert "Unchanged inventory" in _tail(first)
+        await context.store.step(
+            lambda tx: tx.put(
+                sections_head(tx).model_copy(update={"prefix": first.sending.prefix})
+            )
+        )
+        same = await render("First note", "Unchanged inventory")
+        assert _tail(same) == _tail(first)
+        assert "First note" not in _volatile(same)
+        changed = await render("Second note", "Unchanged inventory")
+        assert _tail(changed).startswith(_tail(first))
+        assert "Second note" in _tail(changed)
+        assert _tail(changed).count("Unchanged inventory") == 1
+        assert "Inventory" in _tail(await render("Second note")).partition("update]")[2]
+        assert "withdrawn" in _tail(await render("Second note"))
     finally:
         await context.close()

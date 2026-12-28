@@ -67,6 +67,7 @@ from perdura.kernel.context.rows import (
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
+    handle_container_tallies,
     render_functions_section,
     render_handles_section,
     render_variables_section,
@@ -639,6 +640,16 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         )
         if text:
             entries.append(_entry(f"handle:{handle.public_path}", HANDLE_KIND, text))
+    for tally in handle_container_tallies(
+        observation.handles, observation.flat_handle_container_public_paths
+    ):
+        entries.append(
+            _entry(
+                f"handle:{tally.public_path}",
+                HANDLE_KIND,
+                render_handles_section((), container_tallies=(tally,)),
+            )
+        )
     used = 0
     for index, variable in enumerate(observation.variables):
         single = AgentDataPlaneNamespaceObservation.model_validate(

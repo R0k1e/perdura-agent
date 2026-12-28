@@ -658,6 +658,9 @@ def render_inference_prompt(
         None if last_turn is None else last_turn.model_id, execution.admission.model_id
     )
     standing_parts = tuple(item.section for item in contributed if _is_standing(item))
+    contributed_state = tuple(
+        item.section for item in contributed if not _is_standing(item)
+    )
     contributed_standing = SEGMENT_SEPARATOR.join(
         part.render() for part in standing_parts
     )
@@ -712,14 +715,17 @@ def render_inference_prompt(
         else ""
     )
     anchor = None if head.prefix is None or head.refresh else head.prefix.state
-    state_text = (
-        anchor
-        if anchor is not None
-        else _section(
-            "Current state",
-            _render_state(entries_within(state, half_budget, place="me.context.state")),
+
+    def snapshot_state(room: int | None) -> str:
+        body = _render_state(entries_within(state, room, place="me.context.state"))
+        return SEGMENT_SEPARATOR.join(
+            (
+                _section("Current state", body),
+                *(part.render() for part in contributed_state),
+            )
         )
-    )
+
+    state_text = anchor if anchor is not None else snapshot_state(half_budget)
     step = _continued_step(rows, named.continued, tail)
     about = (*named.entries.values(), *step)
     asked = sum(len(entry.text) for entry in about)
@@ -775,11 +781,6 @@ def render_inference_prompt(
                 render_data_plane_sections((changed_model,), describe=False)
                 if changed_model is not None
                 else "",
-                SEGMENT_SEPARATOR.join(
-                    item.section.render()
-                    for item in contributed
-                    if not _is_standing(item)
-                ),
                 "" if now is None else _now_text(now, facts),
                 input_text,
             ),
@@ -853,6 +854,7 @@ def render_inference_prompt(
         standing,
         history,
         state,
+        contributed_state,
         state_text,
         (
             catalog,
@@ -1088,13 +1090,20 @@ def _freeze(
     standing: str,
     history: str,
     state: tuple[ContextEntry, ...],
+    contributed_state: tuple[PromptSection, ...],
     state_text: str,
     sections: tuple[PromptSection, ...],
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
     current = PromptSection(
         "Current state",
-        tuple(PromptEntry(name=e.id, text=_render_state((e,))) for e in state),
+        (
+            *(PromptEntry(name=e.id, text=_render_state((e,))) for e in state),
+            *(
+                PromptEntry(name=name, text=text)
+                for name, text in named_entries(contributed_state).items()
+            ),
+        ),
     )
     parts = named_entries((*sections, current))
     if previous is None or view.head.refresh:

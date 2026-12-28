@@ -407,6 +407,8 @@ async def test_a_list_of_handles_is_stated_once_for_the_list(
 
     # The list has one row and no element has one of its own.
     stated = list_rows["untouched-6"]
-    assert len(stated) == 1, stated
-    assert stated[0].startswith("batch:"), stated
+    assert len(stated) == 2, stated
+    assert stated[1].startswith("batch:"), stated
+    assert "handles=2" in stated[0]
+    assert "succeeded=2" in stated[0]
     assert not any(name.startswith("batch[") for name in rows["untouched-6"])
