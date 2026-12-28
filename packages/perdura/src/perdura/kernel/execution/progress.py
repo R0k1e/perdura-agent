@@ -68,7 +68,7 @@ def code_run_observation_digest(
     failed: bool,
     exception_type: str | None,
     failed_line: int | None,
-    printed: str,
+    printed_sha256: str | None,
     value_excerpt: str | None,
     inputs_digest: str,
     operations: tuple[OperationRecord, ...],
@@ -88,18 +88,18 @@ def code_run_observation_digest(
     if failed:
         observation["failure"] = [exception_type, failed_line]
     else:
-        observation["printed"] = text_sha256(printed)
+        observation["printed"] = printed_sha256
         observation["value"] = value_excerpt
     return text_sha256(json.dumps(observation, sort_keys=True, default=str))
 
 
 def code_run_state_changed(
-    *, succeeded: bool, namespace_written: bool, operations: tuple[OperationRecord, ...]
+    *, succeeded: bool, namespace_changed: bool, operations: tuple[OperationRecord, ...]
 ) -> bool:
-    """A successful write Operation, or names assigned by a completed CodeRun."""
+    """A successful write Operation or a change in the completed namespace."""
 
     return (
-        (succeeded and namespace_written)
+        (succeeded and namespace_changed)
         or captured_file_changes(operations)
         or any(
             operation.outcome is OperationOutcome.SUCCEEDED

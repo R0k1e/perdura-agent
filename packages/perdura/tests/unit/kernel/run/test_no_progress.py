@@ -5,7 +5,7 @@ from __future__ import annotations
 from helpers.conversation_rows import code_call
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.kernel.execution.models import StepProgress
+from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.progress import (
     code_run_observation_digest,
     execution_progress,
@@ -114,7 +114,7 @@ def _empty_result_digest(*dates: str, code: str = "pass", inputs: str = "none") 
         failed=False,
         exception_type=None,
         failed_line=None,
-        printed="",
+        printed_sha256=text_sha256(""),
         value_excerpt=None,
         inputs_digest=inputs,
         operations=tuple(
@@ -193,7 +193,7 @@ def _failure_digest(
         failed=True,
         exception_type=exception_type,
         failed_line=line,
-        printed=printed,
+        printed_sha256=text_sha256(printed),
         value_excerpt=None,
         inputs_digest="none",
         operations=(),

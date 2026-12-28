@@ -377,7 +377,9 @@ never restores Python stacks.
 
 A settlement makes progress when it consumed new input, changed state (a
 changed file, a successful mutating Operation, or, on success, a changed
-namespace) or observed something new. A failure is judged by what it did,
+namespace) or observed something new. Namespace changes compare values,
+ignoring assignment stamps. An observation includes the full stdout and
+stderr of the CodeRun, hashed before display truncation. A failure is judged by what it did,
 never by the values it left: the same code, failure category and location,
 and requests are the same failure, and dynamic exception text is not
 progress. Chains are counted per submitting inference. At the ceiling

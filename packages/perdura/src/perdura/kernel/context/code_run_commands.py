@@ -276,7 +276,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         if operation.request.name not in {TOOL_OUTCOME_SYSCALL, FILE_READ_OPERATION}
     )
     changed_work = _changed_work(tx, operations)
-    fact = _settlement(tx, data, submission, operations, ended)
+    fact, observed = _settlement(tx, data, submission, operations, ended)
     _record_files(tx, fact, data)
     fact = _apply_context_edit(tx, data, fact, submission)
     settled = CodeRunSettled(code_run_id=claim.code_run_id)
@@ -288,7 +288,6 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
         source=data.source,
     )
     tx.index_values(fact)
-    observed = _observed_namespace(tx, data, fact, submission)
     _commit_namespace(tx, data, fact, submission)
     tx.delete(claim)
     tx.put(fact.current_projection())
@@ -480,7 +479,7 @@ def _settlement(
     submission: CodeRunSubmission,
     operations: tuple[NativeOperationRecord, ...],
     ended_with_it: frozenset[OperationId],
-) -> CodeRunSettlement:
+) -> tuple[CodeRunSettlement, _ObservedNamespace | None]:
     """What the code reported, with everything the Context decides about it."""
 
     origin = submission.inference_origin
@@ -510,7 +509,8 @@ def _settlement(
         }
     )
     fact = with_refusals(_ended_by_change(tx, fact), operations)
-    chain, progress = _progress(tx, submission, fact, operations)
+    observed = _observed_namespace(tx, data, fact, submission)
+    chain, progress = _progress(tx, submission, fact, operations, observed)
     limited = submission.unreadable is not None or (
         submission.subscription_id is not None and _effect_unknown(fact, operations)
         if progress is None
@@ -519,7 +519,7 @@ def _settlement(
     # An Inference that ended, or stopped waiting, leaves the result to wake
     # the Agent as background code does.
     inline = data.awaited and _still_awaits(tx, submission, admission)
-    return fact.model_copy(
+    settled = fact.model_copy(
         update={
             "progress_chain": chain,
             "progress": progress,
@@ -530,6 +530,7 @@ def _settlement(
             ),
         }
     )
+    return settled, observed
 
 
 def _unread_answers(
@@ -598,6 +599,7 @@ def _progress(
     submission: CodeRunSubmission,
     fact: CodeRunSettlement,
     operations: tuple[NativeOperationRecord, ...],
+    observed: _ObservedNamespace | None,
 ) -> tuple[str | None, StepProgress | None]:
     """What this code counts progress on, and whether it made any."""
 
@@ -619,8 +621,7 @@ def _progress(
         new_input=False,
         state_changed=code_run_state_changed(
             succeeded=succeeded,
-            namespace_written=fact.namespace_commit is not None
-            and bool(submission.write_names),
+            namespace_changed=observed is not None and observed.counts.changed,
             operations=operations,
         ),
         observation_digest=code_run_observation_digest(
@@ -629,7 +630,7 @@ def _progress(
             failed=not succeeded,
             exception_type=fact.exception_type,
             failed_line=None if fact.stopped_at is None else fact.stopped_at.line,
-            printed=fact.stdout_tail + fact.stderr_tail,
+            printed_sha256=fact.printed_sha256,
             value_excerpt=fact.value_excerpt,
             inputs_digest=text_sha256(submission.inputs.model_dump_json()),
             operations=operations,

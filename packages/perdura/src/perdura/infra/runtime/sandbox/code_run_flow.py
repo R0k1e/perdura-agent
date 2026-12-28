@@ -34,6 +34,7 @@ import types
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from hashlib import sha256
 from operator import attrgetter
 from pathlib import Path
 from typing import IO, Any, Protocol, Unpack, runtime_checkable
@@ -158,6 +159,7 @@ class _TailBuffer(io.TextIOBase):
         spool_place: str = "",
     ) -> None:
         self._limit = limit
+        self._digest = sha256()
         self._text = ""
         self._omitted = 0
         self._spool_path = spool_path
@@ -177,8 +179,12 @@ class _TailBuffer(io.TextIOBase):
             if self._file is not None:
                 self._file.write(text)
         self._omitted += max(0, len(combined) - self._limit)
+        self._digest.update(text.encode("utf-8", errors="surrogatepass"))
         self._text = combined[-self._limit :]
         return len(text)
+
+    def digest(self) -> bytes:
+        return self._digest.digest()
 
     @property
     def text(self) -> str:
@@ -233,6 +239,9 @@ class CodeRunTask(ContextHolder):
     context: CodeRunContext | None = None
     # The MCP servers it connects before its code, by the Handle name.
     connect_mcp: Mapping[str, str] = field(default_factory=dict)
+
+    def printed_sha256(self) -> str:
+        return sha256(self.stdout.digest() + self.stderr.digest()).hexdigest()
 
     def release_task(self, task: asyncio.Task[object]) -> None:
         self.tasks.discard(task)
@@ -607,6 +616,7 @@ def _report_unstarted(host: CodeRunHost, run: CodeRunTask, task: asyncio.Task) -
             "file_writes": [],
             "stdout_tail": "",
             "stderr_tail": "",
+            "printed_sha256": run.printed_sha256(),
         },
     )
 
@@ -1028,6 +1038,7 @@ async def _run(
     report["stdout_tail"] = run.stdout.text
     run.stdout.release()
     report["stderr_tail"] = run.stderr.text
+    report["printed_sha256"] = run.printed_sha256()
     ctx.last_settled_code_run = StepId(run.token)
     write_msg(ctx, report)
 

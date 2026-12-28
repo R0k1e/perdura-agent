@@ -42,6 +42,10 @@ class StepNamespaceChangeCounts(BaseModel):
     functions: Annotated[int, Field(ge=0)]
     handles: Annotated[int, Field(ge=0)]
 
+    @property
+    def changed(self) -> bool:
+        return bool(self.variables or self.functions or self.handles)
+
 
 class StepNamespaceHandleState(BaseModel):
     """Message-safe representation of one post-execution Handle state."""

@@ -235,6 +235,7 @@ def ended_with_result(
         else CodeRunStopPoint(line=line, text=_source_line(code, line)),
         stdout_tail=result.stdout_tail,
         stderr_tail=result.stderr_tail,
+        printed_sha256=result.printed_sha256,
         context_edit=edit,
         context_notes=notes,
         source_reads=result.source_reads,

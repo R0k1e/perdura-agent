@@ -48,9 +48,18 @@ _DIFFERENT_FAILURES = (
     execute_python_turn("Trying another approach.", "[][0]"),
 )
 
+_CHANGING_HEADER = (
+    "print(__import__('time').time_ns(), 'x' * 5000, file=__import__('sys').stderr)\n3"
+)
+_REPEATED_OUTPUT = "print('x' * 5000)\n3"
+_EQUAL_ASSIGNMENT = "x = 1\n3"
+
 _NATIVE_FIXED_PROGRAMS = frozenset(
     {
         "3",
+        _CHANGING_HEADER,
+        _REPEATED_OUTPUT,
+        _EQUAL_ASSIGNMENT,
         "# same calculation\n3",
         "3 # again",
         "1 + 2",
@@ -89,6 +98,9 @@ def _native_fixture_turn(program: str, *, title: str):
     ("programs", "streaks"),
     [
         pytest.param(("3", "3", "3", "3"), (0, 1, 2, 3), id="repeated"),
+        pytest.param((_EQUAL_ASSIGNMENT,) * 4, (0, 1, 2, 3), id="equal-assignment"),
+        pytest.param((_CHANGING_HEADER,) * 4, (0, 0, 0, 0), id="changing-header"),
+        pytest.param((_REPEATED_OUTPUT,) * 4, (0, 1, 2, 3), id="same-spooled-output"),
         pytest.param(
             ("3", "# same calculation\n3", "3 # again", "3"),
             (0, 1, 2, 3),

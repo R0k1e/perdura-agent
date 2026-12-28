@@ -108,6 +108,7 @@ class SandboxCodeRunResult:
     decision: CodeDecisionRequest | None
     stdout_tail: str
     stderr_tail: str
+    printed_sha256: str
     file_writes: tuple[CapturedFileWrite, ...]
     file_reads: tuple[CapturedFileRead, ...] = ()
     # The versions of the files this code read and has not reported yet.
@@ -174,6 +175,7 @@ def parse_code_run_result(
         ),
         stdout_tail=str(msg.get("stdout_tail") or "")[-OUTPUT_TAIL_CHARS:],
         stderr_tail=str(msg.get("stderr_tail") or "")[-OUTPUT_TAIL_CHARS:],
+        printed_sha256=str(msg["printed_sha256"]),
         file_writes=tuple(
             CapturedFileWrite.model_validate(item) for item in raw_writes
         ),

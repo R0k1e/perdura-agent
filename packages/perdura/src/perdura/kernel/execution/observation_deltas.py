@@ -189,7 +189,6 @@ def _functions_differ(
         current.signature != previous.signature
         or current.documentation_summary != previous.documentation_summary
         or current.is_coroutine != previous.is_coroutine
-        or current.last_modified_step_id != previous.last_modified_step_id
     )
 
 

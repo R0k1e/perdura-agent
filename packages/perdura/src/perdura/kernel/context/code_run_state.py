@@ -628,6 +628,9 @@ class CodeRunSettlement(BaseModel):
     )
     stdout_tail: str = Field(default="", max_length=OUTPUT_TAIL_CHARS)
     stderr_tail: str = Field(default="", max_length=OUTPUT_TAIL_CHARS)
+    printed_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     traceback: str | None = Field(default=None, max_length=TRACEBACK_CHARS)
     exception_type: str | None = None
     stopped_at: CodeRunStopPoint | None = None
