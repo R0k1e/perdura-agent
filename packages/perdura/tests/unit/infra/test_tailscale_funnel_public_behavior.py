@@ -67,7 +67,10 @@ def test_status_parser_rejects_conflicting_https_mapping() -> None:
     payload = json.loads(_status_json(8765, proxy="http://127.0.0.1:9999"))
     status = parse_funnel_status(payload, TailscaleFunnelTarget(port=8765))
     assert status == TailscaleFunnelStatus(
-        conflict=True, enabled=False, conflicting_targets=("http://127.0.0.1:9999",)
+        conflict=True,
+        enabled=False,
+        public_conflict=True,
+        conflicting_targets=("http://127.0.0.1:9999",),
     )
 
 
@@ -160,6 +163,7 @@ async def test_controller_enable_returns_funnel_authorization_url() -> None:
     state = await controller.enable()
 
     assert state == TailscaleFunnelState(
+        mapping="unknown",
         authorization_url="https://login.tailscale.com/a/funnel",
     )
 
@@ -198,6 +202,7 @@ async def test_controller_enable_retries_after_funnel_authorization() -> None:
 
     assert pending.authorization_url == "https://login.tailscale.com/a/funnel"
     assert enabled == TailscaleFunnelState(
+        mapping="open",
         enabled=True,
         remote_url=f"https://{_HOST}:8443/dashboard/ui",
     )
@@ -237,6 +242,7 @@ async def test_controller_refresh_reports_enabled_exact_mapping() -> None:
     )
 
     assert await controller.refresh() == TailscaleFunnelState(
+        mapping="open",
         enabled=True,
         remote_url=f"https://{_HOST}:8443/dashboard/ui",
     )
@@ -255,6 +261,7 @@ async def test_controller_refresh_holds_qr_until_origin_answers() -> None:
     )
 
     assert await controller.refresh() == TailscaleFunnelState(
+        mapping="open",
         remote_url=f"https://{_HOST}:8443/dashboard/ui",
         failure=RemoteAccessReason(kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY),
     )
@@ -275,6 +282,7 @@ async def test_controller_refresh_reports_conflict_without_mutating_external_sta
     )
 
     assert await controller.refresh() == TailscaleFunnelState(
+        mapping="unknown",
         failure=RemoteAccessReason(
             kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT,
             detail="HTTPS port 8443: http://127.0.0.1:9999",
@@ -295,6 +303,7 @@ async def test_controller_refresh_reports_cli_failure() -> None:
     )
 
     assert await controller.refresh() == TailscaleFunnelState(
+        mapping="unknown",
         failure=RemoteAccessReason(
             kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
             detail="tailscale daemon unavailable",
@@ -337,6 +346,7 @@ async def test_controller_refresh_reports_non_object_status_json() -> None:
     )
 
     assert await controller.refresh() == TailscaleFunnelState(
+        mapping="unknown",
         failure=RemoteAccessReason(
             kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
         ),

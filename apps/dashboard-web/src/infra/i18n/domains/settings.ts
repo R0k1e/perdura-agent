@@ -239,6 +239,7 @@ export const settings = {
         funnelOriginTimeout: "The public address did not become ready. Check your connection and try again.",
       },
       maybePublic: "This computer may still be reachable from the internet. Choose Local only to try to close access, then select Re-check.",
+      publicUnconfirmed: "This computer may still be reachable from the internet. Check the mapping in Tailscale, then select Re-check.",
       connectAnotherDevice: "Connect a new device",
       openDashboardQr: "Open Perdura Dashboard",
       pairingCodeLabel: "Code {code}",

@@ -10,6 +10,7 @@ import anyio
 import httpx
 from loguru import logger
 from perdura.contracts.dashboard.backend import (
+    FunnelMapping,
     RemoteAccessReason,
     RemoteAccessReasonKind,
 )
@@ -44,6 +45,7 @@ class TailscaleFunnelStatus(BaseModel):
     enabled: bool
     host: str | None = None
     conflicting_targets: tuple[str, ...] = ()
+    public_conflict: bool = False
 
     @property
     def dashboard_url(self) -> str | None:
@@ -65,6 +67,7 @@ class TailscaleFunnelState(BaseModel):
     remote_url: str | None = None
     authorization_url: str | None = None
     failure: RemoteAccessReason | None = None
+    mapping: FunnelMapping = "closed"
 
 
 class TailscaleFunnelLifecycle:
@@ -199,17 +202,25 @@ def parse_funnel_status(
     forward = listener.get("TCPForward")
     if isinstance(forward, str):
         conflicting_targets.add(forward)
+    own_host = next(
+        (
+            _hostname(key)
+            for key, value in endpoints.items()
+            if allow.get(key) is True and expected in _proxies(value)
+        ),
+        None,
+    )
     if conflicting_targets:
         return TailscaleFunnelStatus(
             conflict=True,
-            enabled=False,
+            enabled=own_host is not None,
             conflicting_targets=tuple(sorted(conflicting_targets)),
+            public_conflict=any(
+                flag and _hostname(key) is not None for key, flag in allow.items()
+            ),
         )
-    for key, value in endpoints.items():
-        if allow.get(key) is True and expected in _proxies(value):
-            return TailscaleFunnelStatus(
-                conflict=False, enabled=True, host=_hostname(key)
-            )
+    if own_host is not None:
+        return TailscaleFunnelStatus(conflict=False, enabled=True, host=own_host)
     return TailscaleFunnelStatus(conflict=False, enabled=False)
 
 
@@ -260,7 +271,9 @@ class TailscaleFunnelController:
         authorization_url = self._authorization_url_from_output(stdout, stderr)
         if authorization_url is not None:
             self._lifecycle.mark("approval-required")
-            self._state = TailscaleFunnelState(authorization_url=authorization_url)
+            self._state = TailscaleFunnelState(
+                mapping="unknown", authorization_url=authorization_url
+            )
             return self._state
         self._lifecycle.mark("failed")
         logger.warning(
@@ -270,10 +283,11 @@ class TailscaleFunnelController:
             f"stdout={stdout!r} stderr={stderr!r}"
         )
         self._state = TailscaleFunnelState(
+            mapping="unknown",
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
                 detail=stderr.strip() or None,
-            )
+            ),
         )
         return self._state
 
@@ -284,6 +298,7 @@ class TailscaleFunnelController:
     def _unconfirmed(self, stderr: str) -> TailscaleFunnelState:
         self._lifecycle.mark("unavailable")
         self._state = TailscaleFunnelState(
+            mapping="unknown",
             authorization_url=self._state.authorization_url,
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
@@ -306,6 +321,7 @@ class TailscaleFunnelController:
         except ValueError as exc:
             self._lifecycle.mark("failed")
             self._state = TailscaleFunnelState(
+                mapping="unknown",
                 authorization_url=self._state.authorization_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
@@ -316,13 +332,18 @@ class TailscaleFunnelController:
         if status.conflict:
             self._lifecycle.mark("conflict")
             self._state = TailscaleFunnelState(
+                mapping="open"
+                if status.enabled
+                else "unknown"
+                if status.public_conflict
+                else "closed",
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT,
                     detail=(
                         f"HTTPS port {TAILSCALE_FUNNEL_PORT}: "
                         + ", ".join(status.conflicting_targets)
                     ),
-                )
+                ),
             )
             return self._state
         if not status.enabled or status.origin_url is None:
@@ -336,7 +357,9 @@ class TailscaleFunnelController:
             return self._state
         # Admit the configured authority so its own HTTPS readiness request can
         # reach the Host. QR publication still requires a successful probe.
-        self._state = TailscaleFunnelState(remote_url=status.dashboard_url)
+        self._state = TailscaleFunnelState(
+            mapping="open", remote_url=status.dashboard_url
+        )
         if self._origin_wait_started is None:
             self._origin_wait_started = monotonic()
         if not await self._origin_probe(status.origin_url):
@@ -345,6 +368,7 @@ class TailscaleFunnelController:
             )
             self._lifecycle.mark("failed" if timed_out else "opening")
             self._state = TailscaleFunnelState(
+                mapping="open",
                 remote_url=status.dashboard_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT
@@ -354,6 +378,7 @@ class TailscaleFunnelController:
             )
             return self._state
         self._state = TailscaleFunnelState(
+            mapping="open",
             enabled=True,
             remote_url=status.dashboard_url,
         )
@@ -365,7 +390,8 @@ class TailscaleFunnelController:
         async with self._observation_lock:
             self._origin_wait_started = None
             self._state = TailscaleFunnelState(
-                authorization_url=self._state.authorization_url
+                mapping=self._state.mapping,
+                authorization_url=self._state.authorization_url,
             )
             return await self._enable()
 
@@ -400,7 +426,7 @@ class TailscaleFunnelController:
 
     async def _disable(self) -> TailscaleFunnelState:
         current = await self._refresh()
-        if self._lifecycle.state == "conflict":
+        if self._lifecycle.state == "conflict" and current.mapping != "open":
             return current
         # The daemon observation can be unknown even when Funnel reports an empty map.
         # An explicit close still targets only this Host's mapping.
@@ -409,4 +435,5 @@ class TailscaleFunnelController:
         )
         if returncode != 0:
             return self._unconfirmed(stderr)
+        self._state = TailscaleFunnelState()
         return await self._refresh()

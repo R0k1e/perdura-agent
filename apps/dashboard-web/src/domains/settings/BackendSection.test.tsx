@@ -315,11 +315,11 @@ const WALKTHROUGH_CONTRACT: Readonly<
     setupCommand: null,
   },
   "approval-required": {
-    accountShown: true,
+    accountShown: false,
     hostOutput: null,
     loginHref: "https://login.tailscale.com/a/demo-authorization",
     nextStep: true,
-    nextStepBeforeChoice: false,
+    nextStepBeforeChoice: true,
     primaryKey: null,
     reasonKey: "settings.backendSection.access.reasons.funnelAuthorizationRequired",
     reasonIsFailure: false,
@@ -355,7 +355,7 @@ const WALKTHROUGH_CONTRACT: Readonly<
     setupCommand: null,
   },
   conflict: {
-    accountShown: true,
+    accountShown: false,
     hostOutput: null,
     loginHref: null,
     nextStep: true,
@@ -368,7 +368,7 @@ const WALKTHROUGH_CONTRACT: Readonly<
     setupCommand: null,
   },
   failed: {
-    accountShown: true,
+    accountShown: false,
     hostOutput: DEMO_SERVE_FAILURE_OUTPUT,
     loginHref: null,
     nextStep: true,
@@ -411,7 +411,9 @@ describe("BackendSection remote access phases", () => {
       // host itself forces it open.
       expect(nextStep(container) !== null).toBe(contract.nextStepBeforeChoice);
       await chooseRemote(container);
-      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("true");
+      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe(
+        String(accessView.mapping !== "unknown"),
+      );
       expect(nextStep(container) !== null).toBe(contract.nextStep);
 
       expect(container.querySelector(".settings-remote-guide") !== null).toBe(
@@ -458,13 +460,16 @@ describe("BackendSection remote access phases", () => {
         const neutralNotes = Array.from(
           nextStep(container)?.querySelectorAll<HTMLElement>(".settings-inline-note") ?? [],
         ).map((note) => note.textContent);
-        const failureNote = nextStep(container)?.querySelector(".failure-note__statement");
+        const failureNotes = Array.from(
+          nextStep(container)?.querySelectorAll(".failure-note__statement") ?? [],
+          (note) => note.textContent,
+        );
         if (contract.reasonIsFailure) {
-          expect(failureNote?.textContent).toBe(t(contract.reasonKey));
+          expect(failureNotes).toContain(t(contract.reasonKey));
           expect(neutralNotes).not.toContain(t(contract.reasonKey));
         } else {
           expect(neutralNotes[0]).toBe(t(contract.reasonKey));
-          expect(failureNote).toBeNull();
+          expect(failureNotes).not.toContain(t(contract.reasonKey));
         }
 
         expect(
@@ -525,10 +530,10 @@ describe("BackendSection remote access phases", () => {
     ["not running", DEMO_BACKEND_SECTIONS["daemon-not-running"].access, "local"],
     ["off", DEMO_BACKEND_SECTIONS.disabled.access, "local"],
     ["on", DEMO_BACKEND_SECTIONS.enabled.access, "remote"],
-    ["no answer", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, "unknown"],
-    ["status garbage", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable" }, "unknown"],
-    ["funnel error", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, "unknown"],
-    ["funnel garbage", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable" }, "unknown"],
+    ["no answer", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable", mapping: "unknown" }, "unknown"],
+    ["status garbage", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable", mapping: "unknown" }, "unknown"],
+    ["funnel error", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable", mapping: "unknown" }, "unknown"],
+    ["funnel garbage", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable", mapping: "unknown" }, "unknown"],
   ] as const)("shows the access scope and handles Local only when %s", async (_name, access, scope) => {
     accessView = access;
     disableRemoteAccess.mockResolvedValue(accessView);
@@ -544,6 +549,62 @@ describe("BackendSection remote access phases", () => {
     await act(async () => local.click());
     expect(disableRemoteAccess).toHaveBeenCalledTimes(scope === "local" ? 0 : 1);
     expect(enableRemoteAccess).not.toHaveBeenCalled();
+    await unmount();
+  });
+
+  it.each([
+    ["origin timeout", "funnel-origin-timeout", "open"],
+    ["failed command", "funnel-command-failed", "unknown"],
+    ["approval pending", "funnel-authorization-required", "unknown"],
+  ] as const)("offers both retry and closure during %s", async (_state, kind, mapping) => {
+    const access = {
+      ...DEMO_BACKEND_SECTIONS.failed.access,
+      phase: kind === "funnel-authorization-required" ? "approval-required" : "failed",
+      reason: { kind },
+      primary_action: "enable",
+      mapping,
+    } as const;
+    accessView = access;
+    disableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+    enableRemoteAccess.mockResolvedValue(access);
+    const { container, unmount } = await mountConnections();
+    const { local, remote } = scopeOptions(container);
+    expect(local.getAttribute("aria-pressed")).toBe("false");
+    expect(remote.getAttribute("aria-pressed")).toBe("false");
+    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.maybePublic"));
+    await act(async () => remote.click());
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.waitFor(
+        () => expect(scopeOptions(container).local.disabled).toBe(false),
+        untilObserved,
+      );
+    });
+    await act(async () => scopeOptions(container).local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+  });
+
+  it.each([
+    ["opening", DEMO_BACKEND_SECTIONS.opening.access, true, true],
+    ["mixed conflict", { ...DEMO_BACKEND_SECTIONS.conflict.access, mapping: "open", primary_action: "disable" }, false, true],
+    ["foreign conflict", DEMO_BACKEND_SECTIONS.conflict.access, false, false],
+    ["idle login with listener failure", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, false, true],
+  ] as const)("keeps the possible exposure visible during %s", async (_state, access, selected, canClose) => {
+    accessView = access;
+    disableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+    const { container, unmount } = await mountConnections();
+    const { local, remote } = scopeOptions(container);
+    expect(local.getAttribute("aria-pressed")).toBe("false");
+    expect(remote.getAttribute("aria-pressed")).toBe(String(selected));
+    expect(local.disabled).toBe(!canClose);
+    expect(nextStep(container)?.textContent).toContain(t(canClose
+      ? "settings.backendSection.access.maybePublic"
+      : "settings.backendSection.access.publicUnconfirmed"));
+    await act(async () => remote.click());
+    expect(enableRemoteAccess).not.toHaveBeenCalled();
+    await act(async () => local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(canClose ? 1 : 0);
     await unmount();
   });
 
