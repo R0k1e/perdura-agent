@@ -187,6 +187,5 @@ def _arguments(capture: CapturedFileWrite | CapturedFileRead) -> dict[str, JsonV
     return {
         "path": capture.path,
         "content_hash": capture.content_hash,
-        "structured": capture.structured,
         "byte_size": capture.byte_size,
     }

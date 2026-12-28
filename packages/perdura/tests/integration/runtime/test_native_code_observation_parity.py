@@ -493,45 +493,32 @@ pass""",
     assert "495" in warning
 
 
-async def test_only_parsed_data_reads_need_a_sample(
+async def test_input_warnings_follow_suffixes_even_for_large_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    inputs = {
-        "rates.json": '{"rates": [1, 2]}',
-        "rates.jsonl": '{"rate": 1}\n{"rate": 2}\n',
-        "rates.yaml": "rates:\n  box: 5\n",
-        "rates.toml": "[rates]\nbox = 5\n",
-        "rates.csv": 'unit,rate\n"box, small",5\n',
-        "rates.tsv": "unit\trate\nbox\t5\n",
-        "rates.xml": "<rates><box>5</box></rates>",
-    }
-    incidental = {
-        "note.txt": "Note: see below\nA short paragraph.\n",
-        "events.log": "12:00:01 INFO: started\n12:01:03 INFO: stopped\n",
-        "source.py": "x = 1\n",
-        "ragged.txt": "one,two\nthree,four,five\n",
-        "bad.txt": "<broken><node>\n",
-        "prose.txt": "Note: see below\n",
-        "sample.txt": "x = 1\n",
-        "fixture_module.py": "x = [1, 2]\n",
-    }
     script = (
         code_tool_turn(
-            "Read the inputs.",
-            """import sys
-sys.path.insert(0, str(me.workspace))
-import fixture_module
-assert fixture_module.x == [1, 2]
-for path in sorted(me.workspace.glob("*.txt")):
-    path.read_text()
-(me.workspace / "events.log").read_text()
-(me.workspace / "source.py").read_text()
+            "Read the large input.",
+            """import json
+payload = json.loads((me.workspace / "large.JSON").read_text())
+assert len(payload["data"]) == 1024 * 1024 - 11
 pass""",
         ),
         code_tool_turn(
-            "Read the data.",
-            """for path in sorted(me.workspace.glob("rates.*")):
-    path.read_text()
+            "Read source, notes and logs.",
+            """import sys
+sys.path.insert(0, str(me.workspace))
+import fixture_module
+assert fixture_module.x == 1
+for name in ("source.py", "note.md", "events.log"):
+    (me.workspace / name).read_text()
+pass""",
+        ),
+        code_tool_turn(
+            "Read the file I wrote.",
+            """own = me.workspace / "own.json"
+own.write_text('{"value": 42}')
+own.read_text()
 pass""",
         ),
         "Read.",
@@ -540,16 +527,18 @@ pass""",
         async with open_lane_host(tmp_path) as host:
             context = await permitted_workspace_context(host)
             folder = context_workspace_root(tmp_path, ContextId(context))
-            for name, content in (inputs | incidental).items():
-                (folder / name).write_text(content)
-            await converse(host, context, "Read the inputs")
-    first, second = map(_tool_result, inference.received_payloads[1:])
-    assert first["outcome"] == second["outcome"] == "succeeded"
-    assert not first.get("context")
-    assert isinstance(second["context"], list)
-    (warning,) = second["context"]
-    assert all(name in warning for name in sorted(inputs)[:5])
-    assert "2 more" in warning
+            large = folder / "large.JSON"
+            large.write_text('{"data":"' + "x" * (1024 * 1024 - 11) + '"}')
+            assert large.stat().st_size == 1024 * 1024
+            (folder / "fixture_module.py").write_text("x = 1\n")
+            for name in ("source.py", "note.md", "events.log"):
+                (folder / name).write_text('{"value": 42}')
+            await converse(host, context, "Read the files")
+    first, incidental, written = map(_tool_result, inference.received_payloads[1:])
+    assert all(item["outcome"] == "succeeded" for item in (first, incidental, written))
+    assert str(large) in json.dumps(first.get("context"))
+    assert not incidental.get("context")
+    assert not written.get("context")
 
 
 async def test_newly_hidden_runtime_names_give_a_working_remedy(

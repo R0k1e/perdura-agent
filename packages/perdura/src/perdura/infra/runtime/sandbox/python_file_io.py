@@ -362,12 +362,7 @@ class PythonFileIO:
                     read.get("content_hash"),
                     read.get("byte_size"),
                 )
-                structured = read.get("structured")
-                if (
-                    not isinstance(content_hash, str)
-                    or not isinstance(byte_size, int)
-                    or not isinstance(structured, bool)
-                ):
+                if not isinstance(content_hash, str) or not isinstance(byte_size, int):
                     raise RuntimeError(
                         "Host open returned invalid read-content evidence"
                     )
@@ -376,7 +371,6 @@ class PythonFileIO:
                     path=self.canonical(path),
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=structured,
                 )
             except BaseException:
                 file.close()

@@ -10,6 +10,7 @@ becomes an input when nobody received it.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from perdura.abi.context import ContextLifecycle
@@ -189,6 +190,9 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import clip_list
 
+STRUCTURED_INPUT_SUFFIXES = frozenset(
+    {".json", ".jsonl", ".yaml", ".yml", ".toml", ".csv", ".tsv", ".xml"}
+)
 UNSHOWN_STRUCTURED_INPUT_LIMIT = 5
 _FINISHED = frozenset({CodeRunOutcome.SUCCEEDED, CodeRunOutcome.NEEDS_DECISION})
 
@@ -746,7 +750,7 @@ def _unshown_inputs(
     """A read grounds a write, but only showing or writing the bytes supplies a sample."""
     paths: dict[str, None] = {}
     for read in captures.reads:
-        if not read.structured:
+        if PurePosixPath(read.path).suffix.lower() not in STRUCTURED_INPUT_SUFFIXES:
             continue
         version = GroundedWriteVersion(path=read.path, sha256=read.content_hash)
         known = tx.get(

@@ -15,13 +15,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import IO
 
-from perdura.abi.execution.file_read_capture import looks_structured
 from perdura.primitive.hash import sha256_hex_bytes
 
 RealOpen = Callable[..., IO[bytes]]
 
 
-def capture_file_read(path: str, *, real_open: RealOpen) -> tuple[str, int, bool]:
+def capture_file_read(path: str, *, real_open: RealOpen) -> tuple[str, int]:
     """Read one path's whole-file bytes once: (sha256 hex digest, byte size).
 
     Takes the caller's *real* (pre-patch) `open`, mirroring
@@ -41,7 +40,7 @@ def capture_file_read(path: str, *, real_open: RealOpen) -> tuple[str, int, bool
         raw = handle.read()
     finally:
         handle.close()
-    return sha256_hex_bytes(raw), len(raw), looks_structured(raw)
+    return sha256_hex_bytes(raw), len(raw)
 
 
 __all__ = ["capture_file_read"]

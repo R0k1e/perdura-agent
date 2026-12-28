@@ -784,7 +784,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
         """
         return self.write_capture_active()
 
-    def capture_read_content(self, path: str) -> tuple[str, int, bool] | None:
+    def capture_read_content(self, path: str) -> tuple[str, int] | None:
         """Whole-file bytes at `path`: (sha256 hex digest, byte size), read once.
 
         Reuses the exact same pre-patch `open` reference write capture
@@ -808,7 +808,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         path: str,
         content_hash: str,
         byte_size: int,
-        structured: bool,
     ) -> OperationId:
         """Ledger one completed read.
 
@@ -825,7 +824,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
                 path=path,
                 content_hash=content_hash,
                 byte_size=byte_size,
-                structured=structured,
             )
         )
         self.register_grounded_write_grant(path=path, sha256=content_hash)

@@ -21,7 +21,6 @@ from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
 )
 from perdura.abi.execution.file_io import FileIOAction, FileIORequest
-from perdura.abi.execution.file_read_capture import looks_structured
 from perdura.abi.execution.file_write_capture import WriteContentCaptureStatus
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
 from perdura.abi.execution.sandbox_policy import (
@@ -738,7 +737,6 @@ class HostFileIO:
                     raw = existing.read_bytes(route, limit=sys.maxsize)
                     read = {
                         "content_hash": sha256_hex_bytes(raw),
-                        "structured": looks_structured(raw),
                         "byte_size": len(raw),
                     }
                 self._next += 1

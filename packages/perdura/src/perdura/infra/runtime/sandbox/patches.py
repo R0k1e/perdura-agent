@@ -865,13 +865,12 @@ def _build_patch_open(
             # identically regardless of path.
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
-                content_hash, byte_size, structured = captured
+                content_hash, byte_size = captured
                 ctx.record_captured_read(
                     op_name=FILE_READ_OP_OPEN_READ,
                     path=resolved,
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=structured,
                 )
         return real_open(
             resolved,
@@ -943,13 +942,12 @@ def _build_patch_fileio(
         elif not is_write and _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
-                content_hash, byte_size, structured = captured
+                content_hash, byte_size = captured
                 ctx.record_captured_read(
                     op_name=FILE_READ_OP_OPEN_READ,
                     path=resolved,
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=structured,
                 )
         return real_fileio(resolved, mode, closefd=closefd, opener=opener)
 
@@ -976,13 +974,12 @@ def _build_patch_open_code(
         if _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
-                content_hash, byte_size, _ = captured
+                content_hash, byte_size = captured
                 ctx.record_captured_read(
                     op_name=FILE_READ_OP_OPEN_READ,
                     path=resolved,
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=False,
                 )
         return real_open_code(resolved)
 
@@ -1235,13 +1232,12 @@ def _build_patch_os_open(
                 # content, so there is none to record.
                 captured = None
             if captured is not None:
-                content_hash, byte_size, structured = captured
+                content_hash, byte_size = captured
                 ctx.record_captured_read(
                     op_name=FILE_READ_OP_OPEN_READ,
                     path=resolved,
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=structured,
                 )
         if dir_fd is None:
             return real_os_open(path, flags, mode)
