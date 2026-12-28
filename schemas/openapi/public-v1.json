@@ -2255,11 +2255,7 @@
             "type": "integer"
           },
           "own_usage": {
-            "$ref": "#/components/schemas/UsageMetrics",
-            "default": {
-              "cost_basis": "none",
-              "total_cost": 0.0
-            }
+            "$ref": "#/components/schemas/UsageMetrics"
           },
           "question": {
             "anyOf": [
@@ -2307,11 +2303,7 @@
             "title": "Summary"
           },
           "usage": {
-            "$ref": "#/components/schemas/UsageMetrics",
-            "default": {
-              "cost_basis": "none",
-              "total_cost": 0.0
-            }
+            "$ref": "#/components/schemas/UsageMetrics"
           }
         },
         "required": [

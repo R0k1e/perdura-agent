@@ -67,8 +67,8 @@ class ContextCompletionView(BaseModel):
 
     context_id: ContextId
     stop: ContextStop | None = None
-    own_usage: UsageMetrics = UsageMetrics()
-    usage: UsageMetrics = UsageMetrics()
+    own_usage: UsageMetrics = Field(default_factory=UsageMetrics)
+    usage: UsageMetrics = Field(default_factory=UsageMetrics)
     model_calls: int = Field(default=0, ge=0)
     own_code_run_count: int = Field(default=0, ge=0)
     code_run_count: int = Field(default=0, ge=0)

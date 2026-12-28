@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
@@ -3171,9 +3171,7 @@ class ContextCompletionView(BaseModel):
     error: ContextFailureView | None = None
     model_calls: Annotated[int, Field(ge=0, title="Model Calls")] = 0
     own_code_run_count: Annotated[int, Field(ge=0, title="Own Code Run Count")] = 0
-    own_usage: Annotated[UsageMetrics, Field(validate_default=True)] = cast(
-        "UsageMetrics", {"cost_basis": "none", "total_cost": 0.0}
-    )
+    own_usage: UsageMetrics | None = None
     question: ContextOpenQuestion | None = None
     remaining: Annotated[
         list[ContextRemainingTrigger], Field(title="Remaining", validate_default=True)
@@ -3181,9 +3179,7 @@ class ContextCompletionView(BaseModel):
     retry_count: Annotated[int, Field(ge=0, title="Retry Count")] = 0
     stop: ContextStop | None = None
     summary: Annotated[str | None, Field(title="Summary")] = None
-    usage: Annotated[UsageMetrics, Field(validate_default=True)] = cast(
-        "UsageMetrics", {"cost_basis": "none", "total_cost": 0.0}
-    )
+    usage: UsageMetrics | None = None
 
 
 class EventFiredView(BaseModel):
