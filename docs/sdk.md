@@ -66,7 +66,7 @@ if __name__ == "__main__":
 With the Host running, execute it from the source checkout:
 
 ```bash
-uv run --no-sync python first_task.py --api-token-file "$(perdura api-token path)"
+uv run --no-sync python first_task.py --api-token-file "$(perdura api-token path | jq -r .path)"
 ```
 
 A transport failure arrives as the SDK's `Failure`. Read what the workspace
@@ -78,13 +78,13 @@ Every `/api/v1` request on loopback needs `Authorization: Bearer <token>`; the
 SDK attaches the token you pass to every request. Public `/api/v1` is not
 available through Tailscale Funnel.
 
-- `perdura api-token path` prints the path of the owner-only token file for
+- `perdura api-token path` prints a JSON object with the `path` of the owner-only token file for
   the selected instance.
   The remote CLI accepts `--api-token-file`.
 - Remote clients must get the token through a channel you control. Never put a
   token in a URL, log, trace or export.
 - `perdura api-token rotate` replaces the token while the Host runs and
-  invalidates the old one. SDK callers can use
+  invalidates the old one. It prints the same JSON object. SDK callers can use
   `await client.rotate_api_token(idempotency_key=...)`; it returns no
   credential, so read the new one from the token file and reconnect.
 

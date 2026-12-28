@@ -49,7 +49,7 @@ async def test_owner_can_locate_and_rotate_the_instance_api_token(
         return completed.stdout.decode()
 
     located = await command("path")
-    path = Path(located.strip())
+    path = Path(json.loads(located)["path"])
     first = path.read_text().strip()
     app = create_test_http_app(instance)
     async with app.router.lifespan_context(app), serve_http_app(app) as origin:
@@ -67,7 +67,7 @@ async def test_owner_can_locate_and_rotate_the_instance_api_token(
     assert len(first) >= 32
     assert len(second) >= 32
     assert first != second
-    assert located == rotated == f"{path}\n"
+    assert json.loads(located) == json.loads(rotated) == {"path": str(path)}
 
 
 @local_launch_effect(

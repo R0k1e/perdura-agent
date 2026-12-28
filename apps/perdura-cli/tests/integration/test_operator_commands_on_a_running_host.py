@@ -386,9 +386,13 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
                 )
                 assert refused_uninstall.returncode == 1
                 assert "Dashboard:" in await commands.local("dashboard", "--no-open")
-                tok_path_text = (await commands.local("api-token", "path")).strip()
+                tok_path_text = json.loads(await commands.local("api-token", "path"))[
+                    "path"
+                ]
                 assert Path(tok_path_text).is_file()
-                rotated_path = (await commands.local("api-token", "rotate")).strip()
+                rotated_path = json.loads(await commands.local("api-token", "rotate"))[
+                    "path"
+                ]
                 assert rotated_path == tok_path_text
 
                 # `plugin-deps` reports and installs what a Plugin declares (C10).

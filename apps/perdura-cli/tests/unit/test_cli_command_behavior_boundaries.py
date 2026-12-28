@@ -37,7 +37,7 @@ def _messages() -> dict[str, object]:
 class _RunHttpFixture:
     """A Host whose Context completes, once a first wait reached its limit."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, refuse: bool = False) -> None:
         self.request_body = b""
         self.waits: list[str] = []
         outer = self
@@ -64,10 +64,10 @@ class _RunHttpFixture:
                 if self.path.startswith("/api/v1/contexts/context-cli/completion?"):
                     outer.waits.append(self.path)
                     if len(outer.waits) == 1:
-                        status = 504
+                        status = 400 if refuse else 504
                         answer = {
                             "detail": {
-                                "code": "timeout",
+                                "code": "refused" if refuse else "timeout",
                                 "message": "The wait reached its limit.",
                                 "request_id": self.headers["X-Request-ID"],
                                 "detail": None,
@@ -238,6 +238,37 @@ def test_provider_test_cli_submits_the_complete_model_entry(
         "service_tier": "priority",
         "auth_file": "/tmp/codex-auth.json",
     }
+
+
+def test_connected_run_reports_how_to_read_and_wait_after_creation(
+    capsys: pytest.CaptureFixture[str], owner_token_file: Path
+) -> None:
+    with _RunHttpFixture(refuse=True) as server:
+        origin = f"http://127.0.0.1:{server.port}"
+        status = cli_entrypoint.main(
+            [
+                "run",
+                "test",
+                "--model",
+                "fixture-model",
+                "--mcp-servers",
+                "[]",
+                "--connect",
+                origin,
+                "--api-token-file",
+                str(owner_token_file),
+            ]
+        )
+    assert status == 2
+    error = json.loads(capsys.readouterr().err.splitlines()[-1])
+    assert error["context_id"] == "context-cli"
+    for name, wait in (("read", False), ("wait", True)):
+        assert error[name] == {
+            "context_id": "context-cli",
+            "path": "/api/v1/contexts/context-cli/completion",
+            "connect": origin,
+            "wait_for_result": wait,
+        }
 
 
 def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(

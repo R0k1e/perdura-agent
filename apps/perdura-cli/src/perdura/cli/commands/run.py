@@ -456,19 +456,28 @@ async def _observe(
     )
 
 
-def _refuse(failure: BaseModel, started: _Started | None = None) -> int:
+def _refuse(
+    failure: BaseModel, started: _Started | None = None, *, connect: str | None = None
+) -> int:
     """State a refusal, naming the Context whose work may still go on."""
 
     payload = failure.model_dump(mode="json")
     if started is not None:
         payload["context_id"] = started.context_id
-        payload["read"] = f"/api/v1/contexts/{started.context_id}/completion"
+        address = {
+            "context_id": started.context_id,
+            "path": f"/api/v1/contexts/{started.context_id}/completion",
+        }
+        if connect is not None:
+            address["connect"] = connect
+        payload["read"] = {**address, "wait_for_result": False}
+        payload["wait"] = {**address, "wait_for_result": True}
     typer.echo(json.dumps(payload, separators=(",", ":")), err=True)
     return RUN_REFUSED
 
 
 async def _run_to_outcome(
-    client: SessionClient, task: _Task, *, owns_host: bool
+    client: SessionClient, task: _Task, *, connect: str | None
 ) -> int:
     """Hand the task over, wait until its Context stopped and state the result."""
 
@@ -476,12 +485,13 @@ async def _run_to_outcome(
     if isinstance(handed, Failure):
         return _refuse(handed.failure())
     started = handed.unwrap()
+    owns_host = connect is None
     read = await _observe(client, task, started, owns_host=owns_host)
     if isinstance(read, Failure):
-        return _refuse(read.failure(), started)
+        return _refuse(read.failure(), started, connect=connect)
     messages = await client.recent_messages(started.context_id, started.channel_id)
     if isinstance(messages, Failure):
-        return _refuse(messages.failure(), started)
+        return _refuse(messages.failure(), started, connect=connect)
     completion = read.unwrap()
     if completion.stop is not None:
         outcome = ContextStop(completion.stop)
@@ -587,7 +597,7 @@ async def _execute_reserved(
                 backend_server_state=dependencies.backend_server_state,
             ) as services:
                 exit_status = await _run_to_outcome(
-                    LocalSessionClient(services), request, owns_host=True
+                    LocalSessionClient(services), request, connect=None
                 )
         except Exception as error:
             if exit_status is None:
@@ -610,7 +620,7 @@ async def _execute_reserved(
         ) from exc
     async with connection as client:
         return await _run_to_outcome(
-            RemoteSessionClient(client), request, owns_host=False
+            RemoteSessionClient(client), request, connect=connect
         )
 
 

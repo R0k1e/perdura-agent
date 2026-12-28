@@ -1,5 +1,6 @@
 """`perdura api-token`: owner-only Instance API credential operations."""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
@@ -51,16 +52,16 @@ def _print_path(context: typer.Context, operation: Callable[[Path], Path]) -> No
         raise typer.BadParameter(
             "The Instance API credential operation failed. Rotation requires a running Host."
         ) from exc
-    typer.echo(str(path))
+    typer.echo(json.dumps({"path": str(path)}))
 
 
 @api_token_app.command("path")
 def api_token_path(context: typer.Context) -> None:
-    """Ensure the Instance credential exists and print only its file path."""
+    """Ensure the Instance credential exists and print its file path as JSON."""
     _print_path(context, ensure_api_token_path)
 
 
 @api_token_app.command("rotate")
 def api_token_rotate(context: typer.Context) -> None:
-    """Ask the running Host to rotate its credential and print its file path."""
+    """Ask the running Host to rotate its credential and print its file path as JSON."""
     _print_path(context, rotate_api_token)
