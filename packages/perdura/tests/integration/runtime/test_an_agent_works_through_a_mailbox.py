@@ -14,12 +14,16 @@ from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.person_at_the_host import AgentScript, Person, member
-from helpers.queued_inference import configure_local_provider
+from helpers.queued_inference import configure_local_provider, input_text
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
 from helpers.source_delays import tell_every_outage
+from perdura.abi.notice.message import MessageAuthority
 from perdura.infra.persistence.context.layout import context_store_path
-from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.communication.models import (
+    TextMessageContent,
+    resolve_endpoint_authority,
+)
 from perdura.kernel.context.rows import INPUT
 from perdura.kernel.execution.handle_authorities import (
     observe_communication_message_handle,
@@ -177,15 +181,41 @@ async def test_a_reply_to_a_mail_goes_by_mail_or_is_refused(
             await person.allows(context, "Attached.", "always")
 
             script.when("Subject: Which day?", _ANSWER_THE_MAIL)
+            before_mail = script.request_count
             inbox.arrives(7, _question())
             said = await person.allows(context, "Refused: ", "always")
             assert "lin@example.test" in said
             assert "nothing was sent" in said
+            state = await host.read(read_test_context_state, ContextId(context))
+            (mail,) = [
+                item
+                for item in state.messages
+                if isinstance(item.content, TextMessageContent)
+                and "Subject: Which day?" in item.content.text
+            ]
+            sender = state.endpoint(mail.sender_endpoint_id).endpoint
+            assert (
+                resolve_endpoint_authority(sender.descriptor)
+                is MessageAuthority.EXTERNAL
+            )
+            assert mail.unreached_author is not None
+            assert mail.unreached_author.way is not None
+            assert mail.unreached_author.way in said
+            prompt = next(
+                text
+                for payload in script.received_payloads[before_mail:]
+                if str(mail.message_id) in (text := input_text(payload))
+            )
+            assert "Subject: Which day?" in prompt
+            assert "EmailHandle.open" in prompt
+            assert "message.reply(body=...)" in prompt
             assert "message.reply(body=...)" in said
             await outbox.until(lambda: bool(outbox.accepted_messages), what="the reply")
             [sent] = outbox.accepted_messages
             assert "lin@example.test" in str(sent.parsed["To"])
             assert sent.parsed["In-Reply-To"] == "<which-day@example.test>"
+            assert sent.recipients == ("lin@example.test",)
+            assert b"Tuesday suits me." in sent.raw
             assert "Tuesday suits me." in sent.parsed.as_string()
             texts = {
                 str(member(row, "data").get("text", "")): str(row["message_id"])
