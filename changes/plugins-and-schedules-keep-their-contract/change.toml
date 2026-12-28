@@ -1,0 +1,70 @@
+[change]
+schema_version = 2
+id = "plugins-and-schedules-keep-their-contract"
+
+[change.source]
+kind = "agent_direction"
+summary = "An audit compared the released Plugin, subscription and Agent contracts with the current Host."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27: reproduce and repair the reported regressions within the existing contracts. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Providers accept released implementation references."
+acceptance = ["A package using the released declaration loads and answers."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Hooks distinguish messages and delegations."
+acceptance = ["Each selector sees only its own call."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "A subscription serializes its actions."
+acceptance = ["One occurrence waits while the action runs and further hits are skipped."]
+
+[[change.contract.requirements]]
+id = "REQ-004"
+outcome = "A subscription runs its registered definition."
+acceptance = ["Rebinding the name leaves the action intact until an update."]
+
+[[change.contract.requirements]]
+id = "REQ-005"
+outcome = "Cancellation observes the configured grace period."
+acceptance = ["Code can finish cleanup within the configured allowance."]
+
+[[change.contract.requirements]]
+id = "REQ-006"
+outcome = "Agents can pin exported references."
+acceptance = ["An exact version remains readable after a later export."]
+
+[[change.contract.requirements]]
+id = "REQ-007"
+outcome = "Agents can read archived Steps by number."
+acceptance = ["The history query selects the requested Step and the guide names the working search call."]
+
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "Completion reports open dependencies once."
+acceptance = ["An item settles even when its declared dependency remains open."]
+
+[[change.contract.requirements]]
+id = "REQ-009"
+outcome = "Approval cards describe the effect of a late answer."
+acceptance = ["The text agrees with the outcome when the requesting code has ended."]
+
+[change.contract.autonomy]
+allowed = ["Repair reproduced faults and correct the corresponding guides"]
+requires_confirmation = ["A change to the third-party Plugin interface or a deliberate architecture decision"]
+
+[[change.execution.steps]]
+requirements = ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006", "REQ-007", "REQ-008", "REQ-009"]
+id = "STEP-001"
+action = "Exercise each reported behavior at its public boundary and repair confirmed regressions using the existing paths."
