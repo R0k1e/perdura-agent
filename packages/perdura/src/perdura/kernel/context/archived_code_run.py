@@ -90,6 +90,15 @@ class ArchivedCodeRunFigures(BaseModel):
     tool_calls: tuple[ArchivedToolCallFigures, ...] = ()
 
 
+class ArchivedTurn(BaseModel):
+    """The mailbox and observations the released Step added to the conversation."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    mailbox_content: str
+    observations_content: str = ""
+
+
 class ArchivedCodeRun(BaseModel):
     """The Agent-level record of one CodeRun a released build ran as a Step."""
 
@@ -97,6 +106,9 @@ class ArchivedCodeRun(BaseModel):
 
     code_run_id: str = Field(min_length=1)
     status: ArchivedCodeRunStatus
+    prompt_turn: ArchivedTurn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The Host stopped before any of its code ran.
     before_code: bool = False
     code: str | None = None
@@ -127,4 +139,5 @@ __all__ = [
     "ArchivedContextBudget",
     "ArchivedToolCall",
     "ArchivedToolCallFigures",
+    "ArchivedTurn",
 ]

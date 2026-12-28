@@ -422,12 +422,10 @@ one cancelled, without an inference. Each part repeats after another stop
 until the Run has ended. A decision of a Step is found under the id the store's
 own release gave it, the whole digest or the short one.
 
-Runs, Steps, Run names, Step prompts and their prompt fronts are retired
-records. Readers outside the retired Run package and the execution scheduler
-read them through `kernel/legacy` (`runs.py`, `steps.py`, and `step_prompt.py`
-for a recorded Step prompt), and an import contract lets only those owners and
-the storage that decodes them name the decoded Step types. A recorded Step
-prompt still renders for the Dashboard and trajectory export as it was sent.
+The upgrade converts Runs to Inferences and Steps to CodeRuns. The Dashboard
+opens a converted Step's recorded mailbox and observations with its code,
+calls and outcome. The system prompt and fixed prompt front are discarded.
+Trajectory export reports the converted work and the model calls that made it.
 
 A non-open Context or a cancelling CodeRun settles as `cancelled` with the
 recorded cancellation facts and Host-derived Operation evidence. No progress

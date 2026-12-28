@@ -46,6 +46,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStopPointView,
     DashboardCodeRunView,
     DashboardNamespaceView,
+    DashboardPromptRole,
     DashboardProviderMessageView,
     DashboardTextOutputView,
 )
@@ -127,6 +128,24 @@ class CodeRunReadPort(Protocol):
     ) -> tuple[PositionedMessage, ...]: ...
 
 
+def _archived_messages(
+    archive: ArchivedCodeRun,
+) -> tuple[DashboardProviderMessageView, ...] | None:
+    turn = archive.prompt_turn
+    if turn is None:
+        return None
+    return tuple(
+        DashboardProviderMessageView(
+            role=DashboardPromptRole.USER,
+            content=text,
+            tool_calls=(),
+            tool_call_id=None,
+        )
+        for text in (turn.mailbox_content, turn.observations_content)
+        if text
+    )
+
+
 def _require_limit(limit: int) -> None:
     if not 1 <= limit <= 500:
         raise ValueError("A page limit must be between 1 and 500")
@@ -205,13 +224,20 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
     ) -> Result[DashboardCodeRunPromptView, BoundaryError]:
         async def read() -> DashboardCodeRunPromptView:
-            fact = await self._port.read(
-                call, context_id, lambda rows: require_code_run(rows, code_run_id)
+            fact, archived = await self._port.read(
+                call,
+                context_id,
+                lambda rows: (
+                    require_code_run(rows, code_run_id),
+                    archived_code_run(rows, code_run_id),
+                ),
             )
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
-                messages=await self._turn_prompt(call, context_id, fact.turn),
+                messages=await self._turn_prompt(call, context_id, fact.turn)
+                if archived is None
+                else _archived_messages(archived),
             )
 
         return await boundary_result(read)

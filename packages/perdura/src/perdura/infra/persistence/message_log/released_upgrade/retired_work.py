@@ -63,6 +63,7 @@ from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRunStatus,
     ArchivedContextBudget,
     ArchivedToolCall,
+    ArchivedTurn,
 )
 from perdura.kernel.context.code_run_primitives import OUTPUT_TAIL_CHARS
 from perdura.kernel.context.code_run_state import (
@@ -612,6 +613,7 @@ def _archived(
     completion: _Completion | None,
     lineage: _Lineage,
     summary_at: int | None,
+    prompt_turn: ArchivedTurn | None,
 ) -> ArchivedCodeRun:
     execution = step.execution or _Execution()
     terminal = step.terminal or _Terminal()
@@ -634,6 +636,7 @@ def _archived(
     return ArchivedCodeRun(
         code_run_id=step.step_id,
         status=_status(step),
+        prompt_turn=prompt_turn,
         before_code=terminal.interrupted_before_code,
         code=execution.canonical_code or _submitted_code(completion),
         value=None if returned is None else returned.value_excerpt,
@@ -1109,8 +1112,21 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         (step.seq for step in steps if through is not None and step.seq <= through),
         default=None,
     )
+    prompts = {}
+    for (frame,) in connection.execute(
+        "SELECT data_json FROM message_log WHERE name = 'syscall.requested' ORDER BY seq"
+    ):
+        prompt = json.loads(decode_payload_bytes(frame)).get("prompt")
+        if prompt is not None:
+            prompts[prompt["step_id"]] = ArchivedTurn.model_validate(prompt["turn"])
     archive = tuple(
-        _archived(step, completions.get(step.step_id), lineage, summary_at)
+        _archived(
+            step,
+            completions.get(step.step_id),
+            lineage,
+            summary_at,
+            prompts.get(step.step_id),
+        )
         for step in steps
     )
     ends = _claimed_command_ends(connection)

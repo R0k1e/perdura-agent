@@ -64,10 +64,19 @@ async def test_released_steps_are_code_runs_with_their_code_and_output(
             await _get(host, f"{owner}/code-runs/{item['code_run_id']}")
             for item in items
         ]
+        prompts = [
+            await _get(host, f"{owner}/code-runs/{item['code_run_id']}/prompt")
+            for item in items
+        ]
         (inference,) = await _items(host, f"{owner}/inferences")
         address = f"{owner}/inferences/{inference['inference_id']}"
         shown = await _get(host, address)
         turns = await _items(host, f"{address}/turns")
+    for prompt in prompts:
+        messages = prompt["messages"]
+        assert isinstance(messages, list) and messages
+        assert all(message["role"] != "system" for message in messages)
+    assert _ASKED in str(prompts[0]["messages"])
     assert [(item["number"], item["title"], item["status"]) for item in items] == [
         (0, "Add up.", "succeeded"),
         (1, "Open the ledger.", "failed"),

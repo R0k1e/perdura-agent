@@ -348,7 +348,8 @@ now starts when it is created.
 Next (`retired_work`) it turns each retired Run into the Inference admission
 it was, each Step into a CodeRun record numbered as the Step was and an
 archived CodeRun that keeps the code, its output, the calls it made and how
-it ended, without the prompt the Step was shown, and each model call into an
+it ended, along with its recorded mailbox and observations. It discards the
+system prompt and fixed front and turns each model call into an
 Inference turn with the usage of every provider call. The converted model-call
 Operations, the Run and Step records and the conversation lineage go. The time
 the code of such a CodeRun took is the execution time its archive states; a
