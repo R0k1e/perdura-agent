@@ -7,10 +7,8 @@ claimed by the fact of its firing; no CodeRun states it.
 from __future__ import annotations
 
 from perdura.abi.execution.syscall import OperationOutcome
-from perdura.abi.plugin.events import EventFunctionAction, SubscriptionId
-from perdura.kernel.context.events.models import EventActionId
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.kernel.context.events.occurrences import EventOccurrence
-from perdura.kernel.context.events.registration import readable_action
 from perdura.kernel.context.rows import EVENT_OCCURRENCE, OPERATION
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -21,13 +19,6 @@ _STDERR_CHARS = 2000
 RELEASED_COMMAND_FUNCTION = "released_command_"
 # A release kept one selected command waiting at a time.
 _NEWEST = 2
-
-
-def is_released_command(rows: RowReader, action_id: EventActionId | None) -> bool:
-    action = readable_action(rows, action_id)
-    return isinstance(action, EventFunctionAction) and action.name.startswith(
-        RELEASED_COMMAND_FUNCTION
-    )
 
 
 def released_command(
@@ -72,7 +63,6 @@ def last_command_error(rows: RowReader, subscription_id: SubscriptionId) -> str 
 __all__ = [
     "RELEASED_COMMAND_FUNCTION",
     "command_end",
-    "is_released_command",
     "last_command_error",
     "released_command",
 ]
