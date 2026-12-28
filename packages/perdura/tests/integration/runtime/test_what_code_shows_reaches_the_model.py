@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+from itertools import pairwise
 from pathlib import Path
 
 import anyio
@@ -45,6 +46,7 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.context_sections import MEDIA_CHARS
 from perdura.primitive.identities import ContextId
 from PIL import Image
 
@@ -315,6 +317,52 @@ def _show_many_program(times: int) -> str:
         "    await show(path=str(photo))\n"
         "'shown'"
     )
+
+
+class _MeasuredPhoto(UnmeasuredInferenceServer):
+    def input_tokens(self, request_payload: object) -> int:
+        return 10000 if _images(request_payload) else 0
+
+
+async def test_measured_input_counts_the_photo_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    with _MeasuredPhoto(
+        (code_tool_turn("Show.", _show_many_program(1)), "Seen.")
+    ) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(model_name=_MODEL),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            run = await converse(host, context, "Show me the photo")
+            state = await _state(host, context)
+            path = f"/ui-api/v1/contexts/{context}/inferences/{run}/requests"
+            requests = (await host.http.get(path)).json()["items"]
+            last = next(item for item in requests if item["turn"] == 1)
+            recorded = (await host.http.get(f"{path}/{last['request_id']}")).json()
+        _, sent = server.received_payloads
+        assert _images(sent) == [_PHOTO_DATA]
+        assert isinstance(sent, dict)
+        messages = recorded["messages"]
+        chars = sum(a["role"] == b["role"] == "user" for a, b in pairwise(messages))
+        for message in messages:
+            content = message["content"]
+            chars += (
+                len(content)
+                if isinstance(content, str)
+                else sum(len(part["text"]) for part in content if "text" in part)
+            )
+        chars += sum(
+            len(call["function"]["arguments"])
+            for message in sent["messages"]
+            for call in message.get("tool_calls") or ()
+        )
+        model = state.inferences[0].model_id
+        assert state.sections.head.chars_per_token[model] == pytest.approx(
+            (chars + MEDIA_CHARS) / 10000
+        )
 
 
 async def test_images_that_do_not_fit_are_carried_on_after_maintenance(

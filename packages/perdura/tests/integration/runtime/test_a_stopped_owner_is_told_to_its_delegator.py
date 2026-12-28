@@ -29,6 +29,7 @@ from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
+    ExecutePythonTurn,
     ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
@@ -41,6 +42,8 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.execution.run_limit import RunLimit
+from perdura.abi.plugin.provider_usage import ProviderErrorCode
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_delegation import owner_failed_reason
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
@@ -146,15 +149,28 @@ class _RefusedHelperInference(_HelperInference):
 
     reason = "refused"
 
+    def input_tokens(self, request_payload: object) -> int:
+        if self.reason == "measured" and instructed_with(
+            request_payload, "Keep the log"
+        ):
+            return 10_000_000
+        return 0
+
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
         if instructed_with(request.payload, "Keep the log"):
+            if self.reason == "malformed":
+                return ExecutePythonTurn("Log.", "1", raw_arguments='{"code": "tot')
+            if self.reason == "measured":
+                return code_tool_turn("Log.", "print(1)")
             return ProviderRefusal(400, {"error": {"message": self.reason}})
         return super()._answer_outside_the_script(request)
 
 
-@pytest.mark.parametrize("reason", ["refused", "prompt is too long"])
+@pytest.mark.parametrize(
+    "reason", ["refused", "prompt is too long", "malformed", "measured"]
+)
 async def test_code_that_awaits_an_owner_that_failed_reads_its_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
@@ -191,6 +207,14 @@ async def test_code_that_awaits_an_owner_that_failed_reads_its_failure(
             failed = helper.inference_needing_attention
             assert failed is not None and failed.lifecycle is not None
             assert failed.lifecycle.failure is not None
+            if reason == "measured":
+                assert failed.lifecycle.failure.limit is RunLimit.CONTEXT_WINDOW
+            if reason == "malformed":
+                assert failed.lifecycle.failure.model_failure is not None
+                assert (
+                    failed.lifecycle.failure.model_failure.code
+                    is ProviderErrorCode.INVALID_RESPONSE
+                )
             assert owner_failed_reason(failed.lifecycle.failure) in str(ended.traceback)
             assert not any(m.reply_to for m in helper.messages)
             await converse(host, str(workspace_id), "Continue the log")
