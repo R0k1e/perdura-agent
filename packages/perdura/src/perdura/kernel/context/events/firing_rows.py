@@ -402,6 +402,16 @@ class WaitingFiring(NamedTuple):
     record: EventSubscriptionRecord
 
 
+def _busy_subscriptions(rows: RowReader) -> set[SubscriptionId]:
+    """Only a firing's action occupies its subscription, not a damage report."""
+
+    return {
+        code.subscription_id
+        for code in open_code_runs(rows)
+        if code.subscription_id is not None and code.event_action is not None
+    }
+
+
 def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     """The firings whose code still has to start, in the order they fired.
 
@@ -412,7 +422,7 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     """
 
     owner = context_of(rows).context_id
-    busy = {code.subscription_id for code in open_code_runs(rows)}
+    busy = _busy_subscriptions(rows)
     records: dict[SubscriptionId, EventSubscriptionRecord | None] = {}
     after = None
     while page := rows.readable(
@@ -494,10 +504,7 @@ def take_pending_firing(
             and not tx.context.paused
             and (record := sound_subscription(tx, firing.subscription_id)) is not None
             and record.hold is None
-            and not any(
-                code.subscription_id == firing.subscription_id
-                for code in open_code_runs(tx)
-            )
+            and firing.subscription_id not in _busy_subscriptions(tx)
         ):
             tx.put(firing.model_copy(update={"waits": False}))
             return firing.message_id
