@@ -113,6 +113,21 @@ async def test_a_command_and_a_waiting_call_end_with_the_workspace(
                 ("shell.external", "cancelled"),
                 ("shell.session.spawn", "outcome_unknown"),
             ]
+            page = await host.http.get(f"/ui-api/v1/contexts/{agent}/code-runs")
+            assert page.status_code == 200
+            operations = page.json()["items"][0]["operations"]
+            for name, outcome in ends:
+                (call,) = (
+                    item
+                    for item in operations
+                    if item["name"] == name and item["tool_call"]
+                )
+                (operation,) = (
+                    item
+                    for item in operations
+                    if item["parent_operation_id"] == call["operation_id"]
+                )
+                assert (operation["name"], operation["outcome"]) == (name, outcome)
             assert run["status"] == "succeeded"
             assert await person.cards(agent) == []
         async with open_lane_host(tmp_path) as host:

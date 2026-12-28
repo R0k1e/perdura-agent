@@ -329,6 +329,7 @@ class Person:
         await self.until(resting, "the Agent at rest")
 
     async def code_runs(self, context: str) -> list[Json]:
+        """Read outcomes of the operations, including calls that raised none."""
         page = await self.view(f"/ui-api/v1/contexts/{context}/code-runs")
         rows = page["items"]
         assert isinstance(rows, list), rows
@@ -339,13 +340,19 @@ class Person:
                 "origin": row["origin"],
                 "status": row["status"],
                 "error": row["error"],
-                "calls": [
-                    (call["name"], call["outcome"], call["error_summary"])
-                    for call in row["operations"]
-                ],
+                "calls": _operation_outcomes(row["operations"]),
             }
             for row in rows
         ]
+
+
+def _operation_outcomes(operations: list[Json]) -> list[tuple[object, object, object]]:
+    parents = {item["parent_operation_id"] for item in operations}
+    return [
+        (item["name"], item["outcome"], item["error_summary"])
+        for item in operations
+        if item["operation_id"] not in parents
+    ]
 
 
 def member(row: Mapping[str, object], name: str) -> Json:
