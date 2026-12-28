@@ -384,9 +384,7 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
     disabled_dir.mkdir()
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
-        tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
-        ),
+        tracing=capture_config_from_payload({"trace_enabled": False}),
         instance_dir=disabled_dir,
     ) as disabled_store:
         assert disabled_store is None
@@ -397,9 +395,7 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
 
     enabled_dir = tmp_path / "enabled-instance"
     (enabled_dir / "_instance").mkdir(parents=True)
-    enabled_tracing = TracingCaptureRuntimeConfig(
-        trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
-    )
+    enabled_tracing = capture_config_from_payload({"trace_enabled": True})
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
         tracing=enabled_tracing,
@@ -410,7 +406,9 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
 
         provider = build_tracer_provider(
             EXTERNAL_EXPORT_OFF,
-            LocalTraceCapture(span_path=enabled_path),
+            LocalTraceCapture(
+                span_path=enabled_path, max_traces=enabled_tracing.retention_max_traces
+            ),
         )
         assert provider is not None
         emit_run_span_tree(
