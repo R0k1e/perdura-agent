@@ -148,6 +148,21 @@ async def test_a_new_send_to_the_same_chat_supersedes_the_failure(
         await context.close()
 
 
+async def test_paused_personal_reports_unclaimed_failure_until_it_can_wake(
+    tmp_path: Path,
+) -> None:
+    context = await open_lived_context(tmp_path / "context.db", context_id=CONTEXT)
+    try:
+        await _fails_to_send(context)
+        await context.pauses()
+        (alert,) = await context.store.read(lambda rows: directory_facts(rows).alerts)
+        assert alert.message_id == _REPORT and alert.delivery_failed
+        await context.resumes()
+        assert await context.store.read(lambda rows: directory_facts(rows).alerts) == ()
+    finally:
+        await context.close()
+
+
 async def test_personal_reports_a_failed_send_after_the_agent_finishes(
     tmp_path: Path,
 ) -> None:

@@ -20,7 +20,9 @@ from perdura.app.context_applications import (
     project_context_applications,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.directory_rows import failed_owner_alerts
 from perdura.contracts.dashboard.contexts import (
+    DashboardContextAlertView,
     DashboardContextApplicationView,
     DashboardWorkspaceFolderView,
 )
@@ -104,6 +106,15 @@ class LocalOperatorContextReads:
                 path=str(folder), git_repository=(folder / ".git").exists()
             )
         )
+
+    async def stored_alerts(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[DashboardContextAlertView, ...]:
+        self.authorize_operator_call(call)
+        try:
+            return await self._contexts.read(context_id, failed_owner_alerts)
+        except ContextRuntimeUnavailableError:
+            return ()
 
     async def stored_title(
         self, call: BoundaryCallContext, context_id: ContextId

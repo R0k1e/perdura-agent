@@ -19,6 +19,7 @@ from helpers.histories_on_rows import (
     Workspaces,
     open_worked_context,
 )
+from helpers.message_sends import message_send
 from helpers.work_rows import queued_inference
 from helpers.workspace_folders import workspace_folder_policy
 from perdura.abi.execution.context import ExecutionSettings
@@ -70,6 +71,7 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
 from perdura.app.context_use_cases import ContextUseCases
+from perdura.app.directory_rows import failed_owner_alerts
 from perdura.contracts.dashboard.contexts import (
     DashboardContextRequestView,
     DashboardContextResultView,
@@ -80,6 +82,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     MessageContentKind,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunRecord,
@@ -113,6 +116,7 @@ from perdura.kernel.context.work.records import (
     WorkRef,
     WorkResultHead,
 )
+from perdura.kernel.delivery.models import DeliveryError, DeliveryErrorCategory
 from perdura.kernel.execution.models import (
     ErrorCategory,
     ModelRequestFailure,
@@ -258,6 +262,9 @@ class ReadPort:
 
     async def stored_title(self, call, context_id):
         return None
+
+    async def stored_alerts(self, call, context_id):
+        return ()
 
     async def command_receipt(self, call, context_id, command_id):
         return None
@@ -802,6 +809,53 @@ async def test_attention_reports_unavailable_source_without_treating_it_as_empty
     port.denied = True
     with pytest.raises(PermissionError):
         await queries.attention(call())
+
+
+@pytest.mark.anyio
+async def test_attention_reads_unclaimed_failed_sends_after_owner_failure():
+    class FailedOwner(ReadPort):
+        async def stored_alerts(self, call, context_id):
+            held = HeldContext(self.record(context_id))
+            held.write(
+                lambda tx: tx.put(
+                    PostedCommunicationMessage(
+                        message_id=MessageId("report"),
+                        channel_id=ChannelId("room"),
+                        sender_endpoint_id=context_endpoint_id(context_id),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT, text="Report"
+                        ),
+                        occurred_at=OccurredAt(1),
+                        attachments=(),
+                        reply_to=None,
+                        origin=None,
+                        code_run_id="code",
+                    ),
+                    message_send(
+                        "report",
+                        context_id=context_id,
+                        error=DeliveryError(
+                            category=DeliveryErrorCategory.PROVIDER_REJECTION,
+                            detail="closed",
+                        ),
+                    ),
+                )
+            )
+            return held.ask(
+                failed_owner_alerts, position=self.position, facts=_Facts(self.fact)
+            )
+
+    port = FailedOwner()
+    port.unavailable = True
+    queries = dashboard_queries(
+        port,
+        clock=lambda: OccurredAt(10),
+        result_queries=ContextResultQueries(port, clock=lambda: OccurredAt(10)),
+    )
+    attention = await queries.attention(call())
+    assert attention.sources[0].availability.value == "unavailable"
+    (alert,) = attention.alerts
+    assert alert.message_id == "report" and alert.delivery_failed
 
 
 @pytest.mark.anyio

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
 
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.context_resources import ContextResourceGrant
 from perdura.abi.execution.context import ExecutionSettings
@@ -817,6 +818,20 @@ def active_inference(rows: RowReader) -> InferenceAdmission | None:
     """
 
     return next(iter(rows.sound_where(INFERENCE, *INFERENCE.unfinished)), None)
+
+
+def may_start_inference(rows: RowReader) -> bool:
+    """Whether a new Inference may start here if something asks for one."""
+
+    context = context_of(rows)
+    return (
+        context.lifecycle is ContextLifecycle.OPEN
+        and not context.paused
+        and not (
+            context.creation_requires_activation and context.creation_message_id is None
+        )
+        and active_inference(rows) is None
+    )
 
 
 def addressed_inference(

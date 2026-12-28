@@ -117,6 +117,7 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     WORK_ITEM,
+    may_start_inference,
 )
 from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.models import CancelWorkItem
@@ -138,7 +139,6 @@ from perdura.kernel.inbox.next_inference import (
     NextInference,
     forgotten_work,
     inference_with_what_waits,
-    may_start_inference,
     next_inference,
     responsible_endpoint,
 )

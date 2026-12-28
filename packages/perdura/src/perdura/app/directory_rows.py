@@ -206,7 +206,13 @@ def _unread(rows: ContextRows) -> UnreadMessages:
     )
 
 
-def _alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
+def failed_owner_alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
+    return _alerts(rows, owner_available=False)
+
+
+def _alerts(
+    rows: ContextRows, *, owner_available: bool = True
+) -> tuple[DashboardContextAlertView, ...]:
     def alert(
         message: PostedCommunicationMessage,
         at: OccurredAt,
@@ -228,11 +234,15 @@ def _alerts(rows: ContextRows) -> tuple[DashboardContextAlertView, ...]:
     return (
         *(
             alert(message, message.occurred_at)
-            for message in unread_alerts(rows, dashboard_endpoints(rows))
+            for message in (
+                unread_alerts(rows, dashboard_endpoints(rows))
+                if owner_available
+                else ()
+            )
         ),
         *(
             alert(message, send.operation.terminal_at, failed=send)
-            for send in unread_failed_sends(rows)
+            for send in unread_failed_sends(rows, owner_available=owner_available)
             if send.operation.terminal_at is not None
             and (message := rows.get(MESSAGE, str(send.message_id))) is not None
         ),

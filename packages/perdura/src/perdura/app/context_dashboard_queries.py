@@ -90,6 +90,7 @@ from perdura.contracts.dashboard.activity import (
 from perdura.contracts.dashboard.contexts import (
     DashboardApplicationListView,
     DashboardAttentionView,
+    DashboardContextAlertView,
     DashboardContextApplicationListView,
     DashboardContextApplicationView,
     DashboardContextAvailability,
@@ -208,6 +209,10 @@ class ContextDashboardReadPort(Protocol):
     async def command_receipt(
         self, call: BoundaryCallContext, context_id: ContextId, command_id: CommandId
     ) -> CommandCommitReceipt | None: ...
+    async def stored_alerts(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> tuple[DashboardContextAlertView, ...]: ...
+
     async def stored_title(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> str | None:
@@ -244,6 +249,7 @@ class _Row:
     item: DashboardContextDirectoryItemView
     # None for a Context that cannot be read.
     facts: DirectoryFacts | None = None
+    failed_owner_alerts: tuple[DashboardContextAlertView, ...] = ()
     results: tuple[DashboardContextResultView, ...] = ()
     pending_requests: tuple[DashboardContextRequestView, ...] = ()
     # None unless its page is Home and the Context is open.
@@ -468,6 +474,7 @@ class ContextDashboardQueries:
         entry: ContextDirectoryEntry,
         *,
         include_home: bool = False,
+        include_alerts: bool = False,
     ) -> Callable[[Redact], _Row]:
         """Read one Context; its row is shown once a page can mask all of them."""
 
@@ -484,7 +491,12 @@ class ContextDashboardQueries:
                 )
             return partial(self._row, read.facts, read.opened_at, cards, home)
         except ContextRuntimeUnavailableError as error:
-            unavailable = _Row(await self._unavailable(call, entry, error))
+            alerts = (
+                await self._port.stored_alerts(call, owner) if include_alerts else ()
+            )
+            unavailable = _Row(
+                await self._unavailable(call, entry, error), failed_owner_alerts=alerts
+            )
             return lambda _redact: unavailable
 
     async def _each[AnswerT](
@@ -505,13 +517,17 @@ class ContextDashboardQueries:
                 answers.append(_Read(entry, None, error))
         return tuple(answers)
 
-    async def _rows(self, call: BoundaryCallContext) -> tuple[_Row, ...]:
+    async def _rows(
+        self, call: BoundaryCallContext, *, include_alerts: bool = False
+    ) -> tuple[_Row, ...]:
         rows: list[Callable[[Redact], _Row]] = []
         for entry in (await self._port.directory(call)).entries:
             await checkpoint()
             if entry.phase is ContextProvisioningPhase.DELETING:
                 continue
-            rows.append(await self._read_row(call, entry))
+            rows.append(
+                await self._read_row(call, entry, include_alerts=include_alerts)
+            )
         return await self._shown(rows)
 
     async def _shown(
@@ -872,7 +888,7 @@ class ContextDashboardQueries:
         return tuple(rows)
 
     async def attention(self, call: BoundaryCallContext) -> DashboardAttentionView:
-        rows = await self._rows(call)
+        rows = await self._rows(call, include_alerts=True)
         known = tuple((row, row.facts) for row in rows if row.facts is not None)
         return DashboardAttentionView(
             observed_at=self._clock(),
@@ -884,7 +900,15 @@ class ContextDashboardQueries:
                     key=lambda request: request.asked_at,
                 )
             ),
-            alerts=tuple(alert for _, facts in known for alert in facts.alerts),
+            alerts=tuple(
+                alert
+                for row in rows
+                for alert in (
+                    row.facts.alerts
+                    if row.facts is not None
+                    else row.failed_owner_alerts
+                )
+            ),
             failed_inferences=tuple(
                 row.item.latest_inference
                 for row, facts in known

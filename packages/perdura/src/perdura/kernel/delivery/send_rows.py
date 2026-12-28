@@ -28,7 +28,9 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     OPERATION,
     ContextTransaction,
+    active_inference,
     context_of,
+    may_start_inference,
 )
 from perdura.kernel.context.section_rows import append_to_tail
 from perdura.kernel.delivery.models import OutboundDelivery
@@ -97,7 +99,9 @@ def sends_of(rows: RowReader, message_id: MessageId) -> tuple[Send, ...]:
     )
 
 
-def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
+def unread_failed_sends(
+    rows: RowReader, *, owner_available: bool = True
+) -> tuple[Send, ...]:
     """Failed sends left to the person, oldest first."""
 
     return tuple(
@@ -106,30 +110,38 @@ def unread_failed_sends(rows: RowReader) -> tuple[Send, ...]:
                 send
                 for operation in rows.where(OPERATION, "failed_unread", "1")
                 if (send := send_of(operation)) is not None
-                and _needs_attention(rows, send)
+                and _needs_attention(rows, send, owner_available=owner_available)
             ),
             key=lambda send: float(send.operation.terminal_at or 0),
         )
     )
 
 
-def _needs_attention(rows: RowReader, send: Send) -> bool:
+def _needs_attention(rows: RowReader, send: Send, *, owner_available: bool) -> bool:
     if not _is_told(rows, send):
         return True
     end = send.operation.terminal_message_id
     notice = None if end is None else sound_input(rows, end)
-    if notice is None or notice.claimed_by is None:
-        return False
+    if notice is None:
+        return not owner_available
     reader = notice.claimed_by
-    if reader.kind is not InputClaimKind.INFERENCE:
+    if reader is None:
+        if (
+            owner_available
+            and not notice.ended
+            and (active_inference(rows) is not None or may_start_inference(rows))
+        ):
+            return False
+    elif reader.kind is not InputClaimKind.INFERENCE:
         return False
-    inference = rows.sound_row(INFERENCE, reader.consumer_id)
-    if (
-        inference is None
-        or inference.lifecycle is None
-        or inference.lifecycle.settled_at is None
-    ):
-        return False
+    elif owner_available:
+        inference = rows.sound_row(INFERENCE, reader.consumer_id)
+        if (
+            inference is None
+            or inference.lifecycle is None
+            or inference.lifecycle.settled_at is None
+        ):
+            return False
     message = rows.get(MESSAGE, str(send.message_id))
     if message is None:
         return False

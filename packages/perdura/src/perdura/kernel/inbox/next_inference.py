@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.context import ContextControlAction
 from perdura.kernel.communication.channel_rows import endpoint_row, message_row
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
@@ -41,6 +41,7 @@ from perdura.kernel.context.rows import (
     active_inference,
     context_of,
     last_ended_turn,
+    may_start_inference,
 )
 from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.inbox.claims import goal_revision, sound_input
@@ -102,20 +103,6 @@ def responsible_endpoint(rows: RowReader) -> ContextEndpointDescriptor:
     ):
         raise ContextCommandRefused("Context responsibility is not Context-owned")
     return descriptor
-
-
-def may_start_inference(rows: RowReader) -> bool:
-    """Whether a new Inference may start here if something asks for one."""
-
-    context = context_of(rows)
-    return (
-        context.lifecycle is ContextLifecycle.OPEN
-        and not context.paused
-        and not (
-            context.creation_requires_activation and context.creation_message_id is None
-        )
-        and active_inference(rows) is None
-    )
 
 
 def next_inference(
@@ -427,7 +414,6 @@ __all__ = [
     "forgotten_work",
     "inference_with_what_waits",
     "input_wakes_agent",
-    "may_start_inference",
     "next_inference",
     "responsible_endpoint",
 ]
