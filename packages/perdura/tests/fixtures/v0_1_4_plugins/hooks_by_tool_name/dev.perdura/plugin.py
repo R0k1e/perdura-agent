@@ -101,6 +101,8 @@ class GateHook:
         position = hook_input.step_seq + 1
         if hook_input.tool_name == "shell.session.spawn":
             carried = [args["command"], args["session_id"], args["workdir"]]
+        elif hook_input.tool_name in {"agents.send", "agents.delegate"}:
+            carried = args
         elif hook_input.tool_name == "user_channel.send":
             carried = [args["text"], args["files"]]
         else:
@@ -232,7 +234,7 @@ def register(ctx: PluginContext) -> None:
                         module="dev.perdura/plugin.py", attribute="gate"
                     ),
                     tool_names=frozenset(
-                        {"shell.session.spawn", "user_channel.send", "agents.create"}
+                        {"shell.session.spawn", "user_channel.send", "agents.create", "agents.send"}
                     ),
                 ),
                 PluginHookDocument(
@@ -241,7 +243,7 @@ def register(ctx: PluginContext) -> None:
                     factory=PluginCallableReference(
                         module="dev.perdura/plugin.py", attribute="other_channels"
                     ),
-                    tool_names=frozenset({"channel.send"}),
+                    tool_names=frozenset({"channel.send", "agents.delegate"}),
                 ),
                 *(
                     PluginHookDocument(

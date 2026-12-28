@@ -9,7 +9,9 @@ from typing import Protocol, runtime_checkable
 
 import anyio
 import pytest
+from helpers.context_view import view_context
 from helpers.conversation_runs import converse, first_turn_ends
+from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_cache import plugin_package_root_store_for_tests
@@ -118,12 +120,14 @@ async def _payloads_of_a_run_with(
     program: object,
     store_root: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    child_turns: tuple[str, ...] = (),
 ) -> list[dict]:
     """What a Context with one v0.1.4 package sends once *program* succeeded."""
 
     async with (
         scripted_inference(
-            store_root, monkeypatch, ("Ready.", program, "Done.")
+            store_root, monkeypatch, ("Ready.", program, "Done.", *child_turns)
         ) as inference,
         open_lane_host(store_root) as host,
     ):
@@ -142,8 +146,11 @@ async def _payloads_of_a_run_with(
         ).unwrap()
         await first_turn_ends(host, str(created.context_id))
         await converse(host, str(created.context_id), "Run the program.")
-    told = json.loads(inference.received_payloads[2]["messages"][-1]["content"])
-    assert told["outcome"] == "succeeded", told
+        state = await view_context(
+            host_server_state(host.app).services.runtime, created.context_id
+        )
+        (ended,) = state.code_run_ends
+        assert ended.outcome.value == "succeeded", ended.traceback
     return inference.received_payloads
 
 
@@ -306,6 +313,11 @@ for name, call in {
 held = await refusal(session.spawn(["echo", "only-the-gate"]))
 assert "held-by-the-gate shell.session.spawn" in str(held), held
 await me.dashboard.send("hello person")
+child = await agents.create("Take a task.")
+sent = await refusal(child.send("only-the-gate"))
+assert "held-by-the-gate agents.send" in str(sent), sent
+delegated = await refusal(child.delegate("only-the-gate"))
+assert "closed-channel agents.delegate" in str(delegated), delegated
 report = await watch_report()
 assert all(
     item["has_run"] and item["has_step"] and item["step_seq_is_int"]
@@ -330,6 +342,7 @@ async def test_a_v0_1_4_hook_acts_on_the_calls_that_do_the_work_now(
         _calls_a_v014_package_gates(),
         tmp_path / "instance",
         monkeypatch,
+        child_turns=("Ready for a task.",),
     )
 
 

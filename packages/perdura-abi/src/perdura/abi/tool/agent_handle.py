@@ -195,9 +195,6 @@ class AgentHandle(BaseHandle):
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
         released_as={
-            "delegate": (
-                ReleasedCall(name="agents.send", renamed={"message": "task"}),
-            ),
             "history": (
                 ReleasedCall(name="agents.history", without={"step_seq": None}),
             ),
