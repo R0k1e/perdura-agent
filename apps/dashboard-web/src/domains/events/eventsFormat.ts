@@ -5,6 +5,7 @@ import type {
 } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
+import { formatSpanTotal } from "@/primitives/span";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardContextContinuationViewOutput } from "@/generated/ui/schemas";
@@ -519,6 +520,25 @@ export function pauseReasonNote(rule: {
   if (rule.pause_reason == null) return null;
   const reason = t(PAUSE_REASON_KEY[rule.pause_reason]);
   return rule.pause_error == null ? reason : t("events.pauseReason.withError", { reason, error: rule.pause_error });
+}
+
+export function commandTotals(summary: NonNullable<ContextEventOutput["command_summary"]>): string {
+  const status = summary.status == null ? null : t(OUTCOME_LABEL_KEY[OUTCOME_CLASS[summary.status]]);
+  return [
+    t("events.commands.counts", { attempts: summary.attempts, skipped: summary.skipped }),
+    summary.duration_ms == null ? null : formatSpanTotal(summary.duration_ms / 1000),
+    status,
+    pauseReasonNote(summary),
+  ].filter(Boolean).join(" · ");
+}
+
+export function latestCommand(rule: ContextEventOutput): string | null {
+  const latest = rule.command_summary;
+  if (latest?.fired_at == null) return null;
+  const at = formatAbsoluteInstant(latest.fired_at);
+  return latest.exit_code == null
+    ? t("events.commands.latest", { at })
+    : t("events.commands.exit", { at, code: latest.exit_code });
 }
 
 const NOTIFY_KEY: Readonly<Record<ContextEventOutput["notify"], TranslationKey>> = Object.freeze({

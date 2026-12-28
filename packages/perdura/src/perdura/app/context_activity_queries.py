@@ -1,7 +1,7 @@
 """Bounded activity reads over authorized immutable Context facts."""
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from heapq import merge
 from itertools import islice
@@ -41,6 +41,7 @@ from perdura.app.context_activity_projection import (
     project_activity_fact,
 )
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.event_use_cases import command_summary
 from perdura.app.unavailable_contexts import StoredTitleReads, unavailable_context
 from perdura.contracts.dashboard.activity import (
     DashboardActivityPosition,
@@ -61,6 +62,7 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityWorkChange,
     validate_activity_time_bounds,
 )
+from perdura.contracts.public.events.views import CommandSummary
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
@@ -907,6 +909,7 @@ class _ScopedFacts:
     rows: ContextRows
     # What the page read of the log already.
     read: Mapping[MessageId, PositionedMessage]
+    commands: dict[SubscriptionId, CommandSummary | None] = field(default_factory=dict)
 
     def message(
         self, context_id: ContextId, message_id: MessageId
@@ -969,6 +972,14 @@ class _ScopedFacts:
                 CODE_RUN_RECORD, "inference", str(part.operation_id)
             )
         )
+
+    def command_summary(self, event_id: SubscriptionId) -> CommandSummary | None:
+        if event_id not in self.commands:
+            record = sound_subscription(self.rows, event_id)
+            self.commands[event_id] = (
+                None if record is None else command_summary(self.rows, record)
+            )
+        return self.commands[event_id]
 
     def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId

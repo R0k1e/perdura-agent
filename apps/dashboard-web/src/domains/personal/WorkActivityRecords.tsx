@@ -218,10 +218,10 @@ function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members:
 }
 
 function FiringGroup({ event, count, members, open, onToggle, ownerLabels, onOpen }: { event: EventFiredItem; count: number; members: readonly Entry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: Item) => void }) {
-  const { lead, subject } = activityLine(event);
+  const { lead, subject, after } = activityLine(event);
   return <>
     <FeedRow className="records-row--group" aria-expanded={open} onClick={onToggle} time={<Clock at={members[0]!.at} />} owner={ownerLabel(ownerLabels, event.context_id)}>
-      <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>} · {t("personal.records.firingCount", { count })}
+      <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>} · {t("personal.records.firingCount", { count })}{event.command_summary == null ? null : after}
     </FeedRow>
     {open ? <ol className="records-group-members">{members.map(member => member.kind === "item" ? <li key={member.key}>
       <FactRow item={member.item} ownerLabels={ownerLabels} onOpen={() => onOpen(member.item)} />

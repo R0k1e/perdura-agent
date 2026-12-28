@@ -58,7 +58,7 @@ it.each([null, "actual-fire", "source-rejected"])("opens exact event evidence an
 it("keeps one long action, exact seconds, and a failed source on an exhausted rule", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const action = `async def review_quotes(event):\n${"    keep_recorded_price()\n".repeat(20)}`;
-  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "Morning export", registered_at: 100, status: "exhausted", source_runtime: "failed", fire_count: 1, next_fire_at: null, last_fired_at: 1786000000, action: { name: "review_quotes", code: action }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 2 } };
+  const rule = { owner_context_id: "owner", event_id: "timer", origin: "agent", name: "Morning export", command_summary: { attempts: 3, skipped: 12, pause_reason: null, duration_ms: 42000, status: "failed", exit_code: 37, fired_at: 1786000000 }, registered_at: 100, status: "exhausted", source_runtime: "failed", fire_count: 1, next_fire_at: null, last_fired_at: 1786000000, action: { name: "review_quotes", code: action }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 2 } };
   const requests: string[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input); requests.push(url);
@@ -88,6 +88,7 @@ it("keeps one long action, exact seconds, and a failed source on an exhausted ru
     expect(container.querySelector(".personal-event-failure")?.textContent).not.toBe(t("events.fireTimeline.outcomeFailed"));
     expect(container.textContent).toContain(t("events.source.fireLimitLabel"));
     expect(container.textContent).toContain("86400");
+    expect(container.querySelector(".personal-event-last-run")?.textContent).toContain("37");
     expect(container.querySelectorAll(".ev-fire")).toHaveLength(0);
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".event-recent-runs-section")?.textContent).toContain(t("events.recentRuns.empty")), untilObserved); });
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === t("events.row.stopTrigger"))).toBe(false);

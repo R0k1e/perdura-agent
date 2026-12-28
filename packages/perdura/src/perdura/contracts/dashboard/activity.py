@@ -27,6 +27,7 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
 from perdura.contracts.messaging.channels import UnreadableRecord
 from perdura.contracts.public.context_list import PublicUnavailableContext
+from perdura.contracts.public.events.views import CommandSummary
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -437,6 +438,7 @@ class DashboardWorkActivityEventFired(_ActivityItem):
     source_kind: EventSourceKind | None
     source: DashboardWorkActivityEventSource = None
     action_kind: EventExecutionKind
+    command_summary: CommandSummary | None = None
     detail: DashboardWorkActivityEventDetail
 
 

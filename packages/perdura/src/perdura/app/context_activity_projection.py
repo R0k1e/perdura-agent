@@ -73,6 +73,7 @@ from perdura.contracts.dashboard.code_runs import (
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
 from perdura.contracts.messaging.channels import UnreadableRecord
+from perdura.contracts.public.events.views import CommandSummary
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -185,6 +186,8 @@ class ActivityFactReads(Protocol):
     def inference_wake_message_id(
         self, run_id: InferenceAddress
     ) -> MessageId | None: ...
+
+    def command_summary(self, event_id: SubscriptionId) -> CommandSummary | None: ...
 
     def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
@@ -653,6 +656,7 @@ def _project_event_fired(
         event_id=payload.subscription_id,
         source_kind=facts.event_source_kind(message.meta.id, payload.subscription_id),
         source=facts.event_source(payload.subscription_id),
+        command_summary=facts.command_summary(payload.subscription_id),
         action_kind=EventExecutionKind.CODE
         if payload.runs_code
         else EventExecutionKind.WAKE,

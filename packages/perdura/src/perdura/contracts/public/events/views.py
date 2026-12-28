@@ -90,6 +90,20 @@ EventActionExecutionView = Annotated[
 ]
 
 
+class CommandSummary(BaseModel, frozen=True):
+    """The recorded commands of one subscription, including its latest ending."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempts: int
+    skipped: int
+    duration_ms: float | None
+    fired_at: float | None
+    exit_code: int | None
+    status: OperationOutcome | None
+    pause_reason: SubscriptionHoldReason | None
+
+
 class ContextEvent(BaseModel, frozen=True):
     """One retained source-to-action rule with disposable runtime readiness."""
 
@@ -104,6 +118,7 @@ class ContextEvent(BaseModel, frozen=True):
     status: EventSubscriptionStatus
     source_runtime: EventSourceRuntimeStatus
     fire_count: int = Field(ge=0)
+    command_summary: CommandSummary | None = None
     registered_at: float
     next_fire_at: float | None = None
     last_fired_at: float | None = None

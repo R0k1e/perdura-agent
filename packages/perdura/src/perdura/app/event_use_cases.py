@@ -35,6 +35,7 @@ from perdura.contracts.public.events.commands import (
     EventResumption,
 )
 from perdura.contracts.public.events.views import (
+    CommandSummary,
     ContextEvent,
     EventActionExecutionView,
     EventActivityView,
@@ -79,6 +80,7 @@ from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
+    CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     EVENT_OCCURRENCE,
     context_of,
@@ -164,6 +166,53 @@ def source_view(
     return event_source_view(source)
 
 
+def command_summary(
+    rows: ContextRows, record: EventSubscriptionRecord
+) -> CommandSummary | None:
+    """Count only recorded command firings, keeping their own elapsed time."""
+
+    attempts = skipped = 0
+    duration: float | None = None
+    fired_at = exit_code = status = None
+    for occurrence in occurrences(
+        rows, subscription_id=record.subscription.subscription_id
+    ):
+        if (
+            isinstance(occurrence, StoredRowInvalid)
+            or occurrence.command_selected is None
+        ):
+            continue
+        command = released_command(rows, occurrence)
+        if command is None:
+            skipped += int(
+                not occurrence.waits
+                and rows.get(CODE_RUN_RECORD, str(occurrence.code_run_id)) is None
+            )
+            continue
+        attempts += 1
+        if command.started_at is not None and command.terminal_at is not None:
+            duration = (duration or 0.0) + (
+                command.terminal_at - command.started_at
+            ) * 1000
+        if fired_at is None:
+            fired_at = occurrence.occurred_at
+            status, _ = command_end(command)
+            value = None if command.result is None else command.result.value
+            if isinstance(value, dict) and isinstance(value.get("exit_code"), int):
+                exit_code = value["exit_code"]
+    if not attempts and not skipped:
+        return None
+    return CommandSummary(
+        attempts=attempts,
+        skipped=skipped,
+        duration_ms=duration,
+        fired_at=fired_at,
+        exit_code=exit_code,
+        status=status,
+        pause_reason=record.hold,
+    )
+
+
 def _context_events(
     rows: ContextRows, public_base_url: str, unheard_now: frozenset[str]
 ) -> list[ContextEvent]:
@@ -197,6 +246,7 @@ def _context_events(
                 if active and not unheard
                 else EventSourceRuntimeStatus.UNAVAILABLE,
                 fire_count=record.fire_count,
+                command_summary=command_summary(rows, record),
                 registered_at=record.registered_at,
                 next_fire_at=record.waits_until,
                 last_fired_at=record.last_fired_at,

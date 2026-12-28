@@ -2119,6 +2119,84 @@
         "title": "CommandSelector",
         "type": "object"
       },
+      "CommandSummary": {
+        "additionalProperties": false,
+        "description": "The recorded commands of one subscription, including its latest ending.",
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "fired_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fired At"
+          },
+          "pause_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "attempts",
+          "skipped",
+          "duration_ms",
+          "fired_at",
+          "exit_code",
+          "status",
+          "pause_reason"
+        ],
+        "title": "CommandSummary",
+        "type": "object"
+      },
       "ConfirmationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2497,6 +2575,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/EventFunctionAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommandSummary"
               },
               {
                 "type": "null"

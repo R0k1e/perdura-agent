@@ -177,6 +177,17 @@ async def test_a_paused_command_says_which_failures_paused_it(
             )
             subscription_id = str(_command(opened).subscription.subscription_id)
             listed, shown = await _shown(host, context_id, subscription_id)
+            activity = await host.http.get(
+                f"/ui-api/v1/contexts/{context_id}/activity",
+                params={"filter": "events"},
+            )
+            assert activity.status_code == 200, activity.text
+            firings = [
+                row for row in activity.json()["items"] if row["kind"] == "event_fired"
+            ]
+            assert (
+                firings and firings[0]["command_summary"] == listed["command_summary"]
+            )
     ran = [firing for firing in shown if firing != _SKIPPED]
     assert ran == [
         ("fired", "code", "failed", f"The command exited with {code}")
@@ -187,6 +198,17 @@ async def test_a_paused_command_says_which_failures_paused_it(
     assert listed["status"] == "paused"
     assert listed["pause_reason"] == "consecutive_failures"
     assert listed["pause_error"] == "The command exited with 3"
+    summary = listed["command_summary"]
+    assert isinstance(summary, dict)
+    assert summary["attempts"] == 3
+    assert summary["skipped"] == 12
+    assert summary["exit_code"] == 3
+    assert summary["status"] == "failed"
+    fired_at, last = summary["fired_at"], listed["last_fired_at"]
+    assert isinstance(fired_at, float) and isinstance(last, float)
+    assert fired_at <= last
+    duration = summary["duration_ms"]
+    assert isinstance(duration, float) and duration > 0
     # No CodeRun is made up for them, so none counts toward the next pause.
     assert not _runs(opened)
     assert len(opened.inferences) == 3

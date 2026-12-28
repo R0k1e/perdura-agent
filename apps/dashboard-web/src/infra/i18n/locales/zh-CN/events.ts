@@ -13,6 +13,11 @@ export const zhCNEvents = {
   "cancel": {
     "confirmConsequence": "停止后不会再次触发，且无法恢复此触发器。已有记录会保留。"
   },
+  "commands": {
+    "counts": "运行 {attempts} 次 · 跳过 {skipped} 次",
+    "latest": "最近一次命令于 {at} 运行",
+    "exit": "最近一次命令于 {at} 运行 · 退出码 {code}",
+  },
   "fireTimeline": {
     "empty": "暂无触发记录。",
     "outcomeSucceeded": "成功",

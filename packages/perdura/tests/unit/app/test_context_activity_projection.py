@@ -171,6 +171,9 @@ class ExactFacts:
         self.sources = sources or {}
         self.code_runs = {str(item.code_run_id): item for item in code_runs}
 
+    def command_summary(self, event_id: SubscriptionId) -> None:
+        return None
+
     def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId
     ) -> EventSourceKind:

@@ -12,6 +12,11 @@ export const events = {
   cancel: {
     confirmConsequence: "This trigger will not fire again and cannot be restored. Its existing records are kept.",
   },
+  commands: {
+    counts: "Ran {attempts} · skipped {skipped}",
+    latest: "Latest command at {at}",
+    exit: "Latest command at {at} · exit code {code}",
+  },
   fireTimeline: {
     empty: "No individual fire records stored yet.",
     outcomeSucceeded: "Succeeded",

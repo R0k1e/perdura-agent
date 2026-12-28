@@ -2486,6 +2486,25 @@ class CommandScript(BaseModel):
     text: Annotated[str, Field(min_length=1, title="Text")]
 
 
+class CommandSummary(BaseModel):
+    """
+    The recorded commands of one subscription, including its latest ending.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    attempts: Annotated[int, Field(title="Attempts")]
+    duration_ms: Annotated[float | None, Field(title="Duration Ms")]
+    exit_code: Annotated[int | None, Field(title="Exit Code")]
+    fired_at: Annotated[float | None, Field(title="Fired At")]
+    pause_reason: SubscriptionHoldReason | None
+    skipped: Annotated[int, Field(title="Skipped")]
+    status: OperationOutcome | None
+
+
 class ContextEvent(BaseModel):
     """
     One retained source-to-action rule with disposable runtime readiness.
@@ -2497,6 +2516,7 @@ class ContextEvent(BaseModel):
         frozen=True,
     )
     action: EventFunctionAction | None = None
+    command_summary: CommandSummary | None = None
     event_id: Annotated[str, Field(min_length=1, title="Event Id")]
     fire_count: Annotated[int, Field(ge=0, title="Fire Count")]
     last_fired_at: Annotated[float | None, Field(title="Last Fired At")] = None

@@ -1,7 +1,7 @@
 import { Grid, Text } from "@/primitives/StyleUtilities";
 import { codeRunFailureReason } from "@/infra/platform/failurePresentation";
 import type { DashboardWorkActivityPageOutput, PermissionRequirementOutput } from "@/generated/ui/schemas";
-import { sourceHeadline, sourceKindLabel, type EventSourceKind } from "@/domains/events/eventsFormat";
+import { commandTotals, sourceHeadline, sourceKindLabel, type EventSourceKind } from "@/domains/events/eventsFormat";
 import { formatSpan } from "@/primitives/span";
 import { pluginFacts } from "@/infra/i18n/pluginRequest";
 import { approvalTitle, permissionsObject } from "@/infra/i18n/systemLabels";
@@ -181,6 +181,9 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
     }
     case "interaction_response": return responseLine(item);
     case "event_fired": {
+      if (item.command_summary != null) {
+        return { ...eventSubject(item.source, item.source_kind), after: ` · ${commandTotals(item.command_summary)}` };
+      }
       return { ...eventSubject(item.source, item.source_kind), after: t(item.action_kind === "code" ? "personal.activityLine.eventRanCode" : "personal.activityLine.eventWoke") };
     }
     case "event_source_rejected": return { ...eventSubject(item.source, item.source_kind), after: t("personal.activityLine.eventRefused") };

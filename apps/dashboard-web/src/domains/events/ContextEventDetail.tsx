@@ -16,7 +16,7 @@ import { useContextEvents, useContextEventActivity } from "./eventsQueries";
 import { EventFireRow } from "./EventFireRow";
 import { useCancelSubscription } from "./useCancelSubscription";
 import { useResumeSubscription } from "./useResumeSubscription";
-import { actionBody, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
+import { actionBody, latestCommand, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
 
 function EventActionBody({ rule }: { rule: ContextEventOutput }) {
   const body = actionBody(rule);
@@ -69,6 +69,7 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
           <section>
             <h3>{t("events.detail.execution")}</h3>
             <p>{triggerExecutionSummary(rule, { source: false })}</p>
+            {latestCommand(rule) == null ? null : <p className="personal-event-last-run">{latestCommand(rule)}</p>}
             {pauseReasonNote(rule) == null ? null : <p className="personal-event-last-run">{pauseReasonNote(rule)}</p>}
             {activityId === null ? null : <ContextQueryView connectionId={target.connectionId} query={activity}>{(records) => {
               const recorded = records.filter((item) => item.activity_id === activityId);

@@ -167,6 +167,20 @@ it("folds the adjacent firings of one subscription and what each ran into one ro
   expect(memberRows().map(row => row.dataset.kind)).toEqual(["code_run", "event_fired", "code_run", "event_fired", "code_run", "event_fired"]);
 });
 
+it("shows the command totals even for one firing in the page", async () => {
+  const command = { ...fired, action_kind: "code" as const, command_summary: {
+    attempts: 3, skipped: 12, duration_ms: 42000, status: "failed", exit_code: 37,
+    fired_at: fired.recorded_at, pause_reason: "consecutive_failures",
+  } } satisfies Item;
+  hooks.activity.mockReturnValue(query([command]));
+  await render();
+  const row = container.querySelector('[data-kind="event_fired"]')?.textContent;
+  expect(row).toContain("3");
+  expect(row).toContain("12");
+  expect(row).toContain("42");
+  expect(row).toContain(t("events.fireTimeline.outcomeFailed"));
+});
+
 it("narrows by a plainly named type and picked dates, starting a new page sequence", async () => {
   hooks.activity.mockReturnValue(query([result("notes", 10 * DAY + 40)]));
   const { onSelection } = await render({ filter: "decisions", range: "all", dates: { from: "2026-11-01", through: "2026-11-02" }, workItemId: null, eventId: null });
