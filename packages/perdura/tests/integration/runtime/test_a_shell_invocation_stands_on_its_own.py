@@ -17,10 +17,12 @@ import pytest
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     QueuedInferenceServer,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     written_report_return,
 )
+from helpers.recorded_run import run_and_record
 from helpers.shell_runtime_authority import preauthorize_host_execution
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
@@ -32,6 +34,29 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.json import JsonObject
 from perdura.primitive.identities import ContextId
 from perdura.sdk import Client
+
+
+@pytest.mark.anyio
+async def test_session_commands_inherit_the_shell_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = """session = await shell.new_session()
+await session.spawn(["true"])
+await session.spawn(["true"], timeout=90)
+await session.spawn(["true"], timeout=None)
+await session.close()"""
+    run = await run_and_record(
+        tmp_path,
+        monkeypatch,
+        (code_tool_turn("Run three commands", program), "Done."),
+        task="Run three commands",
+    )
+    assert [
+        call.limit_seconds
+        for call in run.state.operations
+        if call.request.name == "shell.spawn"
+    ] == [30, 90, None]
+
 
 _CANCEL_PROGRAM = execute_python_turn(
     "Cancel an external invocation and keep using its own session.",

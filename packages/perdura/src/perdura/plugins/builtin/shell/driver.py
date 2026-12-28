@@ -228,7 +228,6 @@ from perdura.abi.tool.results import (
 )
 from perdura.abi.tool.shell_arguments import (
     DEFAULT_SHELL_TIMEOUT_SECONDS,
-    SHELL_SESSION_SPAWN_PARAMETERS,
     SHELL_SPAWN_COMMAND_HINT,
     SHELL_SPAWN_PARAMETERS,
     SHELL_SPAWN_SECRET_INPUTS,
@@ -975,8 +974,8 @@ class ShellSessionHandle(SessionHandle):
                 "spawn",
                 description=(
                     "shell.spawn in this session: its cwd and environment, one "
-                    "command at a time, and no time limit unless timeout "
-                    "states one. An executable, and any command given "
+                    f"command at a time, with {DEFAULT_SHELL_TIMEOUT_SECONDS} seconds "
+                    "by default and timeout=None for no limit. An executable, and any command given "
                     "env or input, runs in its own process group (timeout counts "
                     "from start and ends only this invocation, leaving the "
                     "session and queued commands untouched); a builtin or "
@@ -990,8 +989,7 @@ class ShellSessionHandle(SessionHandle):
                     "session; any other failing command only reports its exit code."
                 ),
                 signature=(
-                    f"def spawn({SHELL_SESSION_SPAWN_PARAMETERS}) "
-                    "-> ShellInvocationHandle"
+                    f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1079,7 +1077,7 @@ class ShellSessionHandle(SessionHandle):
         async def __call__(
             self,
             command: list[str],
-            timeout: int | None = None,
+            timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS,
             env: dict[str, str | OpaqueSecretRef] | None = None,
             input: str | OpaqueSecretRef | None = None,
         ) -> ShellInvocationHandle:
@@ -1102,7 +1100,7 @@ class ShellSessionHandle(SessionHandle):
                 "session_id": handle.session_id,
                 "workdir": handle.workdir,
                 "command": parsed_args.get("command") or [],
-                "timeout": parsed_args.get("timeout"),
+                "timeout": parsed_args.get("timeout", DEFAULT_SHELL_TIMEOUT_SECONDS),
                 "env": parsed_args.get("env"),
                 "input": parsed_args.get("input"),
             }
@@ -1133,7 +1131,7 @@ class ShellSessionHandle(SessionHandle):
     async def _spawn(
         self,
         command: list[str],
-        timeout: int | None = None,
+        timeout: int | None = DEFAULT_SHELL_TIMEOUT_SECONDS,
         env: dict[str, str | OpaqueSecretRef] | None = None,
         *,
         input: str | OpaqueSecretRef | None = None,

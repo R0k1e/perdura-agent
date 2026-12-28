@@ -98,7 +98,9 @@ an object does not grant access to a different object.
 
 Ordinary persistent-session spawn records the invocation request and commits
 the execution-start claim before admitting its argv to the shell queue.
-The shell still measures the command timeout from its Bash start frame.
+Both `shell.spawn` and `session.spawn` default to 30 seconds. A caller may
+state another duration or `timeout=None` for no limit. The shell measures the
+command timeout from its Bash start frame.
 The persistent receiver constructor accepts an explicit launch owner. A CodeRun
 uses the source observation held at its claim. A subscription firing
 holds Host source descriptors for its Context's workspace and Agent
