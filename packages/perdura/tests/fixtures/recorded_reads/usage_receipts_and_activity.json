@@ -310,26 +310,7 @@
   },
   "unassigned_results": [],
   "pending_requests": [],
-  "continuation_conditions": [
-   {
-    "event_id": "<event 5>",
-    "source_message_id": "<source_message 6>",
-    "source": {
-     "kind": "file",
-     "root": "run_workdir",
-     "directory": null,
-     "paths": [
-      "AGENTS.md"
-     ],
-     "changes": [
-      "created",
-      "modified"
-     ],
-     "recursive": false
-    },
-    "next_fire_at": null
-   }
-  ]
+  "continuation_conditions": []
  },
  "period": {
   "active_seconds": "<time>",
@@ -577,7 +558,7 @@
   "by_model": [
    {
     "provider": "openai",
-    "model_name": "<model 10>",
+    "model_name": "<model 8>",
     "model_call_count": 7,
     "unmeasured_call_count": 2,
     "failed_calls": {
@@ -816,7 +797,7 @@
   "by_model": [
    {
     "provider": "openai",
-    "model_name": "<model 10>",
+    "model_name": "<model 8>",
     "model_call_count": 1,
     "unmeasured_call_count": 1,
     "failed_calls": {
@@ -952,7 +933,7 @@
   "inferences": [
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 7>",
+    "inference_id": "<inference 5>",
     "status": "succeeded",
     "admitted_at": "<time>",
     "usage": {
@@ -1025,7 +1006,7 @@
    },
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "status": "succeeded",
     "admitted_at": "<time>",
     "usage": {
@@ -1098,7 +1079,7 @@
    },
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 9>",
+    "inference_id": "<inference 7>",
     "status": "failed",
     "admitted_at": "<time>",
     "usage": {
@@ -1156,7 +1137,7 @@
  "inference_observability": {
   "summary": {
    "context_id": "<context 1>",
-   "inference_id": "<inference 9>",
+   "inference_id": "<inference 7>",
    "status": "failed",
    "admitted_at": "<time>",
    "usage": {
@@ -1212,7 +1193,7 @@
    {
     "code": "inference.failed",
     "severity": "error",
-    "summary": "invalid_configuration: inference failed model='<model 10>'",
+    "summary": "invalid_configuration: inference failed model='<model 8>'",
     "occurred_at": "<time>",
     "code_run_id": null
    }
@@ -1249,7 +1230,7 @@
  },
  "turns": {
   "context_id": "<context 1>",
-  "inference_id": "<inference 9>",
+  "inference_id": "<inference 7>",
   "cursor": "<position>",
   "observed_at": "<time>",
   "items": [
@@ -1261,7 +1242,7 @@
     "text": null,
     "finish_reason": "error",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 0,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -1295,9 +1276,9 @@
   "items": [
    {
     "context_id": "<context 1>",
-    "code_run_id": "<code_run 11>",
+    "code_run_id": "<code_run 9>",
     "number": 0,
-    "inference_id": "<inference 7>",
+    "inference_id": "<inference 5>",
     "subscription_id": null,
     "origin": "inference",
     "wake_kind": "message",
@@ -1308,7 +1289,7 @@
     "started_at": "<time>",
     "settled_at": "<time>",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 110,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -1335,8 +1316,8 @@
     "execution_ms": "<time>",
     "operations": [
      {
-      "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
+      "operation_id": "<operation 10>",
+      "parent_operation_id": "<parent_operation 11>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1351,7 +1332,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 13>",
+      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1367,8 +1348,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
+      "operation_id": "<operation 12>",
+      "parent_operation_id": "<parent_operation 13>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1383,7 +1364,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 15>",
+      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1399,8 +1380,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
+      "operation_id": "<operation 14>",
+      "parent_operation_id": "<parent_operation 15>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1415,7 +1396,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 17>",
+      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -1431,8 +1412,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 18>",
-      "parent_operation_id": "<parent_operation 19>",
+      "operation_id": "<operation 16>",
+      "parent_operation_id": "<parent_operation 17>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1447,7 +1428,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 19>",
+      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -1490,9 +1471,9 @@
    },
    {
     "context_id": "<context 1>",
-    "code_run_id": "<code_run 20>",
+    "code_run_id": "<code_run 18>",
     "number": 1,
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "subscription_id": null,
     "origin": "inference",
     "wake_kind": "message",
@@ -1503,7 +1484,7 @@
     "started_at": "<time>",
     "settled_at": "<time>",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 10,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -1530,8 +1511,8 @@
     "execution_ms": "<time>",
     "operations": [
      {
-      "operation_id": "<operation 21>",
-      "parent_operation_id": "<parent_operation 22>",
+      "operation_id": "<operation 19>",
+      "parent_operation_id": "<parent_operation 20>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1546,7 +1527,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 22>",
+      "operation_id": "<parent_operation 20>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1562,8 +1543,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 23>",
-      "parent_operation_id": "<parent_operation 24>",
+      "operation_id": "<operation 21>",
+      "parent_operation_id": "<parent_operation 22>",
       "name": "work.item.cancel",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -1578,7 +1559,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 24>",
+      "operation_id": "<parent_operation 22>",
       "parent_operation_id": null,
       "name": "work.item.cancel",
       "outcome": "succeeded",
@@ -1684,7 +1665,7 @@
   },
   "workspaces": [
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "title": null,
     "context_count": 1,
     "usage": {
@@ -1715,7 +1696,7 @@
     }
    },
    {
-    "context_id": "<context 26>",
+    "context_id": "<context 24>",
     "title": "Personal",
     "context_count": 1,
     "usage": {
@@ -1862,7 +1843,7 @@
   },
   "workspaces": [
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "title": null,
     "context_count": 1,
     "usage": {
@@ -2060,7 +2041,7 @@
      }
     },
     "context_id": "<context 1>",
-    "message_id": "<message 27>",
+    "message_id": "<message 25>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -2078,14 +2059,14 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 27>"
+     "message_id": "<message 25>"
     }
    }
   ],
@@ -2110,17 +2091,17 @@
   "created_by_inference_id": null,
   "created_from": {
    "context_id": "<context 1>",
-   "inference_id": "<inference 7>",
-   "code_run_id": "<code_run 11>"
+   "inference_id": "<inference 5>",
+   "code_run_id": "<code_run 9>"
   },
   "cancellation_outcome": null,
   "evidence": [],
   "code_runs": [
    {
     "context_id": "<context 1>",
-    "code_run_id": "<code_run 11>",
+    "code_run_id": "<code_run 9>",
     "number": 0,
-    "inference_id": "<inference 7>",
+    "inference_id": "<inference 5>",
     "subscription_id": null,
     "origin": "inference",
     "wake_kind": "message",
@@ -2131,7 +2112,7 @@
     "started_at": "<time>",
     "settled_at": "<time>",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 110,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -2158,8 +2139,8 @@
     "execution_ms": "<time>",
     "operations": [
      {
-      "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
+      "operation_id": "<operation 10>",
+      "parent_operation_id": "<parent_operation 11>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2174,7 +2155,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 13>",
+      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2190,8 +2171,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
+      "operation_id": "<operation 12>",
+      "parent_operation_id": "<parent_operation 13>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2206,7 +2187,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 15>",
+      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2222,8 +2203,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
+      "operation_id": "<operation 14>",
+      "parent_operation_id": "<parent_operation 15>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2238,7 +2219,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 17>",
+      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2254,8 +2235,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 18>",
-      "parent_operation_id": "<parent_operation 19>",
+      "operation_id": "<operation 16>",
+      "parent_operation_id": "<parent_operation 17>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2270,7 +2251,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 19>",
+      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2390,7 +2371,7 @@
      }
     },
     "context_id": "<context 1>",
-    "message_id": "<message 28>",
+    "message_id": "<message 26>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -2408,14 +2389,14 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 28>"
+     "message_id": "<message 26>"
     }
    }
   ],
@@ -2440,17 +2421,17 @@
   "created_by_inference_id": null,
   "created_from": {
    "context_id": "<context 1>",
-   "inference_id": "<inference 7>",
-   "code_run_id": "<code_run 11>"
+   "inference_id": "<inference 5>",
+   "code_run_id": "<code_run 9>"
   },
   "cancellation_outcome": null,
   "evidence": [],
   "code_runs": [
    {
     "context_id": "<context 1>",
-    "code_run_id": "<code_run 11>",
+    "code_run_id": "<code_run 9>",
     "number": 0,
-    "inference_id": "<inference 7>",
+    "inference_id": "<inference 5>",
     "subscription_id": null,
     "origin": "inference",
     "wake_kind": "message",
@@ -2461,7 +2442,7 @@
     "started_at": "<time>",
     "settled_at": "<time>",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 110,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -2488,8 +2469,8 @@
     "execution_ms": "<time>",
     "operations": [
      {
-      "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
+      "operation_id": "<operation 10>",
+      "parent_operation_id": "<parent_operation 11>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2504,7 +2485,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 13>",
+      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2520,8 +2501,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
+      "operation_id": "<operation 12>",
+      "parent_operation_id": "<parent_operation 13>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2536,7 +2517,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 15>",
+      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2552,8 +2533,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
+      "operation_id": "<operation 14>",
+      "parent_operation_id": "<parent_operation 15>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2568,7 +2549,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 17>",
+      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2584,8 +2565,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 18>",
-      "parent_operation_id": "<parent_operation 19>",
+      "operation_id": "<operation 16>",
+      "parent_operation_id": "<parent_operation 17>",
       "name": "work.item.complete",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2600,7 +2581,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 19>",
+      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2720,7 +2701,7 @@
      }
     },
     "context_id": "<context 1>",
-    "message_id": "<message 29>",
+    "message_id": "<message 27>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -2738,14 +2719,14 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 8>",
-     "code_run_id": "<code_run 20>"
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 18>"
     },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 29>"
+     "message_id": "<message 27>"
     }
    }
   ],
@@ -2770,17 +2751,17 @@
   "created_by_inference_id": null,
   "created_from": {
    "context_id": "<context 1>",
-   "inference_id": "<inference 8>",
-   "code_run_id": "<code_run 20>"
+   "inference_id": "<inference 6>",
+   "code_run_id": "<code_run 18>"
   },
   "cancellation_outcome": "abandoned",
   "evidence": [],
   "code_runs": [
    {
     "context_id": "<context 1>",
-    "code_run_id": "<code_run 20>",
+    "code_run_id": "<code_run 18>",
     "number": 1,
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "subscription_id": null,
     "origin": "inference",
     "wake_kind": "message",
@@ -2791,7 +2772,7 @@
     "started_at": "<time>",
     "settled_at": "<time>",
     "usage": {
-     "model_id": "<model 10>",
+     "model_id": "<model 8>",
      "input_tokens": 10,
      "cached_input_tokens": 0,
      "cache_write_input_tokens": 0,
@@ -2818,8 +2799,8 @@
     "execution_ms": "<time>",
     "operations": [
      {
-      "operation_id": "<operation 21>",
-      "parent_operation_id": "<parent_operation 22>",
+      "operation_id": "<operation 19>",
+      "parent_operation_id": "<parent_operation 20>",
       "name": "work.create",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2834,7 +2815,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 22>",
+      "operation_id": "<parent_operation 20>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2850,8 +2831,8 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<operation 23>",
-      "parent_operation_id": "<parent_operation 24>",
+      "operation_id": "<operation 21>",
+      "parent_operation_id": "<parent_operation 22>",
       "name": "work.item.cancel",
       "outcome": "succeeded",
       "certainty": "terminal_result",
@@ -2866,7 +2847,7 @@
       "committed_message_ids": []
      },
      {
-      "operation_id": "<parent_operation 24>",
+      "operation_id": "<parent_operation 22>",
       "parent_operation_id": null,
       "name": "work.item.cancel",
       "outcome": "succeeded",
@@ -2958,9 +2939,9 @@
   },
   "code_run": {
    "context_id": "<context 1>",
-   "code_run_id": "<code_run 11>",
+   "code_run_id": "<code_run 9>",
    "number": 0,
-   "inference_id": "<inference 7>",
+   "inference_id": "<inference 5>",
    "subscription_id": null,
    "origin": "inference",
    "wake_kind": "message",
@@ -2971,7 +2952,7 @@
    "started_at": "<time>",
    "settled_at": "<time>",
    "usage": {
-    "model_id": "<model 10>",
+    "model_id": "<model 8>",
     "input_tokens": 110,
     "cached_input_tokens": 0,
     "cache_write_input_tokens": 0,
@@ -2998,8 +2979,8 @@
    "execution_ms": "<time>",
    "operations": [
     {
-     "operation_id": "<operation 12>",
-     "parent_operation_id": "<parent_operation 13>",
+     "operation_id": "<operation 10>",
+     "parent_operation_id": "<parent_operation 11>",
      "name": "work.create",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3014,7 +2995,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 13>",
+     "operation_id": "<parent_operation 11>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3030,8 +3011,8 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<operation 14>",
-     "parent_operation_id": "<parent_operation 15>",
+     "operation_id": "<operation 12>",
+     "parent_operation_id": "<parent_operation 13>",
      "name": "work.create",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3046,7 +3027,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 15>",
+     "operation_id": "<parent_operation 13>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3062,8 +3043,8 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<operation 16>",
-     "parent_operation_id": "<parent_operation 17>",
+     "operation_id": "<operation 14>",
+     "parent_operation_id": "<parent_operation 15>",
      "name": "work.item.complete",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3078,7 +3059,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 17>",
+     "operation_id": "<parent_operation 15>",
      "parent_operation_id": null,
      "name": "work.item.complete",
      "outcome": "succeeded",
@@ -3094,8 +3075,8 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<operation 18>",
-     "parent_operation_id": "<parent_operation 19>",
+     "operation_id": "<operation 16>",
+     "parent_operation_id": "<parent_operation 17>",
      "name": "work.item.complete",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3110,7 +3091,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 19>",
+     "operation_id": "<parent_operation 17>",
      "parent_operation_id": null,
      "name": "work.item.complete",
      "outcome": "succeeded",
@@ -3195,9 +3176,9 @@
   },
   "code_run": {
    "context_id": "<context 1>",
-   "code_run_id": "<code_run 20>",
+   "code_run_id": "<code_run 18>",
    "number": 1,
-   "inference_id": "<inference 8>",
+   "inference_id": "<inference 6>",
    "subscription_id": null,
    "origin": "inference",
    "wake_kind": "message",
@@ -3208,7 +3189,7 @@
    "started_at": "<time>",
    "settled_at": "<time>",
    "usage": {
-    "model_id": "<model 10>",
+    "model_id": "<model 8>",
     "input_tokens": 10,
     "cached_input_tokens": 0,
     "cache_write_input_tokens": 0,
@@ -3235,8 +3216,8 @@
    "execution_ms": "<time>",
    "operations": [
     {
-     "operation_id": "<operation 21>",
-     "parent_operation_id": "<parent_operation 22>",
+     "operation_id": "<operation 19>",
+     "parent_operation_id": "<parent_operation 20>",
      "name": "work.create",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3251,7 +3232,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 22>",
+     "operation_id": "<parent_operation 20>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3267,8 +3248,8 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<operation 23>",
-     "parent_operation_id": "<parent_operation 24>",
+     "operation_id": "<operation 21>",
+     "parent_operation_id": "<parent_operation 22>",
      "name": "work.item.cancel",
      "outcome": "succeeded",
      "certainty": "terminal_result",
@@ -3283,7 +3264,7 @@
      "committed_message_ids": []
     },
     {
-     "operation_id": "<parent_operation 24>",
+     "operation_id": "<parent_operation 22>",
      "parent_operation_id": null,
      "name": "work.item.cancel",
      "outcome": "succeeded",
@@ -3349,7 +3330,7 @@
      }
     },
     "context_id": "<context 1>",
-    "message_id": "<message 30>",
+    "message_id": "<message 28>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -3359,12 +3340,58 @@
     "trigger": "message",
     "produced": true,
     "result_count": 0,
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "inference",
-     "inference_id": "<inference 8>"
+     "inference_id": "<inference 6>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 27>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.cancelled",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": "abandoned",
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 18>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 27>"
     }
    },
    {
@@ -3391,20 +3418,20 @@
     "recorded_at": "<time>",
     "kind": "work_change",
     "category": "progress",
-    "message_name": "work.cancelled",
+    "message_name": "work.created",
     "work_item_ids": [
      "<work_item 4>"
     ],
     "goal": "Check the report",
     "prerequisite_goal": null,
-    "cancellation_outcome": "abandoned",
+    "cancellation_outcome": null,
     "note": null,
     "execution": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 8>",
-     "code_run_id": "<code_run 20>"
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 18>"
     },
     "detail": {
      "context_id": "<context 1>",
@@ -3417,10 +3444,132 @@
     "associations": {
      "plans": {
       "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 30>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Write the report and its index",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 5>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 5>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
       "references": [
        {
         "context_id": "<context 1>",
-        "work_item_id": "<work_item 4>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 26>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 26>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 25>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 25>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
         "title": null
        }
       ]
@@ -3439,9 +3588,9 @@
     "category": "progress",
     "message_name": "work.created",
     "work_item_ids": [
-     "<work_item 4>"
+     "<work_item 3>"
     ],
-    "goal": "Check the report",
+    "goal": "Write the index",
     "prerequisite_goal": null,
     "cancellation_outcome": null,
     "note": null,
@@ -3449,8 +3598,8 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 8>",
-     "code_run_id": "<code_run 20>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
@@ -3463,7 +3612,13 @@
     "associations": {
      "plans": {
       "availability": "available",
-      "references": []
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
      },
      "results": {
       "availability": "unavailable",
@@ -3475,91 +3630,9 @@
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
-    "kind": "inference_returned",
-    "category": "progress",
-    "inference_title": "Write the report and its index",
-    "trigger": "message",
-    "produced": true,
-    "result_count": 0,
-    "inference_id": "<inference 7>",
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "inference",
-     "inference_id": "<inference 7>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 3>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 28>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
     "kind": "work_change",
     "category": "progress",
-    "message_name": "work.completed",
-    "work_item_ids": [
-     "<work_item 3>"
-    ],
-    "goal": "Write the index",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 28>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 2>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 27>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "work_change",
-    "category": "progress",
-    "message_name": "work.completed",
+    "message_name": "work.created",
     "work_item_ids": [
      "<work_item 2>"
     ],
@@ -3571,27 +3644,21 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 27>"
+     "message_id": "<message 32>"
     }
    },
    {
     "associations": {
      "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 3>",
-        "title": null
-       }
-      ]
+      "availability": "unavailable",
+      "references": []
      },
      "results": {
       "availability": "unavailable",
@@ -3603,99 +3670,13 @@
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
-    "kind": "work_change",
-    "category": "progress",
-    "message_name": "work.created",
-    "work_item_ids": [
-     "<work_item 3>"
-    ],
-    "goal": "Write the index",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 33>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 2>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 34>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "work_change",
-    "category": "progress",
-    "message_name": "work.created",
-    "work_item_ids": [
-     "<work_item 2>"
-    ],
-    "goal": "Write the report",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 34>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "unavailable",
-      "references": []
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 35>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
     "kind": "creation",
     "category": "progress",
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 35>"
+     "message_id": "<message 33>"
     }
    }
   ],
@@ -3964,29 +3945,10 @@
   },
   "unassigned_results": [],
   "pending_requests": [],
-  "continuation_conditions": [
-   {
-    "event_id": "<event 5>",
-    "source_message_id": "<source_message 6>",
-    "source": {
-     "kind": "file",
-     "root": "run_workdir",
-     "directory": null,
-     "paths": [
-      "AGENTS.md"
-     ],
-     "changes": [
-      "created",
-      "modified"
-     ],
-     "recursive": false
-    },
-    "next_fire_at": null
-   }
-  ]
+  "continuation_conditions": []
  },
  "unpriced activity": {
-  "context_id": "<context 25>",
+  "context_id": "<context 23>",
   "filter": "work",
   "work_item_id": null,
   "event_id": null,
@@ -4006,8 +3968,8 @@
       "references": []
      }
     },
-    "context_id": "<context 25>",
-    "message_id": "<message 36>",
+    "context_id": "<context 23>",
+    "message_id": "<message 34>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -4017,12 +3979,12 @@
     "trigger": "message",
     "produced": false,
     "result_count": 0,
-    "inference_id": "<inference 37>",
+    "inference_id": "<inference 35>",
     "detail": {
-     "context_id": "<context 25>",
+     "context_id": "<context 23>",
      "observation": "current",
      "kind": "inference",
-     "inference_id": "<inference 37>"
+     "inference_id": "<inference 35>"
     }
    },
    {
@@ -4036,28 +3998,28 @@
       "references": []
      }
     },
-    "context_id": "<context 25>",
-    "message_id": "<message 38>",
+    "context_id": "<context 23>",
+    "message_id": "<message 36>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
     "kind": "creation",
     "category": "progress",
     "detail": {
-     "context_id": "<context 25>",
+     "context_id": "<context 23>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 38>"
+     "message_id": "<message 36>"
     }
    }
   ],
   "next_cursor": null
  },
  "unpriced receipts in a range": {
-  "context_id": "<context 25>",
+  "context_id": "<context 23>",
   "title": "Answer each message.",
   "totals": {
-   "context_id": "<context 25>",
+   "context_id": "<context 23>",
    "cursor": "<position>",
    "observed_at": "<time>",
    "created_at": "<time>",
@@ -4093,7 +4055,7 @@
   },
   "items": [],
   "unattributed": {
-   "context_id": "<context 25>",
+   "context_id": "<context 23>",
    "cursor": "<position>",
    "observed_at": "<time>",
    "created_at": null,
@@ -4129,33 +4091,14 @@
   },
   "unassigned_results": [],
   "pending_requests": [],
-  "continuation_conditions": [
-   {
-    "event_id": "<event 39>",
-    "source_message_id": "<source_message 40>",
-    "source": {
-     "kind": "file",
-     "root": "run_workdir",
-     "directory": null,
-     "paths": [
-      "AGENTS.md"
-     ],
-     "changes": [
-      "created",
-      "modified"
-     ],
-     "recursive": false
-    },
-    "next_fire_at": null
-   }
-  ]
+  "continuation_conditions": []
  },
  "home": {
   "observed_at": "<time>",
   "items": [
    {
     "context_id": "<context 1>",
-    "parent_context_id": "<context 26>",
+    "parent_context_id": "<context 24>",
     "layer": "workspace",
     "title": "Test workspace",
     "title_is_fallback": false,
@@ -4174,7 +4117,7 @@
     "unavailable_plugins": null,
     "cursor": "<position>",
     "responsible": {
-     "endpoint_id": "<endpoint 41>",
+     "endpoint_id": "<endpoint 37>",
      "display_name": "Assistant",
      "role": "Workspace agent",
      "driver": {
@@ -4193,7 +4136,7 @@
     "contextual_preview": null,
     "latest_inference": {
      "context_id": "<context 1>",
-     "inference_id": "<inference 9>",
+     "inference_id": "<inference 7>",
      "name": "Say it once more",
      "name_source": null,
      "trigger_excerpt": "Say it once more",
@@ -4229,8 +4172,8 @@
     "code_execution": null
    },
    {
-    "context_id": "<context 25>",
-    "parent_context_id": "<context 26>",
+    "context_id": "<context 23>",
+    "parent_context_id": "<context 24>",
     "layer": "workspace",
     "title": "Answer each message.",
     "title_is_fallback": true,
@@ -4249,12 +4192,12 @@
     "unavailable_plugins": null,
     "cursor": "<position>",
     "responsible": {
-     "endpoint_id": "<endpoint 42>",
+     "endpoint_id": "<endpoint 38>",
      "display_name": "Assistant",
      "role": "Workspace agent",
      "driver": {
       "kind": "llm",
-      "model_id": "<model 43>",
+      "model_id": "<model 39>",
       "description": ""
      }
     },
@@ -4267,8 +4210,8 @@
     "result_head_count": 0,
     "contextual_preview": null,
     "latest_inference": {
-     "context_id": "<context 25>",
-     "inference_id": "<inference 37>",
+     "context_id": "<context 23>",
+     "inference_id": "<inference 35>",
      "name": "Acknowledge",
      "name_source": null,
      "trigger_excerpt": "Acknowledge",
@@ -4341,7 +4284,7 @@
     "triggers": []
    },
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "updated_at": "<time>",
     "totals": {
      "active_seconds": "<time>",
@@ -4387,11 +4330,11 @@
     "high_water": "<position>"
    },
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "high_water": "<position>"
    },
    {
-    "context_id": "<context 26>",
+    "context_id": "<context 24>",
     "high_water": "<position>"
    }
   ],
@@ -4409,7 +4352,7 @@
      }
     },
     "context_id": "<context 1>",
-    "message_id": "<message 30>",
+    "message_id": "<message 28>",
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
@@ -4419,12 +4362,58 @@
     "trigger": "message",
     "produced": true,
     "result_count": 0,
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "inference",
-     "inference_id": "<inference 8>"
+     "inference_id": "<inference 6>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 4>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 27>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.cancelled",
+    "work_item_ids": [
+     "<work_item 4>"
+    ],
+    "goal": "Check the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": "abandoned",
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 18>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 27>"
     }
    },
    {
@@ -4451,20 +4440,20 @@
     "recorded_at": "<time>",
     "kind": "work_change",
     "category": "progress",
-    "message_name": "work.cancelled",
+    "message_name": "work.created",
     "work_item_ids": [
      "<work_item 4>"
     ],
     "goal": "Check the report",
     "prerequisite_goal": null,
-    "cancellation_outcome": "abandoned",
+    "cancellation_outcome": null,
     "note": null,
     "execution": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 8>",
-     "code_run_id": "<code_run 20>"
+     "inference_id": "<inference 6>",
+     "code_run_id": "<code_run 18>"
     },
     "detail": {
      "context_id": "<context 1>",
@@ -4477,10 +4466,132 @@
     "associations": {
      "plans": {
       "availability": "available",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 30>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Write the report and its index",
+    "trigger": "message",
+    "produced": true,
+    "result_count": 0,
+    "inference_id": "<inference 5>",
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 5>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
       "references": [
        {
         "context_id": "<context 1>",
-        "work_item_id": "<work_item 4>",
+        "work_item_id": "<work_item 3>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 26>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 3>"
+    ],
+    "goal": "Write the index",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 26>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 1>",
+    "message_id": "<message 25>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "work_change",
+    "category": "progress",
+    "message_name": "work.completed",
+    "work_item_ids": [
+     "<work_item 2>"
+    ],
+    "goal": "Write the report",
+    "prerequisite_goal": null,
+    "cancellation_outcome": null,
+    "note": null,
+    "execution": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "code_run",
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
+    },
+    "detail": {
+     "context_id": "<context 1>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 25>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "available",
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 3>",
         "title": null
        }
       ]
@@ -4499,9 +4610,9 @@
     "category": "progress",
     "message_name": "work.created",
     "work_item_ids": [
-     "<work_item 4>"
+     "<work_item 3>"
     ],
-    "goal": "Check the report",
+    "goal": "Write the index",
     "prerequisite_goal": null,
     "cancellation_outcome": null,
     "note": null,
@@ -4509,8 +4620,8 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 8>",
-     "code_run_id": "<code_run 20>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
@@ -4523,7 +4634,13 @@
     "associations": {
      "plans": {
       "availability": "available",
-      "references": []
+      "references": [
+       {
+        "context_id": "<context 1>",
+        "work_item_id": "<work_item 2>",
+        "title": null
+       }
+      ]
      },
      "results": {
       "availability": "unavailable",
@@ -4535,91 +4652,9 @@
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
-    "kind": "inference_returned",
-    "category": "progress",
-    "inference_title": "Write the report and its index",
-    "trigger": "message",
-    "produced": true,
-    "result_count": 0,
-    "inference_id": "<inference 7>",
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "inference",
-     "inference_id": "<inference 7>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 3>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 28>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
     "kind": "work_change",
     "category": "progress",
-    "message_name": "work.completed",
-    "work_item_ids": [
-     "<work_item 3>"
-    ],
-    "goal": "Write the index",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 28>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 2>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 27>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "work_change",
-    "category": "progress",
-    "message_name": "work.completed",
+    "message_name": "work.created",
     "work_item_ids": [
      "<work_item 2>"
     ],
@@ -4631,27 +4666,76 @@
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
+     "inference_id": "<inference 5>",
+     "code_run_id": "<code_run 9>"
     },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
-     "message_id": "<message 27>"
+     "message_id": "<message 32>"
     }
    },
    {
     "associations": {
      "plans": {
       "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 3>",
-        "title": null
-       }
-      ]
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 23>",
+    "message_id": "<message 34>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "inference_returned",
+    "category": "progress",
+    "inference_title": "Acknowledge",
+    "trigger": "message",
+    "produced": false,
+    "result_count": 0,
+    "inference_id": "<inference 35>",
+    "detail": {
+     "context_id": "<context 23>",
+     "observation": "current",
+     "kind": "inference",
+     "inference_id": "<inference 35>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
+     },
+     "results": {
+      "availability": "unavailable",
+      "references": []
+     }
+    },
+    "context_id": "<context 23>",
+    "message_id": "<message 36>",
+    "source_seq": "<position>",
+    "source_subposition": null,
+    "recorded_at": "<time>",
+    "kind": "creation",
+    "category": "progress",
+    "detail": {
+     "context_id": "<context 23>",
+     "observation": "current",
+     "kind": "raw_message",
+     "message_id": "<message 36>"
+    }
+   },
+   {
+    "associations": {
+     "plans": {
+      "availability": "unavailable",
+      "references": []
      },
      "results": {
       "availability": "unavailable",
@@ -4663,154 +4747,13 @@
     "source_seq": "<position>",
     "source_subposition": null,
     "recorded_at": "<time>",
-    "kind": "work_change",
+    "kind": "creation",
     "category": "progress",
-    "message_name": "work.created",
-    "work_item_ids": [
-     "<work_item 3>"
-    ],
-    "goal": "Write the index",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
     "detail": {
      "context_id": "<context 1>",
      "observation": "current",
      "kind": "raw_message",
      "message_id": "<message 33>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": [
-       {
-        "context_id": "<context 1>",
-        "work_item_id": "<work_item 2>",
-        "title": null
-       }
-      ]
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 34>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "work_change",
-    "category": "progress",
-    "message_name": "work.created",
-    "work_item_ids": [
-     "<work_item 2>"
-    ],
-    "goal": "Write the report",
-    "prerequisite_goal": null,
-    "cancellation_outcome": null,
-    "note": null,
-    "execution": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "code_run",
-     "inference_id": "<inference 7>",
-     "code_run_id": "<code_run 11>"
-    },
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 34>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "available",
-      "references": []
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 25>",
-    "message_id": "<message 36>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "inference_returned",
-    "category": "progress",
-    "inference_title": "Acknowledge",
-    "trigger": "message",
-    "produced": false,
-    "result_count": 0,
-    "inference_id": "<inference 37>",
-    "detail": {
-     "context_id": "<context 25>",
-     "observation": "current",
-     "kind": "inference",
-     "inference_id": "<inference 37>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "unavailable",
-      "references": []
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 25>",
-    "message_id": "<message 38>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "creation",
-    "category": "progress",
-    "detail": {
-     "context_id": "<context 25>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 38>"
-    }
-   },
-   {
-    "associations": {
-     "plans": {
-      "availability": "unavailable",
-      "references": []
-     },
-     "results": {
-      "availability": "unavailable",
-      "references": []
-     }
-    },
-    "context_id": "<context 1>",
-    "message_id": "<message 35>",
-    "source_seq": "<position>",
-    "source_subposition": null,
-    "recorded_at": "<time>",
-    "kind": "creation",
-    "category": "progress",
-    "detail": {
-     "context_id": "<context 1>",
-     "observation": "current",
-     "kind": "raw_message",
-     "message_id": "<message 35>"
     }
    }
   ],
@@ -4818,12 +4761,12 @@
  },
  "inference": {
   "context_id": "<context 1>",
-  "inference_id": "<inference 9>",
+  "inference_id": "<inference 7>",
   "cursor": "<position>",
   "observed_at": "<time>",
   "inference": {
    "context_id": "<context 1>",
-   "inference_id": "<inference 9>",
+   "inference_id": "<inference 7>",
    "name": "Say it once more",
    "name_source": null,
    "trigger_excerpt": "Say it once more",
@@ -4859,7 +4802,7 @@
   "configuration": {
    "lineage": [
     {
-     "context_id": "<context 26>",
+     "context_id": "<context 24>",
      "revision": "<position>"
     },
     {
@@ -4868,7 +4811,7 @@
     }
    ],
    "settings": {
-    "default_model_id": "<model 10>",
+    "default_model_id": "<model 8>",
     "user_timezone": "Asia/Singapore",
     "operation_timeout": null,
     "progress_reminder": null,
@@ -4937,11 +4880,11 @@
      "binding": {
       "name": "claude-code-provider",
       "version": "<position>",
-      "content_digest": "<content_digest 44>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 40>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -4950,11 +4893,11 @@
      "binding": {
       "name": "email",
       "version": "<position>",
-      "content_digest": "<content_digest 46>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 42>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -4963,11 +4906,11 @@
      "binding": {
       "name": "feishu",
       "version": "<position>",
-      "content_digest": "<content_digest 47>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 43>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -4976,11 +4919,11 @@
      "binding": {
       "name": "im",
       "version": "<position>",
-      "content_digest": "<content_digest 48>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 44>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -4989,11 +4932,11 @@
      "binding": {
       "name": "litellm",
       "version": "<position>",
-      "content_digest": "<content_digest 49>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 45>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5002,11 +4945,11 @@
      "binding": {
       "name": "llm-wiki",
       "version": "<position>",
-      "content_digest": "<content_digest 50>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 46>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5015,11 +4958,11 @@
      "binding": {
       "name": "openai-codex-provider",
       "version": "<position>",
-      "content_digest": "<content_digest 51>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 47>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5028,11 +4971,11 @@
      "binding": {
       "name": "plugin",
       "version": "<position>",
-      "content_digest": "<content_digest 52>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 48>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5041,11 +4984,11 @@
      "binding": {
       "name": "primitives",
       "version": "<position>",
-      "content_digest": "<content_digest 53>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 49>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5054,11 +4997,11 @@
      "binding": {
       "name": "skill",
       "version": "<position>",
-      "content_digest": "<content_digest 54>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 50>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5067,11 +5010,11 @@
      "binding": {
       "name": "telegram",
       "version": "<position>",
-      "content_digest": "<content_digest 55>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 51>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5080,11 +5023,11 @@
      "binding": {
       "name": "tool-browser",
       "version": "<position>",
-      "content_digest": "<content_digest 56>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 52>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5093,11 +5036,11 @@
      "binding": {
       "name": "tool-context",
       "version": "<position>",
-      "content_digest": "<content_digest 57>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 53>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5106,11 +5049,11 @@
      "binding": {
       "name": "tool-events",
       "version": "<position>",
-      "content_digest": "<content_digest 58>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 54>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5119,11 +5062,11 @@
      "binding": {
       "name": "tool-file",
       "version": "<position>",
-      "content_digest": "<content_digest 59>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 55>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5132,11 +5075,11 @@
      "binding": {
       "name": "tool-mcp",
       "version": "<position>",
-      "content_digest": "<content_digest 60>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 56>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5145,11 +5088,11 @@
      "binding": {
       "name": "tool-shell",
       "version": "<position>",
-      "content_digest": "<content_digest 61>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 57>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5158,11 +5101,11 @@
      "binding": {
       "name": "tool-web",
       "version": "<position>",
-      "content_digest": "<content_digest 62>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 58>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5171,11 +5114,11 @@
      "binding": {
       "name": "tool-work",
       "version": "<position>",
-      "content_digest": "<content_digest 63>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 59>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     },
@@ -5184,11 +5127,11 @@
      "binding": {
       "name": "weixin",
       "version": "<position>",
-      "content_digest": "<content_digest 64>",
-      "binding_message_id": "<binding_message 45>"
+      "content_digest": "<content_digest 60>",
+      "binding_message_id": "<binding_message 41>"
      },
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      }
     }
@@ -5197,7 +5140,7 @@
    "permission_scopes": [
     {
      "origin": {
-      "context_id": "<context 26>",
+      "context_id": "<context 24>",
       "revision": "<position>"
      },
      "permissions": {
@@ -5421,7 +5364,7 @@
   "by_model": [
    {
     "provider": "openai",
-    "model_name": "<model 10>",
+    "model_name": "<model 8>",
     "model_call_count": 8,
     "unmeasured_call_count": 2,
     "failed_calls": {
@@ -5533,7 +5476,7 @@
   },
   "workspaces": [
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "title": null,
     "context_count": 1,
     "usage": {
@@ -5564,7 +5507,7 @@
     }
    },
    {
-    "context_id": "<context 26>",
+    "context_id": "<context 24>",
     "title": "Personal",
     "context_count": 1,
     "usage": {
@@ -5711,7 +5654,7 @@
   },
   "workspaces": [
    {
-    "context_id": "<context 25>",
+    "context_id": "<context 23>",
     "title": null,
     "context_count": 1,
     "usage": {
@@ -6025,7 +5968,7 @@
   "by_model": [
    {
     "provider": "openai",
-    "model_name": "<model 10>",
+    "model_name": "<model 8>",
     "model_call_count": 7,
     "unmeasured_call_count": 2,
     "failed_calls": {
@@ -6089,7 +6032,7 @@
   "rows": [
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 7>",
+    "inference_id": "<inference 5>",
     "admitted_at": "<time>",
     "settled_at": "<time>",
     "phase": "succeeded",
@@ -6098,7 +6041,7 @@
     ],
     "inputs": [
      {
-      "message_id": "<message 65>",
+      "message_id": "<message 61>",
       "name": "communication.message_posted",
       "event": "user_message"
      }
@@ -6131,7 +6074,7 @@
    },
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 8>",
+    "inference_id": "<inference 6>",
     "admitted_at": "<time>",
     "settled_at": "<time>",
     "phase": "succeeded",
@@ -6140,7 +6083,7 @@
     ],
     "inputs": [
      {
-      "message_id": "<message 66>",
+      "message_id": "<message 62>",
       "name": "communication.message_posted",
       "event": "user_message"
      }
@@ -6173,7 +6116,7 @@
    },
    {
     "context_id": "<context 1>",
-    "inference_id": "<inference 9>",
+    "inference_id": "<inference 7>",
     "admitted_at": "<time>",
     "settled_at": "<time>",
     "phase": "failed",
@@ -6182,7 +6125,7 @@
     ],
     "inputs": [
      {
-      "message_id": "<message 67>",
+      "message_id": "<message 63>",
       "name": "communication.message_posted",
       "event": "user_message"
      }

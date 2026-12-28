@@ -92,7 +92,7 @@ async def test_a_finished_inference_awaiting_nothing_reads_idle(
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
-            await wait_for_context_state(
+            state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
                 predicate=lambda state: any(
@@ -114,6 +114,9 @@ async def test_a_finished_inference_awaiting_nothing_reads_idle(
             # It needs no special waits_only_for_reply flag.
             assert [item["phase"] for item in detailed["inferences"]] == ["succeeded"]
             assert listed["latest_inference"]["phase"] == "succeeded"
+            (watch,) = state.subscriptions
+            assert watch.subscription.origin.value == "runtime"
+            assert not watch.cancelled
             assert detailed["continuation_conditions"] == []
             assert detailed["pending_requests"] == []
             assert detailed["work_items"] == []

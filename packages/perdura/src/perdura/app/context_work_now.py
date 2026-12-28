@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.contracts.dashboard.contexts import (
@@ -117,7 +118,7 @@ def _code_wait(
 
 
 def triggers(rows: RowReader) -> tuple[DashboardContextContinuationView, ...]:
-    """The rules that can start the Agent again, and when a timer next does."""
+    """The Agent's own rules that can start it again, and when a timer next does."""
 
     return tuple(
         DashboardContextContinuationView(
@@ -130,6 +131,7 @@ def triggers(rows: RowReader) -> tuple[DashboardContextContinuationView, ...]:
             sound_subscriptions(rows),
             key=lambda record: str(record.subscription.subscription_id),
         )
+        if record.subscription.origin is EventSubscriptionOrigin.AGENT
     )
 
 
