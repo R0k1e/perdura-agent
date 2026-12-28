@@ -391,8 +391,10 @@ class TailscaleFunnelController:
         return await self._refresh()
 
     async def disable(self) -> TailscaleFunnelState:
-        async with self._observation_lock:
-            return await self._disable()
+        # The request ends when its page closes; access must still be closed.
+        with anyio.CancelScope(shield=True):
+            async with self._observation_lock:
+                return await self._disable()
 
     async def _disable(self) -> TailscaleFunnelState:
         current = await self._refresh()
