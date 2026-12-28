@@ -393,8 +393,9 @@ CodeRun.
 
 When a firing needs permission, the card names the subscription and the
 access. A pending card covers repeated requests for that access. A call
-that can wait continues on approval. A shell command that reports a refused
-write keeps its exit status and asks for future firings. Allow once covers
+that can wait continues on approval. When the last call waiting on a card
+ends, the card can no longer grant access. A shell command that reports a
+refused write keeps its exit status and asks for future firings. Allow once covers
 that access for the same subscription until cancellation, including across
 Host restarts. A denial stands until a person changes it.
 

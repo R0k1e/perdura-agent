@@ -130,6 +130,9 @@ def pending_card(
             and (blocks is None or card.request.blocks == blocks)
             and waits_for_decision in {None, card.request.waits_for_decision}
             and response_to(rows, card.message_id) is None
+            and approval_still_applies(
+                rows, context_of(rows), card.content, card.message_id
+            )
         ):
             return card
     return None
@@ -188,9 +191,9 @@ def calls_waiting_on(
 ) -> tuple[NativeOperationRecord, ...]:
     """Every call that waits or waited on one card, ended ones included.
 
-    A call waits only on cards that its own CodeRun posted. A card that names no
-    CodeRun is older than that, and only an open call can still wait on it. A
-    call of later code may use an answered card up: ``unspent_approval``.
+    Code posts its own cards. Firings of one subscription can share a card
+    across CodeRuns, so its goal finds the calls that noted it. A call of later
+    code may use an answered card up: ``unspent_approval``.
     """
 
     posted = rows.get(MESSAGE, str(card_id))
@@ -203,11 +206,14 @@ def calls_waiting_on(
         if posted.code_run_id is None
         else rows.get(CODE_RUN_RECORD, str(posted.code_run_id))
     )
-    noted = (
-        rows.where(OPERATION, *OPERATION.unfinished)
-        if record is None or record.claim_id is None
-        else rows.where(OPERATION, "claim", str(record.claim_id))
-    )
+    if content.subscription_id is not None and isinstance(
+        content.request, ApprovalRequest
+    ):
+        noted = rows.where(OPERATION, "noted_cards_in", str(content.request.goal_epoch))
+    elif record is None or record.claim_id is None:
+        noted = rows.where(OPERATION, *OPERATION.unfinished)
+    else:
+        noted = rows.where(OPERATION, "claim", str(record.claim_id))
     named = (
         None
         if content.in_flight_operation_id is None
@@ -373,9 +379,9 @@ def _lasting_refusal(
     A card of code belongs to its Context and is current while that is open,
     whether or not the code still waits. One that calls wait on is current
     only until the last of them ended: allowing it later would grant what
-    nobody asks for any more. A subscription's card is current while the
-    subscription is not cancelled. A card that still names a released
-    Run asks for a task that had ended before the upgrade. The goal is checked against the request.
+    nobody asks for any more. A subscription's card also requires a live
+    subscription. A card that still names a released Run asks for a task
+    that had ended before the upgrade. The goal is checked against the request.
     """
 
     is_open = context.lifecycle is ContextLifecycle.OPEN
@@ -385,7 +391,9 @@ def _lasting_refusal(
         subscription = sound_subscription(rows, content.subscription_id)
         if not is_open or subscription is None or subscription.cancelled:
             return "Approval belongs to a subscription that is no longer active"
-        return None
+        # A running command can report a refusal for later firings.
+        if content.in_flight_operation_id is not None:
+            return None
     if not is_open:
         return "Approval belongs to an Agent that is closed"
     calls = () if card_id is None else calls_waiting_on(rows, card_id)

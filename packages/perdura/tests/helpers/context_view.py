@@ -14,6 +14,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM, parse_endpoint_id
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.channel_records import (
     ChannelMembership,
@@ -691,6 +692,14 @@ class ContextView:
     @property
     def subscriptions(self) -> tuple[EventSubscriptionRecord, ...]:
         return self._all(SUBSCRIPTION)
+
+    @property
+    def agent_subscriptions(self) -> tuple[EventSubscriptionRecord, ...]:
+        return tuple(
+            record
+            for record in self.subscriptions
+            if record.subscription.origin is EventSubscriptionOrigin.AGENT
+        )
 
     def subscription(self, subscription_id: SubscriptionId) -> EventSubscriptionRecord:
         return _known(self._get(SUBSCRIPTION, str(subscription_id)), subscription_id)

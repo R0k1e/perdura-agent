@@ -17,6 +17,7 @@ from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Json, Person, member
 from helpers.queued_inference import configure_local_provider
 from helpers.sandbox_killing_inference import kill_the_sandbox, write_runtime_overlay
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.events import EventSubscriptionStatus
 from perdura.primitive.identities import ContextId
 
@@ -315,7 +316,7 @@ async def test_a_crash_of_the_code_leaves_no_card_that_nobody_can_use(
             view = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(agent)
             )
-            [subscription] = view.subscriptions
+            [subscription] = view.agent_subscriptions
             assert subscription.status is not EventSubscriptionStatus.PAUSED
 
             if asks == "outlives its code":
@@ -325,6 +326,12 @@ async def test_a_crash_of_the_code_leaves_no_card_that_nobody_can_use(
                 assert await _command_ended(person, agent) == "succeeded"
                 assert len(list(folder.iterdir())) == 1
             else:
+                (write,) = (
+                    op for op in view.operations if op.request.name == "file.python_io"
+                )
+                assert write.authorization is not None
+                assert write.authorization.request_message_ids == (card["message_id"],)
+                assert write.outcome is OperationOutcome.CANCELLED
                 await _refuses_an_approval(person, agent, "code_ended")
                 assert list(folder.iterdir()) == []
             (own / "gate").touch()

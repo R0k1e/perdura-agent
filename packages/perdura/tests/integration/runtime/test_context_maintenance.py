@@ -2221,7 +2221,7 @@ async def test_a_queued_native_firing_outlives_an_instructions_revision_and_a_re
                 registration.detail,
                 registration.traceback,
             )
-            (event,) = opening.subscriptions
+            (event,) = opening.agent_subscriptions
             assert event.subscription.name == "Invoice calculation"
             paused = (
                 await host.sdk.contexts.pause(
