@@ -1301,10 +1301,25 @@ async def test_a_page_leaves_room_to_finish(tmp_path: Path, case: str) -> None:
             assert "Batch 15" in text and "me.context.tail" in text
 
 
-async def test_an_impossible_window_answers_the_person_once(tmp_path: Path) -> None:
-    with _Pages(()) as server:
+class _LimitedProvider(QueuedInferenceServer):
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if _size(request.payload) > 30000 or _MAINTENANCE in _input(request.payload):
+            return ProviderRefusal(400, {"error": {"message": "prompt is too long"}})
+        return super()._answer_outside_the_script(request)
+
+
+@pytest.mark.parametrize("provider", [False, True])
+async def test_size_failure_is_visible_without_an_agent_reply(
+    tmp_path: Path, provider: bool
+) -> None:
+    turns = [code_tool_turn("Work.", f"print({i}, 'x' * 1400)") for i in range(30)]
+    with _LimitedProvider(turns if provider else ()) as server:
         await write_scripted_models(
-            tmp_path, server.port, (ScriptedModel(context_window=2000),)
+            tmp_path,
+            server.port,
+            (ScriptedModel(context_window=32000 if provider else 3000),),
         )
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -1312,18 +1327,51 @@ async def test_an_impossible_window_answers_the_person_once(tmp_path: Path) -> N
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(_maintenance_runs(state)) >= 3
-                or any(
-                    f.phase is RunPhase.FAILED and not _is_maintenance(state, f)
-                    for f in state.inference_facts
-                ),
-                what="a visible refusal",
+                predicate=lambda state: state.inference_needing_attention is not None
+                and not state.inference_needing_attention.maintenance
+                and state.active_inference is None,
+                what="the final failure",
             )
-        assert len(_maintenance_runs(state)) <= 1
-        replies = [
-            m.content.text
-            for m in state.messages
-            if m.reply_to == message and isinstance(m.content, TextMessageContent)
-        ]
-        assert len(replies) == 1 and "model input limit" in replies[0]
-        assert not server.received_payloads
+            assert _maintenance_runs(state) == [RunPhase.FAILED]
+            failure = state.inference_needing_attention
+            assert failure is not None and failure.lifecycle is not None
+            reason = failure.lifecycle.failure
+            assert reason is not None
+            attention = (await host.http.get("/ui-api/v1/attention")).json()
+            [failed] = attention["failed_inferences"]
+            if provider:
+                assert failed["model_failure"]["code"] == "context_overflow"
+                assert failed["failure"]
+            else:
+                assert failed["failure"] == reason.developer.summary
+            completion = await host.http.get(f"/api/v1/contexts/{context}/completion")
+            assert completion.status_code == 200, completion.text
+            assert completion.json()["error"], completion.json()
+            assert completion.json()["error"]["message"] == reason.agent_sentence
+            channel = operator_channel_id(ContextId(context))
+            page = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/channels/{channel}/messages"
+            )
+            assert page.status_code == 200, page.text
+            [original] = [
+                row for row in page.json()["messages"] if row["message_id"] == message
+            ]
+            assert any(
+                d["inference_failed"] for d in original["inference_inbox_deliveries"]
+            )
+            assert not any(m.reply_to == message for m in state.messages)
+            count = len(state.inferences)
+    with QueuedInferenceServer(("Ready again.",)) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=64000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            restored = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: view.active_inference is None,
+                what="the restarted Context",
+            )
+            assert len(restored.inferences) == count
+            await converse(host, context, "Try another question")
+            assert not server.unserved_turns

@@ -20,6 +20,7 @@ from perdura.abi.plugin.channel import (
 )
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_state import (
+    INFERENCE_CONTEXT_FULL,
     InferenceAdmission,
     InferencePhase,
     inference_public_id,
@@ -274,6 +275,19 @@ def _readers(
                 break
             if _took(admission, received):
                 took[str(admission.origin.operation_id)] = admission
+    pending = list(took.values())
+    while pending:
+        current = pending.pop()
+        if current.lifecycle is None or current.lifecycle.terminal_message_id is None:
+            continue
+        handoff = sound_input(rows, current.lifecycle.terminal_message_id)
+        if handoff is None or handoff.name != INFERENCE_CONTEXT_FULL:
+            continue
+        for following in rows.sound_where(INFERENCE, "input", str(handoff.message_id)):
+            key = str(following.origin.operation_id)
+            if key not in took:
+                took[key] = following
+                pending.append(following)
     return tuple(sorted(took.values(), key=lambda admission: admission.admitted_at))
 
 

@@ -13,7 +13,11 @@ from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    ProviderRefusal,
+    execute_python_turn,
+    scripted_inference,
+)
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_feishu_transport import ScriptedFeishuTransport
 from perdura.kernel.communication.models import (
@@ -119,4 +123,61 @@ async def test_a_reply_arrives_once_the_send_it_answers_has_ended(
             finally:
                 transport.ended.set()
                 inference.release_first_response()
+                transport.close()
+
+
+async def test_a_group_request_that_fails_has_no_automatic_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = ScriptedFeishuTransport(monkeypatch)
+    async with scripted_inference(
+        tmp_path, monkeypatch, chat_activation_turns(transport.chat_id)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            try:
+                chat = await attach_chat(host, inference, transport)
+                sent = len(transport.messages)
+                refused = ProviderRefusal(
+                    400, {"error": {"message": "prompt is too long"}}
+                )
+                inference.load((refused, refused, refused))
+                await transport.message(
+                    "group-question", "@_user_1 look at this", group=True
+                )
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=chat.context_id,
+                    predicate=lambda view: view.inference_needing_attention is not None
+                    and not view.inference_needing_attention.maintenance,
+                    what="the group request to fail",
+                )
+                [message] = [
+                    m
+                    for m in state.messages
+                    if isinstance(m.content, TextMessageContent)
+                    and "look at this" in m.content.text
+                ]
+                assert not any(m.reply_to == message.message_id for m in state.messages)
+                assert len(transport.messages) == sent
+                attention = (await host.http.get("/ui-api/v1/attention")).json()
+                [failure] = attention["failed_inferences"]
+                assert failure["model_failure"]["code"] == "context_overflow"
+                completion = await host.http.get(
+                    f"/api/v1/contexts/{chat.context_id}/completion"
+                )
+                assert completion.status_code == 200
+                assert completion.json()["error"]["provider_code"] == "context_overflow"
+                inference.load(("Recovered.",))
+                await transport.message(
+                    "next-group-question", "@_user_1 try again", group=True
+                )
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=chat.context_id,
+                    predicate=lambda view: any(
+                        n.text == "Recovered." for n in view.notes
+                    ),
+                    what="the next question to be taken",
+                )
+            finally:
                 transport.close()

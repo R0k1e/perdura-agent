@@ -146,15 +146,21 @@ class ScriptedFeishuTransport:
             }
         )
 
-    async def message(self, identity: str, text: str, *, parent_id: str = ""):
+    async def message(
+        self, identity: str, text: str, *, parent_id: str = "", group: bool = False
+    ):
         self.acknowledged.clear()
         payload_message: dict[str, object] = {
             "message_id": identity,
             "chat_id": self.chat_id,
-            "chat_type": "p2p",
+            "chat_type": "group" if group else "p2p",
             "message_type": "text",
             "content": json.dumps({"text": text}),
         }
+        if group:
+            payload_message["mentions"] = [
+                {"key": "@_user_1", "id": {"open_id": "synthetic-bot"}, "name": "Bot"}
+            ]
         if parent_id:
             payload_message["parent_id"] = parent_id
         self.incoming.put(

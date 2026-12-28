@@ -65,3 +65,8 @@ action = "Check the first request after each Maintenance ending, including crowd
 id = "STEP-008"
 requirements = ["REQ-001"]
 action = "Keep the frozen beginning on Maintenance pages, identify each input channel and compare state rows between snapshots across restarts and both Maintenance outcomes."
+
+[[change.execution.steps]]
+id = "STEP-009"
+requirements = ["REQ-001"]
+action = "Show final failures through attention, completion and the message's delivery, including work continued after Maintenance. Check the receiving Context and its delegator across restarts."

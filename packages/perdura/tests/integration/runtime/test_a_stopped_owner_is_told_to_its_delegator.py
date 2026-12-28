@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from collections.abc import Callable
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -17,7 +18,11 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_view import ContextView, view_context
-from helpers.conversation_runs import permitted_workspace_context, post_directed_message
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    post_directed_message,
+)
 from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -27,12 +32,19 @@ from helpers.queued_inference import (
     ProviderRefusal,
     ProviderRequest,
     QueuedInferenceServer,
+    ScriptedModel,
     ScriptedTurn,
+    code_tool_turn,
     configure_local_provider,
     execute_python_turn,
     input_text,
+    instructed_with,
+    write_scripted_models,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_STOPPED,
@@ -301,3 +313,185 @@ async def test_a_stop_is_told_once_when_the_host_dies_around_the_telling(
                 helper = await view_context(runtime, _helper_of(host, workspace_id))
                 assert len(helper.inputs_named(WORK_IDLE_REMINDED)) == 1
                 assert helper.work_items[0].phase is WorkPhase.ACTIVE
+
+
+class _Exchange(QueuedInferenceServer):
+    def __init__(self) -> None:
+        super().__init__(("Noted.",) * 10)
+        self.waiting = threading.Event()
+        self.release = threading.Event()
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        if (
+            instructed_with(request.payload, "Keep the log")
+            and not self.waiting.is_set()
+        ):
+            self.waiting.set()
+            assert self.release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+            return code_tool_turn("Return.", "await me.parent.send('Second note')")
+        return super()._answer_outside_the_script(request)
+
+
+def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
+    async def run() -> None:
+        with pytest.MonkeyPatch.context() as patch, _Exchange() as model:
+            await configure_local_provider(root, model.port, patch)
+            await write_scripted_models(
+                root, model.port, (ScriptedModel(context_window=32000),)
+            )
+            async with open_lane_host(root) as host:
+                parent = ContextId(await permitted_workspace_context(host))
+                dispatcher = (
+                    ContextConversationDispatcher.dispatch_pending_context_conversation
+                )
+
+                async def hold(
+                    self: ContextConversationDispatcher, context_id: ContextId
+                ) -> None:
+                    view = await view_context(
+                        host_server_state(host.app).services.runtime, context_id
+                    )
+                    if any(
+                        i.claimed_by is None
+                        and i.channel_id is not None
+                        and i.channel_id != operator_channel_id(context_id)
+                        for i in view.inputs
+                    ):
+                        if cut == "child" or context_id == parent:
+                            return
+                        self.hold_admission(context_id)
+                        try:
+                            await dispatcher(self, context_id)
+                        finally:
+                            self.release_admission(context_id)
+                        return
+                    await dispatcher(self, context_id)
+
+                if cut == "both":
+                    model.answer_when(
+                        "Start the exchange",
+                        code_tool_turn(
+                            "Send.",
+                            "child = await agents.create('Keep the log')\nawait child.send('Start')",
+                        ),
+                    )
+                    await post_directed_message(host, str(parent), "Start the exchange")
+                    await _until(
+                        host,
+                        parent,
+                        lambda state: bool(state.code_run_ends),
+                        "the child to be created",
+                    )
+                    child = _helper_of(host, parent)
+                    await _until(
+                        host,
+                        child,
+                        lambda state: state.active_inference is not None
+                        or bool(state.code_run_ends),
+                        "child to start",
+                    )
+                    assert await anyio.to_thread.run_sync(
+                        model.waiting.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    )
+                else:
+                    model.answer_when(
+                        "Start the exchange",
+                        code_tool_turn(
+                            "Send.",
+                            "child = await agents.create('Keep the log')\nawait child.send('First note')",
+                        ),
+                    )
+                patch.setattr(
+                    ContextConversationDispatcher,
+                    "dispatch_pending_context_conversation",
+                    hold,
+                )
+                if cut == "both":
+                    model.answer_when(
+                        "Send another",
+                        code_tool_turn("Send.", "await child.send('First note')"),
+                    )
+                    await post_directed_message(host, str(parent), "Send another")
+                    await _until(
+                        host,
+                        parent,
+                        lambda state: len(state.code_run_ends) >= 2,
+                        "the second message to be sent",
+                    )
+                    child_view = await view_context(
+                        host_server_state(host.app).services.runtime, child
+                    )
+                    assert any(
+                        i.channel_id and not i.claimed_by for i in child_view.inputs
+                    ), child_view.inputs
+                    model.release.set()
+                else:
+                    await post_directed_message(host, str(parent), "Start the exchange")
+                await _until(
+                    host,
+                    parent,
+                    lambda state: bool(state.code_run_ends),
+                    "the child to be created",
+                )
+                child = _helper_of(host, parent)
+                for target in (child, parent) if cut == "both" else (child,):
+                    await _until(
+                        host,
+                        target,
+                        lambda view: _rests(view)
+                        and any(i.channel_id and not i.claimed_by for i in view.inputs),
+                        "the sender to finish",
+                    )
+                hold_host_at_cut(connection, json.dumps([parent, child]).encode())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cut", ["child", "both"])
+async def test_a_message_from_an_agent_survives_a_window_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    root = tmp_path / "instance"
+    parent, child = map(
+        ContextId, json.loads(await kill_host_at_cut(_hold_messages, root, cut))
+    )
+    targets = (child, parent) if cut == "both" else (child,)
+    with QueuedInferenceServer(()) as model:
+        await configure_local_provider(root, model.port, monkeypatch)
+        await write_scripted_models(
+            root, model.port, (ScriptedModel(context_window=3000),)
+        )
+        counts = {}
+        async with open_lane_host(root) as host:
+            for target in targets:
+                state = await _until(
+                    host,
+                    target,
+                    lambda view: view.inference_needing_attention is not None
+                    and not view.inference_needing_attention.maintenance,
+                    "the receiver to report the failure",
+                )
+                assert not any(m.reply_to for m in state.messages)
+                counts[target] = len(state.inferences)
+                response = await host.http.get(f"/api/v1/contexts/{target}/completion")
+                assert response.status_code == 200, response.text
+                assert (
+                    response.json()["error"]["message"]
+                    == state.inference_needing_attention.lifecycle.failure.agent_sentence
+                )
+        await write_scripted_models(
+            root, model.port, (ScriptedModel(context_window=64000),)
+        )
+        model.load(("Ready.",) * 4)
+        async with open_lane_host(root) as host:
+            for target in targets:
+                state = await view_context(
+                    host_server_state(host.app).services.runtime, target
+                )
+                assert len(state.inferences) == counts[target]
+            await converse(host, str(parent), "Next question")
+            assert any(
+                "Next question" in json.dumps(p) for p in model.received_payloads
+            )
