@@ -176,6 +176,11 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         await _register(context, tmp_path, "replaced")
         first = await _fire(context, "held", "first")
         await _settle(context, await _submit(context, first), CodeRunOutcome.SUCCEEDED)
+        for label in ("failure-one", "failure-two"):
+            failure = await _fire(context, "held", label)
+            await _settle(
+                context, await _submit(context, failure), CodeRunOutcome.FAILED
+            )
         second = await _fire(context, "held", "second")
         running = await _submit(context, second)
         held = await _fire(context, "held", "third")
@@ -186,9 +191,10 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         active = await _fire(context, "active", "fourth")
         assert await _pending(context) == (held, active)
         assert await _dispatchable(context) == (active,)
-        await _submit(context, active)
+        running = await _submit(context, active)
         later = await _fire(context, "active", "fifth")
         assert await _pending(context) == (held, later)
+        await _settle(context, running, CodeRunOutcome.SUCCEEDED)
         obsolete = await _fire(context, "replaced", "obsolete")
         original = await context.store.read(
             lambda rows: whole_subscription(rows, SubscriptionId("replaced"))
@@ -234,9 +240,9 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         assert await _dispatchable(context) == (held,)
         await _submit(context, held)
         assert not await _pending(context)
-        assert (await _subscribed(context, "held")).fire_count == 3
+        assert (await _subscribed(context, "held")).fire_count == 5
         assert (await _subscribed(context, "active")).fire_count == 2
-        assert await _code_runs(context) == 5
+        assert await _code_runs(context) == 7
         discarded = await _fire(context, "active", "discarded")
         await context.happens(
             CANCEL_EVENT_SUBSCRIPTION,
@@ -247,6 +253,6 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
             ),
         )
         assert discarded not in await _pending(context)
-        assert await _code_runs(context) == 5
+        assert await _code_runs(context) == 7
     finally:
         await context.close()
