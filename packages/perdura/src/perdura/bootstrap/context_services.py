@@ -161,7 +161,7 @@ def compose_context_packages(
     return ContextPluginRuntime(
         registry=host.registry,
         context_factory=host.plugin_context_factory,
-        dispatcher_factory=VFSDispatcher,
+        dispatcher_factory=VFSDispatcher.factory(host.bootstrap.runtime.syscall_limits),
         cleanup_timeout_seconds=host.shutdown_deadline,
         stop_clock=host.shutdown_clock,
         resolve_package=partial(plugins.exact_pinned_package, runtime),

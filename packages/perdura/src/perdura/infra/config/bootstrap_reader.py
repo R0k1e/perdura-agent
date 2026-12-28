@@ -21,7 +21,6 @@ from pydantic import BaseModel
 _REMOVED_KEYS = (
     "strategy_kind",
     "provider_app_config",
-    "runtime.syscall_limits",
     "runtime.execution.code_context_keep_steps",
     "runtime.execution.max_system_recovery_restarts",
     "runtime.security.variable_memory_estimate_max_depth",

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 
 import anyio
@@ -60,7 +62,25 @@ from perdura.abi.plugin.security import (
     SecretMaskedError,
     contains_secret_reference,
 )
+from perdura.kernel.config import SyscallLimitConfig
 from perdura.kernel.vfs.policy.syscall_guard import KernelOperationTimeoutError
+
+
+class _OperationLimit:
+    def __init__(self, config: SyscallLimitConfig) -> None:
+        self._window = config.window_secs
+        self._rate = asyncio.Semaphore(config.rate) if config.rate else None
+        self._slots = (
+            asyncio.Semaphore(config.max_concurrent) if config.max_concurrent else None
+        )
+
+    @asynccontextmanager
+    async def hold(self) -> AsyncIterator[None]:
+        async with self._slots or nullcontext():
+            if self._rate is not None:
+                await self._rate.acquire()
+                asyncio.get_running_loop().call_later(self._window, self._rate.release)
+            yield
 
 
 class VFSDispatcher:
@@ -71,7 +91,16 @@ class VFSDispatcher:
     -> Instance chain.
     """
 
-    def __init__(self) -> None:
+    @classmethod
+    def factory(
+        cls, limits: Mapping[str, SyscallLimitConfig]
+    ) -> Callable[[], VFSDispatcher]:
+        """The Host's Context views share slots even when their providers differ."""
+        slots = {name: _OperationLimit(config) for name, config in limits.items()}
+        return partial(cls, slots)
+
+    def __init__(self, limits: Mapping[str, _OperationLimit] | None = None) -> None:
+        self._limits = limits or {}
         self._providers: dict[PluginContributionOwner, dict[str, DeviceCallable]] = {}
         self._operation_registrations: dict[
             PluginContributionOwner, dict[str, KernelOperationRegistration]
@@ -224,10 +253,12 @@ class VFSDispatcher:
                     disclosure=pending.disclosure,
                 )
         try:
-            with bound_secret_arguments(resolved):
-                value = await self._call_masked(
-                    request, ctx, declaration, prepared, resolved, entry
-                )
+            limit = self._limits.get(name)
+            async with limit.hold() if limit is not None else nullcontext():
+                with bound_secret_arguments(resolved):
+                    value = await self._call_masked(
+                        request, ctx, declaration, prepared, resolved, entry
+                    )
                 if isinstance(value, HandleWork):
                     if entry is None or not isinstance(prepared, PreparedHandleWork):
                         raise RuntimeError(

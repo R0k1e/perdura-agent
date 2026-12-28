@@ -562,9 +562,6 @@ provider_app_config:
   openrouter:
     url: https://example.test
 runtime:
-  syscall_limits:
-    shell:
-      max_concurrent: 2
   execution:
     runtime_operation_timeout_seconds: 30
     max_system_recovery_restarts: 3
@@ -596,7 +593,6 @@ def test_removed_keys_load_with_a_log_line_and_no_writeback(tmp_path: Path) -> N
     for name in (
         "strategy_kind",
         "provider_app_config",
-        "runtime.syscall_limits",
         "runtime.security.step_timeout",
     ):
         assert name in logged

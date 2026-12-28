@@ -97,11 +97,18 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
         return {**data, "decision_phase_timeout_seconds": ceiling}
 
 
+class SyscallLimitConfig(BaseModel, frozen=True, extra="forbid"):
+    max_concurrent: int = Field(default=0, ge=0)
+    rate: int = Field(default=0, ge=0)
+    window_secs: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+
+
 class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):
     """Sole static runtime configuration accepted before MessageLog startup."""
 
     residency: ResidencyConfig = Field(default_factory=ResidencyConfig)
     execution: ExecutionConfig
+    syscall_limits: dict[str, SyscallLimitConfig] = Field(default_factory=dict)
     mailbox_queue_maxsize: int = Field(default=512, ge=1)
     ingress_queues: IngressQueuesConfig = Field(default_factory=IngressQueuesConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
