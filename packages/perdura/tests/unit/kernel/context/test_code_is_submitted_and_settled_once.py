@@ -85,6 +85,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE,
     NAMESPACE_VIEW,
     TURN,
+    latest,
 )
 from perdura.kernel.context.section_rows import read_sections, sections_head
 from perdura.kernel.context.source_rows import latest_read_of
@@ -766,7 +767,7 @@ async def test_settle_code_run_counts_namespace_deltas_and_preserves_unchanged_w
             assert record.namespace_change_counts == StepNamespaceChangeCounts(
                 variables=expected, functions=0, handles=0
             )
-        view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
+        view = await store.read(lambda rows: latest(rows, NAMESPACE_VIEW))
         assert view is not None
         writers = {
             v.public_path: v.last_changed_step_id for v in view.observed().variables
@@ -794,7 +795,7 @@ async def test_a_namespace_entry_says_only_what_the_code_changed(tmp_path) -> No
                 CODE_RUN_NAMESPACE_OBSERVED, after=LogPosition(0), limit=10
             )
         ]
-        view = await store.read(lambda rows: rows.get(NAMESPACE_VIEW, "singleton"))
+        view = await store.read(lambda rows: latest(rows, NAMESPACE_VIEW))
         history = await store.log.read_history(after=LogPosition(0), limit=100)
     finally:
         await store.log.close()

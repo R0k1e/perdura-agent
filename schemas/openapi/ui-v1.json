@@ -4409,6 +4409,16 @@
             ],
             "title": "Finish Reason"
           },
+          "namespace_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardNamespaceChanges"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "observed_at": {
             "minimum": 0.0,
             "title": "Observed At",
@@ -8259,6 +8269,51 @@
         "title": "DashboardGlobalActivityQuery",
         "type": "object"
       },
+      "DashboardHandleChange": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DashboardNamespaceDeltaKind"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonObject-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type_label": {
+            "title": "Type Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "type_label",
+          "previous",
+          "current"
+        ],
+        "title": "DashboardHandleChange",
+        "type": "object"
+      },
       "DashboardHealthCheckRequest": {
         "properties": {
           "profile": {
@@ -10707,6 +10762,46 @@
         ],
         "title": "DashboardModelPriceView",
         "type": "object"
+      },
+      "DashboardNamespaceChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "handles": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardHandleChange"
+            },
+            "title": "Handles",
+            "type": "array"
+          },
+          "omitted": {
+            "minimum": 0.0,
+            "title": "Omitted",
+            "type": "integer"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardVariableChange"
+            },
+            "title": "Variables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "variables",
+          "handles",
+          "omitted"
+        ],
+        "title": "DashboardNamespaceChanges",
+        "type": "object"
+      },
+      "DashboardNamespaceDeltaKind": {
+        "enum": [
+          "added",
+          "removed",
+          "changed"
+        ],
+        "title": "DashboardNamespaceDeltaKind",
+        "type": "string"
       },
       "DashboardNamespaceFunctionView": {
         "additionalProperties": false,
@@ -14184,6 +14279,53 @@
       "DashboardUsageView": {
         "$ref": "#/components/schemas/UsageView",
         "title": "DashboardUsageView"
+      },
+      "DashboardVariableChange": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DashboardNamespaceDeltaKind"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "type_label": {
+            "title": "Type Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "type_label",
+          "previous",
+          "current"
+        ],
+        "title": "DashboardVariableChange",
+        "type": "object"
       },
       "DashboardWebSearchConfigValuesView": {
         "additionalProperties": false,

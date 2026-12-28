@@ -86,6 +86,7 @@ from perdura.kernel.context.rows import (
     active_inference,
     addressed_inference,
     context_record,
+    latest,
 )
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.section_rows import read_sections
@@ -437,7 +438,7 @@ class ContextView:
 
     @property
     def namespace_view(self) -> NamespaceView | None:
-        return self._get(NAMESPACE_VIEW, "singleton")
+        return self.ask(lambda rows: latest(rows, NAMESPACE_VIEW))
 
     @property
     def namespace(self) -> NamespaceLineageEntry | None:

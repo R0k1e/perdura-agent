@@ -4,6 +4,7 @@ import { CopySimple } from "@phosphor-icons/react";
 import { useState, type KeyboardEvent } from "react";
 import type {
   DashboardCodeRunDetailViewOutput,
+  DashboardNamespaceChangesOutput,
   DashboardCodeRunFilesViewOutput,
   DashboardCodeRunPromptViewOutput,
   DashboardRecordedFileLocationOutput,
@@ -16,6 +17,8 @@ import { t } from "@/infra/i18n/t";
 import { ModelFailureDetails } from "@/infra/platform/failurePresentation";
 import { Button } from "@/primitives/Button";
 import { CodeBlock } from "@/primitives/CodeBlock";
+import { DisclosurePanel } from "@/primitives/DisclosurePanel";
+import { RecordedValue } from "@/primitives/RecordedValue";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { nextTabIndex } from "@/primitives/tabs/keyboard";
 import { useCopyToClipboard } from "@/primitives/useCopyToClipboard";
@@ -139,6 +142,30 @@ function CodeRunOutputPane({ detail }: { detail: DashboardCodeRunDetailViewOutpu
   );
 }
 
+function NamespaceChanges({ changes }: { changes: DashboardNamespaceChangesOutput }) {
+  const { variables, handles, omitted } = changes;
+  if (variables.length + handles.length + omitted === 0) return null;
+  return <section className="namespace">
+    {variables.length === 0 ? null : <h3 className="code-run-heading">{t("workbench.namespace.variables")}</h3>}
+    {variables.map((item) => <Grid columns="single" gap="tight" className="namespace-entry" key={item.name}>
+      <Text role="metadata">{t(`workbench.codeRun.change.${item.kind}`)} · {item.type_label}</Text>
+      <code title={item.name} className="namespace-variable-preview">{item.name}</code>
+      <code title={[item.previous, item.current].filter(value => value !== null).join(" → ")} className="namespace-variable-preview">{item.previous}{item.previous !== null && item.current !== null ? " → " : ""}{item.current}</code>
+    </Grid>)}
+    {handles.length === 0 ? null : <h3 className="code-run-heading">{t("workbench.codeRun.handles")}</h3>}
+    {handles.map((item) => <DisclosurePanel className="namespace-entry" key={item.name} summary={
+      <Grid columns="single" gap="tight">
+        <Text role="metadata">{t(`workbench.codeRun.change.${item.kind}`)} · {item.type_label}</Text>
+        <code title={item.name} className="namespace-variable-preview">{item.name}</code>
+      </Grid>
+    }>
+      {item.previous === null ? null : <RecordedValue value={item.previous} />}
+      {item.current === null ? null : <RecordedValue value={item.current} />}
+    </DisclosurePanel>)}
+    {omitted === 0 ? null : <Text role="metadata">{t("workbench.codeRun.omittedChanges", { count: omitted })}</Text>}
+  </section>;
+}
+
 function WorkTransitions({ transitions, goal, onOpen }: { transitions: readonly DashboardWorkItemTransitionView[]; goal: (workItemId: string) => string | null; onOpen: (workItemId: string) => void }) {
   if (transitions.length === 0) return null;
   return (
@@ -179,7 +206,9 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
   const files = filesQuery.data;
   const transitions = detail?.code_run.work_item_transitions ?? [];
   const unsettled = detail !== null && detail.code_run.settled_at === null;
-  const nothingChanged = transitions.length === 0 && files !== undefined && files.touched_file_count === 0 && files.changes.length === 0;
+  const changes = detail?.namespace_changes;
+  const count = transitions.length + (changes == null ? 0 : changes.variables.length + changes.handles.length + changes.omitted);
+  const nothingChanged = count === 0 && files !== undefined && files.touched_file_count === 0 && files.changes.length === 0;
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     const index = nextTabIndex(event.key, TABS.findIndex((tab) => tab.key === pane), TABS.length, "horizontal");
@@ -203,13 +232,14 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
           {TABS.map((tab) => (
             <button aria-selected={pane === tab.key} data-code-run-tab={tab.key} key={tab.key} onClick={() => onPaneChange(tab.key)} role="tab" tabIndex={pane === tab.key ? 0 : -1} type="button">
               {tab.label()}
-              {tab.key !== "changes" || transitions.length === 0 ? null : <small>{transitions.length}</small>}
+              {tab.key !== "changes" || count === 0 ? null : <small>{count}</small>}
             </button>
           ))}
         </Row>
         <div aria-label={TABS.find((tab) => tab.key === pane)?.label()} className="code-run-detail-pane" role="tabpanel">
           {detail === null ? (detailQuery.isLoading ? <ReadState connectionId={connectionId} read={detailQuery} /> : null) : pane === "output" ? <CodeRunOutputPane detail={detail} /> : pane === "changes" ? (
             <Grid as="section" columns="single" gap="normal">
+              {changes == null ? null : <NamespaceChanges changes={changes} />}
               <WorkTransitions goal={workItemGoal} onOpen={onOpenWorkItem} transitions={transitions} />
               <ReadState connectionId={connectionId} read={filesQuery} />
               {files === undefined ? null : <CodeRunFiles files={files} onOpenFile={onOpenFile} />}

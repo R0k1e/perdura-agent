@@ -27,6 +27,7 @@ from perdura.app.code_run_facts import (
 from perdura.app.code_run_views import (
     code_run_error,
     code_run_view,
+    namespace_changes,
     namespace_view,
     usage_view,
 )
@@ -45,6 +46,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunRef,
     DashboardCodeRunStopPointView,
     DashboardCodeRunView,
+    DashboardNamespaceChanges,
     DashboardNamespaceView,
     DashboardPromptRole,
     DashboardProviderMessageView,
@@ -193,6 +195,7 @@ class CodeRunQueries:
                 DashboardCodeRunView,
                 ArchivedCodeRun | None,
                 MessageLogCursor,
+                DashboardNamespaceChanges | None,
             ]:
                 fact = require_code_run(rows, code_run_id)
                 return (
@@ -200,9 +203,10 @@ class CodeRunQueries:
                     code_run_view(rows, fact),
                     archived_code_run(rows, code_run_id),
                     encode_message_log_cursor(rows.position),
+                    namespace_changes(rows, fact),
                 )
 
-            fact, view, archived, cursor = await self._port.read(
+            fact, view, archived, cursor, changes = await self._port.read(
                 call, context_id, shown
             )
             if archived is not None:
@@ -212,6 +216,7 @@ class CodeRunQueries:
             return _detail(
                 fact,
                 view,
+                changes=changes,
                 code=await self._port.read(
                     call,
                     context_id,
@@ -534,6 +539,7 @@ def _detail(
     view: DashboardCodeRunView,
     *,
     code: str,
+    changes: DashboardNamespaceChanges | None,
     cursor: MessageLogCursor,
     observed_at: OccurredAt,
 ) -> DashboardCodeRunDetailView:
@@ -545,6 +551,7 @@ def _detail(
         cursor=cursor,
         observed_at=observed_at,
         code=code,
+        namespace_changes=changes,
         value=None if settlement is None else settlement.value_excerpt,
         stdout=None if settlement is None else _tail(settlement.stdout_tail),
         stderr=None if settlement is None else _tail(settlement.stderr_tail),

@@ -127,6 +127,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     ContextTransaction,
     context_of,
+    latest,
 )
 from perdura.kernel.context.section_rows import (
     append_to_tail,
@@ -962,7 +963,7 @@ def _observed_namespace(
     if data.namespace is None or fact.namespace_commit is None:
         return None
     observation = AgentDataPlaneNamespaceObservation.model_validate(data.namespace)
-    previous = tx.get(NAMESPACE_VIEW, "singleton")
+    previous = latest(tx, NAMESPACE_VIEW)
     earlier = None if previous is None else previous.observed()
     variable_deltas = variable_deltas_between(observation, earlier)
     if earlier is not None:
@@ -979,6 +980,7 @@ def _observed_namespace(
         if claim is not None
     }
     view = NamespaceView(
+        key=str(fact.claim.code_run_id),
         claim_id=fact.claim.claim_id,
         observation=observation.model_dump(mode="json"),
         writers=tuple(

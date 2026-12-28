@@ -35,7 +35,7 @@ from perdura.kernel.context.rows import (
 )
 from perdura.kernel.context.work.messages import WORK_COMPLETED, WORK_CREATED
 from perdura.kernel.messaging.message_log import StoredRowInvalid
-from perdura.kernel.messaging.rows import RowReader, StoredKind
+from perdura.kernel.messaging.rows import RowPage, RowReader, StoredKind
 from perdura.kernel.syscall.messages import (
     CALL_END_MESSAGE_NAMES,
     SYSCALL_REQUESTED,
@@ -122,7 +122,8 @@ def with_named_object(
     identity = (name,)
     if names.latest_by is not None:
         found = rows.keys(names.kind, names.latest_by, *identity)
-        if not found:
+        newest = rows.page(names.kind, RowPage(limit=1, newest_first=True))
+        if not found or not newest or found[0][0] != newest[0][0]:
             return record
         ((_number, identity),) = found
     named = _named_object(rows, names.kind, identity)

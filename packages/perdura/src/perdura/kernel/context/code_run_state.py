@@ -952,6 +952,8 @@ class NamespaceView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim_id: MessageId
+    # Earlier stores named the sole observation "singleton".
+    key: str = Field(default="singleton", exclude_if=lambda key: key == "singleton")
     # The sandbox's own observation, as it reported it.
     observation: Annotated[
         JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")

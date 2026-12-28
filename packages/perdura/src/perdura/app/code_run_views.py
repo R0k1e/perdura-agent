@@ -34,11 +34,15 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStatus,
     DashboardCodeRunView,
     DashboardCodeRunWakeKind,
+    DashboardHandleChange,
+    DashboardNamespaceChanges,
+    DashboardNamespaceDeltaKind,
     DashboardNamespaceFunctionView,
     DashboardNamespaceHandleView,
     DashboardNamespaceVariableView,
     DashboardNamespaceView,
     DashboardOperationView,
+    DashboardVariableChange,
     DashboardWorkItemTransitionView,
     DashboardWorkTransitionKind,
 )
@@ -59,6 +63,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     OPERATION,
     WORK_ITEM,
+    latest,
     shown_inference,
 )
 from perdura.kernel.context.work.operations import operation_work_item_id, work_change
@@ -73,7 +78,11 @@ from perdura.kernel.execution.handle_state_refresh import (
     observe_handle_from_rows,
     resolve_handle_states,
 )
-from perdura.kernel.execution.observation_deltas import code_head_call
+from perdura.kernel.execution.observation_deltas import (
+    code_head_call,
+    handle_deltas_between,
+    variable_deltas_between,
+)
 from perdura.kernel.execution.sandbox_errors import (
     SANDBOX_DEATH_STEP_ERROR_LOCATION,
 )
@@ -86,7 +95,7 @@ from perdura.kernel.execution.variable_memory import (
     is_oversized_resident_variable,
 )
 from perdura.kernel.inbox.claims import sound_input
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
 
 # The Agent's own Context Handle is omitted, matching render_handles_section.
@@ -246,13 +255,58 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     )
 
 
+def namespace_changes(
+    rows: ContextRows, fact: CodeRunFact
+) -> DashboardNamespaceChanges | None:
+    if fact.claim_id is None or fact.namespace_change_counts is None:
+        return None
+    matches = rows.keys(NAMESPACE_VIEW, "claim", str(fact.claim_id))
+    if not matches:
+        return None
+    page = rows.page(
+        NAMESPACE_VIEW, RowPage(before=matches[0][0] + 1, limit=2, newest_first=True)
+    )
+    current = page[0][1].observed()
+    previous = page[1][1].observed() if len(page) == 2 else None
+    variables = variable_deltas_between(current, previous)
+    handles = handle_deltas_between(current, previous)
+    limit = 100
+    return DashboardNamespaceChanges(
+        variables=tuple(
+            DashboardVariableChange(
+                name=item.public_path,
+                kind=DashboardNamespaceDeltaKind(item.kind.value),
+                type_label=item.type_label,
+                previous=item.previous_excerpt,
+                current=item.current_excerpt,
+            )
+            for item in variables[:limit]
+        ),
+        handles=tuple(
+            DashboardHandleChange(
+                name=item.public_path,
+                kind=DashboardNamespaceDeltaKind(item.kind.value),
+                type_label=item.type_label,
+                previous=None
+                if item.previous is None
+                else item.previous.state.model_dump(mode="json"),
+                current=None
+                if item.current is None
+                else item.current.state.model_dump(mode="json"),
+            )
+            for item in handles[:limit]
+        ),
+        omitted=max(0, len(variables) - limit) + max(0, len(handles) - limit),
+    )
+
+
 def namespace_view(
     rows: ContextRows,
     observed_at: OccurredAt,
 ) -> DashboardNamespaceView:
     """The variables the latest CodeRun that committed its namespace left."""
 
-    current = rows.get(NAMESPACE_VIEW, "singleton")
+    current = latest(rows, NAMESPACE_VIEW)
     context_id = rows.context.context_id
     if current is None:
         return DashboardNamespaceView(

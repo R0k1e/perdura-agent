@@ -39,6 +39,7 @@ from perdura.kernel.context.rows import (
     NAMESPACE_VIEW,
     OPERATION,
     context_of,
+    latest,
 )
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.captured_file_operations import files_settled_by
@@ -206,7 +207,7 @@ def _named(
     said: JsonObject = {"subscription_id": str(subscription_id)}
     handles = reader.handles
     if handles is None:
-        view = rows.get(NAMESPACE_VIEW, "singleton")
+        view = latest(rows, NAMESPACE_VIEW)
         handles = () if view is None else view.observed().handles
     for handle in handles:
         if handle.state.identity.get("subscription_id") == str(subscription_id):

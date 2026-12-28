@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DashboardCodeRunDetailView } from "@/generated/ui/schemas";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +153,20 @@ describe("CodeRunDetailBody", () => {
   });
 
   describe("changes", () => {
+    it("shows the previous and current values, omitted names and expandable Handle details", async () => {
+      const detail = DashboardCodeRunDetailView.parse({ ...recordedCodeRunDetail(), namespace_changes: {
+        variables: [{ name: "price", type_label: "int", kind: "changed", previous: "42", current: "57" }],
+        handles: [{ name: "report", type_label: "WorkItemHandle", kind: "added", previous: null, current: { identity: { work_item_id: "work:a" }, details: { phase: "active" } } }],
+        omitted: 13,
+      } });
+      await render({ pane: "changes", detail });
+      expect(host.textContent).toContain("price");
+      expect(host.textContent).toContain("42");
+      expect(host.textContent).toContain("57");
+      expect(host.textContent).toContain("13");
+      await act(async () => host.querySelector<HTMLElement>("summary")?.click());
+      expect(host.textContent).toContain("work:a");
+    });
     it("names a changed WorkItem by its goal and leads to it", async () => {
       await render({ pane: "changes", detail: recordedCodeRunDetail({ work_item_transitions: [{ work_item_id: "work:a", transition: "completed" }] }) });
       expect(host.textContent).toContain(t("personal.workTransition.completed"));

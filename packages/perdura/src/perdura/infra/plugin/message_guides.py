@@ -46,6 +46,7 @@ from perdura.kernel.context.rows import (
     MESSAGE,
     NAMESPACE_VIEW,
     WORK_ITEM,
+    latest,
 )
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -133,7 +134,7 @@ def _endpoint_authorities(rows: RowReader) -> tuple[EndpointAuthorityBinding, ..
 def _handle_names(rows: RowReader) -> tuple[HandleNameBinding, ...]:
     """The Handles the last code left in the namespace, by the names they have."""
 
-    view = rows.get(NAMESPACE_VIEW, "singleton")
+    view = latest(rows, NAMESPACE_VIEW)
     return tuple(
         HandleNameBinding(
             handle_type=handle.handle_type,

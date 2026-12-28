@@ -37,3 +37,41 @@ await second.cancel()"""
                     item["parent_operation_id"] == parent["operation_id"]
                     for item in on_line
                 )
+
+
+async def test_changes_show_both_sides_of_namespace_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Bind", 'x = 1\ny = 9\nitem = await work.create("First", done_when="Done")'
+        ),
+        "Bound.",
+        code_tool_turn("Edit", "x = 2\ndel y\nz = 3\nawait item.cancel()"),
+        "Edited.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Bind")
+            await converse(host, context, "Edit")
+            base = f"/ui-api/v1/contexts/{context}/code-runs"
+            run = (await host.http.get(base)).json()["items"][1]
+            detail = await host.http.get(f"{base}/{run['code_run_id']}")
+            assert detail.status_code == 200
+            changes = detail.json()["namespace_changes"]
+            variables = {row["name"]: row for row in changes["variables"]}
+            assert variables["x"]["kind"] == "changed"
+            assert variables["x"]["type_label"] == "int"
+            assert variables["x"]["previous"] == "1"
+            assert variables["x"]["current"] == "2"
+            assert variables["y"]["kind"] == "removed"
+            assert variables["y"]["previous"] == "9"
+            assert variables["z"]["kind"] == "added"
+            assert variables["z"]["current"] == "3"
+            handle = next(row for row in changes["handles"] if row["name"] == "item")
+            assert (
+                handle["current"]["identity"]["work_item_id"]
+                == run["work_item_transitions"][0]["work_item_id"]
+            )
+            assert handle["current"]["details"]["phase"] == "cancelled"

@@ -312,7 +312,7 @@ NAMESPACE = RecordKind("namespace", (NamespaceLineageEntry,), _only)
 NAMESPACE_VIEW = RecordKind(
     "namespace_view",
     (NamespaceView,),
-    _only,
+    lambda row: (row.key,),
     lookups={"claim": lambda row: str(row.claim_id)},
 )
 

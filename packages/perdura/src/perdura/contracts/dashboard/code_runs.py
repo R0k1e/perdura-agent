@@ -200,7 +200,36 @@ class DashboardCodeRunStopPointView(_CodeRunView):
     waiting_for: str | None = None
 
 
+class DashboardNamespaceDeltaKind(StrEnum):
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+
+
+class DashboardVariableChange(_CodeRunView):
+    name: str
+    kind: DashboardNamespaceDeltaKind
+    type_label: str
+    previous: str | None
+    current: str | None
+
+
+class DashboardHandleChange(_CodeRunView):
+    name: str
+    kind: DashboardNamespaceDeltaKind
+    type_label: str
+    previous: JsonObject | None
+    current: JsonObject | None
+
+
+class DashboardNamespaceChanges(_CodeRunView):
+    variables: tuple[DashboardVariableChange, ...]
+    handles: tuple[DashboardHandleChange, ...]
+    omitted: int = Field(ge=0)
+
+
 class DashboardCodeRunDetailView(_CodeRunView):
+    namespace_changes: DashboardNamespaceChanges | None = None
     code_run: DashboardCodeRunView
     cursor: MessageLogCursor
     observed_at: OccurredAt

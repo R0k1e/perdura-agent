@@ -141,6 +141,7 @@ def variable_deltas_between(
 
 class HandleDelta(NamedTuple):
     public_path: str
+    type_label: str
     kind: NamespaceDiffKind
     current: AgentDataPlaneHandleObservation | None
     previous: AgentDataPlaneHandleObservation | None
@@ -163,7 +164,8 @@ def handle_deltas_between(
         else {handle.public_path: handle for handle in previous.handles}
     )
     deltas: list[HandleDelta] = []
-    for public_path in sorted(current_by_path.keys() | previous_by_path.keys()):
+    by_path = previous_by_path | current_by_path
+    for public_path in sorted(by_path):
         current_handle = current_by_path.get(public_path)
         previous_handle = previous_by_path.get(public_path)
         if current_handle is None:
@@ -178,7 +180,15 @@ def handle_deltas_between(
             continue
         else:
             kind = NamespaceDiffKind.CHANGED
-        deltas.append(HandleDelta(public_path, kind, current_handle, previous_handle))
+        deltas.append(
+            HandleDelta(
+                public_path,
+                by_path[public_path].handle_type,
+                kind,
+                current_handle,
+                previous_handle,
+            )
+        )
     return tuple(deltas)
 
 

@@ -47,7 +47,7 @@ from perdura.kernel.context.inference_commands import (
 )
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW
+from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW, latest
 from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.current_state_rows import WorkspaceReading
@@ -134,7 +134,7 @@ def _inference_input(
         else continued.input_message_id,
         continues=continued is not None,
         progress_limited=continued is not None and continued.progress_limited,
-        namespace=rows.get(NAMESPACE_VIEW, "singleton"),
+        namespace=latest(rows, NAMESPACE_VIEW),
     )
 
 

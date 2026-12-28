@@ -63,6 +63,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
     active_inference,
     context_of,
+    latest,
 )
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.context.work.records import WorkPhase
@@ -597,7 +598,7 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """One entry per function, Handle and variable of the shared namespace."""
 
     rows = reading.rows
-    view = rows.get(NAMESPACE_VIEW, "singleton")
+    view = latest(rows, NAMESPACE_VIEW)
     head = rows.get(NAMESPACE, "singleton")
     if view is None or head is None or head.code_run_claim_id != view.claim_id:
         return ()
