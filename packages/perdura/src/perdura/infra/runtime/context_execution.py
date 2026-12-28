@@ -416,7 +416,7 @@ class ContextRunLoop:
 
     async def _submit_retry(
         self, command: Command, *, required_message_id: MessageId | None = None
-    ) -> AppendReceipt:
+    ) -> None:
         first_error: Exception | None = None
         for _ in range(self._execution.max_kernel_recovery_attempts + 1):
             try:
@@ -428,7 +428,7 @@ class ContextRunLoop:
                     raise ValueError(
                         "Run receipt requires its exact canonical terminal Message once"
                     )
-                return receipt
+                return
             except Exception as error:
                 if first_error is None:
                     first_error = error
@@ -485,6 +485,14 @@ class ContextRunLoop:
         directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
+        if StepInterruptedByHostStop.matches(error):
+            logger.info(
+                "[context-execution] host stop left an interrupted Step "
+                "context_id={} run_id={}",
+                self.context_id,
+                run.invocation.run_id,
+            )
+            return
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
@@ -956,16 +964,6 @@ class ContextRunLoop:
                 report.exit, (StepFailedExit, StepErroredExit)
             ) and is_dead_residency_error(report.exit.error):
                 await self._close_resident()
-        except StepInterruptedByHostStop:
-            # The Host stop ended this Step's model request. Its Step and
-            # Run stay unsettled, and the next start recovers them as it
-            # recovers a Step lost with its process.
-            logger.info(
-                "[context-execution] host stop left an interrupted Step "
-                "context_id={} run_id={}",
-                self.context_id,
-                run.invocation.run_id,
-            )
         except Exception as error:
             await self._fail(run, error, directive=directive)
             await self._close_resident(hard=True)

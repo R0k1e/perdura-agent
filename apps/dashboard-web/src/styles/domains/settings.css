@@ -943,3 +943,6 @@
 @container settings (width <= 720px) {
   .settings-connection-surface .settings-scope-switch { margin-inline-start: 0; }
 }
+@container settings (width <= 400px) {
+  .connection-next-step .settings-json-block { white-space: pre-wrap; overflow-wrap: anywhere; }
+}

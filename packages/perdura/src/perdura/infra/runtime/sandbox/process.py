@@ -231,6 +231,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxExecDeadlineExceeded,
     TaskEnvironmentUnavailable,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.durable_io import make_directories
@@ -1573,9 +1574,7 @@ class SandboxProcess:
             # already finished is not in NEW, and this refusal does not kill it.
             if self._lifecycle.state is SandboxProcessState.NEW:
                 await self.aclose()
-            raise SandboxCrashError(
-                f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
-            )
+            raise self._stopped_boot()
         if self._lifecycle.state is SandboxProcessState.CLOSED:
             if not self._allocation_domain_retired:
                 raise MachineError("Sandbox allocation domain release is unconfirmed")
@@ -1829,9 +1828,11 @@ class SandboxProcess:
                 reason=_HOST_STOP_BOOT_REASON,
                 observed_condition=observed_condition,
             )
-        raise SandboxCrashError(
-            f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
-        )
+        raise self._stopped_boot()
+
+    def _stopped_boot(self) -> SandboxCrashError:
+        reason = f"{_HOST_STOP_BOOT_REASON} task_id={self._runtime_identity!r}"
+        return SandboxCrashError(reason, interruption=StepInterruptedByHostStop(reason))
 
     async def _wait_boot_or_host_stop[T](
         self,
@@ -2522,23 +2523,13 @@ class SandboxProcess:
             self._expected_process_exit_reason = reason
             self._bootstrap.kill()
 
-    def abandon_step_for_suspended_authorization(self) -> None:
-        """End the in-flight Step without delivering a syscall result.
-
-        Host stop suspended an authorization wait. The operation stays at its
-        recorded phase. A syscall result would finish that call, so the Step
-        observes a sandbox stop instead and the Host can release it.
-        """
+    def abandon_interrupted_step(self, interruption: StepInterruptedByHostStop) -> None:
+        """Leave the operation at its recorded phase for recovery."""
 
         pending = self._pending_exec
         if pending is not None and not pending.done():
-            pending.set_exception(
-                SandboxCrashError(
-                    "SandboxProcess: host stop suspended an authorization wait; "
-                    f"task_id={self._runtime_identity!r}"
-                )
-            )
-        self.kill_process(reason="authorization_wait_suspended")
+            pending.set_exception(interruption)
+        self.kill_process(reason="step_interrupted_by_host_stop")
 
     def abort_current_step(self, error: SyscallHandlerStepAbort) -> None:
         """End the in-flight Step with `error` and stop the subprocess.

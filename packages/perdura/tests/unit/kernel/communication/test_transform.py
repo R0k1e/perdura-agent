@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
+from inspect import signature
 
 import pytest
 from helpers.context_execution import responsible_descriptor
@@ -19,6 +21,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
+    email_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.interaction_protocol import (
@@ -64,6 +67,7 @@ from perdura.kernel.communication.transform import (
     communication_message_guide,
     expand_attachment_paths,
 )
+from perdura.plugins.builtin.email.tool import EmailMessageHandle
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -385,6 +389,38 @@ def test_user_and_agent_messages_offer_the_same_item_reply_route() -> None:
 
     assert user_route == task_route
     assert user_route
+
+
+def test_a_watched_mail_offers_a_call_the_email_message_accepts() -> None:
+    sender = email_endpoint_id("sender@example.test")
+    mail = Message(
+        meta=MessageMeta(
+            id=MessageId("mail"),
+            name=MESSAGE_POSTED,
+            source=EndpointMessageSource(
+                kind=MessageSourceKind.ENDPOINT, endpoint_id=sender
+            ),
+            at=OccurredAt(1.0),
+        ),
+        data=MessagePosted(
+            origin=None,
+            channel_id=ChannelId("channel-1"),
+            sender_endpoint_id=sender,
+            content=TextMessageContent(kind=MessageContentKind.TEXT, text="Which day?"),
+            attachments=(),
+        ),
+    )
+    (guide,) = communication_message_guide(mail, _viewer_context("context-1"))
+    expression = ast.parse(guide.partition("await ")[2].rstrip("."), mode="eval").body
+    assert isinstance(expression, ast.Call)
+    assert isinstance(expression.func, ast.Attribute)
+    method = getattr(EmailMessageHandle, expression.func.attr)
+    arguments = signature(method.__call__).bind(
+        None,
+        *expression.args,
+        **{arg.arg: arg.value for arg in expression.keywords if arg.arg},
+    )
+    assert "body" in arguments.arguments
 
 
 def test_a_view_naming_no_viewer_endpoint_carries_no_guide() -> None:

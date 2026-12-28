@@ -29,6 +29,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.app.context_memory_access import ContextMemoryAccess
 from perdura.app.plugin_host.product_assembly import ProductAssemblyKind
 from perdura.app.plugin_host.registry import PluginRegistry
@@ -39,6 +40,7 @@ from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.infra.runtime.stop_budget import unwind_seconds
 from perdura.kernel.context.resolution import ResolvedContext
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.memory.message_recall import MemoryRecallPolicy
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.models import RunRecord
@@ -528,6 +530,8 @@ class MemoryRuntimes:
         """Prepare bound metadata; actual operations initialize the owner once."""
 
         if not self._active:
+            if provider_stop_marked():
+                raise StepInterruptedByHostStop("Host stop ended the memory lifetime")
             raise ValueError("Memory binding requires an open Host lifetime")
         await self._materializer.ensure(configuration)
         key = configuration.model_dump_json()

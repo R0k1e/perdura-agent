@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.1.5] - 2026-12-28
+
+- Choosing "Local only" could leave the computer reachable from the internet
+  when the page was closed or reloaded before the change was done. Perdura now
+  continues the request after the page closes. Settings > Connection warns
+  that your computer may still be reachable from the internet when a public
+  mapping remains after a failed attempt or while approval is pending, or
+  when Perdura cannot confirm whether access is closed. If the public address
+  times out, choose "Anywhere" to retry or "Local only" to try to close access,
+  then recheck. If another service owns the port, check the mapping in Tailscale.
+  If you have ever used access from anywhere, open Settings > Connection
+  after the update, while Tailscale is running, and check the setting. The
+  update does not close access that an older version left open.
+- A diagnostic bundle could contain API keys and other secrets in plain text
+  when the file that stores them, or the API token of the Instance, could not
+  be read. Perdura now makes no bundle in that case and says why. If you
+  shared a bundle while Perdura had trouble reading its secrets, look through
+  it and replace any key you find. Secrets kept in the keychain of the
+  operating system, an optional setting, are still not looked up for masking:
+  check a bundle before you share it if you use that setting.
+- When an Agent answered a mail with `reply()` on the incoming message, the
+  call reported success and no mail was sent. The mailbox hint and the
+  refusal now tell the Agent to open the mail and use its `reply(body=...)`.
+  Stored functions that call `reply()` on such a message now get this error.
+  If an Agent answered mail for you, check that the answers were sent.
+- An Agent that had suspended itself for a set time could sleep on for good
+  when Perdura tidied its memory in between. It now wakes at the time it set.
+- A message could stay unanswered when Perdura was stopped just as the Agent
+  began to work on it. The next start now takes it up if the code had yet
+  to run. A Step that finishes during shutdown keeps its result or error
+  and saved variables. If shutdown cuts the code short, the Agent sees
+  the recorded operations and what remains uncertain. Perdura does not
+  rerun that code. Messages lost this way before the update need to be
+  sent again.
+
 ## [0.1.4] - 2026-12-21
 
 - Host startup and Context reads assemble stored Context state off the main

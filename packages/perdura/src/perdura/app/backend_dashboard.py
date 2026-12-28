@@ -21,6 +21,7 @@ from perdura.contracts.dashboard.backend import (
     DashboardPendingDeviceView,
     DashboardRemoteAccessAction,
     DashboardRemoteAccessPhase,
+    FunnelMapping,
     RemoteAccessReason,
     RemoteAccessReasonKind,
     RemoteLoginPhase,
@@ -36,6 +37,9 @@ from returns.result import Failure, Result, Success
 
 
 class BackendServeState(Protocol):
+    @property
+    def mapping(self) -> FunnelMapping: ...
+
     @property
     def enabled(self) -> bool: ...
 
@@ -217,11 +221,22 @@ class BackendApplicationService(Protocol):
 # Installing Tailscale is not something this host can do for the operator, so
 # an absent client projects no action; a stopped daemon is exactly what the
 # Setup action starts.
-_PREREQUISITE_ACTIONS: Mapping[
-    RemoteAccessReasonKind, DashboardRemoteAccessAction | None
+_PREREQUISITES: Mapping[
+    RemoteAccessReasonKind, tuple[DashboardRemoteAccessAction | None, FunnelMapping]
 ] = {
-    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: None,
-    RemoteAccessReasonKind.DAEMON_NOT_RUNNING: DashboardRemoteAccessAction.SETUP,
+    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: (None, FunnelMapping.CLOSED),
+    RemoteAccessReasonKind.DAEMON_NOT_RUNNING: (
+        DashboardRemoteAccessAction.SETUP,
+        FunnelMapping.CLOSED,
+    ),
+    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: (
+        DashboardRemoteAccessAction.DISABLE,
+        FunnelMapping.UNKNOWN,
+    ),
+    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
+        DashboardRemoteAccessAction.DISABLE,
+        FunnelMapping.UNKNOWN,
+    ),
 }
 
 
@@ -451,7 +466,6 @@ class BackendSurfaceService:
         actions_allowed: bool,
         local_url: str,
         reason: RemoteAccessReason,
-        primary_action: DashboardRemoteAccessAction | None,
     ) -> BackendAccessView:
         """Report a prerequisite that is not met, and nothing that depends on it.
 
@@ -460,11 +474,13 @@ class BackendSurfaceService:
         projected here.
         """
 
+        primary_action, mapping = _PREREQUISITES[reason.kind]
         return BackendAccessView(
             local_url=local_url,
             remote_url=None,
             authorization_url=None,
             phase=DashboardRemoteAccessPhase.UNAVAILABLE,
+            mapping=mapping,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
             primary_action=primary_action if actions_allowed else None,
@@ -539,7 +555,6 @@ class BackendSurfaceService:
                 actions_allowed=actions_allowed,
                 local_url=local_url,
                 reason=unmet_prerequisite,
-                primary_action=_PREREQUISITE_ACTIONS[unmet_prerequisite.kind],
             )
         listener_state = self.server_state.remote_listener.state()
         listener_failure = listener_state.failure
@@ -554,6 +569,7 @@ class BackendSurfaceService:
         # the default reason names the sign-in that is actually missing, and
         # every branch below that requires a session overrides it.
         reason = RemoteAccessReason(kind=RemoteAccessReasonKind.DEVICE_NOT_SIGNED_IN)
+        mapping = listener_state.mapping
         if listener_failure is not None:
             phase = (
                 DashboardRemoteAccessPhase.CONFLICT
@@ -566,9 +582,14 @@ class BackendSurfaceService:
             reason = listener_failure
             primary_action = (
                 DashboardRemoteAccessAction.ENABLE
-                if phase is DashboardRemoteAccessPhase.FAILED
+                if reason.kind
+                in (
+                    RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
+                    RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT,
+                )
                 else DashboardRemoteAccessAction.DISABLE
-                if phase is DashboardRemoteAccessPhase.OPENING
+                if phase is not DashboardRemoteAccessPhase.CONFLICT
+                or mapping == FunnelMapping.OPEN
                 else None
             )
         elif listener_state.enabled:
@@ -581,6 +602,8 @@ class BackendSurfaceService:
                 kind=RemoteAccessReasonKind.FUNNEL_AUTHORIZATION_REQUIRED
             )
             primary_action = DashboardRemoteAccessAction.ENABLE
+        elif login_state.phase is RemoteLoginPhase.IDLE:
+            remote_url = authorization_url = None
         elif login_state.phase is RemoteLoginPhase.WAITING:
             phase = DashboardRemoteAccessPhase.APPROVAL_REQUIRED
             reason = RemoteAccessReason(
@@ -609,6 +632,7 @@ class BackendSurfaceService:
             remote_url=remote_url,
             authorization_url=authorization_url if actions_allowed else None,
             phase=phase,
+            mapping=mapping,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
             primary_action=primary_action if actions_allowed else None,

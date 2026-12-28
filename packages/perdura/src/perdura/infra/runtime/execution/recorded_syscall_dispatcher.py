@@ -174,6 +174,7 @@ from perdura.kernel.execution.captured_write_messages import captured_write_argu
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.python_value import PythonValueRepository
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -528,6 +529,8 @@ class BoundVfsSyscallExecutor:
                 outcome=RecordedSyscallOutcomeUnknown(error=error), error=expiry
             )
         except Exception as error:
+            if StepInterruptedByHostStop.matches(error):
+                raise
             normalized_error = normalize_vfs_error(
                 error,
                 type(self.dispatcher).__name__,
@@ -2028,6 +2031,8 @@ class RecordedSandboxSyscallDispatcher:
             )
             return self._unknown_effect_reply(request, phase)
         except Exception as error:
+            if StepInterruptedByHostStop.matches(error):
+                raise
             await self._record_escaped_effect(request, error)
         else:
             if request.name in CONTEXT_CREATION_OPERATIONS and isinstance(

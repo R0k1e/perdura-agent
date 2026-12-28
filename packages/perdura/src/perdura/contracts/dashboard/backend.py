@@ -32,9 +32,8 @@ class DashboardRemoteAccessPhase(StrEnum):
 class RemoteLoginPhase(StrEnum):
     """Where the host's own access-client session stands.
 
-    UNAVAILABLE is the single representation of "the daemon is not answering":
-    the state a login session cannot leave until the daemon is started, and the
-    prerequisite every Funnel observation depends on.
+    UNAVAILABLE means the daemon is down or its status could not be read.
+    The reason distinguishes a stopped daemon from uncertain access.
     """
 
     UNAVAILABLE = "unavailable"
@@ -173,6 +172,12 @@ class DashboardDeviceRenameRequest(BaseModel):
     label: str = Field(min_length=1, max_length=120)
 
 
+class FunnelMapping(StrEnum):
+    CLOSED = "closed"
+    OPEN = "open"
+    UNKNOWN = "unknown"
+
+
 class BackendAccessView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -180,6 +185,7 @@ class BackendAccessView(BaseModel):
     remote_url: str | None
     authorization_url: str | None
     phase: DashboardRemoteAccessPhase
+    mapping: FunnelMapping
     reason: RemoteAccessReason
     guide: tuple[str, ...]
     primary_action: DashboardRemoteAccessAction | None = None
@@ -208,6 +214,7 @@ __all__ = [
     "DashboardPendingDeviceView",
     "DashboardRemoteAccessAction",
     "DashboardRemoteAccessPhase",
+    "FunnelMapping",
     "RemoteAccessDiagnostic",
     "RemoteAccessReason",
     "RemoteAccessReasonKind",

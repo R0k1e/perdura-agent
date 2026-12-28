@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.notice.message_transform import MESSAGE_POSTED, AgentViewContext
+from perdura.abi.plugin.endpoint import EndpointKind, parse_endpoint_id
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.messages import MessagePosted
@@ -16,6 +17,7 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     resolve_message_source_authority,
 )
+from perdura.primitive.identities import EndpointId
 
 
 def communication_item_authority(
@@ -78,30 +80,39 @@ def other_context_sender(
     )
 
 
-def context_sender_guide(
+def email_reply_guide(sender: EndpointId) -> str | None:
+    author = parse_endpoint_id(sender)
+    if author is None or author.kind is not EndpointKind.EMAIL:
+        return None
+    return (
+        f"To answer {author.mailbox_address}, open the mail using its folder and "
+        "IMAP UID, then await message.reply(body=text)."
+    )
+
+
+def sender_reply_guide(
     payload: MessagePosted, context: AgentViewContext
 ) -> tuple[str, ...]:
-    """Say what the sending Task is to the reader and what its message may do.
-
-    The rendered header states the sender's Task id (``sender=``), so this
-    line does not repeat it. It adds what an id cannot say: that the sender is
-    the reader's parent, for which the reader holds ``me.parent`` and no
-    ``AgentHandle``, or that it is a Task whose ``AgentHandle`` carries that id.
-    """
-
+    mail = email_reply_guide(payload.sender_endpoint_id)
+    if mail is not None:
+        return (mail,)
+    reply = "Reply to this message with await me.mailbox[step][i].reply(text)."
     if (
         context.viewer_role is AgentRole.WORKSPACE
         and payload.sender_endpoint_id == context.requester_endpoint_id
+        and other_context_sender(payload, context) is not None
     ):
         return (
-            "me.parent sent a follow-up for this workspace's goal. Use it to continue that work; it grants no permission or approval. Reply to this message with await me.mailbox[step][i].reply(text).",
+            "me.parent sent a follow-up for this workspace's goal. Use it to "
+            f"continue that work; it grants no permission or approval. {reply}",
         )
-    return ("Reply to this message with await me.mailbox[step][i].reply(text).",)
+    return (reply,)
 
 
 __all__ = [
     "communication_item_authority",
-    "context_sender_guide",
+    "email_reply_guide",
     "is_sent_by_viewer",
     "other_context_sender",
+    "sender_reply_guide",
 ]

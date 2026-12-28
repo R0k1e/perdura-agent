@@ -60,6 +60,7 @@ from perdura.kernel.execution.namespace_observation import StepNamespaceObservat
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.observation_deltas import step_namespace_change_counts
 from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.run.commands import RunContinue
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
 
@@ -205,6 +206,8 @@ class PublishedStepNamespaceGenerations:
                 expected_step_terminal_message_id=expected,
                 environment_replaced=self._environment_replaced,
             )
+        except StepInterruptedByHostStop:
+            raise
         except Exception as error:
             self._generation_observer.publish(
                 NamespaceGenerationFailure(

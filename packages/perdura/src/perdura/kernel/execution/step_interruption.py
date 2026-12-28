@@ -130,13 +130,15 @@ class StepInterruptionEvidence(BaseModel):
 
 
 class StepInterruptedByHostStop(RuntimeError):
-    """This Host's stop ended the Step's model request before it had an outcome.
+    """The Host stop prevented a Step outcome. Recovery owns the open Step."""
 
-    The request was retrying or in flight, so its failure is the stop, not the
-    provider's answer. Nothing is recorded for it: the decision stays started
-    and the Step stays open, and the next start recovers it as an interrupted
-    Step, exactly like a Step lost with its process.
-    """
+    @classmethod
+    def matches(cls, error: Exception) -> bool:
+        if isinstance(error, ExceptionGroup):
+            # A sibling's independent failure still needs to be recorded.
+            _, remaining = error.split(cls)
+            return remaining is None
+        return isinstance(error, cls)
 
 
 __all__ = [
