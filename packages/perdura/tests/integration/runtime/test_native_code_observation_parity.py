@@ -343,3 +343,43 @@ for stream in (sys.stdout, sys.stderr):
         assert 31000 < len(text) <= 32000
         assert f"{stream}/{long['code_run_id']}.txt" in text
     assert _tool_result(inference.received_payloads[3])["outcome"] == "succeeded"
+
+
+async def test_show_pages_share_the_stdout_budget_and_give_exact_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Read the first pages.",
+            """from pathlib import Path
+Path("report.txt").write_text("a" * 25000)
+notes = "b" * 20000
+await show(path="report.txt", offset=7, limit=20000)
+await show(notes, offset=3, limit=15000)
+pass""",
+        ),
+        code_tool_turn(
+            "Continue the report.",
+            """print("x" * 20000)
+await show(notes, offset=3, limit=15000)
+pass""",
+        ),
+        "Read.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, await personal_context_id(host), "Read the pages")
+    first = _tool_result(inference.received_payloads[1])
+    second = _tool_result(inference.received_payloads[2])
+    assert len(json.dumps(first["shown"])) <= 32000
+    assert "a" * 20000 in json.dumps(first["shown"])
+    assert "b" * 15000 not in json.dumps(first["shown"])
+    assert "b" * 15000 not in json.dumps(second["shown"])
+    assert isinstance(first["shown"], list)
+    page, deferred = first["shown"]
+    assert (page["offset"], page["end"], page["total"]) == (7, 20007, 25000)
+    assert page["next"].startswith("await show(path=")
+    assert page["next"].endswith(", offset=20007, limit=20000)")
+    call = "await show(notes, offset=3, limit=15000)"
+    assert call in json.dumps(deferred)
+    assert call in json.dumps(second["shown"])

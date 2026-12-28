@@ -29,19 +29,22 @@ from perdura.abi.plugin.provider_stream_liveness import (
 from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
-from perdura.kernel.context.code_run_shown import shown_delivery
+from perdura.kernel.context.code_run_shown import (
+    ShownPages,
+    code_run_shown,
+    shown_delivery,
+)
 from perdura.kernel.context.code_run_state import (
     ENDED_WITH_ITS_CODE,
     CodeRunId,
     CodeRunNameCollision,
     CodeRunOutcome,
     CodeRunSettlement,
-    CodeRunShown,
 )
 from perdura.kernel.context.context_tail import settlement_extra_detail
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads
-from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
+from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
     AgentProviderMessage,
     AgentProviderRole,
@@ -168,14 +171,10 @@ async def settled_outside_window(
 
 async def settled_code_run_shown(
     access: CodeRunReads, context_id: ContextId, settlement: CodeRunSettlement
-) -> tuple[CodeRunShown, ...]:
+) -> tuple[ShownPages, ...]:
     """What the code of a CodeRun settled inline showed, for its tool result."""
 
-    record = await access.read(
-        context_id,
-        lambda rows: rows.get(CODE_RUN_RECORD, str(settlement.claim.code_run_id)),
-    )
-    return () if record is None else record.shown
+    return await access.read(context_id, lambda rows: code_run_shown(rows, settlement))
 
 
 async def messages_waiting(
@@ -315,7 +314,7 @@ def render_code_tool_result(
     settlement: CodeRunSettlement | None,
     collisions: tuple[CodeRunNameCollision, ...] = (),
     calls_not_run: int = 0,
-    shown: tuple[CodeRunShown, ...] = (),
+    shown: tuple[ShownPages, ...] = (),
     skill_update: str = "",
     waiting: tuple[MessageId, ...] = (),
     ended: CodeRunSettlement | None = None,

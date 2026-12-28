@@ -435,7 +435,13 @@ class CodeRunShown(BaseModel):
     path: str | None = None
     media: MediaRefBlock | None = None
     text: str | None = None
-    # Where the next page of a text that did not fit starts.
+    offset: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    total: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    limit: int | None = Field(
+        default=None, gt=0, exclude_if=lambda value: value is None
+    )
     next_offset: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")

@@ -683,17 +683,12 @@ the next page. `mime` and `page` remain file/media arguments, while value
 One CodeRun's observation text -- stdout and every show together -- is bounded by
 one constant, `perdura.primitive.text.OBSERVATION_TEXT_CHAR_LIMIT`, which the
 output display policy and the observation section both read. A text page
-is built to `SHOW_TEXT_WINDOW_CHARS`, that constant minus the reserve one
-label, one trailer and the section header need, so a window the model is shown
-is never cut a second time on its way to it. After stdout, the shows of a CodeRun
-are displayed in call order, each whole while it fits in what the section has
-left; the first that does not fit, and every show after it, is listed under its
-own label with the call that reads it. Each displayed text show is labelled
-`[show] <filename> offset a-b of T`, and a page that ends before the end of
-its file states the remaining range and the exact next call,
-`await show(path='<path>', offset=<next_offset>, limit=<limit>)`. The rule is applied once, when the
-CodeRun's settlement first reaches the model, and the rendered bytes are then fixed;
-The prompt contract is declared in `kernel/execution/agent_prompt.py`.
+is built to `SHOW_TEXT_WINDOW_CHARS`. After stdout, the shows of a CodeRun
+are displayed in call order, each whole while it fits. Each text page names
+its start offset, exclusive end and total. A partial page gives the exact
+next call, `await show(path='<path>', offset=<next_offset>, limit=<limit>)`
+for a file or the equivalent for a named value. The first page that does
+not fit and every page after it give the call to read that page.
 Each output stream keeps both ends within 32,000 characters. On overflow
 the sandbox writes the whole UTF-8 stream to `me.agentdir / 'stdout/<CodeRun id>.txt'`
 or `me.agentdir / 'stderr/<CodeRun id>.txt'`. The omission marker counts

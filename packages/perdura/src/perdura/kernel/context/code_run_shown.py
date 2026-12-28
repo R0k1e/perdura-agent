@@ -27,15 +27,21 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunShown,
 )
-from perdura.kernel.context.context_sections import ContextEntry, context_entry_id
+from perdura.kernel.context.context_sections import (
+    MEDIA_CHARS,
+    ContextEntry,
+    context_entry_id,
+)
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
 )
 from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.text import OBSERVATION_TEXT_CHAR_LIMIT
 
 # The images and PDF pages one request carries of one CodeRun at most. The Step
 # path sets no such limit; the rest are named so the model can show them again.
 SHOWN_MEDIA_LIMIT = 20
+_ITEM_OVERHEAD_CHARS = 40
 
 
 def shown_item(message: Message) -> CodeRunShown | None:
@@ -53,6 +59,9 @@ def shown_item(message: Message) -> CodeRunShown | None:
             path=fact.path,
             media=media_ref_for_file_shown(fact),
             text=fact.text,
+            offset=fact.offset or 0,
+            total=fact.total,
+            limit=fact.limit,
             next_offset=fact.next_offset,
         )
     if message.meta.name == OBSERVATION_SHOWN:
@@ -67,18 +76,31 @@ def shown_item(message: Message) -> CodeRunShown | None:
             operation_id=value.operation_id,
             shown=value.source_name or "value",
             text=value.text[value.offset : value.next_offset],
+            offset=value.offset,
+            total=value.total,
+            limit=value.limit,
             next_offset=value.next_offset,
         )
     return None
 
 
+@dataclass(frozen=True)
+class ShownPages:
+    items: tuple[CodeRunShown, ...]
+    stdout_chars: int
+
+
 def code_run_shown(
     rows: RowReader, settlement: CodeRunSettlement
-) -> tuple[CodeRunShown, ...]:
+) -> tuple[ShownPages, ...]:
     """What the code of a settled CodeRun showed, in the order it showed it."""
 
     record = rows.get(CODE_RUN_RECORD, str(settlement.claim.code_run_id))
-    return () if record is None else record.shown
+    return (
+        ()
+        if record is None or not record.shown
+        else (ShownPages(record.shown, len(settlement.stdout_tail)),)
+    )
 
 
 def shown_entries(
@@ -106,14 +128,14 @@ def shown_entries(
                 sources=(str(settlement.claim.code_run_id),),
             )
         )
-    if delivery.left_out:
+    for index, line in enumerate(delivery.view()[len(delivery.carried) :]):
         entries.append(
             ContextEntry(
                 id=context_entry_id(
-                    "shown", str(settlement.claim.code_run_id), "remaining"
+                    "shown", str(settlement.claim.code_run_id), "remaining", str(index)
                 ),
                 kind="shown",
-                text=json.dumps(delivery.view()[-1], ensure_ascii=False),
+                text=json.dumps(line, ensure_ascii=False),
                 sources=(str(settlement.claim.code_run_id),),
             )
         )
@@ -136,45 +158,67 @@ class ShownDelivery:
     def view(self) -> list[JsonObject]:
         """What the model reads: each carried item, then what was left out."""
 
-        lines: list[JsonObject] = [
-            {
-                "shown": item.shown,
-                **({} if item.text is None else {"text": item.text}),
-                **(
-                    {}
-                    if item.next_offset is None
-                    else {"next_page_offset": item.next_offset}
-                ),
-            }
-            for item in self.carried
+        return [
+            *(_page(item, displayed=True) for item in self.carried),
+            *(_page(item, displayed=False) for item in self.left_out),
         ]
-        if self.left_out:
-            lines.append(
-                {
-                    "left_out": len(self.left_out),
-                    "items": [item.path or item.shown for item in self.left_out],
-                    "note": "These were shown but not sent; show them again "
-                    "to see them.",
-                }
-            )
-        return lines
 
 
-def shown_delivery(shown: tuple[CodeRunShown, ...]) -> ShownDelivery:
-    """One CodeRun may give the model at most twenty media items."""
+def _page(item: CodeRunShown, *, displayed: bool) -> JsonObject:
+    result: JsonObject = {"shown": item.shown}
+    if item.text is None:
+        if not displayed:
+            result["show_again"] = item.path
+        return result
+    end = item.offset + len(item.text)
+    result.update(offset=item.offset, end=end, total=item.total)
+    if displayed:
+        result["text"] = item.text
+    offset = item.next_offset if displayed else item.offset
+    if offset is not None:
+        source = f"path={item.path!r}" if item.path is not None else item.shown
+        result["next"] = f"await show({source}, offset={offset}, limit={item.limit})"
+    return result
 
+
+def shown_delivery(
+    shown: tuple[ShownPages, ...],
+    *,
+    media_chars: int = MEDIA_CHARS,
+    room: int | None = None,
+) -> ShownDelivery:
+    """Spend each CodeRun's text allowance in order, within the request budget."""
+
+    carried: list[CodeRunShown] = []
+    left_out: list[CodeRunShown] = []
     media = 0
-    for index, item in enumerate(shown):
-        if item.media is not None:
-            if media == SHOWN_MEDIA_LIMIT:
-                return ShownDelivery(shown[:index], shown[index:])
-            media += 1
-    return ShownDelivery(shown, ())
+    for batch in shown:
+        remaining = OBSERVATION_TEXT_CHAR_LIMIT - batch.stdout_chars
+        for index, item in enumerate(batch.items):
+            cost = media_chars if item.media is not None else len(item.text or "")
+            cost += len(item.shown) + _ITEM_OVERHEAD_CHARS
+            if (item.media is not None and media == SHOWN_MEDIA_LIMIT) or (
+                room is not None and cost > room
+            ):
+                left_out.extend(batch.items[index:])
+                room = 0
+                break
+            if item.text is not None:
+                if cost > remaining:
+                    left_out.extend(batch.items[index:])
+                    break
+                remaining -= cost
+            carried.append(item)
+            media += item.media is not None
+            if room is not None:
+                room -= cost
+    return ShownDelivery(carried=tuple(carried), left_out=tuple(left_out))
 
 
 __all__ = [
     "SHOWN_MEDIA_LIMIT",
     "ShownDelivery",
+    "ShownPages",
     "code_run_shown",
     "shown_delivery",
     "shown_entries",
