@@ -1,4 +1,4 @@
-"""A person waits at most a minute for an answer once the provider is back."""
+"""A person waits at most five minutes for an answer once the provider is back."""
 
 from __future__ import annotations
 
@@ -75,7 +75,7 @@ async def _weixin_waits(
 
 
 @pytest.mark.anyio
-async def test_failed_polls_wait_at_most_a_minute(
+async def test_failed_polls_wait_at_most_five_minutes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def offline_telegram(request: httpx.Request) -> httpx.Response:
@@ -88,9 +88,11 @@ async def test_failed_polls_wait_at_most_a_minute(
             raise httpx.ConnectError("offline")
         return httpx.Response(200, json={})
 
-    expected = [1, 2, 4, 8, 16, 32, 60, 60, 60]
-    assert await _telegram_waits(monkeypatch, offline_telegram, 9) == expected
-    assert await _weixin_waits(monkeypatch, offline_weixin, 9) == expected
+    expected = [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]
+    assert (
+        await _telegram_waits(monkeypatch, offline_telegram, len(expected)) == expected
+    )
+    assert await _weixin_waits(monkeypatch, offline_weixin, len(expected)) == expected
 
 
 @pytest.mark.anyio

@@ -153,6 +153,8 @@ def test_build_syscall_request_carries_trace_context() -> None:
         "name": "tool.answer",
         "tool_name": None,
         "invocation_key": None,
+        "parent_invocation_key": None,
+        "source_line": None,
         "tool_effect": None,
         "arguments": {"question": "life"},
         "trace_context": "trace-parent-abc",
