@@ -122,6 +122,41 @@ async def _requests_settle(inference: QueuedInferenceServer) -> int:
 
 
 @pytest.mark.anyio
+async def test_three_failed_firings_pause_a_new_subscription(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = """async def check(event):
+    raise ValueError("No ledger")
+
+await events.subscribe(events.source.timer.every(3600), check, notify="never")"""
+    async with (
+        scripted_inference(
+            tmp_path, monkeypatch, (execute_python_turn("Check", program), "Ready.")
+        ),
+        open_lane_host(tmp_path) as host,
+    ):
+        runtime, context = await _open_workspace(host, "check-ledger")
+        opened = await _subscribed(host, context)
+        for ordinal in range(1, 4):
+            await _fire(runtime, context, ordinal, last=False)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context),
+                predicate=lambda view, expected=ordinal: len(
+                    _subscription_runs(view, opened)
+                )
+                == expected,
+                what="the check to fail",
+            )
+            assert (
+                _subscription_runs(state, opened)[-1].outcome is CodeRunOutcome.FAILED
+            )
+            response = await host.http.get(f"/ui-api/v1/contexts/{context}/events")
+            [row] = [item for item in response.json() if item["origin"] == "agent"]
+            assert row["status"] == ("paused" if ordinal == 3 else "active")
+
+
+@pytest.mark.anyio
 async def test_a_function_action_runs_quietly_and_its_failure_wakes_the_model_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

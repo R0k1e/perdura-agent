@@ -99,10 +99,6 @@ from perdura.kernel.context.events.firing_rows import (
     record_firing_end,
     take_pending_firing,
 )
-from perdura.kernel.context.events.released_commands import (
-    COMMAND_FAILURE_LIMIT,
-    is_released_command,
-)
 from perdura.kernel.context.inference_commands import (
     answered_work,
     chain_progress,
@@ -534,11 +530,7 @@ def _settlement(
     fact = with_refusals(_ended_by_change(tx, fact), operations)
     observed = _observed_namespace(tx, data, fact, submission)
     chain, progress = _progress(tx, submission, fact, operations, observed)
-    limit = (
-        COMMAND_FAILURE_LIMIT
-        if is_released_command(tx, submission.event_action)
-        else data.progress_limit
-    )
+    limit = 3 if submission.subscription_id is not None else data.progress_limit
     limited = submission.unreadable is not None or (
         submission.subscription_id is not None and _effect_unknown(fact, operations)
         if progress is None

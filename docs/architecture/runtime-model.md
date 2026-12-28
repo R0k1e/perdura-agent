@@ -283,7 +283,7 @@ failure, and dynamic exception text is no progress. At the ceiling the model
 chain stops being woken by such settlements. Any progress resets the count. A
 ceiling that is hit reports as that limit whatever kept failing.
 
-A subscription is judged by outcomes alone: as many failed firings in a row
+A subscription is judged by outcomes alone: three failed firings in a row
 pause it, a successful one resets the count whatever it found, and one whose
 outcome is unknown pauses it at once ([Event system](event-system.md)). The
 person is told the source, the count and the latest error, and a confirmation

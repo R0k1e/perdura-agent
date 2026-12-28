@@ -386,7 +386,7 @@ never by the values it left: the same code, failure category and location,
 and requests are the same failure, and dynamic exception text is not
 progress. Chains are counted per submitting inference. At the ceiling
 (`runtime.execution.max_code_runs_without_progress`, five by default) that
-chain stops waking the model. The same number of failed firings in a row
+chain stops waking the model. Three failed firings in a row
 pauses a Subscription, whatever its firings printed or found
 ([Event system](event-system.md)). The person is told the source, the count and
 the latest error; a confirmation resumes it.

@@ -338,18 +338,25 @@ async def test_a_resumed_webhook_fires_once_per_delivery_across_restart(
             state, endpoint = await _listening(host, tmp_path)
             context = state.record.context_id
             person = Person(host)
-            await _deliver(host, tmp_path, state, endpoint, "bad")
-            failed = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context,
-                predicate=lambda view: bool(_subscription_runs(view))
-                and _subscription_runs(view)[0] is not None,
-                what="the first webhook action to end",
-            )
-            assert _subscription_runs(failed) == [CodeRunOutcome.FAILED]
+            for count in range(1, 4):
+                await _deliver(host, tmp_path, state, endpoint, "bad")
+                failed = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda view, expected=count: _subscription_runs(view)
+                    == [CodeRunOutcome.FAILED] * expected,
+                    what="the failed webhook action to end",
+                )
+                assert _subscription_runs(failed) == [CodeRunOutcome.FAILED] * count
 
             async def paused() -> Json | None:
-                [row] = await person.rows(f"/ui-api/v1/contexts/{context}/events")
+                [row] = [
+                    item
+                    for item in await person.rows(
+                        f"/ui-api/v1/contexts/{context}/events"
+                    )
+                    if item["origin"] == "agent"
+                ]
                 webhooks = host_server_state(host.app).services.runtime.state.webhooks
                 if (
                     row["status"] == "paused"
@@ -366,11 +373,15 @@ async def test_a_resumed_webhook_fires_once_per_delivery_across_restart(
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await replayed.wait()
-            [resumed] = await person.rows(f"/ui-api/v1/contexts/{context}/events")
+            [resumed] = [
+                item
+                for item in await person.rows(f"/ui-api/v1/contexts/{context}/events")
+                if item["origin"] == "agent"
+            ]
             assert resumed["status"] == "active"
-            await deliver(host, "42", 2)
+            await deliver(host, "42", 4)
         async with open_lane_host(tmp_path) as host:
-            await deliver(host, "43", 3)
+            await deliver(host, "43", 5)
 
 
 def _received(host: LaneHost) -> list[MessageId]:

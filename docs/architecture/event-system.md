@@ -396,10 +396,7 @@ approval card for its subscription even when the command exits successfully.
 The original firing keeps its result. Allow once covers later firings of that
 subscription until cancellation. A denial stands until a person changes it.
 
-An upgraded scheduled command runs one firing at a time and pauses after
-three failed firings in a row.
-Other subscriptions use the no-progress ceiling
-(`runtime.execution.max_code_runs_without_progress`, five by default).
+A subscription pauses after three failed firings in a row.
 A firing that could not start counts as failed. A successful firing
 resets the count, whatever it printed: a watch that finds nothing for days does
 its work. A firing already running when a subscription pauses counts

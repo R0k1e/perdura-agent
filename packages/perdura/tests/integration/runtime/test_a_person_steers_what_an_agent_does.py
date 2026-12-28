@@ -324,8 +324,6 @@ async def test_an_orderly_host_stop_pauses_no_trigger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "instance"
-    # One failure would pause: the stop counts as none.
-    write_runtime_overlay(store, {"execution": {"max_code_runs_without_progress": 1}})
     with AgentScript() as script:
         await configure_local_provider(store, script.port, monkeypatch)
         script.when("Watch the door", _WATCH_AND_CALL)

@@ -26,7 +26,6 @@ from perdura.primitive.identities import MessageId
 _STDERR_CHARS = 2000
 # How the function is named that the upgrade writes for a released command.
 RELEASED_COMMAND_FUNCTION = "released_command_"
-COMMAND_FAILURE_LIMIT = 3
 # A release kept one selected command waiting at a time.
 _NEWEST = 2
 
@@ -100,7 +99,6 @@ def last_command_error(rows: RowReader, subscription_id: SubscriptionId) -> str 
 
 
 __all__ = [
-    "COMMAND_FAILURE_LIMIT",
     "RELEASED_COMMAND_FUNCTION",
     "command_end",
     "is_released_command",
