@@ -181,7 +181,10 @@ def native_timeout(raw: object, *, call: str, setting: float | None) -> DurableT
     )
     if seconds is None:
         raise RuntimeError("the native browser ceiling must be bounded")
-    return DurableTimeout(playwright_ms=seconds * 1000, operation_seconds=seconds)
+    playwright_ms = (
+        seconds * 1000 if named_ms is None else max(named_ms, NATIVE_MIN_TIMEOUT_MS)
+    )
+    return DurableTimeout(playwright_ms=playwright_ms, operation_seconds=seconds)
 
 
 class BrowserCallNotFinished(Exception):

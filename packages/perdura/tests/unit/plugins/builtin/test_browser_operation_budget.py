@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall_budget import (
@@ -27,6 +27,7 @@ from perdura.plugins.builtin.browser.locator_surface import (
 )
 from perdura.plugins.builtin.browser.operation_budget import (
     IN_STEP_BOUND_MS,
+    NATIVE_MIN_TIMEOUT_MS,
     PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
     default_timeout_ms,
     durable_counterpart,
@@ -86,14 +87,19 @@ def test_in_step_default_is_what_the_step_has_left_when_that_is_less() -> None:
 
 
 @given(st.integers(min_value=1, max_value=10**9))
+@example(1)
+@example(NATIVE_MIN_TIMEOUT_MS - 1)
+@example(NATIVE_MIN_TIMEOUT_MS)
+@example(NATIVE_MIN_TIMEOUT_MS + 1)
 def test_a_durable_timeout_is_milliseconds_and_its_operation_is_seconds(
     requested: int,
 ) -> None:
     """BROWSER-PW-001-TIMEOUT-IS-PLAYWRIGHT-MILLISECONDS, for a durable wait."""
     timeout = durable_timeout(requested, call=_WAIT_FOR.operation)
 
-    assert timeout.playwright_ms == requested
-    assert timeout.operation_seconds == requested / 1000
+    expected_ms = max(requested, NATIVE_MIN_TIMEOUT_MS)
+    assert timeout.playwright_ms == expected_ms
+    assert timeout.operation_seconds == expected_ms / 1000
 
 
 @pytest.mark.parametrize("requested", [0, 0.0])
