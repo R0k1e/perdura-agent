@@ -89,6 +89,7 @@ export const workbench = {
       cancelled: "Cancelled",
       outcome_unknown: "Result unknown",
     },
+    inputs: "Inputs",
     promptHeading: "What the model read",
     loadPrompt: "Load from the records",
     promptNotRecorded: "No prompt was recorded for this code run.",

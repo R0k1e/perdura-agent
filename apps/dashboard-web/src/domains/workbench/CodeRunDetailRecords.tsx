@@ -161,6 +161,13 @@ function RecordedPrompt({ connectionId, prompt, requested, onRequest }: { connec
     <h3 className="perdura-text-label perdura-text-semibold code-run-heading">{t("workbench.codeRun.promptHeading")}</h3>
     {requested ? <>
       <ReadState connectionId={connectionId} read={prompt} />
+      {prompt.data?.inputs.length ? <Grid columns="single" gap="tight">
+        <Text role="label">{t("workbench.codeRun.inputs")}</Text>
+        {prompt.data.inputs.map((input) => <DisclosurePanel key={input.meta.message_id}
+          summary={<span>{input.meta.name} · {input.meta.authority} · {input.meta.at}</span>}>
+          <RecordedValue value={input} />
+        </DisclosurePanel>)}
+      </Grid> : null}
       {messages === null ? <Text as="p" role="supporting">{t("workbench.codeRun.promptNotRecorded")}</Text> : messages === undefined ? null : <PromptMessages messages={messages} />}
     </> : <Button onClick={onRequest} size="sm" variant="secondary">{t("workbench.codeRun.loadPrompt")}</Button>}
   </section>;

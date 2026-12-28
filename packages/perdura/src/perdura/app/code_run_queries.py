@@ -63,7 +63,7 @@ from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     encode_message_log_cursor,
 )
-from perdura.kernel.context.archived_code_run import ArchivedCodeRun
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun, ArchivedTurn
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
@@ -131,12 +131,8 @@ class CodeRunReadPort(Protocol):
 
 
 def _archived_messages(
-    rows: ContextRows,
-    archive: ArchivedCodeRun,
-) -> tuple[DashboardProviderMessageView, ...] | None:
-    turn = rows.facts.archived_turn(archive)
-    if turn is None:
-        return None
+    turn: ArchivedTurn,
+) -> tuple[DashboardProviderMessageView, ...]:
     return tuple(
         DashboardProviderMessageView(
             role=DashboardPromptRole.USER,
@@ -238,20 +234,21 @@ class CodeRunQueries:
                 rows: ContextRows,
             ) -> tuple[
                 InferenceTurnRecord | None,
-                tuple[DashboardProviderMessageView, ...] | None,
+                ArchivedTurn | None,
             ]:
                 fact = require_code_run(rows, code_run_id)
                 archived = archived_code_run(rows, code_run_id)
                 if archived is not None:
-                    return None, _archived_messages(rows, archived)
+                    return None, rows.facts.archived_turn(archived)
                 return fact.turn, None
 
-            turn, messages = await self._port.read(call, context_id, recorded)
+            turn, saved = await self._port.read(call, context_id, recorded)
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
-                messages=messages
-                if turn is None
+                inputs=saved.visible_messages if saved is not None else (),
+                messages=_archived_messages(saved)
+                if saved is not None
                 else await self._turn_prompt(call, context_id, turn),
             )
 

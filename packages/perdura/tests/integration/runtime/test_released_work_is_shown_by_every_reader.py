@@ -79,6 +79,19 @@ async def test_released_steps_are_code_runs_with_their_code_and_output(
         assert isinstance(messages, list) and messages
         assert all(message["role"] != "system" for message in messages)
     assert _ASKED in str(prompts[0]["messages"])
+    inputs = prompts[0]["inputs"]
+    assert isinstance(inputs, list)
+    assert [item["meta"]["name"] for item in inputs] == [
+        "communication.message_posted",
+        "run.opening_brief",
+        "run.opening_brief",
+    ]
+    assert inputs[0]["meta"]["authority"] == "user"
+    assert inputs[0]["data"]["content"]["text"] == _ASKED
+    assert inputs[0]["guide"] == [
+        "Reply to this message with await me.mailbox[step][i].reply(text)."
+    ]
+    assert [prompt["inputs"] for prompt in prompts[1:]] == [[], []]
     assert [(item["number"], item["title"], item["status"]) for item in items] == [
         (0, "Add up.", "succeeded"),
         (1, "Open the ledger.", "failed"),

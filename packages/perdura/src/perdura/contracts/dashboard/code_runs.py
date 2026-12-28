@@ -17,6 +17,7 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.data_plane_observation import CheckpointOmissionKind
+from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.observability import FailedModelCallsView
 from perdura.abi.tool.handle_status import ReferenceState, ResultState, SessionState
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileTouch
@@ -287,6 +288,8 @@ class DashboardCodeRunPromptView(_CodeRunView):
 
     context_id: ContextId
     code_run_id: DashboardCodeRunId
+    # A released Step recorded its mailbox beside the rendered text.
+    inputs: tuple[AgentVisibleMessage, ...] = ()
     # Absent when no prompt was recorded for it.
     messages: tuple[DashboardProviderMessageView, ...] | None
 

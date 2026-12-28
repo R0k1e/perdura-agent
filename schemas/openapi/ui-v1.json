@@ -134,6 +134,185 @@
         "title": "AgentRole",
         "type": "string"
       },
+      "AgentVisibleMessage": {
+        "additionalProperties": false,
+        "description": "Pure disposable mailbox projection with five visible sections.",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/JsonObject-Output"
+          },
+          "guide": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guide",
+            "type": "array"
+          },
+          "media": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MediaRefBlock"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "memory": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentVisibleMessageMemoryHit"
+            },
+            "title": "Memory",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AgentVisibleMessageMeta"
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ],
+        "title": "AgentVisibleMessage",
+        "type": "object"
+      },
+      "AgentVisibleMessageMemoryHit": {
+        "additionalProperties": false,
+        "description": "One automatic recall hit attached to a single mailbox message.\n\nDistinct from `perdura.abi.plugin.memory_records.MemoryRecord`: this is the\nbounded, durable-stable excerpt the Agent sees, not the durable record itself.",
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "markers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Markers",
+            "type": "array"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "path",
+          "title",
+          "excerpt",
+          "score"
+        ],
+        "title": "AgentVisibleMessageMemoryHit",
+        "type": "object"
+      },
+      "AgentVisibleMessageMeta": {
+        "additionalProperties": false,
+        "description": "Canonical identity and causality visible for one mailbox message.",
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "authority": {
+            "$ref": "#/components/schemas/MessageAuthority"
+          },
+          "caused_by": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By"
+          },
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender_context_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Context Id"
+          },
+          "source": {
+            "discriminator": {
+              "mapping": {
+                "endpoint": "#/components/schemas/EndpointMessageSource",
+                "runtime": "#/components/schemas/RuntimeMessageSource"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EndpointMessageSource"
+              },
+              {
+                "$ref": "#/components/schemas/RuntimeMessageSource"
+              }
+            ],
+            "title": "Source"
+          }
+        },
+        "required": [
+          "message_id",
+          "name",
+          "source",
+          "authority",
+          "at"
+        ],
+        "title": "AgentVisibleMessageMeta",
+        "type": "object"
+      },
       "AllPermissionObjects": {
         "additionalProperties": false,
         "properties": {
@@ -4759,6 +4938,14 @@
             "minLength": 1,
             "title": "Context Id",
             "type": "string"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AgentVisibleMessage"
+            },
+            "title": "Inputs",
+            "type": "array"
           },
           "messages": {
             "anyOf": [
@@ -20453,6 +20640,81 @@
         ],
         "title": "MediaPresentationKind",
         "type": "string"
+      },
+      "MediaRefBlock": {
+        "additionalProperties": false,
+        "description": "One neutral media content block, the one media contract the main Agent\nloop carries to every provider adapter.",
+        "properties": {
+          "filename": {
+            "default": "",
+            "title": "Filename",
+            "type": "string"
+          },
+          "media_type": {
+            "minLength": 1,
+            "title": "Media Type",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "page_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "resource_id": {
+            "minLength": 1,
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "sha256": {
+            "minLength": 1,
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_path": {
+            "minLength": 1,
+            "title": "Source Path",
+            "type": "string"
+          },
+          "type": {
+            "const": "media_ref",
+            "default": "media_ref",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "media_type",
+          "sha256",
+          "source_path",
+          "resource_id"
+        ],
+        "title": "MediaRefBlock",
+        "type": "object"
       },
       "MessageAuthority": {
         "description": "What one mailbox message's content may do, beside its identity and\nprovenance.\n\nClosed by construction: exactly four members, no default. `USER` and\n`EXTERNAL` name inbound content of unequal standing; `RUNTIME` names the\nkernel's own record; `AGENT` names a message from any agent, this Task or another,\nwhich is never user approval; whether the viewer sent it stays the sender\nendpoint's fact.",

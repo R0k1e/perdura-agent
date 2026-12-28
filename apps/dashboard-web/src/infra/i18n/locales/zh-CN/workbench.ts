@@ -90,6 +90,7 @@ export const zhCNWorkbench = {
       cancelled: "已取消",
       outcome_unknown: "结果未知",
     },
+    inputs: "输入",
     promptHeading: "模型读到的内容",
     loadPrompt: "从记录中加载",
     promptNotRecorded: "这次代码运行没有记录提示内容。",

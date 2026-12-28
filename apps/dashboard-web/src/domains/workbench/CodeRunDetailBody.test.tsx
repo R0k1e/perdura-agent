@@ -289,6 +289,25 @@ describe("CodeRunDetailBody", () => {
       expect(messages[2]?.textContent).toContain("print(1)");
     });
 
+    it("shows each archived input and its recorded guide separately from the prompt", async () => {
+      const prompt = DashboardCodeRunPromptView.parse({
+        context_id: "owner", code_run_id: "code-run",
+        messages: [{ role: "user", content: "Recorded mailbox", tool_calls: [], tool_call_id: null }],
+        inputs: [{
+          meta: { message_id: "question", authority: "user", name: "communication.message_posted", at: "2026-12-21T10:00:00+08:00", source: { kind: "endpoint", endpoint_id: "me" } },
+          data: { content: { kind: "text", text: "Add up the ledger." } },
+          guide: ["Reply to this message."], memory: [], media: [],
+        }],
+      });
+      await render({ prompt: { data: prompt, isLoading: false } });
+      await act(async () => button(t("workbench.codeRun.loadPrompt"))?.click());
+      await act(async () => host.querySelector<HTMLElement>("summary")?.click());
+      expect(host.textContent).toContain("Add up the ledger.");
+      expect(host.textContent).toContain("Reply to this message.");
+      expect(host.textContent).toContain("communication.message_posted");
+      expect(host.textContent).toContain("Recorded mailbox");
+    });
+
     it("says when no prompt was recorded", async () => {
       await render({ prompt: { data: DashboardCodeRunPromptView.parse({ context_id: "owner", code_run_id: "code-run", messages: null }), isLoading: false } });
       await act(async () => button(t("workbench.codeRun.loadPrompt"))?.click());

@@ -31,7 +31,7 @@ class RetainedStepCapture:
 
 class StepRequest(BaseModel):
     step_id: str = Field(validation_alias=AliasPath("prompt", "step_id"))
-    turn: ArchivedTurn = Field(validation_alias=AliasPath("prompt", "turn"))
+    turn: ArchivedTurn = Field(validation_alias="prompt")
     before: AgentDataPlaneNamespaceObservation | None = Field(
         default=None,
         validation_alias=AliasPath(

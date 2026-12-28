@@ -14,8 +14,9 @@ from enum import StrEnum
 from typing import Annotated
 
 from perdura.abi.notice.message import ExternalProtocolData
+from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.primitive.identities import MessageId
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AliasPath, BaseModel, ConfigDict, Field, JsonValue
 
 
 class ArchivedCodeRunStatus(StrEnum):
@@ -95,8 +96,11 @@ class ArchivedTurn(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    mailbox_content: str
-    observations_content: str = ""
+    mailbox_content: str = Field(validation_alias=AliasPath("turn", "mailbox_content"))
+    observations_content: str = Field(
+        default="", validation_alias=AliasPath("turn", "observations_content")
+    )
+    visible_messages: tuple[AgentVisibleMessage, ...] = ()
 
 
 class ArchivedCodeRun(BaseModel):
