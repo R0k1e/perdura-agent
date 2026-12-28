@@ -15,6 +15,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import anyio
 import pytest
 from helpers.builtin_plugins import builtin_registry
 from helpers.context_view import ContextView, view_context
@@ -23,6 +24,7 @@ from helpers.conversation_runs import (
     first_turn_ends,
     permitted_workspace_context,
     personal_context_id,
+    post_directed_message,
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -35,6 +37,7 @@ from helpers.queued_inference import (
     code_tool_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.persistence.context.layout import (
@@ -913,3 +916,52 @@ async def test_code_opens_the_content_a_reference_names(
                 await _run_code(host, reader, "Read the references again")
             )
             assert second_read == first_read
+
+
+async def test_recall_covers_a_batch_and_skips_an_old_conversation_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Ready.",
+            code_tool_turn(
+                "File a note.",
+                'await wiki.write("fresh.md", "The harvest is in the red safe.", title="Harvest")',
+                background=True,
+                notify="always",
+            ),
+            "Filed.",
+            "Read.",
+        ),
+    ) as inference:
+        inference.hold_first_response()
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            memory = context_workspace_root(tmp_path, ContextId(context)) / "memory"
+            memory.mkdir(parents=True, exist_ok=True)
+            for topic, place in (
+                ("harvest", "blue cabinet"),
+                ("renewal", "green drawer"),
+            ):
+                (memory / f"{topic}.md").write_text(
+                    f"---\ntype: Reference\ntitle: {topic}\n"
+                    f"description: Where the {topic} is kept\n---\n\n"
+                    f"The {topic} lives in the {place}.\n",
+                    encoding="utf-8",
+                )
+            await post_directed_message(host, context, "Start")
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait,
+                RUNTIME_OBSERVATION_BUDGET_SECONDS,
+            )
+            await post_directed_message(host, context, "harvest")
+            await post_directed_message(host, context, "renewal")
+            inference.release_first_response()
+            await inference.await_script_consumed()
+    _, _, rest = _request(inference.received_payloads[1])
+    assert "blue cabinet" in rest
+    assert "green drawer" in rest
+    _, _, continued = _last(inference)
+    assert "red safe" not in continued.rpartition("[Input]")[2]

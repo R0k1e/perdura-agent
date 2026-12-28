@@ -93,10 +93,10 @@ The visible `meta.message_id` is the canonical Message identity and visible
 indexed payload representation. [Message-to-Inbox
 pipeline](fact-to-mailbox-notice-pipeline.md) owns the stages and the claim.
 
-Automatic memory recall attaches hits once, when an entry joins the tail.
+Automatic memory recall searches each claimed text message independently. A conversation anchor carried by a settlement is not a new query.
 `MemoryRuntimes` authorizes the Context's own store, its workspace root's store
 and explicitly authorized target Context stores. Personal and sibling-workspace
-memory require source grants. `recall_visible_messages_memory` ranks those
+memory require source grants. `recall_text_memory` ranks those
 runtimes together under the configured `MemoryRecallPolicy`, retaining each
 hit's owner, path, excerpt, score and status markers. The policy is supplied by
 composition, not a kernel constant. Recall is per message, separate from the

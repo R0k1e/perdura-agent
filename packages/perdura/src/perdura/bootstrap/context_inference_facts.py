@@ -311,7 +311,7 @@ class ContextInferenceFacts:
             ),
             recalled=()
             if maintenance
-            else await self._recalled(memory, held.text, now=now),
+            else await self._recalled(memory, held.queries, now=now),
             guides=()
             if maintenance
             else await self.guides.for_inference(
@@ -417,16 +417,19 @@ class ContextInferenceFacts:
         )
 
     async def _recalled(
-        self, memory: BoundMemory | None, text: str, *, now: OccurredAt
+        self, memory: BoundMemory | None, queries: tuple[str, ...], *, now: OccurredAt
     ) -> tuple[AgentVisibleMessageMemoryHit, ...]:
         if memory is None:
             return ()
-        return await recall_text_memory(
-            text,
-            runtimes=memory.runtimes,
-            policy=memory.recall_policy,
-            now=datetime.fromtimestamp(float(now), UTC),
-        )
+        at = datetime.fromtimestamp(float(now), UTC)
+        hits: list[AgentVisibleMessageMemoryHit] = []
+        for query in queries:
+            hits.extend(
+                await recall_text_memory(
+                    query, runtimes=memory.runtimes, policy=memory.recall_policy, now=at
+                )
+            )
+        return tuple(hits)
 
     def _images(
         self,
@@ -457,7 +460,7 @@ class _HeldFacts(NamedTuple):
 
     attachments: tuple[HeldAttachment, ...]
     images: tuple[HeldAttachment, ...]
-    text: str
+    queries: tuple[str, ...]
     connected_ahead: tuple[PromptEntry, ...]
     first_inference: bool
     guides: GuideInputs
@@ -476,7 +479,12 @@ def _held_facts(
     guides: PluginMessageGuides,
     packages: tuple[PluginPackage, ...],
 ) -> _HeldFacts:
-    messages = _input_messages(rows, input_message_id, anchor, beside)
+    claimed = _input_messages(rows, input_message_id, beside)
+    messages = claimed
+    if anchor is not None and all(message.message_id != anchor for message in claimed):
+        original = rows.get(MESSAGE, str(anchor))
+        if original is not None:
+            messages = (original, *claimed)
     return _HeldFacts(
         attachments=context_attachments(rows),
         images=tuple(
@@ -486,7 +494,7 @@ def _held_facts(
             if (record := rows.get(RESOURCE, str(attachment.resource_id))) is not None
             and str(record.media_type) in _IMAGE_TYPES
         ),
-        text=_input_text(rows, input_message_id, messages),
+        queries=_input_texts(rows, input_message_id, claimed),
         connected_ahead=mcp_connected_ahead_lines(rows, servers, mcp_descriptions),
         first_inference=is_first_inference(rows, inference_id),
         guides=guides.read_inputs(rows, guide_inputs, packages),
@@ -496,18 +504,12 @@ def _held_facts(
 def _input_messages(
     rows: RowReader,
     input_message_id: MessageId,
-    anchor: MessageId | None,
     beside: tuple[MessageId, ...],
 ) -> tuple[PostedCommunicationMessage, ...]:
-    """The message this inference answers, and those it took as input.
-
-    Code's settlement brings the conversation it answers with it, so the
-    message stays the subject until the conversation ends.
-    """
+    """The messages claimed as inputs, once each in claim order."""
 
     taken = (sound_input(rows, input_id) for input_id in beside)
     named = (
-        anchor,
         input_message_id,
         *(entry.source_message_id for entry in taken if entry is not None),
     )
@@ -519,30 +521,30 @@ def _input_messages(
     )
 
 
-def _input_text(
+def _input_texts(
     rows: RowReader,
     input_message_id: MessageId,
     messages: tuple[PostedCommunicationMessage, ...],
-) -> str:
+) -> tuple[str, ...]:
     """What the input says, in its author's words."""
 
-    said = [
+    said = tuple(
         message.content.text
         for message in messages
         if isinstance(message.content, TextMessageContent)
-    ]
+    )
     if said:
-        return said[0]
+        return said
     if is_opening_input(rows, input_message_id):
-        return context_of(rows).instructions
+        return (context_of(rows).instructions,)
     entry = rows.sound_row(INPUT, str(input_message_id))
     if entry is None or not isinstance(entry.body, dict):
-        return ""
+        return ()
     for key in ("text", "content"):
         value = entry.body.get(key)
         if isinstance(value, str) and value.strip():
-            return value
-    return ""
+            return (value,)
+    return ()
 
 
 __all__ = ["ContextInferenceFacts", "permission_lines"]
