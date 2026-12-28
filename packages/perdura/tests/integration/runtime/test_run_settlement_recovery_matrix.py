@@ -25,6 +25,7 @@ from helpers.queued_inference import (
     NATIVE_REPORT_RETURN_MARKER,
     QueuedInferenceServer,
     ScriptedTurn,
+    code_tool_turn,
     execute_python_turn,
     scripted_inference,
 )
@@ -257,6 +258,45 @@ async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
     assert f"{code_run_id} cancelled" in observed.woken_request
     assert f"{code_run_id} interrupted" not in observed.woken_request
     _assert_rechecked_in_a_new_process(observed.checked.code_run_ends[1])
+
+
+async def test_repeated_loss_of_the_process_bounds_code_and_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_runtime_overlay(tmp_path, {"execution": {"max_system_recovery_restarts": 0}})
+    run = await run_and_record(
+        tmp_path,
+        monkeypatch,
+        (*(_KILL_SANDBOX,) * 6, _STOPPED_REPEATING),
+        task="Repeat the process loss",
+    )
+    assert [item.outcome for item in run.state.code_run_ends] == [
+        CodeRunOutcome.INTERRUPTED
+    ] * 6
+    assert run.state.code_run_ends[-1].progress_limited
+    assert run.inference.request_count == 7
+    assert not run.inference.received_payloads[-1].get("tools")
+    assert run.inference.exhausted_requests == 0
+
+
+async def test_repeated_background_process_loss_stops_waking_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_runtime_overlay(
+        tmp_path, {"execution": {"max_code_runs_without_progress": 2}}
+    )
+    turn = code_tool_turn("End the process", _KILL_SANDBOX.code, background=True)
+    run = await run_and_record(
+        tmp_path,
+        monkeypatch,
+        (turn, "Waiting.") * 3,
+        task="Repeat the background process loss",
+        consume_script=True,
+    )
+    assert run.inference.request_count == 6
+    assert run.inference.exhausted_requests == 0
+    assert len(run.state.code_run_ends) == 3
+    assert run.state.code_run_ends[-1].progress_limited
 
 
 async def test_code_uses_its_configured_no_progress_limit(

@@ -37,12 +37,14 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_shown import shown_entries
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
     FAILED_REQUEST_FINISH_REASON,
     INFERENCE_CONTEXT_FULL,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
     CodeRunId,
+    CodeRunOutcome,
     ContextInferenceOrigin,
     InferenceAdmission,
     InferenceContextFull,
@@ -108,6 +110,7 @@ from perdura.kernel.context.section_rows import (
     request_maintenance,
     sections_head,
 )
+from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.inbox.claims import (
     end_inputs,
@@ -791,11 +794,26 @@ def inference_chain(tx: ContextTransaction, origin: ContextInferenceOrigin) -> s
     """What an Inference counts progress on: its own chain, or its predecessor's."""
 
     continued = continued_inference(tx, origin.input_message_id)
-    return (
-        f"inference:{origin.operation_id}"
-        if continued is None
-        else continued.progress_chain
-    )
+    if continued is not None:
+        return continued.progress_chain
+    # A process loss can reach the same work inline or as a background wake.
+    # Only a wake for that loss alone continues the submitting model's chain.
+    entry = tx.get(INPUT, str(origin.input_message_id))
+    if entry is not None and entry.name == CODE_RUN_SETTLED:
+        admission = tx.get(INFERENCE, str(origin.operation_id))
+        settled = settlement_of(tx, entry.body)
+        code = tx.get(CODE_RUN, str(settled.claim.code_run_id))
+        if (
+            admission is not None
+            and not admission.additional_input_ids
+            and settled.outcome is CodeRunOutcome.INTERRUPTED
+            and not settled.stopped_by_host
+            and settled.progress_chain is not None
+            and code is not None
+            and code.inference_origin is not None
+        ):
+            return settled.progress_chain
+    return f"inference:{origin.operation_id}"
 
 
 def answered_work(

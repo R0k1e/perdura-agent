@@ -656,7 +656,7 @@ class CodeRunSettlement(BaseModel):
     # subscription because its outcome is unknown.
     progress_limited: bool = False
     # The chain the limit counts within: one subscription's failures, or the
-    # CodeRuns one inference submitted.
+    # CodeRuns one inference submitted and those continuing after process loss.
     progress_chain: str | None = None
     # Whether the submitting inference was still waiting for this CodeRun and
     # received this settlement as its code tool result.

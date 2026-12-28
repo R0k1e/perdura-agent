@@ -347,7 +347,9 @@ lost to a restart the input passes to the next consumer.
 An inference claims every pending input atomically when it starts; input
 arriving during it waits for the next one. A chain of consecutive CodeRun
 settlements without progress, counted per submitting inference, stops waking
-the model at the no-progress ceiling (five by default). A Subscription pauses
+the model at the no-progress ceiling (five by default). A wake solely for
+the loss of a background CodeRun's process continues the submitting
+inference's chain. A Subscription pauses
 when as many of its firings in a row failed (three for an upgraded scheduled
 command), or at once when it is unknown how
 one ended; a firing that succeeds resets its count. The person is told the
