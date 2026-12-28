@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from helpers.conversation_rows import channel_rows, post
 from helpers.lived_context import LivedContext, open_lived_context
 from perdura.abi.notice.agent_context import (
     AgentCapability,
@@ -15,6 +16,9 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneContribution,
     TimezonePolicy,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import POST_MESSAGE
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferenceExecution
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.maintenance_rows import retirement
@@ -25,6 +29,7 @@ from perdura.kernel.execution.inference_prompt import (
     RenderedInference,
     render_inference_prompt,
 )
+from perdura.primitive.identities import ChannelId, MessageId
 
 
 async def _rendered(
@@ -235,5 +240,30 @@ async def test_claimed_messages_outside_the_shown_tail(tmp_path: Path) -> None:
                 text
             ) == 1
         assert "Another claim" in _tail(cut)
+    finally:
+        await context.close()
+
+
+async def test_claims_returning_to_the_first_channel_name_it(tmp_path: Path) -> None:
+    context = await open_lived_context(tmp_path / "context.db")
+    try:
+        own = context.store.context_id
+        a, b = operator_channel_id(own), ChannelId("another")
+        person = dashboard_endpoint_id(own)
+        await context.store.step(
+            lambda tx: tx.put(*channel_rows(b, context_endpoint_id(own), person))
+        )
+        first = await context.hears("First")
+        await context.happens(
+            POST_MESSAGE, post("Second", sender=person, channel_id=b, at=context.time)
+        )
+        third = await context.hears("Third")
+        admission = await context.answers(first, claims=(MessageId("Second"), third))
+        current = _input(await _rendered(context, admission))
+        assert [item.get("channel_id") for item in (current, *current["claimed"])] == [
+            a,
+            b,
+            a,
+        ]
     finally:
         await context.close()

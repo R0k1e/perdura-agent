@@ -643,3 +643,39 @@ async def test_four_publications_remove_old_messages(
             assert len(state.sections.head.steps) == 10
             assert not inference.unserved_turns
             assert all(end.outcome.value == "succeeded" for end in state.code_run_ends)
+
+
+async def test_a_page_reuses_the_beginning_after_an_instruction_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            "Ready.",
+            code_tool_turn("Tidy.", "await me.maintain('tidy')"),
+            "Asked.",
+            "Published.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            rules = context_workspace_root(tmp_path, ContextId(context)) / "AGENTS.md"
+            rules.parent.mkdir(parents=True, exist_ok=True)
+            rules.write_text("Use the first ledger.")
+            await converse(host, context, "Start")
+            rules.write_text("Use the second ledger.")
+            await converse(host, context, "Tidy up")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.published_version > 0,
+                what="publication",
+            )
+        before, page = inference.received_payloads[-2:]
+        assert "This inference is Maintenance" in str(page)
+        assert "Use the second ledger." in str(page)
+        assert _message_bytes(_messages(page)[:2]) == _message_bytes(
+            _messages(before)[:2]
+        )
+        assert "Use the first ledger." in str(_messages(page)[1])

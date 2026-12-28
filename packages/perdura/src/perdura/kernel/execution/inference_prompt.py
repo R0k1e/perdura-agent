@@ -831,12 +831,7 @@ def render_inference_prompt(
         ),
     )
     tail = (*tail, *changes)
-    if maintenance:
-        page_prefix = prefix.model_copy(
-            update={"agent": agent, "standing": standing, "history": history}
-        )
-    else:
-        page_prefix = prefix
+    page_prefix = prefix
     fixed = (
         len(page_prefix.agent)
         + len(page_prefix.standing)
@@ -845,10 +840,22 @@ def render_inference_prompt(
         + len(facts.media) * MEDIA_CHARS
     )
     if (
-        not maintenance
-        or window_chars is None
-        or fixed + len(prefix.system) + _LAYOUT_CHARS < window_chars
+        maintenance
+        and window_chars is not None
+        and fixed + len(prefix.system) + _LAYOUT_CHARS >= window_chars
     ):
+        page_prefix = prefix.model_copy(
+            update={"agent": agent, "standing": standing, "history": history}
+        )
+        fixed += (
+            len(agent)
+            + len(standing)
+            + len(history)
+            - len(prefix.agent)
+            - len(prefix.standing)
+            - len(prefix.history)
+        )
+    else:
         system = prefix.system
     fixed += len(system)
     # What code showed that the input brings and no answered request carried
@@ -1237,15 +1244,13 @@ class _NamedInputs:
         self.reader = reader
         self.entries: dict[MessageId, ContextEntry] = {}
         self.continued: InferenceContextFull | None = None
-        self.channels: set[str] = set()
+        self.channels: dict[str, list[dict[str, object]]] = {}
 
     def name(self, message: PostedCommunicationMessage) -> dict[str, object]:
         entry = message_entry(context_of(self.rows), message)
         self.entries[message.message_id] = entry
-        named = {"message_id": str(message.message_id)}
-        if message.channel_id not in self.channels:
-            self.channels.add(message.channel_id)
-            named["channel_id"] = str(message.channel_id)
+        named: dict[str, object] = {"message_id": str(message.message_id)}
+        self.channels.setdefault(str(message.channel_id), []).append(named)
         return named
 
 
@@ -1279,6 +1284,12 @@ def _current_input(
         current["claimed"] = [_input_item(rows, item, reader) for item in beside]
     if original is not None and original.message_id not in reader.entries:
         current["conversation"] = reader.name(original)
+    if len(reader.channels) == 1:
+        current["channel_id"] = next(iter(reader.channels))
+    else:
+        for channel, messages in reader.channels.items():
+            for message in messages:
+                message["channel_id"] = channel
     return json.dumps(current, ensure_ascii=False)
 
 
