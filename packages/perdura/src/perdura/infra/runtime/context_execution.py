@@ -485,6 +485,21 @@ class ContextRunLoop:
         directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
+        """Record why a Run failed, unless the Host stops.
+
+        The stop takes away what a Run needs, so a failure after it began says
+        nothing of the Run. It stays unsettled, and the next Host takes it up.
+        """
+
+        if provider_stop_marked():
+            logger.info(
+                "[context-execution] host stop left a Run unsettled "
+                "context_id={} run_id={} after={!r}",
+                self.context_id,
+                run.invocation.run_id,
+                error,
+            )
+            return
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
