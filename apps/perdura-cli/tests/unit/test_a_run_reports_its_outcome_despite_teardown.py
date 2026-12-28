@@ -127,5 +127,10 @@ def test_a_teardown_failure_leaves_a_failed_run_failed(
     )
     assert failure["problem"]["message"] == "refused"
     assert failure["context_id"] == "ctx-1"
-    assert "ctx-1" in failure["read"]
+    for name, wait in (("read", False), ("wait", True)):
+        assert failure[name] == {
+            "context_id": "ctx-1",
+            "path": "/api/v1/contexts/ctx-1/completion",
+            "wait_for_result": wait,
+        }
     assert "host stuck" in captured.err
