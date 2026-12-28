@@ -95,6 +95,7 @@ def operation_view(
         name=str(operation.request.tool_name or operation.request.name),
         outcome=operation.outcome,
         certainty=operation.certainty,
+        tool_call=operation.request.name == TOOL_OUTCOME_SYSCALL,
         args_excerpt=payload_excerpt(operation.request.arguments),
         result_excerpt=None if result is None else payload_excerpt(result.value),
         error_summary=None

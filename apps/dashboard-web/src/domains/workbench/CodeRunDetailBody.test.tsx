@@ -183,6 +183,20 @@ describe("CodeRunDetailBody", () => {
   });
 
   describe("run details", () => {
+    it("shows the tool result beside both underlying answers, without an empty arguments object", async () => {
+      const detail = DashboardCodeRunDetailView.parse({ ...recordedCodeRunDetail(), code_run: {
+        ...recordedCodeRunDetail().code_run, operations: [
+          recordedOperation({ operation_id: "one", parent_operation_id: "sum", result_excerpt: "7" }),
+          recordedOperation({ operation_id: "two", parent_operation_id: "sum", result_excerpt: "12" }),
+          { ...recordedOperation({ operation_id: "sum", result_excerpt: "19" }), tool_call: true },
+        ],
+      } });
+      await render({ detail });
+      expect(operation("sum")?.textContent).toContain("19");
+      expect(operation("sum")?.textContent).not.toContain("{}");
+      expect(operation("one")?.textContent).toContain("7");
+      expect(operation("two")?.textContent).toContain("12");
+    });
     it("opens an Operation on its payloads and locates its line, clearing it on a second press", async () => {
       await render({ detail: recordedCodeRunDetail({ operations: [
         recordedOperation({ operation_id: "a", name: "shell.run", args_excerpt: '{"command": "ls"}', source_line: 2 }),

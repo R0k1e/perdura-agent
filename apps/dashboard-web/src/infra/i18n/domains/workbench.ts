@@ -70,6 +70,7 @@ export const workbench = {
       unreadable: "Cannot be read",
     },
     operations: "Operations",
+    toolResult: "Tool result",
     operationArgs: "args",
     operationResult: "result",
     operationPending: "Waiting",

@@ -33,6 +33,8 @@ await second.cancel()"""
                 (parent,) = (
                     item for item in on_line if item["parent_operation_id"] is None
                 )
+                assert parent["tool_call"]
+                assert "WorkItemHandle" in parent["result_excerpt"]
                 assert any(
                     item["parent_operation_id"] == parent["operation_id"]
                     for item in on_line

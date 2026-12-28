@@ -349,6 +349,7 @@ describe("foldSilentFlowCodeRuns", () => {
           {
             operation_id: "op-1",
             name: "work.create",
+            tool_call: false,
             args_excerpt: "goal='Check ledger'",
             certainty: "terminal_result",
             committed_message_ids: [],
@@ -358,6 +359,7 @@ describe("foldSilentFlowCodeRuns", () => {
           {
             operation_id: "op-2",
             name: "communication.post_message",
+            tool_call: false,
             args_excerpt: "text='Done'",
             certainty: "terminal_result",
             committed_message_ids: ["m-1"],

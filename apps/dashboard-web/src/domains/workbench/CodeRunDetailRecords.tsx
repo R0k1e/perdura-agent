@@ -88,10 +88,12 @@ function OperationCard({ operation, selected, onLocate }: { operation: Dashboard
           </Inline>
         </Cluster>
         <Grid as="span" columns="implicit" gap="tight-normal" className="code-run-operation-excerpts">
-          <span>{t("workbench.codeRun.operationArgs")}</span>
-          {expanded ? <OperationPayload excerpt={operation.args_excerpt} /> : <code>{operation.args_excerpt}</code>}
+          {operation.tool_call && operation.args_excerpt === "{}" ? null : <>
+            <span>{t("workbench.codeRun.operationArgs")}</span>
+            {expanded ? <OperationPayload excerpt={operation.args_excerpt} /> : <code>{operation.args_excerpt}</code>}
+          </>}
           {result === null ? null : <>
-            <span>{t("workbench.codeRun.operationResult")}</span>
+            <span>{t(operation.tool_call ? "workbench.codeRun.toolResult" : "workbench.codeRun.operationResult")}</span>
             {expanded ? <OperationPayload excerpt={result} /> : <code>{result}</code>}
           </>}
         </Grid>
@@ -101,18 +103,27 @@ function OperationCard({ operation, selected, onLocate }: { operation: Dashboard
   );
 }
 
-/** The Operations in the order they were raised, each one's own Operations under it. */
-function OperationTree({ operations, parentId, locatedLine, onLocate }: { operations: readonly DashboardOperationViewOutput[]; parentId: string | null; locatedLine: number | null; onLocate: (line: number) => void }) {
+function operationGroups(operations: readonly DashboardOperationViewOutput[]) {
   const ids = new Set(operations.map((operation) => operation.operation_id));
-  const children = operations.filter((operation) => {
-    const parent = operation.parent_operation_id ?? null;
-    return parentId === null ? parent === null || !ids.has(parent) : parent === parentId;
-  });
-  if (children.length === 0) return null;
+  const groups = new Map<string | null, DashboardOperationViewOutput[]>();
+  for (const operation of operations) {
+    const parent = operation.parent_operation_id;
+    const key = parent != null && ids.has(parent) ? parent : null;
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [operation]);
+    else group.push(operation);
+  }
+  return groups;
+}
+
+/** The Operations in the order they were raised, each one's own Operations under it. */
+function OperationTree({ groups, parentId, locatedLine, onLocate }: { groups: ReturnType<typeof operationGroups>; parentId: string | null; locatedLine: number | null; onLocate: (line: number) => void }) {
+  const children = groups.get(parentId);
+  if (children === undefined) return null;
   return <Grid columns="implicit" gap="tight" className={parentId === null ? "code-run-operations" : "code-run-operations is-nested"}>
     {children.map((operation) => <div key={operation.operation_id}>
       <OperationCard onLocate={onLocate} operation={operation} selected={operation.source_line != null && operation.source_line === locatedLine} />
-      <OperationTree locatedLine={locatedLine} onLocate={onLocate} operations={operations} parentId={operation.operation_id} />
+      <OperationTree locatedLine={locatedLine} onLocate={onLocate} groups={groups} parentId={operation.operation_id} />
     </div>)}
   </Grid>;
 }
@@ -186,7 +197,7 @@ export function CodeRunDetailRecords({ connectionId, codeRun, inferenceName, onO
       {operations.length === 0 ? null : (
         <section>
           <h3 className="perdura-text-label perdura-text-semibold code-run-heading">{t("workbench.codeRun.operations")}<small>{operations.length}</small></h3>
-          <OperationTree locatedLine={locatedLine} onLocate={onLocateLine} operations={operations} parentId={null} />
+          <OperationTree locatedLine={locatedLine} onLocate={onLocateLine} groups={operationGroups(operations)} parentId={null} />
         </section>
       )}
       {codeRun.origin === "inference" ? <RecordedPrompt connectionId={connectionId} onRequest={onRequestPrompt} prompt={promptQuery} requested={promptRequested} /> : null}

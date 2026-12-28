@@ -71,6 +71,7 @@ export const zhCNWorkbench = {
       unreadable: "无法读取",
     },
     operations: "操作",
+    toolResult: "工具结果",
     operationArgs: "参数",
     operationResult: "结果",
     operationPending: "等待中",

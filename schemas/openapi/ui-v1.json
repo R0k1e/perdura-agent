@@ -11224,6 +11224,11 @@
               }
             ],
             "title": "Source Line"
+          },
+          "tool_call": {
+            "default": false,
+            "title": "Tool Call",
+            "type": "boolean"
           }
         },
         "required": [

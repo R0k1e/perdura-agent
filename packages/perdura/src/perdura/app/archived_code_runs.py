@@ -103,6 +103,7 @@ def _call_view(
         if call.error is None
         else OperationOutcome.FAILED,
         certainty=OperationOutcomeCertainty.TERMINAL_RESULT,
+        tool_call=True,
         args_excerpt=payload_excerpt(call.arguments),
         result_excerpt=payload_excerpt(call.result),
         error_summary=call.error,

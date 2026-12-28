@@ -113,6 +113,7 @@ class DashboardOperationView(_CodeRunView):
     certainty: OperationOutcomeCertainty
     # Bounded canonical-JSON excerpts of the recorded payloads.
     args_excerpt: str
+    tool_call: bool = False
     result_excerpt: str | None = None
     error_summary: str | None = None
     # The statement that raised it, where the runtime recorded one.
