@@ -1573,7 +1573,7 @@ class ContextLanes:
                         )
                         limit: CodeRunLimit | None = None
                         if self._code_running:
-                            self._code_ended = anyio.Event()
+                            ended = self._code_ended
                             instance = await self._current_instance_flags(now)
                             if instance is not None:
                                 limit = await self._read(
@@ -1590,7 +1590,7 @@ class ContextLanes:
                             ):
                                 # The process is about to end: its last code
                                 # settled, or the Context lost its authority.
-                                await _receive_unless(subscription, self._code_ended)
+                                await _receive_unless(subscription, ended)
                                 continue
                         try:
                             async with self._code_value_lock:
@@ -1740,7 +1740,10 @@ class ContextLanes:
                         opening = None
                         runs.start_soon(self._run_code, active)
                 finally:
-                    if self._code_running:
+                    # On Host stop the lanes own the deadline for the last results.
+                    if self._code_running and not (
+                        self._stopping and provider_stop_marked()
+                    ):
                         runs.cancel_scope.cancel()
         finally:
             with anyio.CancelScope(shield=True):
@@ -1817,7 +1820,6 @@ class ContextLanes:
         """
 
         while self._code_running:
-            self._code_ended = anyio.Event()
             await self._code_ended.wait()
 
     async def _take_place(self) -> None:
@@ -1961,6 +1963,7 @@ class ContextLanes:
             self._code_running.pop(claim.claim_id, None)
             self._leave_place_unless_working()
             self._code_ended.set()
+            self._code_ended = anyio.Event()
             if not settled:
                 # The process may still be running this CodeRun's code, so it
                 # is closed once nothing else runs there.
@@ -2401,6 +2404,11 @@ class ContextLanes:
                             await self._waiting_for_damaged_rows(self._reconcile)
                     self._reconcile_scope = None
                     if self._stopping and self._dispatching is None:
+                        if provider_stop_marked() and not self._abandon_reconcile:
+                            with anyio.move_on_after(
+                                self._execution.compute_stop_grace_seconds
+                            ):
+                                await self._running_code_left()
                         break
                     await self._wake_receive.receive()
                 group.cancel_scope.cancel()

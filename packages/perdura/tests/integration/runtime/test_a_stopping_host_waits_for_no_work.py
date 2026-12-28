@@ -132,6 +132,65 @@ async def test_running_code_is_interrupted_by_the_stop(
     assert mark.read_text() == "x"
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["result", "error"])
+async def test_code_finishing_during_shutdown_keeps_its_end_and_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    store = tmp_path / "instance"
+    clock = ShutdownClock()
+    end = "raise ValueError('ledger does not balance')" if fails else "balance"
+    turn = code_tool_turn(
+        "Check the ledger.",
+        "from pathlib import Path\n"
+        "balance = 42\n"
+        "with (Path(me.agentdir) / 'mark').open('a') as ledger:\n"
+        "    ledger.write(str(balance))\n"
+        "while not (Path(me.agentdir) / 'release').exists():\n"
+        "    pass\n" + end,
+        wait=_WINDOW_SECONDS,
+    )
+    read = code_tool_turn(
+        "Inspect the balance.",
+        "(Path(me.agentdir) / 'result').write_text(str(globals().get('balance')))",
+    )
+    async with scripted_inference(
+        store, monkeypatch, (turn, read, "Seen.")
+    ) as provider:
+
+        async def release() -> None:
+            await clock.provider_stop.wait()
+            (private / "release").touch()
+
+        async with anyio.create_task_group() as group:
+            async with open_lane_host(store, shutdown_clock=clock) as host:
+                context_id = await permitted_personal_context(host)
+                private = context_shared_root(store, ContextId(context_id))
+                await post_directed_message(host, context_id, "Check the ledger.")
+                await _until(private / "mark")
+                group.start_soon(release)
+        async with open_lane_host(store) as host:
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda view: bool(view.code_run_ends)
+                and not view.open_code_runs
+                and view.active_inference is None,
+                what="the ledger and the next reading to settle",
+            )
+        assert (private / "mark").read_text() == "42"
+        first = state.code_run_ends[0]
+        if fails:
+            assert first.outcome is CodeRunOutcome.FAILED, first.detail
+            assert "ledger does not balance" in str(first.traceback)
+            assert "ledger does not balance" in str(provider.received_payloads[1])
+        else:
+            assert first.outcome is CodeRunOutcome.SUCCEEDED, first.detail
+            assert first.value_excerpt == "42"
+        assert len(state.code_run_ends) == 2
+        assert (private / "result").read_text() == "42"
+        assert len(provider.received_payloads) == 3
+
+
 async def test_an_unfinished_environment_build_is_left_to_the_next_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
