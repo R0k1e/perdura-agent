@@ -12,7 +12,7 @@ from pathlib import Path
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.context.archived_code_run import ArchivedTurn
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun, ArchivedTurn
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.change_views import (
     context_change_slot,
@@ -81,7 +81,12 @@ from .object_rows import SQLiteRows
 from .payload_bytes import decode_payload_bytes
 from .prompt_sections import hydrate_prompt_sections_on
 from .schema import NAMED_TIME_INDEX
-from .step_observations import RetainedStepCapture, hydrate_step_exit, step_window
+from .step_observations import (
+    RetainedStepCapture,
+    StepRequest,
+    hydrate_step_exit,
+    step_window,
+)
 
 # The facts that also state each of these names.
 LOGICAL_NAME_ANCHORS = {
@@ -235,15 +240,25 @@ class StoredFacts:
     def _stored(self, raw_row: sqlite3.Row | tuple[object, ...]) -> StoredRow:
         return stored_row(raw_row, path=self._path, scope=self._scope)
 
-    def archived_turn(self, message_id: MessageId) -> ArchivedTurn | None:
+    def _archived_request(self, archive: ArchivedCodeRun) -> StepRequest | None:
+        identity = archive.request_message_id
+        if identity is None:
+            return None
         row = self._connection.execute(
-            "SELECT data_json FROM message_log WHERE message_id = ? AND name = 'syscall.requested'",
-            (message_id,),
+            "SELECT data_json FROM message_log WHERE message_id = ? AND name = ?",
+            (identity, SYSCALL_REQUESTED),
         ).fetchone()
         if row is None:
             return None
-        prompt = json.loads(decode_payload_bytes(row[0])).get("prompt")
-        return None if prompt is None else ArchivedTurn.model_validate(prompt["turn"])
+        payload = json.loads(decode_payload_bytes(row[0]))
+        if payload.get("prompt") is None:
+            return None
+        request = StepRequest.model_validate(payload)
+        return request if request.step_id == archive.code_run_id else None
+
+    def archived_turn(self, archive: ArchivedCodeRun) -> ArchivedTurn | None:
+        request = self._archived_request(archive)
+        return None if request is None else request.turn
 
     def message(self, message_id: MessageId) -> PositionedMessage | None:
         return self.messages((message_id,)).get(message_id)
@@ -279,25 +294,25 @@ class StoredFacts:
         return tuple(reversed(changes))
 
     def step_namespace(
-        self, started: MessageId, settled: MessageId
+        self, archive: ArchivedCodeRun, settled: MessageId
     ) -> NamespaceWindow | None:
-        """A released Step opens with its model request immediately after its start."""
+        """Compare the archived Step's own request and its recorded exit."""
 
-        rows = self._connection.execute(
-            """SELECT * FROM message_log WHERE name = ? AND seq = (
-                   SELECT seq + 1 FROM message_log WHERE message_id = ?
-               )
-               UNION ALL
-               SELECT * FROM message_log WHERE name = ? AND message_id = ?""",
-            (SYSCALL_REQUESTED, started, STEP_EXIT_RECORDED, settled),
-        ).fetchall()
-        if len(rows) != 2:
+        request = self._archived_request(archive)
+        if request is None:
             return None
-        request, ending = map(self._stored, rows)
-        exit = self.decode(ending, configuration_cache=None, step_cache={}).data
+        ending = self._connection.execute(
+            "SELECT * FROM message_log WHERE name = ? AND message_id = ?",
+            (STEP_EXIT_RECORDED, settled),
+        ).fetchone()
+        if ending is None:
+            return None
+        exit = self.decode(
+            self._stored(ending), configuration_cache=None, step_cache={}
+        ).data
         if not isinstance(exit, StepExitRecorded):
             raise TypeError("Expected a Step exit")
-        return step_window(request.data_json, exit)
+        return step_window(request, exit)
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

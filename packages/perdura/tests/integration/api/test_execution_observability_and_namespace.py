@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -125,6 +127,7 @@ from perdura.kernel.context.events.models import (
     event_action_id,
 )
 from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import CODE_RUN_ARCHIVE
 from perdura.kernel.context.work.records import (
     WorkClock,
     WorkItemRecord,
@@ -1291,6 +1294,69 @@ async def test_released_steps_show_changes_and_their_own_namespace(
         assert total.excerpt == "42"
         assert total.written_by is not None
         assert total.written_by.code_run_id == first.code_run_id
+    finally:
+        await released.close()
+
+
+@pytest.mark.parametrize("which", ["separated", "foreign", "missing"])
+async def test_archived_step_reads_only_its_own_request(
+    tmp_path: Path, which: str
+) -> None:
+    released = await open_released("two_steps", tmp_path)
+    try:
+        (store,) = released.stores.values()
+        pages = CodeRunQueries(DashboardReads(store), clock=lambda: OccurredAt(9.0))
+        context = store.context_id
+        call = call_context()
+        first, second = (await pages.list_code_runs(call, context)).unwrap().items
+        archive, other = await store.read(
+            lambda rows: (
+                rows.get(CODE_RUN_ARCHIVE, first.code_run_id),
+                rows.get(CODE_RUN_ARCHIVE, second.code_run_id),
+            )
+        )
+        assert archive is not None and other is not None
+        assert archive.request_message_id and other.request_message_id
+        if which == "separated":
+            # Put the preceding subscription fact between the Step and its request.
+            with closing(sqlite3.connect(store.log.path)) as log:
+                (start,) = log.execute(
+                    "SELECT seq FROM message_log WHERE name = 'step.started' ORDER BY seq LIMIT 1"
+                ).fetchone()
+                log.execute(
+                    "UPDATE message_log SET seq = -seq WHERE seq IN (?, ?)",
+                    (start - 1, start),
+                )
+                log.execute(
+                    "UPDATE message_log SET seq = ? WHERE seq = ?", (start - 1, -start)
+                )
+                log.execute(
+                    "UPDATE message_log SET seq = ? WHERE seq = ?", (start, 1 - start)
+                )
+                log.commit()
+        else:
+            identity = other.request_message_id if which == "foreign" else None
+            await store.step(
+                lambda tx: tx.put(
+                    archive.model_copy(update={"request_message_id": identity})
+                )
+            )
+        detail = (await pages.detail(call, context, first.code_run_id)).unwrap()
+        prompt = (await pages.prompt(call, context, first.code_run_id)).unwrap()
+        namespace = (
+            await pages.namespace(call, context, code_run_id=first.code_run_id)
+        ).unwrap()
+        if which == "separated":
+            assert detail.namespace_changes is not None
+            assert [item.name for item in detail.namespace_changes.variables] == [
+                "total"
+            ]
+            assert prompt.messages
+            assert [item.name for item in namespace.variables] == ["total"]
+        else:
+            assert detail.namespace_changes is None
+            assert prompt.messages is None
+            assert namespace.left_by is None and not namespace.variables
     finally:
         await released.close()
 

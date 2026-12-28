@@ -264,10 +264,11 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
 
 
 def _recorded_window(
-    rows: ContextRows, started: MessageId, settled: MessageId, *, released_step: bool
+    rows: ContextRows, code_run_id: str, settled: MessageId, *, released_step: bool
 ) -> NamespaceWindow | None:
     if released_step:
-        return rows.facts.step_namespace(started, settled)
+        archive = archived_code_run(rows, code_run_id)
+        return None if archive is None else rows.facts.step_namespace(archive, settled)
     return namespace_window(rows.facts.namespace_changes(settled))
 
 
@@ -282,7 +283,7 @@ def namespace_changes(
         return None
     window = _recorded_window(
         rows,
-        fact.submitted_message_id,
+        str(fact.code_run_id),
         fact.settled_message_id,
         released_step=fact.released_step,
     )
@@ -346,13 +347,13 @@ def namespace_view(
             raise LookupError("This CodeRun has no recorded namespace")
         window = _recorded_window(
             rows,
-            record.submitted_message_id,
+            code_run_id,
             record.settled_message_id,
             released_step=record.run_id is not None,
         )
-        if window is None:
+        if window is None and record.run_id is None:
             raise LookupError("This CodeRun has no recorded namespace")
-        current = window.current
+        current = None if window is None else window.current
     context_id = rows.context.context_id
     if current is None:
         return DashboardNamespaceView(

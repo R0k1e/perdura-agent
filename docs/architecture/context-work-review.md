@@ -589,7 +589,9 @@ Function citations retain the CodeRun that defined them.
 For a released Step, the Changes tab compares the namespace in the model
 request (`syscall.requested`) with the observation in `step.exit_recorded`.
 The historical namespace shows the latter. Both are read on demand from
-the original log, using the Step's start and settlement identities. The
+the original log, using the archived request and settlement identities.
+A missing request or one belonging to another Step leaves no recorded
+namespace or prompt for that Step. The
 Step exit reader resolves its bounded observation delta chain.
 
 ## Settings and diagnostics

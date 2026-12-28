@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.kernel.context.archived_code_run import ArchivedTurn
 from perdura.kernel.context.code_run_state import CodeRunId, NamespaceWriter
 from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
 from perdura.kernel.context.namespace_rows import NamespaceSnapshot, NamespaceWindow
@@ -28,23 +29,24 @@ class RetainedStepCapture:
     execution: StepExecutionRecord | None
 
 
-class _StepRequest(BaseModel):
+class StepRequest(BaseModel):
     step_id: str = Field(validation_alias=AliasPath("prompt", "step_id"))
+    turn: ArchivedTurn = Field(validation_alias=AliasPath("prompt", "turn"))
     before: AgentDataPlaneNamespaceObservation | None = Field(
+        default=None,
         validation_alias=AliasPath(
             "prompt", "turn", "state_context", "namespace_observation"
-        )
+        ),
     )
 
 
-def step_window(request: str, exit: StepExitRecorded) -> NamespaceWindow | None:
+def step_window(asked: StepRequest, exit: StepExitRecorded) -> NamespaceWindow | None:
     """The Step compared its own published observation with the one it read."""
 
     if exit.execution is None or exit.execution.namespace_observation is None:
         return None
-    asked = _StepRequest.model_validate_json(request)
     if asked.step_id != exit.step_id:
-        raise ValueError("The model request belongs to another Step")
+        return None
     after = exit.execution.namespace_observation.to_agent_observation()
     writers = {
         *(item.last_changed_step_id for item in after.variables),

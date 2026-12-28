@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import NamedTuple, Protocol, TypeGuard
 
 from perdura.abi.notice.message_name import MessageName
-from perdura.kernel.context.archived_code_run import ArchivedTurn
+from perdura.kernel.context.archived_code_run import ArchivedCodeRun, ArchivedTurn
 from perdura.kernel.context.code_run_state import CodeRunId, NamespaceChange
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextMetadata
@@ -47,7 +47,7 @@ _SCAN_PAGES = 8
 class ContextFacts(Protocol):
     """The log of one Context, up to the position of its rows."""
 
-    def archived_turn(self, message_id: MessageId) -> ArchivedTurn | None: ...
+    def archived_turn(self, archive: ArchivedCodeRun) -> ArchivedTurn | None: ...
 
     def message(self, message_id: MessageId) -> PositionedMessage | None: ...
 
@@ -56,7 +56,7 @@ class ContextFacts(Protocol):
     ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]: ...
 
     def step_namespace(
-        self, started: MessageId, settled: MessageId
+        self, archive: ArchivedCodeRun, settled: MessageId
     ) -> NamespaceWindow | None: ...
 
     def prompt_sections(

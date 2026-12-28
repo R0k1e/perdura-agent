@@ -134,9 +134,7 @@ def _archived_messages(
     rows: ContextRows,
     archive: ArchivedCodeRun,
 ) -> tuple[DashboardProviderMessageView, ...] | None:
-    if archive.request_message_id is None:
-        return None
-    turn = rows.facts.archived_turn(archive.request_message_id)
+    turn = rows.facts.archived_turn(archive)
     if turn is None:
         return None
     return tuple(
