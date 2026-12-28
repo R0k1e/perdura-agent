@@ -283,4 +283,6 @@ async def test_an_input_says_the_same_first_and_beside(
         await together.close()
     assert read["message_id"] == message
     assert named in first
+    if kind in ("message", "full context"):
+        assert first.pop("channel_id") == read["channel_id"]
     assert read["claimed"] == [first]

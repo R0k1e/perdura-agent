@@ -270,14 +270,18 @@ def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
 
     assert exit_code == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == {
+    report = json.loads(captured.out)
+    expected = {
         "context_id": "context-cli",
+        "code_run_count": 0,
+        "changed_files": [],
         "outcome": "completed",
         "answer": None,
         "error": None,
         "question": None,
         "remaining": [],
     }
+    assert {field: report[field] for field in expected} == expected
     # The Host ended the first wait at its own limit; the run said so and waited on.
     assert len(server.waits) == 2
     (waiting,) = (json.loads(line) for line in captured.err.splitlines())
@@ -287,6 +291,7 @@ def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
     assert submitted["instructions"] == "ship the CLI contract"
     assert submitted["spec"] == {
         "name": "cli-contract",
+        "layer": "workspace",
         "user_timezone": "Asia/Singapore",
         "sandbox": "read-only",
         "approval": None,

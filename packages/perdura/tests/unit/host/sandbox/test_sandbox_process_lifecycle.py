@@ -95,6 +95,7 @@ _STEP_ZERO_STEP_ID = "step-zero-that-started-the-sandbox"
 _EXIT_RECORD_PREFIX = "[sandbox] subprocess exited"
 _CONTEXT_ID = ContextId("sandbox-lifecycle-context")
 _RUN_ID = RunId("sandbox-lifecycle-run")
+_EMPTY_OUTPUT_DIGEST = sha256(sha256().digest() * 2).hexdigest()
 
 
 def _runtime_artifacts_root(instance_root: Path) -> Path:
@@ -681,6 +682,7 @@ def _ends_when_cancelled(msg: SandboxMessage) -> SandboxMessage | None:
         return None
     return {
         "type": CODE_RUN_RESULT,
+        "printed_sha256": _EMPTY_OUTPUT_DIGEST,
         "execution_sequence": 1,
         "submission_token": msg["submission_token"],
         "exit": "cancelled",
@@ -790,6 +792,7 @@ async def test_the_host_never_loads_what_a_sandbox_sends(
         if kind == CODE_RUN_START:
             return {
                 "type": CODE_RUN_RESULT,
+                "printed_sha256": _EMPTY_OUTPUT_DIGEST,
                 "submission_token": message["submission_token"],
                 "exit": "succeeded",
                 "attachments": [executable],
