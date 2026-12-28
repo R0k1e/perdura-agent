@@ -178,6 +178,7 @@ def capture_config_from_payload(
     state = InstanceSettingsState.model_validate(payload)
     return TracingCaptureRuntimeConfig(
         trace_enabled=state.trace_enabled,
+        retention_max_traces=state.retention_max_traces,
         retention_max_diagnostics=state.retention_max_diagnostics,
         evaluation_preset=state.evaluation_preset,
     )

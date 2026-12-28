@@ -14,7 +14,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="d8d570a33c93811b932dbc913b181c8f4122e28f242ec9239fb6625567c6cbd3"
     ),
     "settings": PersistedStructure(
-        digest="24f0fa47a1162d10544aec80fe065f62c2d0fb624181a92bad7c0cc7d1b896cf"
+        digest="36bf0e29d2f07321ff7ae783ec76e4d33e6f2f8a1ac5989fa2408e48536e879e"
     ),
     "model": PersistedStructure(
         digest="4082c6fe4a8168e461c07b9135aecc3aa3b66f2079b6ebb5f043ca1497a77a18"
@@ -167,7 +167,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="1adc0b53545b3b4c6b6d73f8d25796291c07977e28c3bb1b45a265f64d6216a7"
     ),
     MessageName("instance.settings_changed"): PersistedStructure(
-        digest="7a9983ea70742dcd78c32dd6cb811cebaa5ae0801f6ef50a91cd24f55b747abd"  # pragma: allowlist secret
+        digest="5aec406bf639215465eb7d1b08cc6b355a28888f5c34a01f46f86b2d7524fe70"  # pragma: allowlist secret
     ),
     MessageName("instance.setup_phase_changed"): PersistedStructure(
         digest="2ba973ac769d010ebeff1befcca26975fcf9f1ad1b0b12b1bfb187cbddbe10ff"

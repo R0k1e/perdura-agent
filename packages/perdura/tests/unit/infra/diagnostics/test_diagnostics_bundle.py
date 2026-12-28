@@ -137,7 +137,7 @@ def _seed_spans(
     context_id: str,
     run_id: str,
     span_names: tuple[str, ...],
-    max_bytes: int = 1_000_000,
+    max_traces: int = 500,
     child_contexts: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Emit retained spans through the real OTel capture exporter.
@@ -151,7 +151,7 @@ def _seed_spans(
 
     (store_root / "_instance").mkdir(parents=True, exist_ok=True)
     exporter = JsonlSpanExporter(
-        resolve_span_file_path(store_root), max_bytes=max_bytes
+        resolve_span_file_path(store_root), max_traces=max_traces
     )
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "perdura"}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -486,7 +486,7 @@ def test_run_diagnosis_reports_span_file_rotation_in_manifest(
             context_id=CONTEXT_ID,
             run_id=RUN_ID,
             span_names=(f"step-{index}",),
-            max_bytes=1,
+            max_traces=2,
         )
     output = tmp_path / "diagnosis.zip"
 

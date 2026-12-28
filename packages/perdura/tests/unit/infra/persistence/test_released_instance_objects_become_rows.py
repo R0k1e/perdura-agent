@@ -28,8 +28,6 @@ _FIXTURES = Path(__file__).parents[3] / "fixtures" / "persisted"
 _LOG = Path("_instance/db/domain.db")
 _SETTINGS = "instance.settings"
 _PERSONAL = "instance.context_root"
-# Names of the released settings that this build changed.
-_RENAMED = {"retention_max_traces": "retention_max_diagnostics"}
 # Held as rows of their own; the settings row leaves them empty.
 _ROWS_OF_THEIR_OWN = {"models": [], "secret_bindings": []}
 
@@ -119,9 +117,7 @@ async def test_every_record_becomes_the_row_that_says_the_same(
 
     (stored,) = (body for partition, body in records if partition == _SETTINGS)
     (settings,) = (body for kind, body in rows if kind == "settings")
-    released_settings = {
-        _RENAMED.get(name, name): value for name, value in stored.items()
-    }
+    released_settings = dict(stored)
     released_settings.pop("code_context_keep_steps", None)
     if released.parent.name == "grants_and_blocks":
         # A grant becomes an always-allow entry; its own test names each one.
@@ -134,6 +130,7 @@ async def test_every_record_becomes_the_row_that_says_the_same(
         name: settings[name] for name in settings.keys() - released_settings.keys()
     }
     assert added.pop("observation_window_ceiling", 30) == 30
+    assert added.pop("retention_max_diagnostics") == 500
     assert added == {name: _ROWS_OF_THEIR_OWN[name] for name in added}
 
     log = await open_instance_log(store)
@@ -163,15 +160,10 @@ async def test_only_a_setting_of_this_build_stays_called_set(tmp_path: Path) -> 
             "SELECT body FROM object WHERE kind = 'settings'"
         )
     settings = json.loads(unpack_record_payload(_text(body)))
-    now = [_RENAMED.get(str(name), str(name)) for name in was_set]
     assert settings["explicit_fields"] == sorted(
-        name for name in now if name in settings
+        name for name in was_set if name in settings
     )
-    # One setting that a person had set has another name now, and one is gone.
-    assert set(was_set) - set(settings) == {
-        "retention_max_traces",
-        "code_context_keep_steps",
-    }
+    assert set(was_set) - set(settings) == {"code_context_keep_steps"}
 
 
 def _text(body: bytes) -> str | bytes:

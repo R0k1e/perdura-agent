@@ -85,11 +85,6 @@ _REASONS = (
     ("plugins/catalog.*", "message_guide", "No Plugin brings a guide of this kind."),
     (
         "settings/instance.*",
-        ".retention_max_traces",
-        "It is retention_max_diagnostics.",
-    ),
-    (
-        "settings/instance.*",
         ".code_context_keep_steps",
         "The observation window says how many steps stay.",
     ),

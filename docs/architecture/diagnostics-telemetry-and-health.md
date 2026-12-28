@@ -164,13 +164,12 @@ instrumentation stays in place and feeds optional exports configured through
 the profile: an external OTLP collector (or the console exporter) and, while
 `trace_enabled` is on, the local span file `_instance/logs/spans.jsonl`
 (`perdura.infra.telemetry.span_file`). The span file holds one `SpanRecord` JSON
-object per line and is bounded by size: when the active file reaches its limit
-it replaces the single rotated generation `spans.1.jsonl`, so the pair never
-holds more than twice the limit and the oldest spans leave first. Rotation is
-by span, not by trace, so a trace that straddles the rotation can lose its
-oldest spans. The diagnostics bundle writes the retained spans of its scope as
+object per line. The exporter keeps the newest `retention_max_traces` trace
+IDs by latest span start. Pruning removes every span of an evicted trace
+from both files. The compacted prefix is `spans.1.jsonl` and new spans append
+to `spans.jsonl`. The diagnostics bundle writes retained spans as
 `spans.jsonl`; `perdura observe trace` and the Dashboard Traces view read the
-same pair through `SpanFileReader`, which gives each span without its own
+pair through `SpanFileReader`, which gives each span without its own
 Context or Run the identity of its trace root. Startup phase timings are also
 written to the Host log (below). Model-call and Operation timings live in the
 Inference and Operation records, not in spans.
@@ -191,7 +190,8 @@ the newest record of each Inference in memory. A record of an earlier Host run
 never counts down, so that table starts empty.
 
 Earlier releases left `runtime-diagnostics.db`, and before it `traces.db`, in
-the Instance root. A current Host never opens, migrates or deletes either file
+the Instance root. On the first start with a legacy trace database the Host
+logs its location once. A current Host never opens, migrates or deletes either file
 and does not read their records. The storage generation gate still admits them,
 the protected-storage boundary still denies Agent code access to them, and an
 Instance that carries one starts and upgrades normally.
@@ -269,12 +269,13 @@ and local CLI calls with no Bridge capabilities. Diagnostics has no built-in
 Plugin package or Bridge port. Instance Settings opens the existing native
 System, Usage, Attention and Traces views.
 
-Committed Instance settings own `trace_enabled`, `retention_max_diagnostics` and
+Committed Instance settings own `trace_enabled`, `retention_max_traces`,
+`retention_max_diagnostics` and
 `evaluation_preset`. Their defaults and bounds are declared in
 `kernel/instance/settings_models.py`; retention must be positive. `trace_enabled`
 switches the local span file; `retention_max_diagnostics` sizes the diagnostics
-file pair (twenty records per unit); nothing else reads it. A stored setting under its
-earlier name `retention_max_traces` loads as `retention_max_diagnostics`. The shared settings declarations mark them Instance-only, operator
+file pair (twenty records per unit). `perdura settings set --retention-max-traces`
+sets the number of local traces to keep. The shared settings declarations mark them Instance-only, operator
 writable and restart-required. The Host freezes these values before acquiring
 capture resources. Saving affects the next Host start. `perdura settings set` uses the settings-only composition to write those values
 before a resident Host starts; `settings get` reads the shared committed Instance
@@ -557,8 +558,8 @@ scope has matching retained evidence. The manifest declares `not_truncated`,
 a subtree error archive whose collection stopped early, is `partial`. Exact
 Context and Instance manifests leave `selection` empty and `evidence_status`
 `complete`, including when their own collection fails. The
-span file is size-bounded, so a `spans.jsonl` member reports `truncated` with
-`spans_retention_pruned` once the file has replaced its previous generation.
+`spans.jsonl` member reports `truncated` with `spans_retention_pruned` once
+retention has removed older traces.
 The Instance span collector reports when its safety ceiling is reached. The subtree applies that same span ceiling,
 and the same diagnostic-record ceiling, to the whole selected membership and
 records truncation when either ceiling is reached. Redaction ends by replacing

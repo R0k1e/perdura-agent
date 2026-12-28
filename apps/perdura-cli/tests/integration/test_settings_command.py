@@ -98,6 +98,8 @@ def test_capture_policy_is_persisted_before_resident_start(tmp_path: Path) -> No
         written = await _run_settings_cli(
             "set",
             "--no-trace-enabled",
+            "--retention-max-traces",
+            "1",
             "--retention-max-diagnostics",
             "800",
             "--no-evaluation-preset",
@@ -111,6 +113,7 @@ def test_capture_policy_is_persisted_before_resident_start(tmp_path: Path) -> No
     settings = json.loads(read[1])
     assert settings == json.loads(written[1])
     assert settings["trace_enabled"] is False
+    assert settings["retention_max_traces"] == 1
     assert settings["retention_max_diagnostics"] == 800
     assert settings["evaluation_preset"] is False
     assert tuple(instance_root.glob("traces.db*")) == ()

@@ -20,6 +20,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName, parse_message_name
 from perdura.abi.plugin.ownership import OwnerScopeKind, PluginBinding
 from perdura.abi.plugin.provider import ReasoningEffort
+from perdura.abi.runtime_diagnostics import DEFAULT_RETENTION_MAX_TRACES
 from perdura.kernel.instance.plugins import InstancePluginConfiguration
 from perdura.primitive.identities import (
     CommandName,
@@ -86,6 +87,7 @@ class InstanceSettingField(StrEnum):
     INTERACTION_SOUND_ENABLED = "interaction_sound_enabled"
     RETRY = "retry"
     TRACE_ENABLED = "trace_enabled"
+    RETENTION_MAX_TRACES = "retention_max_traces"
     RETENTION_MAX_DIAGNOSTICS = "retention_max_diagnostics"
     EVALUATION_PRESET = "evaluation_preset"
     SANDBOX = "sandbox"
@@ -229,33 +231,6 @@ class HostEnvironmentDefaults(BaseModel):
         return normalized
 
 
-_OLD_RETENTION_KEY = "retention_max_traces"
-_RETENTION_KEY = "retention_max_diagnostics"
-
-
-def migrate_persisted_retention_key(data: object) -> object:
-    """Rewrite the diagnostics retention key stored under its earlier name.
-
-    Stored records, explicit-field lists and patches written before the rename
-    carry `retention_max_traces`; the value keeps its meaning.
-    """
-
-    if not isinstance(data, dict):
-        return data
-    payload = dict(data)
-    if _OLD_RETENTION_KEY in payload:
-        old = payload.pop(_OLD_RETENTION_KEY)
-        payload.setdefault(_RETENTION_KEY, old)
-    for list_key in ("explicit_fields", "reset_fields"):
-        entries = payload.get(list_key)
-        if isinstance(entries, (list, tuple)):
-            payload[list_key] = type(entries)(
-                _RETENTION_KEY if str(entry) == _OLD_RETENTION_KEY else entry
-                for entry in entries
-            )
-    return payload
-
-
 class InstanceSettingsState(BaseModel):
     """Complete materialized instance settings and secret-binding slice."""
 
@@ -273,6 +248,7 @@ class InstanceSettingsState(BaseModel):
     interaction_popup_enabled: bool = True
     interaction_sound_enabled: bool = False
     trace_enabled: bool = True
+    retention_max_traces: int = Field(default=DEFAULT_RETENTION_MAX_TRACES, ge=1)
     retention_max_diagnostics: int = Field(default=500, ge=1)
     evaluation_preset: bool = False
     retry: InstanceRetrySettings = InstanceRetrySettings()
@@ -287,7 +263,7 @@ class InstanceSettingsState(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(migrate_persisted_retention_key(value))
+        return migrate_persisted_security(value)
 
     secret_bindings: tuple[InstanceSecretBinding, ...] = ()
 
@@ -384,6 +360,7 @@ class InstanceSettingsPatch(BaseModel):
     interaction_popup_enabled: bool | None = None
     interaction_sound_enabled: bool | None = None
     trace_enabled: bool | None = None
+    retention_max_traces: int | None = Field(default=None, ge=1)
     retention_max_diagnostics: int | None = Field(default=None, ge=1)
     evaluation_preset: bool | None = None
     retry: InstanceRetrySettings | None = None
@@ -398,7 +375,7 @@ class InstanceSettingsPatch(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(migrate_persisted_retention_key(value))
+        return migrate_persisted_security(value)
 
     @field_validator("models")
     @classmethod

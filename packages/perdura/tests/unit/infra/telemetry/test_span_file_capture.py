@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from opentelemetry.trace import StatusCode
 from perdura.abi.runtime_diagnostics import TracingCaptureRuntimeConfig
 from perdura.infra.persistence.instance.generation_gate import (
@@ -33,8 +34,8 @@ from perdura.primitive.identities import ContextId, InferenceAddress
 CAPTURE_OFF = OTelConfig(exporter_type=OTelExporterType.NONE)
 
 
-def _capture(span_path: Path, *, max_bytes: int = 1_000_000) -> LocalTraceCapture:
-    return LocalTraceCapture(span_path=span_path, max_bytes=max_bytes)
+def _capture(span_path: Path, *, max_traces: int = 500) -> LocalTraceCapture:
+    return LocalTraceCapture(span_path=span_path, max_traces=max_traces)
 
 
 def _emit_trace(
@@ -193,11 +194,38 @@ async def test_recent_traces_filter_by_context(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_retention_keeps_the_beginning_of_a_trace_across_batches(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "spans.jsonl"
+    provider = build_tracer_provider(CAPTURE_OFF, _capture(path, max_traces=1))
+    assert provider is not None
+    tracer = provider.get_tracer("capture-test")
+    with tracer.start_as_current_span("older"):
+        pass
+    provider.force_flush()
+    with tracer.start_as_current_span("job"):
+        for name in ("first", "second", "third"):
+            with tracer.start_as_current_span(name):
+                pass
+            provider.force_flush()
+    provider.shutdown()
+    reader = SpanFileReader(path)
+    (job,) = await reader.list_recent_traces()
+    assert [span.name for span in await reader.get_trace_spans(job.trace_id)] == [
+        "job",
+        "first",
+        "second",
+        "third",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_span_file_keeps_the_newest_traces_within_its_bound(
     tmp_path: Path,
 ) -> None:
     span_path = tmp_path / "spans.jsonl"
-    provider = build_tracer_provider(CAPTURE_OFF, _capture(span_path, max_bytes=1500))
+    provider = build_tracer_provider(CAPTURE_OFF, _capture(span_path, max_traces=2))
     assert provider is not None
     for index in range(12):
         _emit_trace(
@@ -212,9 +240,7 @@ async def test_span_file_keeps_the_newest_traces_within_its_bound(
     store = SpanFileReader(span_path)
     summaries = await store.list_recent_traces()
     names = [summary.root_name for summary in summaries]
-    assert names[0] == "step-11"
-    assert "step-0" not in names
-    assert names == sorted(names, key=lambda name: -int(name.split("-")[1]))
+    assert names == ["step-11", "step-10"]
     assert store.rotated
 
 
@@ -241,7 +267,10 @@ async def test_disabled_capture_creates_no_span_file(tmp_path: Path) -> None:
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
+            retention_max_traces=500,
+            trace_enabled=False,
+            retention_max_diagnostics=500,
+            evaluation_preset=False,
         ),
         instance_dir=tmp_path,
     ) as store:
@@ -257,7 +286,10 @@ async def test_enabled_capture_yields_a_span_reader_that_sees_exported_spans(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
+            retention_max_traces=500,
+            trace_enabled=True,
+            retention_max_diagnostics=500,
+            evaluation_preset=False,
         ),
         instance_dir=tmp_path,
     ) as store:
@@ -294,7 +326,10 @@ async def test_evaluation_preset_selects_the_completion_capturing_preset(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
+            retention_max_traces=500,
+            trace_enabled=True,
+            evaluation_preset=True,
+            retention_max_diagnostics=500,
         ),
         instance_dir=tmp_path,
     ):
@@ -315,7 +350,10 @@ async def test_without_evaluation_preset_the_ordinary_default_is_selected(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=False, retention_max_diagnostics=500
+            retention_max_traces=500,
+            trace_enabled=True,
+            evaluation_preset=False,
+            retention_max_diagnostics=500,
         ),
         instance_dir=tmp_path,
     ):
@@ -340,7 +378,10 @@ async def test_capture_binding_is_bound_to_the_resolved_capture(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
+            retention_max_traces=500,
+            trace_enabled=True,
+            evaluation_preset=True,
+            retention_max_diagnostics=500,
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -357,7 +398,10 @@ async def test_capture_binding_is_left_unbound_when_trace_capture_is_disabled(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
+            retention_max_traces=500,
+            trace_enabled=False,
+            retention_max_diagnostics=500,
+            evaluation_preset=False,
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -392,22 +436,32 @@ async def test_an_existing_trace_database_is_still_admitted_and_left_alone(
     tmp_path: Path,
 ) -> None:
     instance_root = tmp_path / "instance"
-    instance_root.mkdir()
+    resolve_span_file_path(instance_root).parent.mkdir(parents=True)
     legacy = instance_root / "traces.db"
     with closing(sqlite3.connect(legacy)) as connection:
         connection.execute("CREATE TABLE spans (span_id TEXT)")
         connection.commit()
     before = legacy.read_bytes()
 
-    async with open_trace_capture(
-        otel=CAPTURE_OFF,
-        tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
-        ),
-        instance_dir=instance_root,
-    ) as reader:
-        assert reader is not None
-        assert await reader.list_recent_traces() == []
+    notices: list[str] = []
+    sink = logger.add(notices.append, level="WARNING")
+    try:
+        for _ in range(2):
+            async with open_trace_capture(
+                otel=CAPTURE_OFF,
+                tracing=TracingCaptureRuntimeConfig(
+                    retention_max_traces=500,
+                    trace_enabled=True,
+                    retention_max_diagnostics=500,
+                    evaluation_preset=False,
+                ),
+                instance_dir=instance_root,
+            ) as reader:
+                assert reader is not None
+                assert await reader.list_recent_traces() == []
+    finally:
+        logger.remove(sink)
+    assert sum(str(legacy) in notice for notice in notices) == 1
 
     inspection = await inspect_instance_store_generation(instance_root)
     assert inspection.diagnostics == ()

@@ -13660,6 +13660,7 @@
         "enum": [
           "profile.user_timezone",
           "diagnostics.trace_enabled",
+          "diagnostics.retention_max_traces",
           "diagnostics.retention_max_diagnostics",
           "diagnostics.evaluation_preset",
           "notifications.interaction_popup_enabled",
@@ -24940,6 +24941,17 @@
               }
             ],
             "title": "Retention Max Diagnostics"
+          },
+          "retention_max_traces": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Max Traces"
           },
           "trace_enabled": {
             "anyOf": [

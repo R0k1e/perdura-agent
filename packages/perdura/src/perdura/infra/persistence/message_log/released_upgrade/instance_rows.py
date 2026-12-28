@@ -9,7 +9,6 @@ from perdura.abi.execution.sandbox_policy import migrate_persisted_security
 from perdura.kernel.instance.rows import INSTANCE_KINDS, SETTINGS
 from perdura.kernel.instance.settings_models import (
     InstanceSettingsState,
-    migrate_persisted_retention_key,
 )
 from pydantic import JsonValue, TypeAdapter
 
@@ -56,11 +55,7 @@ def _current_settings(body: str) -> str:
 
     # The first released builds had no ceiling setting and used this one.
     released = {"observation_window_ceiling": 30, **_SETTINGS.validate_json(body)}
-    renamed = _SETTINGS.validate_json(
-        json.dumps(
-            migrate_persisted_security(migrate_persisted_retention_key(released))
-        )
-    )
+    renamed = _SETTINGS.validate_json(json.dumps(migrate_persisted_security(released)))
     known = InstanceSettingsState.model_fields
     settings = {name: value for name, value in renamed.items() if name in known}
     was_set = _NAMES.validate_python(renamed.get("explicit_fields", ()))

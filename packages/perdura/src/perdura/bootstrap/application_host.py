@@ -1019,6 +1019,7 @@ async def _open_host(
             instance_state_provider.bind(lifecycle)
             tracing_config = TracingCaptureRuntimeConfig(
                 trace_enabled=lifecycle.state.settings.trace_enabled,
+                retention_max_traces=lifecycle.state.settings.retention_max_traces,
                 retention_max_diagnostics=lifecycle.state.settings.retention_max_diagnostics,
                 evaluation_preset=lifecycle.state.settings.evaluation_preset,
             )

@@ -129,6 +129,15 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
         help="Capture local traces after the next Host start.",
     ),
     SettingsField(
+        "retention_max_traces",
+        "int",
+        "Number of whole local traces to retain.",
+        _INSTANCE,
+        restart_required=True,
+        depends_on="trace_enabled",
+        group=_DIAGNOSTICS,
+    ),
+    SettingsField(
         "retention_max_diagnostics",
         "int",
         "Retention budget for the Host's recorded runtime diagnostics, twenty records per unit.",

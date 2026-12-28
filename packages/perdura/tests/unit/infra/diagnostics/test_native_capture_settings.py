@@ -56,7 +56,13 @@ def test_context_cannot_declare_instance_capture_configuration() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ("trace_enabled", "retention_max_diagnostics", "evaluation_preset")
+    "name",
+    (
+        "trace_enabled",
+        "retention_max_traces",
+        "retention_max_diagnostics",
+        "evaluation_preset",
+    ),
 )
 def test_capture_controls_are_operator_only_and_restart_required(name: str) -> None:
     [field] = [field for field in SETTINGS_FIELDS if field.name == name]
@@ -73,7 +79,12 @@ def test_prior_scalar_record_uses_native_defaults_without_rewriting_history() ->
         key: value
         for key, value in current.items()
         if key
-        not in {"trace_enabled", "retention_max_diagnostics", "evaluation_preset"}
+        not in {
+            "trace_enabled",
+            "retention_max_traces",
+            "retention_max_diagnostics",
+            "evaluation_preset",
+        }
     }
     decoded = InstanceSettingsState.model_validate(prior)
     assert (

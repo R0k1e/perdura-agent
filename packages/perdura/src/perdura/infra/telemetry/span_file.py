@@ -1,10 +1,4 @@
-"""Bounded jsonl span file: the Instance's optional local OpenTelemetry export.
-
-Spans are written one JSON object per line to a file under the Instance's log
-directory. The file is bounded by size: when the active file reaches its
-limit it replaces the single rotated generation, so the pair never holds more
-than twice the limit and the oldest spans are discarded first. The diagnostics
-bundle, `perdura observe trace` and the Dashboard read the same pair.
+"""Local OpenTelemetry spans, retained by whole trace.
 
 The exporter runs inside the BatchSpanProcessor's export thread, outside the
 asyncio event loop, and owns the only writer of the file.
@@ -15,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 
 from anyio import to_thread
@@ -23,12 +18,12 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from perdura.abi.json import JsonObject
 from perdura.abi.observability import SpanRecord, TraceSummary
+from perdura.abi.runtime_diagnostics import DEFAULT_RETENTION_MAX_TRACES
 from perdura.primitive.identities import ContextId, InferenceAddress
 from pydantic import TypeAdapter, ValidationError
 
 SPAN_FILE_NAME = "spans.jsonl"
 ROTATED_SPAN_FILE_NAME = "spans.1.jsonl"
-SPAN_FILE_MAX_BYTES = 16 * 1024 * 1024
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 _INFERENCE_ID_KEY = "perdura.inference_id"
@@ -46,40 +41,77 @@ def _rotated_path(path: Path) -> Path:
 
 
 class JsonlSpanExporter(SpanExporter):
-    """Append finished spans to the bounded span file."""
+    """The active file appends new spans. Pruning compacts the retained traces."""
 
-    def __init__(self, path: Path, *, max_bytes: int = SPAN_FILE_MAX_BYTES) -> None:
-        if max_bytes < 1:
-            raise ValueError(
-                f"JsonlSpanExporter: max_bytes must be >= 1; actual={max_bytes!r}"
-            )
+    def __init__(
+        self, path: Path, *, max_traces: int = DEFAULT_RETENTION_MAX_TRACES
+    ) -> None:
+        if max_traces < 1:
+            raise ValueError(f"max_traces must be positive, got {max_traces}")
         self._path = path
-        self._max_bytes = max_bytes
+        self._max_traces = max_traces
+        self._latest: dict[str, int] | None = None
         self._lock = Lock()
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        lines = [
-            _encode(record) + "\n"
-            for span in spans
-            if (record := _span_record(span)) is not None
-        ]
-        if not lines:
+        batch = tuple(
+            record for span in spans if (record := _span_record(span)) is not None
+        )
+        if not batch:
             return SpanExportResult.SUCCESS
         try:
             with self._lock:
-                # Never recreate the Instance root or its `_instance` directory:
-                # a removed Instance stays removed, so this export fails.
                 self._path.parent.mkdir(exist_ok=True)
-                if (
-                    self._path.is_file()
-                    and self._path.stat().st_size >= self._max_bytes
-                ):
-                    self._path.replace(_rotated_path(self._path))
-                with self._path.open("a", encoding="utf-8") as handle:
-                    handle.writelines(lines)
+                reader = SpanFileReader(self._path)
+                latest = self._latest
+                if latest is None:
+                    latest = {}
+                    for span in reader.read_all():
+                        latest[span.trace_id] = max(
+                            latest.get(span.trace_id, 0), span.start_ns
+                        )
+                for span in batch:
+                    latest[span.trace_id] = max(
+                        latest.get(span.trace_id, 0), span.start_ns
+                    )
+                if len(latest) > self._max_traces:
+                    kept = dict(
+                        sorted(
+                            latest.items(),
+                            key=lambda item: (item[1], item[0]),
+                            reverse=True,
+                        )[: self._max_traces]
+                    )
+                    self._compact(reader, batch, kept)
+                    self._latest = kept
+                else:
+                    with self._path.open("a", encoding="utf-8") as handle:
+                        handle.writelines(_encode(span) + "\n" for span in batch)
+                    self._latest = latest
         except OSError:
+            self._latest = None
             return SpanExportResult.FAILURE
         return SpanExportResult.SUCCESS
+
+    def _compact(
+        self,
+        reader: SpanFileReader,
+        batch: tuple[SpanRecord, ...],
+        kept: dict[str, int],
+    ) -> None:
+        with NamedTemporaryFile(
+            dir=self._path.parent, mode="w", encoding="utf-8", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            try:
+                for span in (*reader.read_all(), *batch):
+                    if span.trace_id in kept:
+                        handle.write(_encode(span) + "\n")
+                handle.close()
+                temporary.replace(_rotated_path(self._path))
+                self._path.unlink(missing_ok=True)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def shutdown(self) -> None:
         return None
@@ -137,17 +169,17 @@ class SpanFileReader:
 
     @property
     def rotated(self) -> bool:
-        """Whether a full generation was already replaced, so older spans are gone."""
+        """Whether older traces were pruned."""
         return _rotated_path(self._path).is_file()
 
     def read_all(self) -> tuple[SpanRecord, ...]:
         """Every retained span with its effective Context and Run.
 
         A span that records no Context or Run takes its trace root's. The
-        rotated generation reads first, and the last copy of a span id wins.
+        active tail reads first so a concurrent compaction cannot hide it.
         """
         retained: dict[str, SpanRecord] = {}
-        for path in (_rotated_path(self._path), self._path):
+        for path in (self._path, _rotated_path(self._path)):
             for record in _read_file(path):
                 retained[record.span_id] = record
         return _with_effective_identity(tuple(retained.values()))
@@ -319,7 +351,6 @@ def _summaries(
 
 __all__ = [
     "ROTATED_SPAN_FILE_NAME",
-    "SPAN_FILE_MAX_BYTES",
     "SPAN_FILE_NAME",
     "JsonlSpanExporter",
     "SpanFileReader",

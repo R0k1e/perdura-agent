@@ -599,7 +599,7 @@ def _read_runtime_diagnostics(
 def _span_file_observation(
     reader: SpanFileReader,
 ) -> tuple[DiagnosticTruncationStatus, tuple[CollectorDiagnostic, ...]]:
-    """Say when the size-bounded span file already dropped its oldest spans."""
+    """Say when retention removed older traces."""
 
     if not reader.rotated:
         return DiagnosticTruncationStatus.NOT_TRUNCATED, ()
@@ -608,10 +608,7 @@ def _span_file_observation(
         (
             CollectorDiagnostic(
                 code="spans_retention_pruned",
-                message=(
-                    "The span file is size-bounded and has already replaced "
-                    "its previous generation; the oldest spans are not exported."
-                ),
+                message=("The local trace limit removed older traces."),
             ),
         ),
     )

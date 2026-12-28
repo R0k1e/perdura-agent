@@ -141,6 +141,7 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
         interaction_sound_enabled=True,
         subagents_enabled=False,
         trace_enabled=False,
+        retention_max_traces=25,
         retention_max_diagnostics=250,
         evaluation_preset=True,
         sandbox=SandboxMode.READ_ONLY,
@@ -163,6 +164,7 @@ def test_settings_patch_accepts_only_instance_settings_fields() -> None:
     assert reduced.interaction_sound_enabled is True
     assert reduced.subagents_enabled is False
     assert reduced.trace_enabled is False
+    assert reduced.retention_max_traces == 25
     assert reduced.retention_max_diagnostics == 250
     assert reduced.evaluation_preset is True
     assert reduced.sandbox is SandboxMode.READ_ONLY
@@ -586,14 +588,14 @@ def test_a_model_keeps_its_definition_identity_until_it_is_redefined() -> None:
 
 def test_a_stored_retention_key_under_its_earlier_name_still_loads() -> None:
     stored = build_empty_instance_settings().model_dump(mode="json")
-    stored["retention_max_traces"] = stored.pop("retention_max_diagnostics")
+    stored.pop("retention_max_diagnostics")
     stored["retention_max_traces"] = 250
     stored["explicit_fields"] = ["retention_max_traces"]
 
     loaded = InstanceSettingsState.model_validate(stored)
 
-    assert loaded.retention_max_diagnostics == 250
-    assert loaded.explicit_fields == (InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,)
+    assert loaded.retention_max_traces == 250
+    assert loaded.explicit_fields == (InstanceSettingField.RETENTION_MAX_TRACES,)
 
 
 def test_a_released_fact_about_the_retired_window_still_reads() -> None:

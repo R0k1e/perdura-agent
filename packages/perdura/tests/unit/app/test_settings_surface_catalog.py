@@ -123,6 +123,7 @@ def test_moving_a_group_keeps_every_field_and_its_persisted_value(
     settings = build_empty_instance_settings().model_copy(
         update={
             "trace_enabled": False,
+            "retention_max_traces": 20,
             "retention_max_diagnostics": 800,
             "evaluation_preset": True,
         }
@@ -155,6 +156,7 @@ def test_moving_a_group_keeps_every_field_and_its_persisted_value(
         for key in capture.field_keys
     } == {
         "diagnostics.trace_enabled": False,
+        "diagnostics.retention_max_traces": 20,
         "diagnostics.retention_max_diagnostics": 800,
         "diagnostics.evaluation_preset": True,
     }

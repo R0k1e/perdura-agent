@@ -13,7 +13,8 @@ from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerPro
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.trace import ProxyTracerProvider, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from perdura.infra.telemetry.span_file import SPAN_FILE_MAX_BYTES, JsonlSpanExporter
+from perdura.abi.runtime_diagnostics import DEFAULT_RETENTION_MAX_TRACES
+from perdura.infra.telemetry.span_file import JsonlSpanExporter
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 
 _PROVIDER_LOCK = Lock()
@@ -53,7 +54,7 @@ class LocalTraceCapture:
     """
 
     span_path: Path
-    max_bytes: int = SPAN_FILE_MAX_BYTES
+    max_traces: int = DEFAULT_RETENTION_MAX_TRACES
     capture_completion_content: bool = False
     completion_content_char_limit: int = 8000
 
@@ -61,7 +62,7 @@ class LocalTraceCapture:
     def evaluation_preset(
         span_path: Path,
         *,
-        max_bytes: int = SPAN_FILE_MAX_BYTES,
+        max_traces: int = DEFAULT_RETENTION_MAX_TRACES,
         completion_content_char_limit: int = 8000,
     ) -> LocalTraceCapture:
         """Named "evaluation mode" preset: capture completion content.
@@ -75,7 +76,7 @@ class LocalTraceCapture:
         """
         return LocalTraceCapture(
             span_path=span_path,
-            max_bytes=max_bytes,
+            max_traces=max_traces,
             capture_completion_content=True,
             completion_content_char_limit=completion_content_char_limit,
         )
@@ -186,7 +187,7 @@ def build_tracer_provider(
     if capture is not None:
         processors.append(
             BatchSpanProcessor(
-                JsonlSpanExporter(capture.span_path, max_bytes=capture.max_bytes)
+                JsonlSpanExporter(capture.span_path, max_traces=capture.max_traces)
             )
         )
     if not processors:

@@ -97,7 +97,10 @@ class RuntimeDiagnosticRecord(RuntimeDiagnosticDraft):
     host_runtime_id: str | None = None
 
 
+DEFAULT_RETENTION_MAX_TRACES = 500
+
 __all__ = [
+    "DEFAULT_RETENTION_MAX_TRACES",
     "RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS",
     "RuntimeDiagnosticCode",
     "RuntimeDiagnosticDraft",
@@ -110,5 +113,6 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class TracingCaptureRuntimeConfig:
     trace_enabled: bool
+    retention_max_traces: int
     retention_max_diagnostics: int
     evaluation_preset: bool

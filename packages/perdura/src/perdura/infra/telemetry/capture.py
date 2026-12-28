@@ -27,6 +27,7 @@ from perdura.infra.telemetry.otel import (
     LocalTraceCapture,
     setup_otel,
 )
+from perdura.infra.telemetry.runtime_diagnostics import LEGACY_TRACE_DATABASE_NAME
 from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.kernel.execution.profile_config import OTelConfig
 
@@ -55,15 +56,33 @@ async def open_trace_capture(
     downstream should read `capture_completion_content=True` while local
     capture itself is off.
     """
+    legacy = instance_dir / LEGACY_TRACE_DATABASE_NAME
+    if legacy.is_file():
+        notice = resolve_span_file_path(instance_dir).with_name(
+            "legacy-traces-notified"
+        )
+        try:
+            notice.touch(exist_ok=False)
+        except FileExistsError:
+            pass
+        else:
+            logger.warning(
+                "Previous traces remain in {}. Current traces use the local span files.",
+                legacy,
+            )
     if not tracing.trace_enabled:
         setup_otel(otel)
         yield None
         return
     span_path = resolve_span_file_path(instance_dir)
     capture = (
-        LocalTraceCapture.evaluation_preset(span_path)
+        LocalTraceCapture.evaluation_preset(
+            span_path, max_traces=tracing.retention_max_traces
+        )
         if tracing.evaluation_preset
-        else LocalTraceCapture(span_path=span_path)
+        else LocalTraceCapture(
+            span_path=span_path, max_traces=tracing.retention_max_traces
+        )
     )
     if capture_binding is not None:
         capture_binding.bind(capture)

@@ -127,7 +127,7 @@ def test_evaluation_preset_enables_completion_content_only(tmp_path: Path) -> No
     assert preset.capture_completion_content is True
     assert preset.completion_content_char_limit == 8000
     assert preset.span_path == ordinary.span_path
-    assert preset.max_bytes == ordinary.max_bytes
+    assert preset.max_traces == ordinary.max_traces
 
 
 # EVAL-PRESET-SCENARIO-002: not selecting the preset matches today's default.
