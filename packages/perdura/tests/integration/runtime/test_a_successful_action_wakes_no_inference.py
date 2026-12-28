@@ -27,6 +27,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.stored_secret import stored_secret
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOrigin, CodeRunOutcome
@@ -194,7 +195,11 @@ await events.subscribe(events.source.file.watch(["inbox/*.txt"], changes=["creat
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda state: len(state.subscriptions) == 2
+                predicate=lambda state: sum(
+                    item.subscription.origin is EventSubscriptionOrigin.AGENT
+                    for item in state.subscriptions
+                )
+                == 2
                 and bool(state.code_run_ends),
                 what="both subscriptions to register",
             )
