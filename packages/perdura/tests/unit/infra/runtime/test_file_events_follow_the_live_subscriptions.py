@@ -104,22 +104,21 @@ async def test_only_active_file_subscriptions_are_watched(tmp_path: Path) -> Non
         ),
         second,
     )
-    assert await _names(store) == ["first", "second"]
+    watched = ["first", f"{RUNTIME_INSTRUCTION_WATCH_ID_PREFIX}agents", "second"]
+    assert await _names(store) == watched
     newest = (await store.read(file_events)).last_place
     for harmed in ("first", "hook", "timer", "second"):
         with damaged_store_rows(
             tmp_path / "domain.db", SUBSCRIPTION.name, keys=(harmed,)
         ):
-            assert await _names(store) == [
-                name for name in ("first", "second") if name != harmed
-            ]
+            assert await _names(store) == [name for name in watched if name != harmed]
             assert (await store.read(file_events)).last_place == newest
             assert ("deploys", "hook") in (
                 await store.read(webhook_subscriptions)
             ) or harmed == "hook"
     assert await store.read(webhook_subscriptions) == {("deploys", "hook")}
     await store.step(lambda tx: tx.put(first.model_copy(update={"cancelled": True})))
-    assert await _names(store) == ["second"]
+    assert await _names(store) == watched[1:]
     await store.log.close()
 
 

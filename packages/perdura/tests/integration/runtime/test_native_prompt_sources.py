@@ -30,6 +30,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
+from helpers.native_inference_inputs import native_input_facts
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     ProviderRefusal,
@@ -39,6 +40,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from helpers.told_firing import ToldFiring
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
@@ -118,6 +120,38 @@ def _value(state: ContextView) -> object:
     assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
     assert settled.value_excerpt is not None
     return literal_eval(settled.value_excerpt)
+
+
+async def test_a_workspace_instruction_change_wakes_the_waiting_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with (
+        scripted_inference(
+            tmp_path, monkeypatch, ("Waiting.", "Read.", "Updated.")
+        ) as inference,
+        open_lane_host(tmp_path) as host,
+    ):
+        context = await permitted_workspace_context(host)
+        rules = context_workspace_root(tmp_path, ContextId(context)) / "AGENTS.md"
+        await converse(host, context, "Wait for the instructions.")
+        for count, text in enumerate(("Use kroner.", "Use yen."), start=2):
+            rules.write_text(text)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view, count=count: len(view.inference_facts) >= count
+                and view.active_inference is None,
+                what="the Agent to answer the file change",
+            )
+            assert text in "".join(_last(inference))
+        changes = [
+            ToldFiring.model_validate(fact["body"]).event
+            for fact in native_input_facts(inference, kinds={"event.fired"})
+        ]
+        assert [(change["path"], change["change"]) for change in changes] == [
+            ("AGENTS.md", "created"),
+            ("AGENTS.md", "modified"),
+        ]
 
 
 async def test_an_edited_instruction_file_is_in_the_next_request(

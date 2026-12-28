@@ -946,6 +946,14 @@ class FileWatchAuthority:
             instance_id=LOCAL_INSTANCE_ID, bindings=tuple(bindings)
         )
 
+    def workspace_source(self, context_id: ContextId) -> FilesystemWatchSource:
+        """The directory the Host provisioned for a workspace's instructions."""
+        root = self.directories.roots(context_id).workspace
+        identity = self._sources().object_at(root.resolve()).identity
+        return FilesystemWatchSource(
+            identity=identity, requested_identity=identity, aliases=()
+        )
+
     def _resource(
         self,
         lease: FilesystemDirectoryPort,

@@ -24,20 +24,27 @@ from anyio.abc import TaskGroup, TaskStatus
 from anyio.lowlevel import checkpoint
 from loguru import logger
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.workdir import AGENT_INSTRUCTIONS_FILENAME
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
+    REGISTER_EVENT_SUBSCRIPTION,
+    EventSubscription,
+    EventSubscriptionOrigin,
     FileChangeKind,
     FileEventSource,
     FileEventValue,
     RecordExternalEventFire,
+    RegisterEventSubscription,
     SubscriptionId,
+    registered_subscription_id,
 )
 from perdura.abi.plugin.permission import (
     PermissionDeniedError,
     PermissionUnavailableError,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.refused_inputs import RefusedInputKind, RefusedInputs
 from perdura.app.source_retries import SourceRetries
@@ -1160,9 +1167,7 @@ class _Binding:
     ) -> Mapping[SubscriptionId, _AgentTarget]:
         """The Agent's active file Events, re-derived on a change.
 
-        Agent Event ownership lasts for the Context, even after the Run that
-        registered one settles. Historical default instruction watches are
-        excluded by the active-source key.
+        A watch lasts for the Context, even after the code that registered it settles.
         """
 
         if self._agent_targets_seen == events.active:
@@ -2817,6 +2822,7 @@ class EventSourceBindingRuntime:
                 "EventSourceBindingRuntime.start: binding already exists; "
                 f"context_id={context_id!r}"
             )
+        await self._watch_instructions(context_id)
         binding = _Binding(
             context_id=context_id,
             runtime=self._runtime,
@@ -2829,6 +2835,41 @@ class EventSourceBindingRuntime:
         )
         self._bindings[context_id] = binding
         await task_group.start(self._run, binding)
+
+    async def _watch_instructions(self, context_id: ContextId) -> None:
+        events = await self._runtime.read(context_id, file_events)
+        if events.now.record.layer is not AgentRole.WORKSPACE or any(
+            record.subscription.origin is EventSubscriptionOrigin.RUNTIME
+            for record in events.active
+        ):
+            return
+        command_id = CommandId(
+            derive_intent_digest("workspace-instructions", context_id)
+        )
+        subscription = EventSubscription(
+            subscription_id=registered_subscription_id(str(command_id)),
+            owner_context_id=context_id,
+            origin=EventSubscriptionOrigin.RUNTIME,
+            source=FileEventSource(
+                paths=(AGENT_INSTRUCTIONS_FILENAME,),
+                changes=(FileChangeKind.CREATED, FileChangeKind.MODIFIED),
+                recursive=False,
+            ),
+            filesystem_source=self._file_sources.workspace_source(context_id),
+        )
+        await self._runtime.submit(
+            context_id,
+            Command(
+                command_id=command_id,
+                name=REGISTER_EVENT_SUBSCRIPTION,
+                data=RegisterEventSubscription(
+                    subscription=subscription,
+                    event_message_id=derive_message_id(command_id, 0),
+                    occurred_at=self._runtime.command_time(),
+                ),
+            ),
+            deadline=self._runtime.new_deadline(),
+        )
 
     async def reconcile(self, context_id: ContextId) -> None:
         binding = self._bindings.get(context_id)

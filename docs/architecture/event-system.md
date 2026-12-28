@@ -88,10 +88,10 @@ are removed. A webhook firing's `event.fired`
 item states the authority `external`.
 
 Every inference reads `AGENTS.md` as it is at the start of that inference. A
-change of the file alone wakes nobody. Retained records of Runtime-origin
-default instruction watches remain readable in upgraded Contexts and cannot
-acquire a watcher. An Agent can explicitly subscribe to an instruction file
-through the normal file Event authority.
+workspace has a Runtime subscription to creation and modification of its
+`AGENTS.md`. A change, including one the Agent made, wakes the workspace
+Agent with the path and the kind of change. An Agent can also explicitly
+subscribe to an instruction file through the normal file Event authority.
 
 Explicit file Events are reconciled at filesystem moments: an inference starting
 or ending, Agent code settling, a file subscription registered or withdrawn,
@@ -350,8 +350,7 @@ one an Agent's `events.subscribe` registered and `runtime` for one the runtime
 registered for a Context. Upgraded stores can retain former default instruction
 watch records. A row of `events.list_subscriptions()` carries its origin. The
 Agent's cancel refuses a `runtime` subscription as
-`RuntimeSubscriptionNotCancellable`. The historical default instruction record
-remains in the Context history without an active watcher. Every subscription records its origin explicitly;
+`RuntimeSubscriptionNotCancellable`. Every subscription records its origin explicitly;
 a missing origin is refused rather than inferred from its identifier.
 
 Public and Dashboard event subscription reads project this same typed `origin`.

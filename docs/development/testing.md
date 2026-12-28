@@ -99,7 +99,7 @@ The sandbox exposes `PersistentShell`, `build_system_namespace`, `bind_top_level
 `normalize_vfs_error`, `stderr_text` and `filesystem_proposal_veto` for component
 execution and refusal observations. `generation_tables` returns a storage
 generation's table names. File Event tests register explicit subscriptions;
-old default instruction watch records are tested as retained history.
+the Runtime's instruction watch is exercised by editing the workspace file.
 
 Host and CLI projections use `prompt_composition_view` and
 `build_trajectory_files`. HTTP lifecycle callers use `BudgetTrackingServer` and

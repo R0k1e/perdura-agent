@@ -289,7 +289,7 @@ async def test_an_unchanged_advance_and_one_notification_cost_the_same_at_any_hi
 
 
 @pytest.mark.anyio
-async def test_a_retained_default_instruction_watch_stays_retired(
+async def test_a_retained_default_instruction_watch_fires_alongside_an_explicit_watch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path.resolve()
@@ -311,8 +311,13 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         await runtime.settled()
         instructions.write_text("Revised instructions.\n")
         await _after_code_ran(bindings, runtime)
-        assert watchers.asked == []
-        assert runtime.submitted == []
+        await watchers.started(1)
+        change = (
+            str(retained.subscription.subscription_id),
+            "AGENTS.md",
+            FileChangeKind.MODIFIED,
+        )
+        assert _fires(runtime.submitted) == [change]
 
         # The same path still works for a separately authorized Agent Event.
         explicit = _subscription(run_id, root=root).model_copy(
@@ -327,10 +332,12 @@ async def test_a_retained_default_instruction_watch_stays_retired(
         instructions.write_text("Explicitly observed instruction change.\n")
         await _after_code_ran(bindings, runtime)
         assert _fires(runtime.submitted) == [
-            (str(explicit.subscription_id), "AGENTS.md", FileChangeKind.MODIFIED)
+            change,
+            change,
+            (str(explicit.subscription_id), "AGENTS.md", FileChangeKind.MODIFIED),
         ]
         held = await runtime.subscription(retained.subscription.subscription_id)
-        assert held == retained
+        assert held.fire_count == retained.fire_count + 2
         await _closed(bindings, runtime)
 
 

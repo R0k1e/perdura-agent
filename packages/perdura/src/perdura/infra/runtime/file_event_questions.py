@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from perdura.abi.execution.sandbox_policy import RequestFlags
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.events import (
-    RUNTIME_INSTRUCTION_WATCH_ID_PREFIX,
-    EventSubscriptionOrigin,
     FileEventSource,
     FileEventValue,
     SubscriptionId,
@@ -69,12 +67,6 @@ def watched_root(record: EventSubscriptionRecord) -> RootKey | None:
 
     source = record.subscription.source
     if record.status.value != "active" or not isinstance(source, FileEventSource):
-        return None
-    # Runtime-generated instruction watches survive as historical records only.
-    # An Agent may still explicitly subscribe to the same path.
-    if record.subscription.origin is EventSubscriptionOrigin.RUNTIME and str(
-        record.subscription.subscription_id
-    ).startswith(RUNTIME_INSTRUCTION_WATCH_ID_PREFIX):
         return None
     return (source.root, source.directory)
 
