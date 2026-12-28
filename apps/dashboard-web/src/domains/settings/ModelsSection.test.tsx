@@ -47,10 +47,11 @@ vi.mock("@/app/providers", () => ({
   }),
 }));
 
+const pushFailureNotice = vi.hoisted(() => vi.fn());
 vi.mock("@/app/noticeStore", () => ({
   useNoticeStore: () => ({
     pushNotice: vi.fn(),
-    pushFailureNotice: vi.fn(),
+    pushFailureNotice,
   }),
 }));
 
@@ -501,8 +502,13 @@ describe("ModelsSection detail head", () => {
 });
 
 describe("ModelsSection default model by scope", () => {
-  it("keeps the picker for a Context scope and saves only the default", async () => {
-    const save = vi.fn(async (_patch: ScopedSettingsPatch): Promise<void> => undefined);
+  it.each([false, true])("reports a refused default model save after navigation (%s)", async (refuse) => {
+    const failure = new Error("refused");
+    let finish!: () => void;
+    const save = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => refuse ? reject(failure) : resolve();
+    }));
+    pushFailureNotice.mockClear();
     const settings = documentWith([entry("a"), entry("b")], "a");
     for (const field of settings.fields) {
       if (field.key === "models.models") field.supported_scopes = ["instance"];
@@ -521,6 +527,9 @@ describe("ModelsSection default model by scope", () => {
       });
       expect(save).toHaveBeenCalledWith({ models: { default_model_id: "b" } });
     } finally { await view.unmount(); }
+    await act(async () => finish());
+    if (refuse) expect(pushFailureNotice).toHaveBeenCalledWith(expect.any(String), failure);
+    else expect(pushFailureNotice).not.toHaveBeenCalled();
   });
 
   it("states the effective default as text, not a picker, when read only", async () => {

@@ -31,7 +31,10 @@ export function SettingsDraftRecovery({ failure, holdsDraft = true, onRetry, onR
  * change leaves it there and the note states the failure. The next change is a
  * new attempt, sent past the failure the save queue holds.
  */
-export function useImmediateSettingsSave(onSave: (patch: ScopedSettingsPatch) => Promise<void> | void): { save: (patch: ScopedSettingsPatch) => void; note: ReactNode } {
+export function useImmediateSettingsSave(
+  onSave: (patch: ScopedSettingsPatch) => Promise<void> | void,
+  onFailure?: (failure: unknown) => void,
+): { save: (patch: ScopedSettingsPatch) => void; note: ReactNode } {
   const recovery = useSettingsDraftRecovery();
   const [failed, setFailed] = useState<{ patch: ScopedSettingsPatch; failure: unknown } | null>(null);
   async function attempt(patch: ScopedSettingsPatch) {
@@ -40,6 +43,7 @@ export function useImmediateSettingsSave(onSave: (patch: ScopedSettingsPatch) =>
       await send(patch);
       setFailed(null);
     } catch (failure) {
+      onFailure?.(failure);
       // A change queued behind the failed one is refused with it; a retry sends both.
       setFailed((current) => ({ patch: current !== null && current.failure === failure ? mergePatches(current.patch, patch) : patch, failure }));
     }

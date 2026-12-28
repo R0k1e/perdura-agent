@@ -159,7 +159,9 @@ export function ModelsSection({
   const latestCanonical = useRef({ document: scopedSettingsDocument, draft: canonical });
   latestCanonical.current = { document: scopedSettingsDocument, draft: canonical };
   const recovery = useSettingsDraftRecovery();
-  const scopedModelSave = useImmediateSettingsSave(onSaveScopedSettings);
+  const scopedModelSave = useImmediateSettingsSave(onSaveScopedSettings, (error) => {
+    pushFailureNotice(t("settings.modelsSection.saveDefaultFailed"), error);
+  });
   const [saveFailure, setSaveFailure] = useState<unknown>(null);
   const saveIntent = useRef(onSaveScopedSettings);
   const modelEdits = useRef({ version: 0, saved: 0 });
