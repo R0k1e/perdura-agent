@@ -15,6 +15,7 @@ from perdura.contracts.dashboard.backend import (
     RemoteAccessReasonKind,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from returns.result import Failure, Result, Success
 from transitions import Machine
 
 from .command import (
@@ -46,6 +47,14 @@ class TailscaleFunnelStatus(BaseModel):
     host: str | None = None
     conflicting_targets: tuple[str, ...] = ()
     public_conflict: bool = False
+
+    @property
+    def mapping(self) -> FunnelMapping:
+        if self.enabled:
+            return FunnelMapping.OPEN
+        if self.public_conflict:
+            return FunnelMapping.UNKNOWN
+        return FunnelMapping.CLOSED
 
     @property
     def dashboard_url(self) -> str | None:
@@ -233,6 +242,13 @@ async def probe_funnel_origin(url: str) -> bool:
     return response.is_success
 
 
+def _status_unavailable(stderr: str) -> RemoteAccessReason:
+    return RemoteAccessReason(
+        kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+        detail=stderr.strip() or None,
+    )
+
+
 class TailscaleFunnelController:
     """Owns one exact HTTPS Funnel mapping without mirroring Tailscale state."""
 
@@ -261,18 +277,24 @@ class TailscaleFunnelController:
     def _authorization_url_from_output(self, stdout: str, stderr: str) -> str | None:
         return extract_tailscale_authorization_url(f"{stdout}\n{stderr}")
 
-    def _record_command_failure(
+    async def _record_command_failure(
         self,
         *,
         returncode: int,
         stdout: str,
         stderr: str,
     ) -> TailscaleFunnelState:
+        observation = await self._read_status()
+        mapping = (
+            observation.unwrap().mapping
+            if isinstance(observation, Success)
+            else FunnelMapping.UNKNOWN
+        )
         authorization_url = self._authorization_url_from_output(stdout, stderr)
         if authorization_url is not None:
             self._lifecycle.mark("approval-required")
             self._state = TailscaleFunnelState(
-                mapping=FunnelMapping.UNKNOWN, authorization_url=authorization_url
+                mapping=mapping, authorization_url=authorization_url
             )
             return self._state
         self._lifecycle.mark("failed")
@@ -283,7 +305,7 @@ class TailscaleFunnelController:
             f"stdout={stdout!r} stderr={stderr!r}"
         )
         self._state = TailscaleFunnelState(
-            mapping=FunnelMapping.UNKNOWN,
+            mapping=mapping,
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
                 detail=stderr.strip() or None,
@@ -295,48 +317,47 @@ class TailscaleFunnelController:
         async with self._observation_lock:
             return await self._refresh()
 
-    def _unconfirmed(self, stderr: str) -> TailscaleFunnelState:
-        self._lifecycle.mark("unavailable")
-        self._state = TailscaleFunnelState(
-            mapping=FunnelMapping.UNKNOWN,
-            authorization_url=self._state.authorization_url,
-            failure=RemoteAccessReason(
-                kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
-                detail=stderr.strip() or None,
-            ),
-        )
-        return self._state
-
-    async def _refresh(self) -> TailscaleFunnelState:
+    async def _read_status(self) -> Result[TailscaleFunnelStatus, RemoteAccessReason]:
         returncode, stdout, stderr = await self._command_runner(
             ("tailscale", "funnel", "status", "--json")
         )
         if returncode != 0:
-            return self._unconfirmed(stderr)
+            return Failure(_status_unavailable(stderr))
         try:
             payload = json.loads(stdout)
             if not isinstance(payload, Mapping):
                 raise ValueError
-            status = parse_funnel_status(payload, self._target)
+            return Success(parse_funnel_status(payload, self._target))
         except ValueError as exc:
-            self._lifecycle.mark("failed")
-            self._state = TailscaleFunnelState(
-                mapping=FunnelMapping.UNKNOWN,
-                authorization_url=self._state.authorization_url,
-                failure=RemoteAccessReason(
+            return Failure(
+                RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
                     detail=str(exc) or None,
-                ),
+                )
             )
-            return self._state
+
+    def _unconfirmed(self, failure: RemoteAccessReason) -> TailscaleFunnelState:
+        self._lifecycle.mark(
+            "failed"
+            if failure.kind is RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED
+            else "unavailable"
+        )
+        self._state = TailscaleFunnelState(
+            mapping=FunnelMapping.UNKNOWN,
+            authorization_url=self._state.authorization_url,
+            failure=failure,
+        )
+        return self._state
+
+    async def _refresh(self) -> TailscaleFunnelState:
+        observation = await self._read_status()
+        if isinstance(observation, Failure):
+            return self._unconfirmed(observation.failure())
+        status = observation.unwrap()
         if status.conflict:
             self._lifecycle.mark("conflict")
             self._state = TailscaleFunnelState(
-                mapping=FunnelMapping.OPEN
-                if status.enabled
-                else FunnelMapping.UNKNOWN
-                if status.public_conflict
-                else FunnelMapping.CLOSED,
+                mapping=status.mapping,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT,
                     detail=(
@@ -349,6 +370,7 @@ class TailscaleFunnelController:
         if not status.enabled or status.origin_url is None:
             self._origin_wait_started = None
             self._state = TailscaleFunnelState(
+                mapping=status.mapping,
                 authorization_url=self._state.authorization_url,
             )
             self._lifecycle.mark("disabled")
@@ -358,7 +380,7 @@ class TailscaleFunnelController:
         # Admit the configured authority so its own HTTPS readiness request can
         # reach the Host. QR publication still requires a successful probe.
         self._state = TailscaleFunnelState(
-            mapping=FunnelMapping.OPEN, remote_url=status.dashboard_url
+            mapping=status.mapping, remote_url=status.dashboard_url
         )
         if self._origin_wait_started is None:
             self._origin_wait_started = monotonic()
@@ -368,7 +390,7 @@ class TailscaleFunnelController:
             )
             self._lifecycle.mark("failed" if timed_out else "opening")
             self._state = TailscaleFunnelState(
-                mapping=FunnelMapping.OPEN,
+                mapping=status.mapping,
                 remote_url=status.dashboard_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT
@@ -378,7 +400,7 @@ class TailscaleFunnelController:
             )
             return self._state
         self._state = TailscaleFunnelState(
-            mapping=FunnelMapping.OPEN,
+            mapping=status.mapping,
             enabled=True,
             remote_url=status.dashboard_url,
         )
@@ -411,7 +433,7 @@ class TailscaleFunnelController:
             build_funnel_enable_argv(self._target)
         )
         if returncode != 0:
-            return self._record_command_failure(
+            return await self._record_command_failure(
                 returncode=returncode,
                 stdout=stdout,
                 stderr=stderr,
@@ -437,6 +459,6 @@ class TailscaleFunnelController:
             build_funnel_disable_argv(self._target)
         )
         if returncode != 0:
-            return self._unconfirmed(stderr)
+            return self._unconfirmed(_status_unavailable(stderr))
         self._state = TailscaleFunnelState()
         return await self._refresh()

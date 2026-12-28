@@ -503,7 +503,7 @@ function DashboardAccessGroup({
   const remoteEnabled = liveAccess?.phase === "enabled";
   const remoteOpening = liveAccess?.phase === "opening";
   const projectedAction = liveAccess?.primary_action ?? null;
-  const maybePublic = liveAccess !== null && liveAccess.mapping !== "closed" && !remoteEnabled;
+  const maybePublic = liveAccess !== null && liveAccess.mapping !== "closed" && !remoteEnabled && !remoteOpening;
   const scope = remoteEnabled || remoteOpening ? "remote"
     : liveAccess === null || maybePublic ? "unknown"
     : choosingRemote ? "remote" : "local";

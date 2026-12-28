@@ -215,6 +215,75 @@ fi
                 assert not attempts.exists()
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("approval", [True, False], ids=["approval", "failed"])
+@pytest.mark.parametrize(
+    ("after", "mapping"),
+    [
+        (_OFF, "closed"),
+        (_ON, "open"),
+        ("exit 1", "unknown"),
+        ("echo broken", "unknown"),
+    ],
+)
+async def test_enable_reads_the_mapping_after_an_unsuccessful_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    approval: bool,
+    after: str,
+    mapping: str,
+) -> None:
+    executable = tmp_path / "tailscale"
+    commands = tmp_path / "commands"
+    url = "https://login.tailscale.com/a/funnel"
+    detail = f"authorize at {url}" if approval else "permission denied"
+    executable.write_text(
+        f"""#!/bin/sh
+if [ "$1" = "status" ]; then
+  {_RUNNING}
+elif [ "$2" = "status" ]; then
+  echo status >> '{commands}'
+  if [ -f '{tmp_path / "attempted"}' ]; then
+    {after}
+  else
+    {_OFF}
+  fi
+else
+  echo enable >> '{commands}'
+  touch '{tmp_path / "attempted"}'
+  echo '{detail}' >&2
+  exit 1
+fi
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    app = create_test_http_app(tmp_path / "instance", dashboard_port=8765)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            base_url="http://perdura.test",
+            transport=httpx.ASGITransport(app=app),
+            headers={"Authorization": f"Bearer {http_app_token(app)}"},
+        ) as client:
+            response = await client.post(
+                "/ui-api/v1/backend/remote-access/enable",
+                headers={"Idempotency-Key": "enable", "X-Request-ID": "enable"},
+            )
+            access = response.raise_for_status().json()
+            assert access["mapping"] == mapping
+            assert commands.read_text().splitlines()[-3:] == [
+                "status",
+                "enable",
+                "status",
+            ]
+            assert access["phase"] == ("approval-required" if approval else "failed")
+            assert access["authorization_url"] == (url if approval else None)
+            assert access["primary_action"] == "enable"
+            assert access["pairing"] is None
+            if not approval:
+                assert access["reason"]["detail"] == detail
+
+
 async def _backend_access(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:

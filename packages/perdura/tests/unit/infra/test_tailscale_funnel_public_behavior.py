@@ -164,7 +164,7 @@ async def test_controller_enable_returns_funnel_authorization_url() -> None:
     state = await controller.enable()
 
     assert state == TailscaleFunnelState(
-        mapping=FunnelMapping.UNKNOWN,
+        mapping=FunnelMapping.CLOSED,
         authorization_url="https://login.tailscale.com/a/funnel",
     )
 
@@ -174,6 +174,7 @@ async def test_controller_enable_retries_after_funnel_authorization() -> None:
     responses = [
         (0, '{"Web": {}}', ""),
         (124, "", "authorize at https://login.tailscale.com/a/funnel"),
+        (0, '{"Web": {}}', ""),
         (0, '{"Web": {}}', ""),
         (0, "", ""),
         (0, _status_json(8765), ""),
