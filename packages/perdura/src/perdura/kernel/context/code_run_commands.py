@@ -96,6 +96,7 @@ from perdura.kernel.context.events.firing_rows import (
     last_judged_firing,
     pause_unreadable,
     ran_beside_a_pause,
+    record_firing_end,
     take_pending_firing,
 )
 from perdura.kernel.context.inference_commands import (
@@ -310,6 +311,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     tx.put(fact.current_projection())
     record = tx.get(CODE_RUN_RECORD, str(claim.code_run_id))
     if record is not None:
+        record_firing_end(tx, record, fact.outcome, data.occurred_at)
         tx.put(
             record.model_copy(
                 update={

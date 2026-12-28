@@ -80,6 +80,19 @@ async def test_only_the_command_of_a_timer_is_one(
         context_id = ContextId(str(made.unwrap().context_id))
         await first_turn_ends(host, str(context_id))
         await until(host, context_id, _fired_code_ended, "the end of the timer's code")
+        prefix = f"/ui-api/v1/contexts/{context_id}"
+        events = (await host.http.get(f"{prefix}/events")).json()
+        (timer,) = [row for row in events if row["source"]["kind"] == "timer"]
+        summary = timer["command_summary"]
+        assert summary["attempts"] == 1 and summary["skipped"] == 0
+        assert summary["status"] == "succeeded"
+        assert summary["fired_at"] == timer["last_fired_at"]
+        assert summary["duration_ms"] >= 0
+        activity = (
+            await host.http.get(f"{prefix}/activity", params={"filter": "events"})
+        ).json()
+        (firing,) = [row for row in activity["items"] if row["kind"] == "event_fired"]
+        assert firing["command_summary"] == summary
         folder = context_store_root(root, context_id) / "workspace"
         assert json.loads((folder / "of-the-timer.json").read_text()) is True
         refused = json.loads((folder / "of-the-agent.json").read_text())

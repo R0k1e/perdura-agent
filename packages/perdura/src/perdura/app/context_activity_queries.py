@@ -1,7 +1,7 @@
 """Bounded activity reads over authorized immutable Context facts."""
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from heapq import merge
 from itertools import islice
@@ -909,7 +909,6 @@ class _ScopedFacts:
     rows: ContextRows
     # What the page read of the log already.
     read: Mapping[MessageId, PositionedMessage]
-    commands: dict[SubscriptionId, CommandSummary | None] = field(default_factory=dict)
 
     def message(
         self, context_id: ContextId, message_id: MessageId
@@ -974,12 +973,8 @@ class _ScopedFacts:
         )
 
     def command_summary(self, event_id: SubscriptionId) -> CommandSummary | None:
-        if event_id not in self.commands:
-            record = sound_subscription(self.rows, event_id)
-            self.commands[event_id] = (
-                None if record is None else command_summary(self.rows, record)
-            )
-        return self.commands[event_id]
+        record = sound_subscription(self.rows, event_id)
+        return None if record is None else command_summary(record)
 
     def event_source_kind(
         self, message_id: MessageId, event_id: SubscriptionId

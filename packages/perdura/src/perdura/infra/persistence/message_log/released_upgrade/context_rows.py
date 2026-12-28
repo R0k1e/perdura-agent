@@ -21,6 +21,8 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
     NamespaceWriter,
 )
+from perdura.kernel.context.events.models import CommandTotals
+from perdura.kernel.context.events.released_commands import command_end
 from perdura.kernel.context.events.source_failure import (
     EVENT_SOURCE_RESTORED,
     EVENT_SOURCE_UNAVAILABLE,
@@ -407,6 +409,38 @@ def _require_all_read(connection: sqlite3.Connection, read: frozenset[str]) -> N
         )
 
 
+def _command_totals(
+    tx: ContextTransaction, calls: Mapping[MessageId, list[NativeOperationRecord]]
+) -> None:
+    totals: dict[str, CommandTotals] = {}
+    for firing in tx.all(kinds.EVENT_OCCURRENCE):
+        if firing.command_selected is None or firing.waits:
+            continue
+        key = str(firing.subscription_id)
+        prior = totals.get(key, CommandTotals())
+        commands = calls.get(firing.message_id)
+        if not commands:
+            totals[key] = prior.skipped_one()
+            continue
+        command = commands[0]
+        status, _ = command_end(command)
+        value = None if command.result is None else command.result.value
+        code = value.get("exit_code") if isinstance(value, dict) else None
+        duration = None
+        if command.started_at is not None and command.terminal_at is not None:
+            duration = (command.terminal_at - command.started_at) * 1000
+        totals[key] = prior.ended(
+            firing.occurred_at,
+            status,
+            duration,
+            code if isinstance(code, int) else None,
+        )
+    for key, total in totals.items():
+        record = tx.get(kinds.SUBSCRIPTION, key)
+        if record is not None:
+            tx.put(record.model_copy(update={"commands": total}))
+
+
 def write_context_rows(connection: sqlite3.Connection) -> None:
     """Write each record as a row, then drop the tables that held it."""
 
@@ -476,6 +510,7 @@ def write_context_rows(connection: sqlite3.Connection) -> None:
     for end in _work_ends(connection, ContextId(owner.owner_id)):
         rows.put_row(end)
     tx = ContextTransaction(SQLiteRows(connection, owner.position), owner.position)
+    _command_totals(tx, calls)
     for body in _results(connection, "result_version"):
         version = kinds.RESULT_VERSION.parse(json.dumps(body))
         store_version(tx, version, latest_version(tx, version.version.file.path))

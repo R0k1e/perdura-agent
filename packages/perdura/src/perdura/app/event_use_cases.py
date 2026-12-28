@@ -49,11 +49,12 @@ from perdura.contracts.public.events.views import (
     UnreadableContextEvent,
     WebhookEventSourceView,
 )
-from perdura.kernel.context.code_run_state import CodeRunId, CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.events.commands import (
     cancel_subscription_command,
     resume_subscription_command,
 )
+from perdura.kernel.context.events.firing_rows import firing_outcome
 from perdura.kernel.context.events.models import (
     EventSubscriptionCancelled,
     EventSubscriptionRecord,
@@ -80,7 +81,6 @@ from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CODE_RUN_CLAIM,
-    CODE_RUN_RECORD,
     CODE_RUN_SETTLEMENT,
     EVENT_OCCURRENCE,
     context_of,
@@ -166,49 +166,21 @@ def source_view(
     return event_source_view(source)
 
 
-def command_summary(
-    rows: ContextRows, record: EventSubscriptionRecord
-) -> CommandSummary | None:
-    """Count only recorded command firings, keeping their own elapsed time."""
-
-    attempts = skipped = 0
-    duration: float | None = None
-    fired_at = exit_code = status = None
-    for occurrence in occurrences(
-        rows, subscription_id=record.subscription.subscription_id
+def command_summary(record: EventSubscriptionRecord) -> CommandSummary | None:
+    totals = record.commands
+    if (
+        record.subscription.action is None
+        and not totals.attempts
+        and not totals.skipped
     ):
-        if (
-            isinstance(occurrence, StoredRowInvalid)
-            or occurrence.command_selected is None
-        ):
-            continue
-        command = released_command(rows, occurrence)
-        if command is None:
-            skipped += int(
-                not occurrence.waits
-                and rows.get(CODE_RUN_RECORD, str(occurrence.code_run_id)) is None
-            )
-            continue
-        attempts += 1
-        if command.started_at is not None and command.terminal_at is not None:
-            duration = (duration or 0.0) + (
-                command.terminal_at - command.started_at
-            ) * 1000
-        if fired_at is None:
-            fired_at = occurrence.occurred_at
-            status, _ = command_end(command)
-            value = None if command.result is None else command.result.value
-            if isinstance(value, dict) and isinstance(value.get("exit_code"), int):
-                exit_code = value["exit_code"]
-    if not attempts and not skipped:
         return None
     return CommandSummary(
-        attempts=attempts,
-        skipped=skipped,
-        duration_ms=duration,
-        fired_at=fired_at,
-        exit_code=exit_code,
-        status=status,
+        attempts=totals.attempts,
+        skipped=totals.skipped + record.missed_count,
+        duration_ms=totals.duration_ms,
+        fired_at=totals.fired_at,
+        exit_code=totals.exit_code,
+        status=totals.status,
         pause_reason=record.hold,
     )
 
@@ -246,7 +218,7 @@ def _context_events(
                 if active and not unheard
                 else EventSourceRuntimeStatus.UNAVAILABLE,
                 fire_count=record.fire_count,
-                command_summary=command_summary(rows, record),
+                command_summary=command_summary(record),
                 registered_at=record.registered_at,
                 next_fire_at=record.waits_until,
                 last_fired_at=record.last_fired_at,
@@ -259,16 +231,6 @@ def _context_events(
         )
     events.sort(key=lambda item: item.last_fired_at or item.registered_at, reverse=True)
     return events
-
-
-_CODE_RUN_OUTCOMES = {
-    CodeRunOutcome.SUCCEEDED: OperationOutcome.SUCCEEDED,
-    CodeRunOutcome.FAILED: OperationOutcome.FAILED,
-    CodeRunOutcome.CANCELLED: OperationOutcome.CANCELLED,
-    CodeRunOutcome.INTERRUPTED: OperationOutcome.OUTCOME_UNKNOWN,
-    # The handler finished by yielding a request for a separate inference.
-    CodeRunOutcome.NEEDS_DECISION: OperationOutcome.SUCCEEDED,
-}
 
 
 # A release ran one command of a subscription at a time and kept one waiting.
@@ -285,7 +247,7 @@ def _code_execution(
 
     settled = rows.get(CODE_RUN_SETTLEMENT, str(code_run_id))
     if settled is not None:
-        outcome = _CODE_RUN_OUTCOMES[settled.outcome]
+        outcome = firing_outcome(settled.outcome)
         return EventCodeExecutionView(
             phase=OperationPhase.SETTLED,
             error=None

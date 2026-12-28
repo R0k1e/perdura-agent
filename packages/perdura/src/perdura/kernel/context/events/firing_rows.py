@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 from perdura.abi.execution.done_when import evaluate_condition
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSource,
@@ -49,6 +50,8 @@ from perdura.abi.plugin.events import (
 from perdura.kernel.communication.transform import MESSAGE_PREVIEW_CHARS
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
+    CodeRunOutcome,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
     UnreadableRow,
@@ -615,6 +618,38 @@ def drop_unowned_firings(tx: ContextTransaction) -> None:
             record, owner=owner
         ):
             tx.put(firing.model_copy(update={"waits": False}))
+            if record is not None:
+                tx.put(
+                    record.model_copy(
+                        update={"commands": record.commands.skipped_one()}
+                    )
+                )
+
+
+def firing_outcome(outcome: CodeRunOutcome) -> OperationOutcome:
+    if outcome is CodeRunOutcome.INTERRUPTED:
+        return OperationOutcome.OUTCOME_UNKNOWN
+    if outcome is CodeRunOutcome.NEEDS_DECISION:
+        return OperationOutcome.SUCCEEDED
+    return OperationOutcome(outcome.value)
+
+
+def record_firing_end(
+    tx: ContextTransaction, code: CodeRunRecord, outcome: CodeRunOutcome, at: OccurredAt
+) -> None:
+    if code.subscription_id is None or code.fired_message_id is None:
+        return
+    record = sound_subscription(tx, code.subscription_id)
+    firing = tx.get(EVENT_OCCURRENCE, str(code.fired_message_id))
+    if record is None or firing is None:
+        return
+    duration = (
+        None if code.started_at is None else max(0, (at - code.started_at) * 1000)
+    )
+    totals = record.commands.ended(
+        firing.occurred_at, firing_outcome(outcome), duration
+    )
+    tx.put(record.model_copy(update={"commands": totals}))
 
 
 def firing_chain(subscription_id: SubscriptionId) -> str:

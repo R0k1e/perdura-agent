@@ -8,6 +8,7 @@ from typing import NewType
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, RequestFlags
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.events import (
     EventFunctionAction,
     EventSubscription,
@@ -234,6 +235,40 @@ class EventSourceConditionFailed(BaseModel):
     subscription_id: SubscriptionId
 
 
+class CommandTotals(BaseModel):
+    """The completed work of a subscription, ordered by firing time."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    attempts: int = 0
+    skipped: int = 0
+    duration_ms: float | None = None
+    fired_at: OccurredAt | None = None
+    status: OperationOutcome | None = None
+    exit_code: int | None = None
+
+    def ended(
+        self,
+        at: OccurredAt,
+        status: OperationOutcome | None,
+        duration_ms: float | None,
+        exit_code: int | None = None,
+    ) -> CommandTotals:
+        duration = self.duration_ms
+        if duration_ms is not None:
+            duration = (duration or 0) + duration_ms
+        latest = (
+            {"fired_at": at, "status": status, "exit_code": exit_code}
+            if self.fired_at is None or at >= self.fired_at
+            else {}
+        )
+        return self.model_copy(
+            update={"attempts": self.attempts + 1, "duration_ms": duration, **latest}
+        )
+
+    def skipped_one(self) -> CommandTotals:
+        return self.model_copy(update={"skipped": self.skipped + 1})
+
+
 class EventSubscriptionRecord(BaseModel):
     """A retained rule, its occurrence count, and why it is held, if it is."""
 
@@ -251,6 +286,9 @@ class EventSubscriptionRecord(BaseModel):
     )
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
+    commands: CommandTotals = Field(
+        default_factory=CommandTotals, exclude_if=lambda value: value == CommandTotals()
+    )
     # Timer occurrences that passed while the Host was stopped or the machine
     # slept. They never fired and used no count.
     missed_count: int = Field(default=0, ge=0)
@@ -365,6 +403,7 @@ if len(_RULED_STATUSES) != len(EventSubscriptionStatus) or frozenset(
 
 
 __all__ = [
+    "CommandTotals",
     "EventActionId",
     "EventFired",
     "EventSourceConditionFailed",
