@@ -391,9 +391,11 @@ A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other
 CodeRun.
 
-A subscription pauses after as many failed firings in a row as the no-progress
-ceiling allows (`runtime.execution.max_code_runs_without_progress`, five by
-default). A firing that could not start counts as failed. A successful firing
+An upgraded scheduled command runs one firing at a time and pauses after
+three failed firings in a row.
+Other subscriptions use the no-progress ceiling
+(`runtime.execution.max_code_runs_without_progress`, five by default).
+A firing that could not start counts as failed. A successful firing
 resets the count, whatever it printed: a watch that finds nothing for days does
 its work. A firing already running when a subscription pauses counts
 for nothing, before a resume and after it; if it leaves an unknown effect, that

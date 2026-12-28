@@ -6,7 +6,6 @@ from collections.abc import Callable
 
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.plugin.events import (
-    EventFunctionAction,
     EventSubscriptionOrigin,
 )
 from perdura.kernel.context.code_run_state import (
@@ -17,9 +16,8 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.firing_rows import last_judged_firing
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.events.occurrences import EventOccurrence
-from perdura.kernel.context.events.registration import readable_action
 from perdura.kernel.context.events.released_commands import (
-    RELEASED_COMMAND_FUNCTION,
+    is_released_command,
     last_command_error,
 )
 from perdura.kernel.context.events.subscription_reads import (
@@ -104,12 +102,8 @@ def firing_notify(
         or not _is_last_firing(rows, occurrence, record)
     ):
         return chosen
-    action = readable_action(rows, occurrence.action)
     return (
-        CodeRunNotify.ALWAYS
-        if isinstance(action, EventFunctionAction)
-        and action.name.startswith(RELEASED_COMMAND_FUNCTION)
-        else chosen
+        CodeRunNotify.ALWAYS if is_released_command(rows, occurrence.action) else chosen
     )
 
 

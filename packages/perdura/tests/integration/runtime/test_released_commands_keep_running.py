@@ -494,14 +494,18 @@ async def test_a_paused_command_stays_paused_until_it_is_resumed(
             ran = await _reached(
                 host,
                 context_id,
-                lambda view: bool(_runs(view)),
-                "the resumed command to run",
+                lambda view: bool(_runs(view))
+                and _command(view).status is not EventSubscriptionStatus.ACTIVE
+                and not view.open_code_runs,
+                "the resumed command to stop after repeated failures",
             )
-    assert _command(ran).fire_count > 15
-    # The command writes how often it ran into a file the upgrade did not keep,
-    # so it counts from 1 again; more runs may have ended since.
+    assert _command(ran).status is EventSubscriptionStatus.PAUSED
+    assert len(_runs(ran)) == 3, [
+        (end.progress.streak if end.progress else None, end.progress_limited)
+        for end in ran.code_run_ends
+    ]
     (count,) = _marks(root, "runs.txt")
-    assert int(count) >= len(_runs(ran))
+    assert int(count) == 3
 
 
 async def test_a_firing_selected_while_paused_runs_once_after_the_resume(

@@ -59,6 +59,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.registration import CANCELLED_COMMAND_ACTION
+from perdura.kernel.context.events.released_commands import RELEASED_COMMAND_FUNCTION
 from perdura.kernel.context.message_migrations import (
     CONTEXT_MESSAGE_MIGRATIONS,
     is_retired_wait_or_action,
@@ -309,7 +310,7 @@ def _command_function(subscription: _Payload) -> _Payload:
         action.get("call") if isinstance(action, dict) else None
     )
     identity = str(subscription["subscription_id"]).encode("utf-8")
-    name = f"released_command_{sha256(identity).hexdigest()[:12]}"
+    name = f"{RELEASED_COMMAND_FUNCTION}{sha256(identity).hexdigest()[:12]}"
     arguments = [repr(call.command), f"timeout={call.timeout!r}"]
     if call.env:
         arguments.append(f"env={dict(call.env)!r}")
