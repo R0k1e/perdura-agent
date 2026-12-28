@@ -6,7 +6,8 @@ package index decides that, not the advisory: an advisory may name a version
 before it is published, or never name one. A fix is a newer, stable release that
 can be installed and that the advisory does not affect. Every other advisory is
 printed as a warning, also in the job summary, and fails by itself once its fix
-is released. Nothing is ignored by hand.
+is released. The Pillow review below records the reason for accepting the
+warning while the affected operation is unused. It never suppresses a fix.
 
 pip-audit exits non-zero for two unrelated reasons: it reached a verdict and a
 dependency has a known vulnerability, or it never reached a verdict because the
@@ -168,6 +169,18 @@ class Finding:
         announced = (
             f" (announced for {', '.join(self.announced)})" if self.announced else ""
         )
+        if (
+            self.ecosystem == "Python"
+            and canonicalize_name(self.package) == "pillow"
+            and self.installed == "13.0.0"
+            and self.advisory == "CVE-2026-137940"
+        ):
+            return (
+                f"{found} has no released fix{announced}. {self.use} "
+                "Reviewed ignore: file.show decodes raster images with PIL.Image. "
+                "Perdura does not call ImageMath. Remove this review when a fixed "
+                "release is available or a code path reaches ImageMath."
+            )
         return f"{found} has no released fix{announced}. {self.use}"
 
 

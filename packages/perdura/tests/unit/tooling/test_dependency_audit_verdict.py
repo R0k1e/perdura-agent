@@ -170,6 +170,7 @@ def test_an_advisory_with_a_released_fix_fails_and_names_the_release(
     answer = _pypi({"13.0.0": True, "13.1.0": False})
 
     assert _python_status(audit, tmp_path, answer) == 1
+    assert "Reviewed ignore" not in summary.read_text()
     assert "13.1.0" in summary.read_text()
 
 
@@ -214,6 +215,9 @@ def test_an_advisory_without_a_released_fix_warns_and_passes(
     assert _PILLOW in warned
     # Perdura's one module that imports Pillow.
     assert "plugins/builtin/file/raster_image.py" in warned
+    assert "Reviewed ignore" in warned
+    assert "ImageMath" in warned
+    assert "Remove" in warned
     assert all(version in warned for version in named)
 
 

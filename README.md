@@ -24,6 +24,10 @@ waits fold into one row of the record. For a job that waits on a file instead,
 
 ## Install
 
+On an Apple silicon Mac, you can install the desktop app from the unsigned
+`Perdura_<version>_aarch64.dmg` in [GitHub Releases](https://github.com/R0k1e/perdura-agent/releases).
+Open the image and drag Perdura to Applications.
+
 On macOS or Linux, clone the source and run the installer as your ordinary
 user:
 
