@@ -60,6 +60,7 @@ from perdura.infra.diagnostics.message_log_access import (
     run_ids,
 )
 from perdura.infra.diagnostics.redaction import (
+    SecretsUnreadable,
     load_registered_secret_replacements,
     redact_text_value,
 )
@@ -247,12 +248,25 @@ def _collect_process_log(
     )
 
 
+def _values_to_mask(store_root: Path) -> tuple[tuple[str, str], ...]:
+    try:
+        return load_registered_secret_replacements(store_root)
+    except SecretsUnreadable as error:
+        raise DiagnosticBundleError(
+            code=DiagnosticBundleErrorCode.SECRETS_UNREADABLE,
+            location="bundle",
+            reason=f"No diagnosis was made. {error}",
+            context={},
+            diagnostics=None,
+        ) from error
+
+
 def _collect_installation_evidence(
     store_root: Path,
 ) -> tuple[tuple[DiagnosticBundleFile, ...], tuple[CollectorDiagnostic, ...]]:
     files: list[DiagnosticBundleFile] = []
     diagnostics: list[CollectorDiagnostic] = []
-    replacements = load_registered_secret_replacements(store_root)
+    replacements = _values_to_mask(store_root)
     for path, content_type in (
         (instance_runtime_status_path(store_root), DiagnosticContentType.JSON),
         (instance_health_report_path(store_root), DiagnosticContentType.JSON),
@@ -1528,7 +1542,7 @@ def _manifest_chunks(
 def _render_bundle_files(
     bundle: DiagnosticBundle,
 ) -> dict[str, bytes | Iterable[bytes]]:
-    replacements = load_registered_secret_replacements(
+    replacements = _values_to_mask(
         Path(bundle.export_diagnostics.selected_paths.store_root)
     )
     entries: list[DiagnosticManifestEntry] = []
