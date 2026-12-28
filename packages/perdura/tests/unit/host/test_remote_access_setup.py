@@ -134,8 +134,16 @@ async def test_daemon_diagnostics(
             TailscaleAuthenticationState.NEEDS_LOGIN,
         ),
         ({"BackendState": "Stopped"}, TailscaleAuthenticationState.NOT_RUNNING),
+        (
+            {"BackendState": "NeedsMachineAuth"},
+            TailscaleAuthenticationState.NEEDS_LOGIN,
+        ),
         ({"BackendState": "NoState"}, TailscaleAuthenticationState.NOT_RUNNING),
         ({"BackendState": "InUseOtherUser"}, TailscaleAuthenticationState.UNAVAILABLE),
+        (
+            {"BackendState": "Starting", "TailscaleIPs": []},
+            TailscaleAuthenticationState.AUTHENTICATED,
+        ),
         ({"BackendState": "Starting"}, TailscaleAuthenticationState.AUTHENTICATED),
         (
             {"BackendState": "unexpected", "TailscaleIPs": []},

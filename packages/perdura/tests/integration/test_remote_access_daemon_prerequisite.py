@@ -113,6 +113,13 @@ async def _access(root: Path) -> JsonObject:
         ),
         ("error", "error", "funnel-status-unavailable", "disable"),
         ("broken", "error", "funnel-status-malformed", "disable"),
+        (
+            "failed to connect to local Tailscale service; is Tailscale running?",
+            "Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; "
+            "not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory",
+            "daemon-not-running",
+            "setup",
+        ),
         ("stopped", "error", "daemon-not-running", "setup"),
         ("running", "error", "funnel-status-unavailable", "disable"),
         ('{"BackendState":"Stopped"}', "error", "daemon-not-running", "setup"),
@@ -137,6 +144,7 @@ case "$1" in
   *) exit 1 ;;
 esac
 case "$value" in
+  *"connect to local Tailscale"*) printf '%s\\n' "$value" >&2; exit 1 ;;
   stopped) echo "FAILED TO CONNECT TO LOCAL TAILSCALE service" >&2; exit 1 ;;
   running) echo "Failed to connect to local Tailscale which appears to be running" >&2; exit 1 ;;
   error) exit 1 ;;
