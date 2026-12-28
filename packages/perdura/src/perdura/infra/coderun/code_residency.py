@@ -309,6 +309,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     PluginName,
+    RunId,
     WorkItemId,
 )
 from perdura.primitive.object_identity import ObjectKind, is_short_object_id
@@ -1880,6 +1881,10 @@ class ContextCodeRuntimeFactory:
 
     def owns(self, context_id: ContextId, operation_id: OperationId) -> bool:
         return self.running.owns(context_id, operation_id)
+
+    async def release_run(self, context_id: ContextId, run_id: RunId) -> None:
+        for view in self.runtime.configurations.materialized_runtimes(context_id):
+            await view.driver_registry.release_run(context_id, run_id)
 
     async def release_context(self, context_id: ContextId) -> None:
         await self.running.release_context(context_id)

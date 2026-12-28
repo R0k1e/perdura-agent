@@ -117,6 +117,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
     InferencePhase,
     code_run_id_of,
+    code_run_submitter,
     ended_without_result,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -212,6 +213,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     RuntimeComponentId,
 )
 from perdura.primitive.text import clip_cell
@@ -444,6 +446,7 @@ class CodeRunHandleWork(Protocol):
         """Close every shell, browser and MCP session the Context's code opened."""
         ...
 
+    async def release_run(self, context_id: ContextId, run_id: RunId) -> None: ...
     async def release_context(self, context_id: ContextId) -> None: ...
 
 
@@ -569,6 +572,7 @@ class ContextLanes:
         self._code_value_lock = anyio.Lock()
         self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
+        self._held_runs: set[RunId] = set()
         self._code_ended = anyio.Event()
         # One of its calls or its next code at a time asks for the place.
         self._place_asked = anyio.Lock()
@@ -852,8 +856,22 @@ class ContextLanes:
                     return True
         return False
 
-    async def _reconcile(self) -> None:
+    async def _release_ended_runs(self) -> LaneWork:
+        held = self._held_runs.copy()
         work = await self._work()
+        if self._code_work is None or not held:
+            return work
+        live = {code_run_submitter(code) for code in work.submitted}
+        if work.inference is not None:
+            live.add(RunId(str(work.inference.origin.operation_id)))
+        for run_id in (held - live) & self._held_runs:
+            self._held_runs.remove(run_id)
+            with anyio.CancelScope(shield=True):
+                await self._code_work.release_run(self.context_id, run_id)
+        return work
+
+    async def _reconcile(self) -> None:
+        work = await self._release_ended_runs()
         active = work.inference
         if self._inference_dispatch is not None:
             dispatched, scope = self._inference_dispatch
@@ -1031,6 +1049,7 @@ class ContextLanes:
 
         if self._code_work is None:
             return
+        await self._release_ended_runs()
         await self._code_work.release_context(self.context_id)
         try:
             for operation in await self._read(self._left_running):
@@ -1716,6 +1735,7 @@ class ContextLanes:
                             ),
                             execute=opened,
                         )
+                        self._held_runs.add(code_run_submitter(submission))
                         self._code_running[claim.claim_id] = active
                         opening = None
                         runs.start_soon(self._run_code, active)
@@ -2300,8 +2320,15 @@ class ContextLanes:
 
         if self._released_results is not None:
             await self._released_results(self.context_id)
-        running = (await self._work()).running
+        work = await self._work()
+        running = work.running
         if running:
+            claimed = {claim.code_run_id for claim in running}
+            self._held_runs.update(
+                code_run_submitter(code)
+                for code in work.submitted
+                if code.code_run_id in claimed
+            )
             positions = read_code_run_positions(
                 context_runtime_artifacts_root(self._instance_root, self.context_id)
             )

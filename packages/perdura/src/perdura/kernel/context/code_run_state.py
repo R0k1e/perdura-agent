@@ -386,6 +386,14 @@ class CodeRunSubmission(BaseModel):
         return self
 
     @property
+    def inference_id(self) -> OperationId | None:
+        return (
+            None
+            if self.inference_origin is None
+            else self.inference_origin.operation_id
+        )
+
+    @property
     def origin(self) -> CodeRunOrigin:
         if self.maintenance:
             return CodeRunOrigin.MAINTENANCE
@@ -806,7 +814,7 @@ def code_run_source(record: CodeRunRecord) -> str:
     return str(record.inference_id or record.subscription_id or "none")
 
 
-def code_run_submitter(record: CodeRunRecord) -> RunId:
+def code_run_submitter(record: CodeRunRecord | CodeRunSubmission) -> RunId:
     """What a package reads as the Run of a call: the Inference that submitted the
     code, or the code itself without one."""
 
