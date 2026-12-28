@@ -566,9 +566,9 @@ class BackendSurfaceService:
             reason = listener_failure
             primary_action = (
                 DashboardRemoteAccessAction.ENABLE
-                if phase is DashboardRemoteAccessPhase.FAILED
+                if reason.kind is RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
                 else DashboardRemoteAccessAction.DISABLE
-                if phase is DashboardRemoteAccessPhase.OPENING
+                if phase is not DashboardRemoteAccessPhase.CONFLICT
                 else None
             )
         elif listener_state.enabled:

@@ -280,7 +280,7 @@ const WALKTHROUGH_CONTRACT: Readonly<
     hostOutput: null,
     loginHref: null,
     nextStep: true,
-    nextStepBeforeChoice: false,
+    nextStepBeforeChoice: true,
     primaryKey: "settings.backendSection.access.actions.setup",
     reasonKey: "settings.backendSection.access.reasons.daemonNotRunning",
     reasonIsFailure: false,
@@ -410,8 +410,15 @@ describe("BackendSection remote access phases", () => {
       // The next step is held back until anywhere access is chosen, unless the
       // host itself forces it open.
       expect(nextStep(container) !== null).toBe(contract.nextStepBeforeChoice);
+      if (name === "unavailable" || name === "daemon-not-running") {
+        expect(scopeOptions(container).local.getAttribute("aria-pressed")).toBe(
+          String(name === "unavailable"),
+        );
+      }
       await chooseRemote(container);
-      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("true");
+      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe(
+        String(name !== "daemon-not-running"),
+      );
       expect(nextStep(container) !== null).toBe(contract.nextStep);
 
       expect(container.querySelector(".settings-remote-guide") !== null).toBe(
@@ -458,10 +465,11 @@ describe("BackendSection remote access phases", () => {
         const neutralNotes = Array.from(
           nextStep(container)?.querySelectorAll<HTMLElement>(".settings-inline-note") ?? [],
         ).map((note) => note.textContent);
-        const failureNote = nextStep(container)?.querySelector(
-          ".failure-note__statement",
-        );
-        if (contract.reasonIsFailure) {
+        const failureNote = nextStep(container)?.querySelector(".failure-note__statement");
+        if (name === "daemon-not-running") {
+          expect(failureNote?.textContent).toBe(t("settings.backendSection.access.maybePublic"));
+          expect(neutralNotes[0]).toBe(t(contract.reasonKey));
+        } else if (contract.reasonIsFailure) {
           expect(failureNote?.textContent).toBe(t(contract.reasonKey));
           expect(neutralNotes).not.toContain(t(contract.reasonKey));
         } else {
@@ -518,6 +526,28 @@ describe("BackendSection remote access phases", () => {
     expect(failedNote?.textContent).toBe(t(WALKTHROUGH_CONTRACT.failed.reasonKey));
     expect(conflictNote?.className).toBe(failedNote?.className);
     await unmountFailed();
+  });
+
+  it.each([Locale.EN, Locale.ZH_CN])("leaves both choices open and lets the person close an unreadable Funnel in %s", async (locale) => {
+    setLocale(locale);
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS.failed.access,
+      reason: { kind: "funnel-status-unavailable" },
+      primary_action: "disable",
+    };
+    disableRemoteAccess.mockResolvedValue(accessView);
+    const { container, unmount } = await mountConnections();
+    const { local, remote } = scopeOptions(container);
+    expect(local.getAttribute("aria-pressed")).toBe("false");
+    expect(remote.getAttribute("aria-pressed")).toBe("false");
+    expect(remote.disabled).toBe(true);
+    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.maybePublic"));
+    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.localOnlyTitle"));
+    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.reasons.funnelStatusUnavailable"));
+    await act(async () => local.click());
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(enableRemoteAccess).not.toHaveBeenCalled();
+    await unmount();
   });
 
   it("offers exactly one control that turns remote access off", async () => {

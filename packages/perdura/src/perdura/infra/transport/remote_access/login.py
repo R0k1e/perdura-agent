@@ -97,16 +97,16 @@ def parse_tailscale_authentication_state(
     payload: Mapping[str, object],
 ) -> TailscaleAuthenticationState:
     backend_state = payload.get("BackendState")
-    if backend_state in {"NeedsLogin", "NeedsMachineAuth"}:
+    if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
         return TailscaleAuthenticationState.NEEDS_LOGIN
     if backend_state != "Running":
         return TailscaleAuthenticationState.UNAVAILABLE
     ips = payload.get("TailscaleIPs")
-    if (
-        not isinstance(ips, list)
-        or not ips
-        or not all(isinstance(address, str) and bool(address) for address in ips)
+    if not isinstance(ips, list) or not all(
+        isinstance(address, str) and bool(address) for address in ips
     ):
+        return TailscaleAuthenticationState.UNAVAILABLE
+    if not ips:
         return TailscaleAuthenticationState.NEEDS_LOGIN
     return TailscaleAuthenticationState.AUTHENTICATED
 

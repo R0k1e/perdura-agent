@@ -74,6 +74,61 @@ async def _read_backend_access(
     return access
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("response", "off"),
+    [
+        ("exit 1", "exit 1"),
+        ("exec sleep 30", "exit 0"),
+        ("echo broken", "exit 0"),
+        ("echo '{\"Web\": 42}'", "exit 0"),
+        ('echo \'{"AllowFunnel": "yes"}\'', "exit 0"),
+    ],
+)
+async def test_unknown_funnel_can_be_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: str, off: str
+) -> None:
+    executable = tmp_path / "tailscale"
+    attempts = tmp_path / "closed"
+    executable.write_text(
+        f"""#!/bin/sh
+if [ "$1" = "status" ]; then
+  echo '{{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}}'
+elif [ "$2" = "status" ]; then
+  {response}
+elif [ "$4" = "off" ]; then
+  echo off >> '{attempts}'
+  {off}
+else
+  exit 1
+fi
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    app = create_test_http_app(tmp_path / "instance")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            base_url="http://perdura.test",
+            transport=httpx.ASGITransport(app=app),
+            headers={"Authorization": f"Bearer {http_app_token(app)}"},
+        ) as client:
+            section = await client.get(
+                "/ui-api/v1/backend/section", params={"surface_kind": "web-browser"}
+            )
+            access = section.raise_for_status().json()["access"]
+            assert access["phase"] == "failed"
+            assert access["primary_action"] == "disable", access
+            closed = await client.post(
+                "/ui-api/v1/backend/remote-access/disable",
+                headers={"Idempotency-Key": "close", "X-Request-ID": "close"},
+            )
+            result = closed.raise_for_status().json()
+            assert result["phase"] == "failed"
+            assert result["primary_action"] == "disable"
+            assert attempts.read_text().splitlines() == ["off"]
+
+
 async def _backend_access(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> JsonObject:

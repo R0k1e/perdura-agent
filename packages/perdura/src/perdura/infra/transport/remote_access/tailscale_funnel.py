@@ -175,7 +175,13 @@ def parse_funnel_status(
     payload: Mapping[str, object],
     target: TailscaleFunnelTarget,
 ) -> TailscaleFunnelStatus:
-    web = _mapping(payload.get("Web")) or {}
+    web = _mapping(payload.get("Web", {}))
+    tcp = _mapping(payload.get("TCP", {}))
+    allow = _mapping(payload.get("AllowFunnel", {}))
+    if web is None or tcp is None or allow is None:
+        raise ValueError("Invalid Tailscale Funnel configuration")
+    if any(not isinstance(flag, bool) for flag in allow.values()):
+        raise ValueError("Invalid Tailscale Funnel authorization")
     endpoints = {key: value for key, value in web.items() if _hostname(key) is not None}
     expected = target.local_url
     conflicting_targets = {
@@ -187,8 +193,9 @@ def parse_funnel_status(
     for key, value in endpoints.items():
         if not _proxies(value):
             conflicting_targets.add(f"{key}: {json.dumps(value, sort_keys=True)}")
-    tcp = _mapping(payload.get("TCP")) or {}
-    listener = _mapping(tcp.get(str(TAILSCALE_FUNNEL_PORT))) or {}
+    listener = _mapping(tcp.get(str(TAILSCALE_FUNNEL_PORT), {}))
+    if listener is None:
+        raise ValueError("Invalid Tailscale Funnel listener")
     forward = listener.get("TCPForward")
     if isinstance(forward, str):
         conflicting_targets.add(forward)
@@ -198,7 +205,6 @@ def parse_funnel_status(
             enabled=False,
             conflicting_targets=tuple(sorted(conflicting_targets)),
         )
-    allow = _mapping(payload.get("AllowFunnel")) or {}
     for key, value in endpoints.items():
         if allow.get(key) is True and expected in _proxies(value):
             return TailscaleFunnelStatus(
@@ -275,42 +281,38 @@ class TailscaleFunnelController:
         async with self._observation_lock:
             return await self._refresh()
 
+    def _unconfirmed(self, stderr: str) -> TailscaleFunnelState:
+        self._lifecycle.mark("unavailable")
+        self._state = TailscaleFunnelState(
+            authorization_url=self._state.authorization_url,
+            failure=RemoteAccessReason(
+                kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+                detail=stderr.strip() or None,
+            ),
+        )
+        return self._state
+
     async def _refresh(self) -> TailscaleFunnelState:
         returncode, stdout, stderr = await self._command_runner(
             ("tailscale", "funnel", "status", "--json")
         )
         if returncode != 0:
-            self._lifecycle.mark("unavailable")
-            self._state = TailscaleFunnelState(
-                authorization_url=self._state.authorization_url,
-                failure=RemoteAccessReason(
-                    kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
-                    detail=stderr.strip() or None,
-                ),
-            )
-            return self._state
+            return self._unconfirmed(stderr)
         try:
             payload = json.loads(stdout)
-        except json.JSONDecodeError as exc:
+            if not isinstance(payload, Mapping):
+                raise ValueError
+            status = parse_funnel_status(payload, self._target)
+        except ValueError as exc:
             self._lifecycle.mark("failed")
             self._state = TailscaleFunnelState(
                 authorization_url=self._state.authorization_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
-                    detail=str(exc),
+                    detail=str(exc) or None,
                 ),
             )
             return self._state
-        if not isinstance(payload, Mapping):
-            self._lifecycle.mark("failed")
-            self._state = TailscaleFunnelState(
-                authorization_url=self._state.authorization_url,
-                failure=RemoteAccessReason(
-                    kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
-                ),
-            )
-            return self._state
-        status = parse_funnel_status(payload, self._target)
         if status.conflict:
             self._lifecycle.mark("conflict")
             self._state = TailscaleFunnelState(
@@ -400,20 +402,11 @@ class TailscaleFunnelController:
         current = await self._refresh()
         if self._lifecycle.state == "conflict":
             return current
-        if current.failure is not None and current.failure.kind not in {
-            RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY,
-            RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT,
-        }:
-            return current
         if not current.enabled and current.failure is None:
             return current
-        returncode, stdout, stderr = await self._command_runner(
+        returncode, _, stderr = await self._command_runner(
             build_funnel_disable_argv(self._target)
         )
         if returncode != 0:
-            return self._record_command_failure(
-                returncode=returncode,
-                stdout=stdout,
-                stderr=stderr,
-            )
+            return self._unconfirmed(stderr)
         return await self._refresh()

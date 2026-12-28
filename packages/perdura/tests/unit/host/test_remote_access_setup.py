@@ -73,6 +73,14 @@ def test_extract_tailscale_authorization_url_accepts_only_tailscale() -> None:
             {"BackendState": "unexpected", "TailscaleIPs": []},
             TailscaleAuthenticationState.UNAVAILABLE,
         ),
+        (
+            {"BackendState": [], "TailscaleIPs": []},
+            TailscaleAuthenticationState.UNAVAILABLE,
+        ),
+        (
+            {"BackendState": "Running", "TailscaleIPs": 42},
+            TailscaleAuthenticationState.UNAVAILABLE,
+        ),
     ],
 )
 def test_parse_tailscale_authentication_state(
