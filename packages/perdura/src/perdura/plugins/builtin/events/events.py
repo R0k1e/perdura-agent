@@ -399,8 +399,10 @@ class SubscribeTool(Tool):
         ),
         description=(
             "Subscribe to source, returning its EventSubscriptionHandle at once. "
-            "A firing runs action(event) in the background. While it runs, "
-            "one further firing waits and the rest skip the action. "
+            "A firing runs action(event) in the background. Only timers run "
+            "one action at a time. While it runs, one further tick waits and "
+            "the rest skip the action. Other sources run each action, including "
+            "while earlier ones wait. "
             "notify says when its end, or that of a call it leaves "
             "running, wakes you: always, on_failure or never. "
             "With action=None, each firing wakes you with the event instead. "

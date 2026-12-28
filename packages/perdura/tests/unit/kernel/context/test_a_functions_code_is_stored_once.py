@@ -3,9 +3,9 @@
 import json
 from pathlib import Path
 
-from helpers.context_store import open_context_store
+from helpers.context_store import CONTEXT, SOURCE, ContextStore, open_context_store
 from helpers.event_rows import EVENT_COMMANDS, register, whole_subscription
-from helpers.lived_context import LivedContext
+from helpers.python_values import encoded_python_value
 from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     UPDATE_EVENT_SUBSCRIPTION,
@@ -16,12 +16,17 @@ from perdura.abi.plugin.events import (
     WebhookEventSource,
     WebhookEventValue,
 )
+from perdura.kernel.context.code_run_commands import CODE_RUN_COMMANDS
+from perdura.kernel.context.code_run_definitions import SUBMIT_CODE_RUN, SubmitCodeRun
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
+    CodeRunSubmission,
+    event_code_command_id,
 )
 from perdura.kernel.context.events.firing_rows import startable_firings
 from perdura.kernel.context.rows import CONTEXT_KINDS
 from perdura.kernel.context.submitted_code import code_of
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.rows import RowReader
 from perdura.primitive.identities import MessageId, OccurredAt
 
@@ -33,10 +38,9 @@ _SECOND = EventFunctionAction(
 )
 
 
-async def _runs(context: LivedContext, watch: SubscriptionId, name: str) -> CodeRunId:
+async def _runs(store: ContextStore, watch: SubscriptionId, name: str) -> CodeRunId:
     """The subscription fires, and the code of the firing is submitted."""
 
-    store = context.store
     await store.run(
         EVENT_COMMANDS,
         RECORD_EXTERNAL_EVENT_FIRE,
@@ -57,13 +61,23 @@ async def _runs(context: LivedContext, watch: SubscriptionId, name: str) -> Code
     ((firing, _record),) = await store.read(
         lambda rows: startable_firings(rows, limit=9)
     )
-    claim = await context.runs(
-        str(firing.code_run_id),
-        code=None,
-        event_action=firing.action,
-        subscription_id=watch,
+    await store.run(
+        CODE_RUN_COMMANDS,
+        SUBMIT_CODE_RUN,
+        SubmitCodeRun(
+            message_id=MessageId(f"{name}-submitted"),
+            occurred_at=OccurredAt(21.0),
+            source=SOURCE,
+            submission=CodeRunSubmission(
+                code_run_id=firing.code_run_id,
+                context_id=CONTEXT,
+                event_action=firing.action,
+                inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                subscription_id=watch,
+            ),
+        ),
+        command_id=str(event_code_command_id(firing.message_id)),
     )
-    await context.ends(claim, awaited=False)
     return firing.code_run_id
 
 
@@ -85,8 +99,7 @@ async def test_one_row_holds_the_code_and_a_firing_keeps_its_own(
     watch = await register(
         store, "watch", WebhookEventSource(endpoint_id="hook"), action=_FIRST
     )
-    context = LivedContext(store)
-    before = [await _runs(context, watch, f"before-{number}") for number in range(3)]
+    before = [await _runs(store, watch, f"before-{number}") for number in range(3)]
     whole = await store.read(lambda rows: whole_subscription(rows, watch))
     await store.run(
         EVENT_COMMANDS,
@@ -98,7 +111,7 @@ async def test_one_row_holds_the_code_and_a_firing_keeps_its_own(
         ),
         command_id="update",
     )
-    after = await _runs(context, watch, "after")
+    after = await _runs(store, watch, "after")
 
     for text in ("the first text", "the second text"):
         held = await store.read(lambda rows, text=text: _rows_with(text, rows))

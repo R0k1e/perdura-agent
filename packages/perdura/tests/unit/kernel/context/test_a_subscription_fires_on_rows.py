@@ -288,12 +288,13 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         error=ContextCommandRefused,
         match="endpoint does not match",
     )
-    assert await _do(
-        store, RECORD_EXTERNAL_EVENT_FIRE, _arrived("one", _webhook()), "one"
-    ) == ("event.fired",)
+    for name in ("one", "two"):
+        assert await _do(
+            store, RECORD_EXTERNAL_EVENT_FIRE, _arrived(name, _webhook()), name
+        ) == ("event.fired",)
     # Its function is told of the firing, so the model is not.
     assert await _inputs(store) == []
-    (first,) = await store.read(_startable)
+    first, second = await store.read(_startable)
     submission = CodeRunSubmission(
         code_run_id=first.code_run_id,
         context_id=CONTEXT,
@@ -302,10 +303,7 @@ async def test_a_firing_waits_for_its_code_until_it_is_submitted(tmp_path) -> No
         subscription_id=_WATCH,
     )
     await store.step(lambda tx: take_pending_firing(tx, submission))
-    assert await _do(
-        store, RECORD_EXTERNAL_EVENT_FIRE, _arrived("two", _webhook()), "two"
-    ) == ("event.fired",)
-    (second,) = await store.read(_startable)
+    assert await store.read(_startable) == (second,)
 
     # Held, it keeps the firing and starts nothing; resumed, it goes on.
     await store.step(
@@ -357,25 +355,17 @@ async def test_the_firings_of_a_paused_subscription_hold_up_no_other(tmp_path) -
         tmp_path, WebhookEventSource(endpoint_id="hook"), action=_ACTION
     )
     for number in range(70):
-        watch = await register(
-            store,
-            f"watch-{number}",
-            WebhookEventSource(endpoint_id="hook"),
-            action=_ACTION,
-        )
         await _do(
             store,
             RECORD_EXTERNAL_EVENT_FIRE,
-            _arrived(f"held-{number}", _webhook()).model_copy(
-                update={"subscription_id": watch}
-            ),
+            _arrived(f"held-{number}", _webhook()),
             f"held-{number}",
         )
-        await store.step(
-            lambda tx, watch=watch: hold_subscription(
-                tx, watch, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
-            )
+    await store.step(
+        lambda tx: hold_subscription(
+            tx, _WATCH, reason=SubscriptionHoldReason.CONSECUTIVE_FAILURES
         )
+    )
     other = await register(
         store, "other", WebhookEventSource(endpoint_id="hook"), action=_ACTION
     )

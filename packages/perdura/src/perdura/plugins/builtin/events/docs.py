@@ -125,7 +125,7 @@ def get_module_docs() -> ModuleDocs:
     # read it calls a builder and expects something to happen.
     prompt_summary = (
         "events.subscribe(source, action) runs your async def action(event) at "
-        "each firing of a timer, file watch, webhook or WorkItem source, as its "
+        "each firing of a timer, message, file watch, webhook or WorkItem source, as its "
         "own background run; with no action, each firing wakes you instead. "
         "The events.source.* builders only describe; events.subscribe "
         "registers. await man('events') states what each choice costs."
@@ -150,6 +150,9 @@ def get_module_docs() -> ModuleDocs:
             "costs no inference unless it wakes you.",
             f"With action=None, a timer {_TIMER_WAKES}; a file watch, a "
             f"webhook or a WorkItem source {_EDGE_WAKES}.",
+            "Only a timer runs one action at a time. One tick can wait behind "
+            "it and later ticks skip the action while that slot is full. Other "
+            "sources run every action, subject to the limit on running code.",
             "Completing a WorkItem cancels no subscription.",
             "A subscription whose firings keep failing to make progress pauses: "
             "it stops firing until subscription.resume(). So does one whose "
@@ -184,7 +187,9 @@ def get_timer_module_docs() -> ModuleDocs:
         "at and after fire once; every and cron fire until cancelled, or at most "
         "max_fires times when given, and the item of the last firing carries "
         "subscription_ended: True. A "
-        "subscription you cancel ends without it. A firing whose time passed while the computer slept "
+        "subscription you cancel ends without it. While its action runs, one "
+        "tick waits and later ticks skip the action until that slot is free. "
+        "A firing whose time passed while the computer slept "
         "or the Host was stopped is not run late: await man('event.timer_missed')."
     )
     return ModuleDocs(prompt_summary="", info_doc=info_doc)

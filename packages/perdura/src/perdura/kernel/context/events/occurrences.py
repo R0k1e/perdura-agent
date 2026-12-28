@@ -13,6 +13,7 @@ from perdura.abi.plugin.events import (
     FileEventValue,
     MessageEventValue,
     SubscriptionId,
+    TimerEventValue,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
@@ -61,6 +62,12 @@ class EventOccurrence(BaseModel):
     refused: SourceRefusal | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @property
+    def serial(self) -> bool:
+        """A timer tick waits for the preceding action of its subscription."""
+
+        return isinstance(self.source, TimerEventValue)
 
     @property
     def code_run_id(self) -> CodeRunId:

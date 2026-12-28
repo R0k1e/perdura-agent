@@ -286,12 +286,8 @@ async def test_submitted_code_that_has_not_begun_waits_again(
         if isinstance(one.firing, EventOccurrence)
         and one.firing.subscription_id == _DAMAGED
     ]
-    assert waiting == [_FIRED]
+    assert waiting == [_FIRED, MessageId("first-again")]
     assert await _submits_its_firing(store, 33.0) == submitted
-    later = await store.read(lambda rows: rows.get(EVENT_OCCURRENCE, "first-again"))
-    assert later is not None and later.waits
-    with pytest.raises(EventFiringDispatchRefused):
-        await _submit(store, _firing_code(later), 34.0)
 
 
 @pytest.mark.parametrize("change", ("begun", "asked to stop"))
@@ -478,7 +474,7 @@ async def test_a_damaged_subscription_stops_only_itself(
         # Nothing of it waits any more, and it can be registered once more.
         assert [
             item.record.subscription.subscription_id for item in await _startable(store)
-        ] == _SOUND
+        ] == [*_SOUND, _SOUND[0]]
         source = WebhookEventSource(endpoint_id="hook")
         await register(store, "first-again", source, action=_ACTION["first"])
         listed = (await events.list_events(call, CONTEXT)).unwrap()

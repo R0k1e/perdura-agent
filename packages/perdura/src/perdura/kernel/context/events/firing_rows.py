@@ -182,6 +182,7 @@ def _fire(
     timer_due_at: OccurredAt | None = None,
     last_firing: bool = False,
     claimed_input: MessageId | None = None,
+    skip_action: bool = False,
 ) -> None:
     """Count one firing and give it to the function, or else to the model."""
 
@@ -204,10 +205,7 @@ def _fire(
         source=value,
         action=record.subscription.action,
     )
-    waits = occurrence.runs_for(counted, owner=owner) and not any(
-        pending.subscription_id == subscription_id
-        for pending in tx.where(EVENT_OCCURRENCE, *EVENT_OCCURRENCE.unfinished)
-    )
+    waits = not skip_action and occurrence.runs_for(counted, owner=owner)
     tx.put(occurrence.model_copy(update={"waits": waits}))
     fired = EventFired(
         subscription_id=subscription_id,
@@ -241,6 +239,10 @@ def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:
         and within_max_fires(source, FireOrdinal(ordinal + 1))
         else None
     )
+    skip_action = any(
+        pending.subscription_id == record.subscription.subscription_id
+        for pending in tx.where(EVENT_OCCURRENCE, *EVENT_OCCURRENCE.unfinished)
+    )
     _fire(
         tx,
         record.model_copy(update={"due_at": next_due}),
@@ -254,6 +256,7 @@ def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:
         source=event_source(),
         timer_due_at=next_due if isinstance(source, TimerCronSource) else None,
         last_firing=next_due is None,
+        skip_action=skip_action,
     )
 
 
@@ -440,13 +443,11 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
                     records[identity] = sound_subscription(rows, identity)
                 record = records[identity]
                 runs = firing.runs_for(record, owner=owner)
-            if (
-                record is not None
-                and runs
-                and record.hold is None
-                and record.subscription.subscription_id not in busy
-            ):
-                busy.add(record.subscription.subscription_id)
+            if record is not None and runs and record.hold is None:
+                if isinstance(firing, EventOccurrence) and firing.serial:
+                    if firing.subscription_id in busy:
+                        continue
+                    busy.add(firing.subscription_id)
                 yield WaitingFiring(firing, record)
 
 
@@ -504,7 +505,10 @@ def take_pending_firing(
             and not tx.context.paused
             and (record := sound_subscription(tx, firing.subscription_id)) is not None
             and record.hold is None
-            and firing.subscription_id not in _busy_subscriptions(tx)
+            and (
+                not firing.serial
+                or firing.subscription_id not in _busy_subscriptions(tx)
+            )
         ):
             tx.put(firing.model_copy(update={"waits": False}))
             return firing.message_id
