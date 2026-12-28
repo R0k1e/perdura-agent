@@ -34,6 +34,7 @@ from perdura.abi.plugin.endpoint import (
     email_endpoint_id,
     im_session_endpoint_id,
     im_setup_person_endpoint_id,
+    parse_endpoint_id,
 )
 from perdura.abi.plugin.gateway import IMDiscoveredSession, gateway_profile_id
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
@@ -238,6 +239,23 @@ class RunCommunicationOperations:
             level=level,
         )
 
+    def _require_reply_reaches_its_author(self, intent: ChannelSendIntent) -> None:
+        if not intent.reply_to_message_id:
+            return
+        answered = message_by_id(
+            self.context.snapshot().communication,
+            MessageId(intent.reply_to_message_id),
+        )
+        if answered is None:
+            return
+        author = parse_endpoint_id(answered.sender_endpoint_id)
+        if author is not None and author.kind is EndpointKind.EMAIL:
+            raise ValueError(
+                "This message came by mail, and a reply here would not reach "
+                f"{author.mailbox_address}: nothing was sent. Open the mail as its "
+                "text says and await message.reply(body=...) on it"
+            )
+
     async def prepare_channel(
         self, operation: ChannelOperation, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
@@ -298,6 +316,7 @@ class RunCommunicationOperations:
             )
         if operation is ChannelOperation.SEND:
             intent = ChannelSendIntent.model_validate(arguments)
+            self._require_reply_reaches_its_author(intent)
             requirements, ownership, targets, members = await self.channel_requirements(
                 ctx, intent.channel_id, PermissionLevel.READ_WRITE
             )
