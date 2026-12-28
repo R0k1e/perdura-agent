@@ -151,6 +151,13 @@ async def _payloads_of_a_run_with(
         )
         (ended,) = state.code_run_ends
         assert ended.outcome.value == "succeeded", ended.traceback
+        (told,) = (
+            json.loads(message["content"])
+            for payload in inference.received_payloads
+            for message in payload["messages"]
+            if message["role"] == "tool"
+        )
+        assert told["outcome"] == "succeeded", told
     return inference.received_payloads
 
 

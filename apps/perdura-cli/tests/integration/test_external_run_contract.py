@@ -58,7 +58,25 @@ pytestmark = pytest.mark.usefixtures("dashboard_release_input")
 
 # The locked stdout contract fields: the one result.
 _CONTRACT_RESULT_KEYS = frozenset(
-    {"context_id", "outcome", "answer", "error", "question", "remaining"}
+    {
+        "context_id",
+        "outcome",
+        "answer",
+        "error",
+        "question",
+        "remaining",
+        "summary",
+        "missing_delegates",
+        "own_usage",
+        "usage",
+        "model_calls",
+        "own_code_run_count",
+        "code_run_count",
+        "duration_ms",
+        "active_duration_ms",
+        "retry_count",
+        "changed_files",
+    }
 )
 
 # The scripted model reply: one code call that writes its report and returns.
@@ -107,7 +125,7 @@ def _assert_contract_payload(stdout: str) -> dict[str, object]:
 
     payload = json.loads(stdout)
     assert isinstance(payload, dict)
-    assert _CONTRACT_RESULT_KEYS <= payload.keys()
+    assert set(payload) == _CONTRACT_RESULT_KEYS
     assert (payload["outcome"], payload["answer"]) == ("completed", "4"), payload
     assert payload["error"] is None
     assert payload["question"] is None

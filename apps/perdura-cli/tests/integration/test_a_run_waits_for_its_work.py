@@ -72,6 +72,17 @@ _RESULT_KEYS = {
     "error",
     "question",
     "remaining",
+    "summary",
+    "missing_delegates",
+    "own_usage",
+    "usage",
+    "model_calls",
+    "own_code_run_count",
+    "code_run_count",
+    "duration_ms",
+    "active_duration_ms",
+    "retry_count",
+    "changed_files",
 }
 _ASK = (
     "asked = [{'requirements': [{'object': {'kind': 'plugin_binding', "
@@ -153,7 +164,7 @@ class _Cli:
                 status = await process.wait()
         assert received["stdout"], received["stderr"].decode("utf-8")[-4000:]
         result = json.loads(received["stdout"])
-        assert _RESULT_KEYS <= result.keys()
+        assert set(result) == _RESULT_KEYS
         return status, result
 
 

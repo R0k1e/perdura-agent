@@ -767,17 +767,17 @@ async def test_a_paste_stays_visible_at_its_first_maintenance(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("case", ["paste", "result", "several"])
+@pytest.mark.parametrize("case", ["paste", "result", "requested", "several"])
 async def test_maintenance_shows_every_entry_it_retires(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pasted = "Pasted log line.\n" * 800
-    messages = [pasted] if case != "result" else ["Read the log"]
+    messages = [pasted] if case not in {"result", "requested"} else ["Read the log"]
     if case == "several":
         messages.extend(f"More {i}: " + pasted for i in range(3))
     turns = ["Noted."] * len(messages)
-    if case == "result":
+    if case in {"result", "requested"}:
         turns.insert(0, code_tool_turn("Read.", "print('result line. ' * 1200)"))
     with UnmeasuredInferenceServer((*turns, "Ready.")) as inference:
         await write_scripted_models(
@@ -797,16 +797,21 @@ async def test_maintenance_shows_every_entry_it_retires(
             before = await view_context(
                 host_server_state(host.app).services.runtime, ContextId(context)
             )
-        # The result case requests Maintenance in code. Leave room for that
+        # The requested case asks for Maintenance in code. Leave room for that
         # request so the size limit does not start an earlier publication.
-        window = 200_000 if case == "result" else 12_000
+        window = 200_000 if case == "requested" else 12_000
         await write_scripted_models(
             tmp_path,
             inference.port,
             (ScriptedModel(context_window=window, max_tokens=1024),),
         )
-        inference.load(("Published.", "Answered."))
         if case == "result":
+            # The first page retires the message and code. The settlement
+            # stays until the requested publication can show it.
+            inference.load(("Published.", "Published again.", "Answered."))
+        else:
+            inference.load(("Published.", "Answered."))
+        if case in {"result", "requested"}:
             inference.answer_when(
                 "What next?", code_tool_turn("Tidy.", "await me.maintain('tidy')")
             )
@@ -840,9 +845,11 @@ async def test_maintenance_shows_every_entry_it_retires(
             for p in inference.received_payloads
             if _MAINTENANCE in _volatile(p)
         ]
-        assert len(pages) == (2 if case == "several" else 1)
+        assert len(pages) == (2 if case in {"several", "result"} else 1)
         page = "\n".join(pages)
-        assert sum(item.maintenance for item in state.inferences) == 1
+        assert sum(item.maintenance for item in state.inferences) == (
+            2 if case == "result" else 1
+        )
         gone = [
             entry
             for entry in before.sections.tail
@@ -854,8 +861,11 @@ async def test_maintenance_shows_every_entry_it_retires(
         assert not [
             entry.id for entry in gone if f"[{entry.id} {entry.kind}]\n" not in page
         ], (len(gone), page[:300])
-        if case == "result":
-            assert any("result line. " * 50 in entry.text for entry in gone)
+        if case in {"result", "requested"}:
+            (result,) = [e for e in gone if "result line. " * 50 in e.text]
+            assert f"[{result.id} {result.kind}]\n" in pages[-1]
+            if case == "result":
+                assert f"[{result.id} {result.kind}]\n" not in pages[0]
         if case == "several":
             hidden = next(e for e in before.sections.tail if "More 0:" in e.text)
             (edit,) = state.code_run_ends

@@ -281,7 +281,18 @@ def test_connected_run_waits_for_the_result_and_accepts_composed_json_flags(
         "question": None,
         "remaining": [],
     }
-    assert {field: report[field] for field in expected} == expected
+    assert report == {
+        **expected,
+        "summary": None,
+        "missing_delegates": [],
+        "own_usage": None,
+        "usage": None,
+        "model_calls": 0,
+        "own_code_run_count": 0,
+        "duration_ms": None,
+        "active_duration_ms": 0.0,
+        "retry_count": 0,
+    }
     # The Host ended the first wait at its own limit; the run said so and waited on.
     assert len(server.waits) == 2
     (waiting,) = (json.loads(line) for line in captured.err.splitlines())
