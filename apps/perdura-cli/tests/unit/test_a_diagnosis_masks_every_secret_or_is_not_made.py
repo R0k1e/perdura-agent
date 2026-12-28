@@ -10,6 +10,7 @@ from zipfile import ZipFile
 
 import keyring
 import pytest
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from keyring import backend
 from keyring.errors import KeyringLocked
 from perdura.cli.composition.diagnostic import run_diagnose
@@ -128,3 +129,34 @@ def test_a_locked_keyring_stops_the_diagnosis(
     code, output = _diagnose(root)
     assert (code, output.exists()) == (1, False)
     assert json.loads(capsys.readouterr().err)["error_code"] == "secrets_unreadable"
+
+
+@pytest.mark.parametrize("context_id", [None, "absent"])
+def test_missing_store_after_a_binding_stops_the_diagnosis(
+    root: Path, context_id: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def bind() -> None:
+        async with open_lane_host(root) as host:
+            reply = await host.http.patch(
+                "/ui-api/v1/settings/instance/secrets/GLOBAL_TOKEN",
+                json={"decision": "bind", "value": _SECRET},
+                headers=headers("stored", "stored"),
+            )
+            assert reply.status_code == 200, reply.text
+
+    asyncio.run(bind())
+    (instance_secrets_dir(root) / "secrets.json").unlink()
+    capsys.readouterr()
+    code, output = _diagnose(root, context_id)
+    assert (code, output.exists()) == (1, False)
+    told = json.loads(capsys.readouterr().err)
+    assert told["error_code"] == "secrets_unreadable"
+    assert "missing" in told["reason"]
+    assert _SECRET not in told["reason"]
+    mask = asyncio.run(InstanceTextMask(root).now())
+    assert _SECRET not in mask("refused " + _SECRET)
+
+
+def test_no_secret_store_or_record_leaves_the_diagnosis_available(root: Path) -> None:
+    code, output = _diagnose(root)
+    assert (code, output.exists()) == (0, True)

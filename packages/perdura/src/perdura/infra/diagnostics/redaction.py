@@ -6,15 +6,23 @@ import asyncio
 import getpass
 import os
 import re
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from perdura.app.secret_reads import off_the_event_loop
-from perdura.infra.config.paths import instance_secrets_dir
+from perdura.infra.config.paths import KEYRING_INDEX_FILENAME, instance_secrets_dir
+from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.security.api_token import InstanceApiToken
-from perdura.infra.persistence.security.secrets.factory import stored_secret_values
+from perdura.infra.persistence.security.secrets.factory import (
+    LOCAL_SECRETS_FILENAME,
+    stored_secret_values,
+)
+from perdura.kernel.instance.settings_models import INSTANCE_SECRET_BINDING_SET_NAME
 
 _SECRET_ENV_FRAGMENTS = (
     "secret",
@@ -434,6 +442,29 @@ class SecretsUnreadable(RuntimeError):
     """What must be masked is not known, so no text may leave unmasked."""
 
 
+def _require_secret_store(store_root: Path) -> None:
+    """A past binding can still appear in the logs after its removal."""
+
+    directory = instance_secrets_dir(store_root)
+    if (directory / LOCAL_SECRETS_FILENAME).exists() or (
+        directory / KEYRING_INDEX_FILENAME
+    ).exists():
+        return
+    path = instance_message_log_path(store_root)
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(readonly_uri(path.resolve()), uri=True)) as connection:
+        bound = connection.execute(
+            "SELECT 1 FROM message_log WHERE name = ? LIMIT 1",
+            (INSTANCE_SECRET_BINDING_SET_NAME,),
+        ).fetchone()
+    if bound is not None:
+        raise SecretsUnreadable(
+            "The Instance recorded secrets, but the secret store is missing. "
+            "The stored secrets could not be read for masking."
+        )
+
+
 def load_registered_secret_replacements(
     store_root: Path,
 ) -> tuple[tuple[str, str], ...]:
@@ -468,9 +499,12 @@ def load_registered_secret_replacements(
         )
 
     try:
+        _require_secret_store(store_root)
         for value in stored_secret_values(instance_secrets_dir(store_root)):
             if _is_redactable_secret_value(value):
                 replacements_by_plaintext.setdefault(value, "<secret:backend>")
+    except SecretsUnreadable:
+        raise
     except Exception as error:
         raise SecretsUnreadable(
             "The stored secrets, which must be masked, could not be read "
