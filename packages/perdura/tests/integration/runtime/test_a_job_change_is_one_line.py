@@ -96,7 +96,7 @@ class ContextWritePath:
         )
 
     async def model_state(self, *, bystander: bool = False) -> str:
-        """The volatile Context segment the active Inference's prompt reads."""
+        """The current state at the start of the active Inference's tail."""
 
         context_id = self.bystander_context_id if bystander else self.context_id
         admission = self.bystander_inference if bystander else self.inference
@@ -110,7 +110,9 @@ class ContextWritePath:
             ),
         )
         assert prompt.context_segments is not None
-        return prompt.context_segments.volatile
+        state, *_ = prompt.context_segments.tail
+        assert isinstance(state, str)
+        return state
 
     async def read_by_name(self, name):
         return await self.opened.contexts.read_by_name(
