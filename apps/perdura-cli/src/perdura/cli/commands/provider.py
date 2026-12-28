@@ -420,8 +420,21 @@ def provider_test_command(
 ) -> int:
     """Validate provider credentials and model connectivity.
 
-    With neither --protocol nor --model, test the configured default model.
+    Without options, test the configured default model.
     """
+    if protocol is None and model is None:
+        supplied = [
+            "--" + name.replace("_", "-")
+            for name in context.params
+            if (source := context.get_parameter_source(name)) is not None
+            and source.name == "COMMANDLINE"
+        ]
+        if supplied:
+            return _print_error(
+                ValueError(
+                    f"provider test: {', '.join(supplied)} require --protocol and --model"
+                )
+            )
     with cli_dependencies(context).build_provider_dependencies() as dependencies:
         return run_provider_test(
             protocol=protocol,

@@ -353,6 +353,22 @@ async def test_an_operator_reads_and_manages_a_running_host_from_the_command_lin
                 assert (
                     json.loads(await commands.local("provider", "test"))["ok"] is True
                 )
+                incomplete = await commands.run(
+                    "--instance",
+                    str(instance),
+                    "provider",
+                    "test",
+                    "--model-id",
+                    "provider-test",
+                    "--api-base",
+                    "http://127.0.0.1",
+                )
+                assert incomplete.returncode == 2
+                error = json.loads(incomplete.stdout)["message"]
+                assert all(
+                    option in error
+                    for option in ("--model-id", "--api-base", "--protocol", "--model")
+                )
                 refused_provider = await commands.run(
                     "--instance",
                     str(instance),
