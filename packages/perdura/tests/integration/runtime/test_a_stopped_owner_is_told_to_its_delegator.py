@@ -377,16 +377,13 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
                 conversations = host_server_state(
                     host.app
                 ).services.runtime.conversations
-                dispatch = (
-                    ContextConversationDispatcher.dispatch_pending_context_conversation
-                )
+                release = ContextConversationDispatcher.release_admission
 
-                async def hold(
+                def keep_held(
                     self: ContextConversationDispatcher, context_id: ContextId
                 ) -> None:
-                    if context_id != parent:
-                        self.hold_admission(context_id)
-                    await dispatch(self, context_id)
+                    if context_id == parent:
+                        release(self, context_id)
 
                 if cut == "both":
                     model.answer_when(
@@ -424,8 +421,8 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
                     )
                 patch.setattr(
                     ContextConversationDispatcher,
-                    "dispatch_pending_context_conversation",
-                    hold,
+                    "release_admission",
+                    keep_held,
                 )
                 if cut == "both":
                     model.answer_when(
@@ -445,6 +442,7 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
                     assert any(
                         i.channel_id and not i.claimed_by for i in child_view.inputs
                     ), child_view.inputs
+                    conversations.hold_admission(child)
                     conversations.hold_admission(parent)
                     model.release.set()
                 else:
@@ -456,6 +454,12 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
                     "the child to be created",
                 )
                 child = _helper_of(host, parent)
+                if cut == "child":
+                    state = await view_context(
+                        host_server_state(host.app).services.runtime, child
+                    )
+                    assert not state.inferences
+                    assert not model.waiting.is_set()
                 for target in (child, parent) if cut == "both" else (child,):
                     await _until(
                         host,
