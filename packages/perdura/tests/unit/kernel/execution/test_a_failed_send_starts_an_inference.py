@@ -11,6 +11,7 @@ from helpers.conversation_rows import (
     endpoint_row,
     im_endpoint,
 )
+from helpers.damaged_rows import damaged_store_rows
 from helpers.lived_context import LivedContext, open_lived_context
 from helpers.message_sends import message_send
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -32,7 +33,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceExecution,
 )
 from perdura.kernel.context.configuration_rows import kept_configuration
-from perdura.kernel.context.rows import INPUT
+from perdura.kernel.context.rows import INPUT, MESSAGE
 from perdura.kernel.delivery.models import DeliveryError, DeliveryErrorCategory
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.syscall.commands import (
@@ -116,6 +117,40 @@ async def _input_text(context: LivedContext, admission: InferenceAdmission) -> s
     line = segments.volatile.split("[Input]\n", 1)[1].splitlines()[0]
     json.loads(line)
     return line
+
+
+async def test_older_damaged_message_does_not_hide_a_later_failure(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "context.db"
+    context = await open_lived_context(path, context_id=CONTEXT)
+    try:
+        await context.store.step(
+            lambda tx: tx.put(
+                PostedCommunicationMessage(
+                    message_id=MessageId("older"),
+                    channel_id=_ROOM,
+                    sender_endpoint_id=AGENT,
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text="Earlier"
+                    ),
+                    occurred_at=OccurredAt(context.time),
+                    attachments=(),
+                    reply_to=None,
+                    origin=None,
+                    code_run_id=CodeRunId("r_old"),
+                )
+            )
+        )
+        reader = await context.goes_on(await _fails_to_send(context))
+        await context.concludes(reader)
+        with damaged_store_rows(path, MESSAGE.name, keys=("older",)):
+            (alert,) = await context.store.read(
+                lambda rows: directory_facts(rows).alerts
+            )
+            assert alert.message_id == _REPORT
+    finally:
+        await context.close()
 
 
 async def test_a_new_send_to_the_same_chat_supersedes_the_failure(

@@ -37,7 +37,7 @@ from perdura.kernel.delivery.models import OutboundDelivery
 from perdura.kernel.delivery.notices import notice_of, refused_before_inbound
 from perdura.kernel.delivery.sends import Send, send_of
 from perdura.kernel.inbox.claims import receive_own_fact, sound_input
-from perdura.kernel.messaging.rows import RowReader, row_key
+from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
 from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SyscallEnded
 from perdura.primitive.identities import EndpointId, MessageId
 from pydantic import JsonValue
@@ -146,18 +146,19 @@ def _needs_attention(rows: RowReader, send: Send, *, owner_available: bool) -> b
     if message is None:
         return False
     recipients = set(_recipients(send.delivery))
-    for later in reversed(
-        rows.where(
-            MESSAGE, "sender", row_key(message.channel_id, message.sender_endpoint_id)
-        )
-    ):
-        if later.message_id == send.message_id:
-            break
-        if any(
-            not recipients.isdisjoint(_recipients(retry.delivery))
-            for retry in sends_of(rows, later.message_id)
-        ):
-            return False
+    page = RowPage(
+        lookup=("sender", row_key(message.channel_id, message.sender_endpoint_id)),
+        after=rows.number(MESSAGE, str(send.message_id)),
+        limit=64,
+    )
+    while later := rows.page(MESSAGE, page):
+        for _, posted in later:
+            if any(
+                not recipients.isdisjoint(_recipients(retry.delivery))
+                for retry in sends_of(rows, posted.message_id)
+            ):
+                return False
+        page = page._replace(after=later[-1][0])
     return True
 
 
