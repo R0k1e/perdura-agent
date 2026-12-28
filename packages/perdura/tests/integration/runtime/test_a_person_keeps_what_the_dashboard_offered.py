@@ -11,8 +11,11 @@ from __future__ import annotations
 import json
 from fnmatch import fnmatchcase
 from pathlib import Path
+from threading import Event
 
 import pytest
+from helpers.context_view import view_context
+from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers
@@ -26,6 +29,9 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from helpers.released_dashboard import dashboard_answers, lost_offers
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.primitive.identities import ContextId
 from pydantic import JsonValue
 
@@ -119,13 +125,113 @@ def _unexplained(lost: list[tuple[str, JsonValue]]) -> list[str]:
     )
 
 
+async def _check_watches(
+    host: LaneHost, before: dict[str, JsonValue], now: dict[str, JsonValue]
+) -> None:
+    """The Events page still shows each Host watch. Only Agent rules wake it."""
+
+    for path, page in before.items():
+        if not path.partition("?")[0].endswith(
+            ("/progress", "/receipts")
+        ) or not isinstance(page, dict):
+            continue
+        context = path.rsplit("/", 1)[0]
+        events = context + "/events"
+        view = await host.on_loop(
+            view_context,
+            host_server_state(host.app).services.runtime,
+            context.removeprefix("contexts/"),
+        )
+        original = {
+            item["event_id"]: item for item in json.loads(json.dumps(before[events]))
+        }
+        current = {
+            item["event_id"]: item for item in json.loads(json.dumps(now[events]))
+        }
+        shown = json.loads(json.dumps(now[path]))["continuation_conditions"]
+        conditions = page["continuation_conditions"]
+        assert isinstance(conditions, list)
+        agent: list[JsonValue] = []
+        for condition in conditions:
+            assert isinstance(condition, dict)
+            identity = condition["event_id"]
+            assert isinstance(identity, str)
+            if original[identity]["origin"] != "runtime":
+                agent.append(condition)
+                continue
+            record = view.subscription(SubscriptionId(identity))
+            assert record.registered_message_id == condition["source_message_id"]
+            watch = current[identity]
+            assert watch["origin"] == "runtime"
+            assert watch["owner_context_id"] == original[identity]["owner_context_id"]
+            assert watch["registered_at"] == original[identity]["registered_at"]
+            assert watch["status"] == original[identity]["status"] == "active"
+            assert watch["source"] == condition["source"]
+            assert watch["next_fire_at"] == condition["next_fire_at"]
+            assert all(item["event_id"] != identity for item in shown)
+        page["continuation_conditions"] = agent
+
+
 class _Agreeing(QueuedInferenceServer):
     """Says one word to whatever is asked."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self.reading = Event()
+        self.reading.set()
 
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
+        if "Read the workspace again." in json.dumps(request.payload):
+            assert self.reading.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
         return super()._answer_outside_the_script(request) or "Noted."
+
+
+async def _read_reclaimed(
+    host: LaneHost,
+    inference: _Agreeing,
+    before: dict[str, JsonValue],
+    now: dict[str, JsonValue],
+) -> None:
+    """Check the same memory and settings while the reclaimed child is open again."""
+
+    for path, page in before.items():
+        if (
+            not path.endswith("/memory")
+            or not isinstance(page, dict)
+            or not page["available"]
+        ):
+            continue
+        memory = now[path]
+        assert isinstance(memory, dict)
+        base = path.removesuffix("/memory")
+        settings = f"{base}/settings"
+        old_settings, new_settings = before[settings], now[settings]
+        assert isinstance(old_settings, dict) and isinstance(new_settings, dict)
+        if memory["available"] and (
+            old_settings["read_only"] or not new_settings["read_only"]
+        ):
+            continue
+        context = base.removeprefix("contexts/")
+        detail = (await host.http.get(f"/ui-api/v1/{base}")).json()
+        assert detail["reopens_on_message"]
+        assert detail["lifecycle"] in {"closing", "closed"}
+        if not memory["available"]:
+            assert memory["memory_root"] is None
+        inference.reading.clear()
+        try:
+            await post_directed_message(host, context, "Read the workspace again.")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: view.record.lifecycle is ContextLifecycle.OPEN,
+                what="the reclaimed child to reopen",
+            )
+            for key in (path, settings):
+                now[key] = (await host.http.get(f"/ui-api/v1/{key}")).json()
+        finally:
+            inference.reading.set()
 
 
 @pytest.mark.parametrize("name", ["lived", *_PACKED_IN])
@@ -140,13 +246,15 @@ async def test_every_offer_of_the_released_dashboard_is_there(
     before = dashboard_answers(name)
     stopped_at = float(packed.last_fact())
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    with _Agreeing([]) as inference:
+    with _Agreeing() as inference:
         await write_scripted_models(packed.root, inference.port, (ScriptedModel(),))
         async with packed.opened() as host:
             now: dict[str, JsonValue] = {}
             for path in before:
                 answer = await host.http.get(f"/ui-api/v1/{path}")
                 now[path] = answer.json()
+            await _read_reclaimed(host, inference, before, now)
+            await _check_watches(host, before, now)
     lost = lost_offers(before, now, stopped_at=stopped_at)
     assert _unexplained(lost) == []
     assert _cards(now) == _cards(before)
@@ -198,7 +306,7 @@ async def test_every_open_card_is_answered_once_and_wakes_its_agent(
     packed = PackedInstance(_PACKED_IN["asked"], tmp_path, monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     kinds: set[str] = set()
-    with _Agreeing([]) as inference:
+    with _Agreeing() as inference:
         await write_scripted_models(packed.root, inference.port, (ScriptedModel(),))
         async with packed.opened() as host:
             server = host_server_state(host.app)
