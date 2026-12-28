@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "released-behaviour-stands-again"
+
+[change.source]
+kind = "agent_direction"
+summary = "Integrate the four assigned repairs on the line that fixes the visible tail and reports failures without posting for the Agent."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-27
+statement = "Assigned by the coordinating Agent on 2026-12-27. The repository owner has not confirmed this record separately."
+
+[change.contract]
+version = 1
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Model calls follow progress and measured input while keeping the tail start fixed between Maintenance endings."
+acceptance = ["Check malformed answers and input limits through attention, completion and failed ownership without an automatic reply.", "Check image accounting, per-model measurements and sealed blocks across Maintenance."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "The tool result and the retained tail share one selection of code output and pages."
+acceptance = ["Check coordinates, the next page call, the shared character limit and progress on changes to either stream.", "Exercise requests at 8000, 10000 and 32000 tokens."]
+
+[[change.contract.requirements]]
+id = "REQ-003"
+outcome = "Sessions and runs report their work and Plugins and schedules keep their contracts on the same line."
+acceptance = ["Check all four member tips in order and ancestry from the released base.", "Run the affected tests after each join, then static checks, unit tests and the request tests."]
+
+[change.contract.autonomy]
+allowed = ["Integrate the four named members and repair their interactions, tests and current documentation"]
+requires_confirmation = ["Change a third-party Plugin interface or add another member"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002", "REQ-003"]
+action = "Take the model, code result, session and Plugin repairs in order and verify both sides of each join."
