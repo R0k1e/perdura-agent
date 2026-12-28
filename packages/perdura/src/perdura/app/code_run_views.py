@@ -50,6 +50,7 @@ from perdura.contracts.dashboard.code_runs import (
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
+    CodeRunRecord,
     NamespaceWriter,
     VariableLifetime,
     code_run_public_execution_id,
@@ -57,6 +58,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.inference_parts import first_part
+from perdura.kernel.context.namespace_rows import NamespaceSnapshot, namespace_window
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -97,8 +99,8 @@ from perdura.kernel.execution.variable_memory import (
     is_oversized_resident_variable,
 )
 from perdura.kernel.inbox.claims import sound_input
-from perdura.kernel.messaging.rows import RowPage, RowReader
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 
 # The Agent's own Context Handle is omitted, matching render_handles_section.
 _SELF_CONTEXT_PATH = "me.context"
@@ -262,14 +264,13 @@ def namespace_changes(
 ) -> DashboardNamespaceChanges | None:
     if fact.claim_id is None or fact.namespace_change_counts is None:
         return None
-    matches = rows.keys(NAMESPACE_VIEW, "claim", str(fact.claim_id))
-    if not matches:
+    if fact.settled_message_id is None:
         return None
-    page = rows.page(
-        NAMESPACE_VIEW, RowPage(before=matches[0][0] + 1, limit=2, newest_first=True)
-    )
-    current = page[0][1].observed()
-    previous = page[1][1].observed() if len(page) == 2 else None
+    window = namespace_window(rows.facts.namespace_changes(fact.settled_message_id))
+    if window is None:
+        return None
+    current = window.current.observation
+    previous = None if window.previous is None else window.previous.observation
     variables = variable_deltas_between(current, previous)
     handles = handle_deltas_between(current, previous)
     limit = 100
@@ -310,16 +311,26 @@ def namespace_view(
     """The selected settlement or the live namespace of the Context."""
 
     if code_run_id is None:
-        current = latest(rows, NAMESPACE_VIEW)
+        live = latest(rows, NAMESPACE_VIEW)
+        current = (
+            None
+            if live is None
+            else NamespaceSnapshot(
+                live.claim_id, live.observed(), live.lifetimes, live.writers
+            )
+        )
     else:
         record = rows.get(CODE_RUN_RECORD, code_run_id)
         if record is None or record.claim_id is None:
             raise LookupError("This CodeRun has no recorded namespace")
-        current = next(
-            iter(rows.where(NAMESPACE_VIEW, "claim", str(record.claim_id))), None
-        )
-        if current is None:
+        if record.settled_message_id is None:
             raise LookupError("This CodeRun has no recorded namespace")
+        window = namespace_window(
+            rows.facts.namespace_changes(record.settled_message_id)
+        )
+        if window is None:
+            raise LookupError("This CodeRun has no recorded namespace")
+        current = window.current
     context_id = rows.context.context_id
     if current is None:
         return DashboardNamespaceView(
@@ -329,12 +340,16 @@ def namespace_view(
             left_by=None,
             oversized_resident_bytes=OVERSIZED_RESIDENT_VARIABLE_BYTES,
         )
-    record = next(
-        iter(rows.where(CODE_RUN_RECORD, "claim", str(current.claim_id))), None
+    if code_run_id is None:
+        record = next(
+            iter(rows.where(CODE_RUN_RECORD, "claim", str(current.claim_id))), None
+        )
+    records = rows.named(
+        CODE_RUN_RECORD, (str(writer.code_run_id) for writer in current.writers)
     )
     return _namespace(
         rows,
-        current.observed(),
+        current.observation,
         observed_at=observed_at,
         left_by=None
         if record is None
@@ -346,7 +361,10 @@ def namespace_view(
         historical=code_run_id is not None,
         lifetimes={item.name: item for item in current.lifetimes},
         writers={
-            str(writer.claim_id): (_writer_ref(rows, writer), writer.title)
+            str(writer.claim_id): (
+                _writer_ref(context_id, writer, records.get(str(writer.code_run_id))),
+                writer.title,
+            )
             for writer in current.writers
         },
     )
@@ -355,10 +373,11 @@ def namespace_view(
 type _Writers = dict[str, tuple[DashboardCodeRunRef, str | None]]
 
 
-def _writer_ref(rows: ContextRows, writer: NamespaceWriter) -> DashboardCodeRunRef:
-    record = rows.get(CODE_RUN_RECORD, str(writer.code_run_id))
+def _writer_ref(
+    context_id: ContextId, writer: NamespaceWriter, record: CodeRunRecord | None
+) -> DashboardCodeRunRef:
     return DashboardCodeRunRef(
-        context_id=rows.context.context_id,
+        context_id=context_id,
         inference_id=None if record is None else code_run_public_execution_id(record),
         code_run_id=DashboardCodeRunId(str(writer.code_run_id)),
     )

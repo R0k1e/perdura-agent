@@ -18,6 +18,12 @@ from perdura.kernel.context.change_views import (
     context_change_slot,
     context_change_views,
 )
+from perdura.kernel.context.code_run_definitions import CODE_RUN_NAMESPACE_OBSERVED
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunSettled,
+    NamespaceChange,
+)
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.configuration_rows import kept_configuration
 from perdura.kernel.context.inference_prompt_record import (
@@ -29,6 +35,7 @@ from perdura.kernel.context.message_migrations import (
     is_retired_fact,
     may_be_retired_fact,
 )
+from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
@@ -239,6 +246,36 @@ class StoredFacts:
 
     def message(self, message_id: MessageId) -> PositionedMessage | None:
         return self.messages((message_id,)).get(message_id)
+
+    def namespace_changes(
+        self, settlement: MessageId
+    ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]:
+        """Read the target and its predecessor from one indexed, bounded window."""
+
+        changes = []
+        for event, ending in self._connection.execute(
+            """SELECT change.data_json, settled.data_json
+               FROM message_log AS change
+               JOIN message_log AS settled ON settled.message_id = change.caused_by
+               WHERE change.name = ? AND change.seq <= (
+                   SELECT seq FROM message_log WHERE caused_by = ? AND name = ?
+               )
+               ORDER BY change.seq DESC LIMIT ?""",
+            (
+                CODE_RUN_NAMESPACE_OBSERVED,
+                settlement,
+                CODE_RUN_NAMESPACE_OBSERVED,
+                NAMESPACE_INTERVAL + 1,
+            ),
+        ):
+            change = NamespaceChange.model_validate_json(decode_payload_bytes(event))
+            ended = CodeRunSettled.model_validate_json(decode_payload_bytes(ending))
+            changes.append((ended.code_run_id, change))
+            if len(changes) > 1 and change.checkpoint is not None:
+                break
+        if len(changes) > NAMESPACE_INTERVAL and changes[-1][1].checkpoint is None:
+            raise LookupError("No retained namespace checkpoint covers this CodeRun")
+        return tuple(reversed(changes))
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

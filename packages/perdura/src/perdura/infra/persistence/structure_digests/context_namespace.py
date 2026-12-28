@@ -10,12 +10,12 @@ ROWS: dict[str, PersistedStructure] = {
         digest="88b1e7ce35d982637b1fa154a506c7d2585c0361043b3262be916be73c485fa8"  # pragma: allowlist secret
     ),
     "namespace_view": PersistedStructure(
-        digest="636e04ebde9dc6cb7daadb37b5b985db69ee19cd04456d3ac34cf8364fe16b06"  # pragma: allowlist secret
+        digest="17e82f22d75e7b8d4b033b85f1681a3cb3b462d2f4de5a36d9078ab6da694563"  # pragma: allowlist secret
     ),
 }
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("code_run.namespace_observed"): PersistedStructure(
-        digest="51b372eb341dc1b107a2d1ad0a5ac30d043655a79f0bffab8ef23c46e627f0fb"  # pragma: allowlist secret
+        digest="85a2130dfd5803b0a400214595d42bdeb97b63ddad9f557cd8e1e24ea3903319"  # pragma: allowlist secret
     ),
 }

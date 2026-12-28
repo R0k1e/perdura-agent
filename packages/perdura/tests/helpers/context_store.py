@@ -16,6 +16,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.message_log.context_row_reads import read_context_rows
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.kernel.context.code_run_state import CodeRunId, NamespaceChange
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.reads import ContextFacts, ContextRows
@@ -81,6 +82,16 @@ class _StoredLog:
 
     def message(self, message_id: MessageId) -> PositionedMessage | None:
         return self._ask(lambda facts: facts.message(message_id))
+
+    def namespace_changes(
+        self, settlement: MessageId
+    ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]:
+        return self._ask(lambda facts: facts.namespace_changes(settlement))
+
+    def prompt_sections(
+        self, ids: tuple[MessageId, ...]
+    ) -> dict[MessageId, dict[str, int]]:
+        return self._ask(lambda facts: facts.prompt_sections(ids))
 
     def positions(
         self, message_ids: tuple[MessageId, ...], *, through: LogPosition

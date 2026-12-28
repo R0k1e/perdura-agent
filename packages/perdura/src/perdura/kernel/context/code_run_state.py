@@ -966,6 +966,7 @@ class NamespaceView(BaseModel):
     claim_id: MessageId
     # Earlier stores named the sole observation "singleton".
     key: str = Field(default="singleton", exclude_if=lambda key: key == "singleton")
+    ordinal: int = Field(default=0, ge=0, exclude_if=lambda n: not n)
     lifetimes: tuple[VariableLifetime, ...] = Field(
         default=(), exclude_if=lambda items: not items
     )
@@ -992,8 +993,11 @@ class NamespaceChange(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim_id: MessageId
-    # The observation the view holds, with only the variables, functions and
-    # Handles that are new or read differently than before.
+    # A checkpoint replaces the delta at this position and carries its write counts.
+    checkpoint: tuple[VariableLifetime, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Outside a checkpoint only entries that changed are present.
     changed: Annotated[
         JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")
     ]

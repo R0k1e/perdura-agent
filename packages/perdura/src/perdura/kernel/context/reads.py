@@ -15,6 +15,7 @@ from typing import NamedTuple, Protocol, TypeGuard
 
 from perdura.abi.notice.message_name import MessageName
 from perdura.kernel.context.archived_code_run import ArchivedTurn
+from perdura.kernel.context.code_run_state import CodeRunId, NamespaceChange
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.rows import context_of
@@ -48,6 +49,10 @@ class ContextFacts(Protocol):
     def archived_turn(self, message_id: MessageId) -> ArchivedTurn | None: ...
 
     def message(self, message_id: MessageId) -> PositionedMessage | None: ...
+
+    def namespace_changes(
+        self, settlement: MessageId
+    ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]: ...
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

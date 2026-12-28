@@ -62,7 +62,6 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
     SUBMIT_CODE_RUN,
     CodeRunClaim,
-    CodeRunId,
     CodeRunNameCollision,
     CodeRunOperationSummary,
     CodeRunOutcome,
@@ -77,7 +76,6 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
     NamespaceWriter,
     RequestFinish,
-    VariableLifetime,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_editing import (
@@ -112,6 +110,10 @@ from perdura.kernel.context.inference_commands import (
     next_number,
     put_turn,
     require_open_inference,
+)
+from perdura.kernel.context.namespace_rows import (
+    NAMESPACE_INTERVAL,
+    namespace_lifetimes,
 )
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.rows import (
@@ -157,7 +159,6 @@ from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.execution.namespace_observation import StepNamespaceChangeCounts
 from perdura.kernel.execution.observation_deltas import (
-    NamespaceDiffKind,
     NamespaceItemDelta,
     code_head_call,
     step_namespace_change_counts,
@@ -967,6 +968,9 @@ def _observed_namespace(
         return None
     observation = AgentDataPlaneNamespaceObservation.model_validate(data.namespace)
     previous = latest(tx, NAMESPACE_VIEW)
+    if previous is not None and previous.key != "singleton":
+        for key in tx.identities(NAMESPACE_VIEW):
+            tx.discard(NAMESPACE_VIEW, *key)
     earlier = None if previous is None else previous.observed()
     variable_deltas = variable_deltas_between(observation, earlier)
     if earlier is not None:
@@ -983,8 +987,10 @@ def _observed_namespace(
         if claim is not None
     }
     view = NamespaceView(
-        key=str(fact.claim.code_run_id),
-        lifetimes=_lifetimes(previous, variable_deltas, fact.claim.code_run_id),
+        ordinal=1 if previous is None else previous.ordinal + 1,
+        lifetimes=namespace_lifetimes(
+            previous, variable_deltas, fact.claim.code_run_id
+        ),
         claim_id=fact.claim.claim_id,
         observation=observation.model_dump(mode="json"),
         writers=tuple(
@@ -999,29 +1005,6 @@ def _observed_namespace(
     )
 
 
-def _lifetimes(
-    prior: NamespaceView | None,
-    deltas: tuple[NamespaceItemDelta, ...],
-    code_run_id: CodeRunId,
-) -> tuple[VariableLifetime, ...]:
-    bound = (
-        {}
-        if prior is None
-        else {item.name: item for item in prior.lifetimes if item.removed_by is None}
-    )
-    for delta in deltas:
-        name = delta.public_path
-        earlier = bound.get(name)
-        if delta.kind is NamespaceDiffKind.ADDED:
-            bound[name] = VariableLifetime(name=name, created_by=code_run_id, writes=1)
-        elif earlier is not None:
-            if delta.kind is NamespaceDiffKind.REMOVED:
-                bound[name] = earlier.model_copy(update={"removed_by": code_run_id})
-            else:
-                bound[name] = earlier.model_copy(update={"writes": earlier.writes + 1})
-    return tuple(bound.values())
-
-
 def _namespace_change(
     view: NamespaceView,
     observation: AgentDataPlaneNamespaceObservation,
@@ -1029,6 +1012,13 @@ def _namespace_change(
 ) -> NamespaceChange:
     """The view without what the one before it says in the same words."""
 
+    if (view.ordinal - 1) % NAMESPACE_INTERVAL == 0:
+        return NamespaceChange(
+            claim_id=view.claim_id,
+            changed=view.observation,
+            writers=view.writers,
+            checkpoint=view.lifetimes,
+        )
     known = {} if earlier is None else _by_path(earlier)
     bound = _by_path(observation)
     changed = {path: item for path, item in bound.items() if known.get(path) != item}

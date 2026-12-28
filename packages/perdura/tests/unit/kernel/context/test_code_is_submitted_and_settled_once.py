@@ -75,6 +75,7 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
+from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL, namespace_window
 from perdura.kernel.context.open_code import open_code_runs
 from perdura.kernel.context.rows import (
     CODE_RUN,
@@ -777,6 +778,37 @@ async def test_settle_code_run_counts_namespace_deltas_and_preserves_unchanged_w
         await store.log.close()
 
 
+async def test_namespace_history_crosses_a_checkpoint_without_losing_the_predecessor(
+    tmp_path,
+) -> None:
+    store = await open_context_store(tmp_path / "history.db", _inference())
+    try:
+        head = None
+        for turn in range(NAMESPACE_INTERVAL + 2):
+            head = await _leave_bound(
+                store, f"run-{turn}", turn, {"x": str(turn)}, head
+            )
+        for turn in (0, NAMESPACE_INTERVAL, NAMESPACE_INTERVAL + 1):
+            changes = await store.read(
+                lambda rows, turn=turn: rows.facts.namespace_changes(
+                    MessageId(f"run-{turn}-settled")
+                )
+            )
+            window = namespace_window(changes)
+            assert window is not None
+            assert window.current.observation.variables[0].bounded_value_excerpt == str(
+                turn
+            )
+            assert window.current.lifetimes[0].writes == turn + 1
+            if turn:
+                assert window.previous is not None
+                assert window.previous.observation.variables[
+                    0
+                ].bounded_value_excerpt == str(turn - 1)
+    finally:
+        await store.log.close()
+
+
 async def test_a_namespace_entry_says_only_what_the_code_changed(tmp_path) -> None:
     store = await open_context_store(tmp_path / "ns_change.db", _inference())
     kept = {f"kept_{index}": "1" for index in range(200)}
@@ -796,6 +828,7 @@ async def test_a_namespace_entry_says_only_what_the_code_changed(tmp_path) -> No
             )
         ]
         view = await store.read(lambda rows: latest(rows, NAMESPACE_VIEW))
+        assert await store.read(lambda rows: rows.all(NAMESPACE_VIEW)) == (view,)
         history = await store.log.read_history(after=LogPosition(0), limit=100)
     finally:
         await store.log.close()

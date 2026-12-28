@@ -577,11 +577,12 @@ whether running code is writing it. A Handle is a Variable whose value is a
 Handle and uses the existing Handle renderer. Prompt composition uses recorded
 character counts and Provider-reported token measurements where available.
 
-Each settlement keeps its namespace observation under the CodeRun that left
-it. The live entry reads the newest observation and resolves current Handle
-states. Execution inspection reads the selected observation and its recorded
-Handle states. The Changes tab compares that observation with its immediate
-predecessor. Variable lifetimes count observed value changes including the
+One namespace row holds the live observation. The settlement stream records
+only changes, with a whole observation and write counts in place of the
+delta at the first settlement and every 32 settlements thereafter. A read
+of the settlement and its predecessor uses at most 33 entries in one indexed
+query. Live inspection resolves current Handle states. Historical inspection
+uses the recorded states. The Changes tab compares adjacent observations. Variable lifetimes count observed value changes including the
 initial binding, and show removals at the settlement that recorded them.
 Function citations retain the CodeRun that defined them.
 
