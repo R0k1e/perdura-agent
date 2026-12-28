@@ -41,7 +41,7 @@ class NamespaceSnapshot(NamedTuple):
 
 
 class NamespaceWindow(NamedTuple):
-    previous: NamespaceSnapshot | None
+    previous: AgentDataPlaneNamespaceObservation | None
     current: NamespaceSnapshot
 
 
@@ -143,7 +143,7 @@ def namespace_window(
         )
     if current is None:
         raise ValueError("Empty namespace history")
-    return NamespaceWindow(previous, current)
+    return NamespaceWindow(None if previous is None else previous.observation, current)
 
 
 def namespace_lineage(rows: RowReader, keep: int) -> tuple[NamespaceLineageEntry, ...]:

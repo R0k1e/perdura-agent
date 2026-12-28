@@ -54,6 +54,7 @@ class CodeRunFact:
     turn: InferenceTurnRecord | None = None
     head_call: str | None = None
     namespace_change_counts: StepNamespaceChangeCounts | None = None
+    released_step: bool = False
 
     @property
     def ref(self) -> DashboardCodeRunRef:

@@ -18,6 +18,7 @@ from perdura.kernel.context.archived_code_run import ArchivedTurn
 from perdura.kernel.context.code_run_state import CodeRunId, NamespaceChange
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.namespace_rows import NamespaceWindow
 from perdura.kernel.context.rows import context_of
 from perdura.kernel.messaging.message_log import (
     MessageLogPage,
@@ -53,6 +54,10 @@ class ContextFacts(Protocol):
     def namespace_changes(
         self, settlement: MessageId
     ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]: ...
+
+    def step_namespace(
+        self, started: MessageId, settled: MessageId
+    ) -> NamespaceWindow | None: ...
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

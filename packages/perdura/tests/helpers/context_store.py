@@ -19,6 +19,7 @@ from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.code_run_state import CodeRunId, NamespaceChange
 from perdura.kernel.context.interrupted_request import OpenModelRequest
 from perdura.kernel.context.models import ContextMetadata
+from perdura.kernel.context.namespace_rows import NamespaceWindow
 from perdura.kernel.context.reads import ContextFacts, ContextRows
 from perdura.kernel.context.rows import CONTEXT_KINDS, ContextTransaction
 from perdura.kernel.context.settings_commands import (
@@ -87,6 +88,11 @@ class _StoredLog:
         self, settlement: MessageId
     ) -> tuple[tuple[CodeRunId, NamespaceChange], ...]:
         return self._ask(lambda facts: facts.namespace_changes(settlement))
+
+    def step_namespace(
+        self, started: MessageId, settled: MessageId
+    ) -> NamespaceWindow | None:
+        return self._ask(lambda facts: facts.step_namespace(started, settled))
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

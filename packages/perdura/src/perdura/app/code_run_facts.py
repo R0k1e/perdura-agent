@@ -164,6 +164,7 @@ def _fact(
         else rows.get(TURN, str(record.turn_message_id)),
         head_call=record.head_call,
         namespace_change_counts=record.namespace_change_counts,
+        released_step=record.run_id is not None,
     )
 
 

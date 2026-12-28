@@ -58,7 +58,11 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.subscription_reads import sound_subscription
 from perdura.kernel.context.inference_parts import first_part
-from perdura.kernel.context.namespace_rows import NamespaceSnapshot, namespace_window
+from perdura.kernel.context.namespace_rows import (
+    NamespaceSnapshot,
+    NamespaceWindow,
+    namespace_window,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
     CHANNEL,
@@ -259,18 +263,33 @@ def code_run_error(fact: CodeRunFact) -> DashboardCodeRunErrorView | None:
     )
 
 
+def _recorded_window(
+    rows: ContextRows, started: MessageId, settled: MessageId, *, released_step: bool
+) -> NamespaceWindow | None:
+    if released_step:
+        return rows.facts.step_namespace(started, settled)
+    return namespace_window(rows.facts.namespace_changes(settled))
+
+
 def namespace_changes(
     rows: ContextRows, fact: CodeRunFact
 ) -> DashboardNamespaceChanges | None:
-    if fact.claim_id is None or fact.namespace_change_counts is None:
+    if fact.claim_id is None or (
+        not fact.released_step and fact.namespace_change_counts is None
+    ):
         return None
     if fact.settled_message_id is None:
         return None
-    window = namespace_window(rows.facts.namespace_changes(fact.settled_message_id))
+    window = _recorded_window(
+        rows,
+        fact.submitted_message_id,
+        fact.settled_message_id,
+        released_step=fact.released_step,
+    )
     if window is None:
         return None
     current = window.current.observation
-    previous = None if window.previous is None else window.previous.observation
+    previous = window.previous
     variables = variable_deltas_between(current, previous)
     handles = handle_deltas_between(current, previous)
     limit = 100
@@ -325,8 +344,11 @@ def namespace_view(
             raise LookupError("This CodeRun has no recorded namespace")
         if record.settled_message_id is None:
             raise LookupError("This CodeRun has no recorded namespace")
-        window = namespace_window(
-            rows.facts.namespace_changes(record.settled_message_id)
+        window = _recorded_window(
+            rows,
+            record.submitted_message_id,
+            record.settled_message_id,
+            released_step=record.run_id is not None,
         )
         if window is None:
             raise LookupError("This CodeRun has no recorded namespace")

@@ -6,12 +6,16 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from perdura.abi.notice.data_plane_observation import AgentDataPlaneNamespaceObservation
+from perdura.kernel.context.code_run_state import CodeRunId, NamespaceWriter
 from perdura.kernel.context.message_migrations import CONTEXT_MESSAGE_MIGRATIONS
+from perdura.kernel.context.namespace_rows import NamespaceSnapshot, NamespaceWindow
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.step_observation_delta import MAX_OBSERVATION_HOPS
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.run.step_storage import StoredStepExit
 from perdura.primitive.identities import ContextId, MessageId, RunId, SchemaVersion
+from pydantic import AliasPath, BaseModel, Field
 
 from .payload_bytes import decode_payload_bytes
 
@@ -22,6 +26,42 @@ class RetainedStepCapture:
     context_id: ContextId
     run_id: RunId
     execution: StepExecutionRecord | None
+
+
+class _StepRequest(BaseModel):
+    step_id: str = Field(validation_alias=AliasPath("prompt", "step_id"))
+    before: AgentDataPlaneNamespaceObservation | None = Field(
+        validation_alias=AliasPath(
+            "prompt", "turn", "state_context", "namespace_observation"
+        )
+    )
+
+
+def step_window(request: str, exit: StepExitRecorded) -> NamespaceWindow | None:
+    """The Step compared its own published observation with the one it read."""
+
+    if exit.execution is None or exit.execution.namespace_observation is None:
+        return None
+    asked = _StepRequest.model_validate_json(request)
+    if asked.step_id != exit.step_id:
+        raise ValueError("The model request belongs to another Step")
+    after = exit.execution.namespace_observation.to_agent_observation()
+    writers = {
+        *(item.last_changed_step_id for item in after.variables),
+        *(item.last_modified_step_id for item in after.functions),
+    }
+    return NamespaceWindow(
+        asked.before,
+        NamespaceSnapshot(
+            claim_id=MessageId(exit.step_id),
+            observation=after,
+            lifetimes=(),
+            writers=tuple(
+                NamespaceWriter(claim_id=MessageId(step), code_run_id=CodeRunId(step))
+                for step in sorted(str(item) for item in writers if item is not None)
+            ),
+        ),
+    )
 
 
 def hydrate_step_exit(

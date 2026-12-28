@@ -211,7 +211,11 @@ class CodeRunQueries:
             )
             if archived is not None:
                 return archived_detail(
-                    archived, view, cursor=cursor, observed_at=self._clock()
+                    archived,
+                    view,
+                    changes=changes,
+                    cursor=cursor,
+                    observed_at=self._clock(),
                 )
             return _detail(
                 fact,

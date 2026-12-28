@@ -160,6 +160,12 @@ describe("CodeRunDetailBody", () => {
       expect(host.textContent).not.toContain(t("workbench.codeRun.noChanges"));
     });
 
+    it("distinguishes a missing Step observation from an empty change set", async () => {
+      await render({ pane: "changes", detail: recordedCodeRunDetail({}, { namespace_changes: null }) });
+      expect(host.textContent).toContain(t("workbench.namespace.notKept"));
+      expect(host.textContent).not.toContain(t("workbench.codeRun.noChanges"));
+    });
+
     it("shows the previous and current values, omitted names and expandable Handle details", async () => {
       const detail = DashboardCodeRunDetailView.parse({ ...recordedCodeRunDetail(), namespace_changes: {
         variables: [{ name: "price", type_label: "int", kind: "changed", previous: "42", current: "57" }],
@@ -182,7 +188,7 @@ describe("CodeRunDetailBody", () => {
     });
 
     it("says when the CodeRun changed nothing, and when it may still", async () => {
-      await render({ pane: "changes" });
+      await render({ pane: "changes", detail: recordedCodeRunDetail({}, { namespace_changes: { variables: [], handles: [], omitted: 0 } }) });
       expect(host.textContent).toContain(t("workbench.codeRun.noChanges"));
       await render({ pane: "changes", detail: recordedCodeRunDetail({ status: "running", settled_at: null }) });
       expect(host.textContent).toContain(t("workbench.codeRun.changesNotYet"));

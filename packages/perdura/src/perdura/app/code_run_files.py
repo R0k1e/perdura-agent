@@ -22,7 +22,7 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.rows import CODE_RUN_RECORD, OPERATION
 from perdura.kernel.operation.file_paths import recorded_file_operations
-from perdura.primitive.identities import ContextId, InferenceAddress, OperationId
+from perdura.primitive.identities import ContextId, InferenceAddress, OperationId, RunId
 
 _MAX_TOUCHED_FILES = 20
 
@@ -37,6 +37,7 @@ class CodeRunFileCalls:
     code_run_id: DashboardCodeRunId
     inference_id: InferenceAddress | None
     operations: tuple[OperationRecord, ...]
+    legacy_run_id: RunId | None = None
 
 
 def code_run_file_calls(rows: ContextRows, *, code_run_id: str) -> CodeRunFileCalls:
@@ -50,6 +51,7 @@ def code_run_file_calls(rows: ContextRows, *, code_run_id: str) -> CodeRunFileCa
         now=now,
         code_run_id=DashboardCodeRunId(str(record.code_run_id)),
         inference_id=code_run_public_execution_id(record),
+        legacy_run_id=record.run_id,
         operations=()
         if record.claim_id is None
         else rows.where(OPERATION, "claim", str(record.claim_id)),

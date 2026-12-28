@@ -802,9 +802,9 @@ async def test_namespace_history_crosses_a_checkpoint_without_losing_the_predece
             assert window.current.lifetimes[0].writes == turn + 1
             if turn:
                 assert window.previous is not None
-                assert window.previous.observation.variables[
-                    0
-                ].bounded_value_excerpt == str(turn - 1)
+                assert window.previous.variables[0].bounded_value_excerpt == str(
+                    turn - 1
+                )
     finally:
         await store.log.close()
 

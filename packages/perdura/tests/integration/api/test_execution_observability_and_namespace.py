@@ -11,7 +11,9 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from helpers.context_store import CONTEXT, SOURCE
 from helpers.conversation_rows import CHAT
+from helpers.histories_on_rows import DashboardReads, open_released
 from helpers.lived_context import LivedContext, open_lived_context
+from helpers.long_context_reads import call_context
 from helpers.python_values import encoded_python_value
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
@@ -68,6 +70,7 @@ from perdura.abi.tool.handle_status import (
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
 from perdura.api.http.dashboard.observability import router as observability_router
 from perdura.api.http.deps import get_application_services
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.code_run_views import namespace_view
 from perdura.app.diagnostics_queries import DiagnosticsQueries
 from perdura.infra.diagnostics.inference_usage import build_usage_view
@@ -1258,6 +1261,38 @@ async def test_namespace_handle_states_match_kernel_authorities_for_every_kind(
     assert dash_by_name["card_wrong_intent"].reference is ReferenceState.GONE
     assert dash_by_name["msg_as_card"].result is None
     assert dash_by_name["watch"].since == OccurredAt(150.0)
+
+
+async def test_released_steps_show_changes_and_their_own_namespace(
+    tmp_path: Path,
+) -> None:
+    released = await open_released("two_steps", tmp_path)
+    try:
+        (store,) = released.stores.values()
+        pages = CodeRunQueries(DashboardReads(store), clock=lambda: OccurredAt(9.0))
+        context = store.context_id
+        call = call_context()
+        first, second = (await pages.list_code_runs(call, context)).unwrap().items
+        detail = (await pages.detail(call, context, first.code_run_id)).unwrap()
+        later = (await pages.detail(call, context, second.code_run_id)).unwrap()
+        namespace = await pages.namespace(call, context, code_run_id=second.code_run_id)
+        assert detail.namespace_changes is not None
+        (change,) = detail.namespace_changes.variables
+        assert (change.name, change.kind, change.previous, change.current) == (
+            "total",
+            "added",
+            None,
+            "42",
+        )
+        assert later.namespace_changes is not None
+        assert later.namespace_changes.variables == ()
+        (total,) = namespace.unwrap().variables
+        assert total.name == "total"
+        assert total.excerpt == "42"
+        assert total.written_by is not None
+        assert total.written_by.code_run_id == first.code_run_id
+    finally:
+        await released.close()
 
 
 async def test_released_archived_code_run_without_execution_ms_shows_unknown_code_time(

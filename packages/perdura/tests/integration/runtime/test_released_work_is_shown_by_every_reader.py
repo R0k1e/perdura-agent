@@ -68,6 +68,8 @@ async def test_released_steps_are_code_runs_with_their_code_and_output(
             await _get(host, f"{owner}/code-runs/{item['code_run_id']}/prompt")
             for item in items
         ]
+        files = await _get(host, f"{owner}/code-runs/{items[0]['code_run_id']}/files")
+        assert files["code_run_id"] == items[0]["code_run_id"]
         (inference,) = await _items(host, f"{owner}/inferences")
         address = f"{owner}/inferences/{inference['inference_id']}"
         shown = await _get(host, address)

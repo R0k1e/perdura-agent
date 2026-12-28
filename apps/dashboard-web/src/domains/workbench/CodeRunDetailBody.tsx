@@ -208,7 +208,7 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
   const unsettled = detail !== null && detail.code_run.settled_at === null;
   const changes = detail?.namespace_changes;
   const count = transitions.length + (changes == null ? 0 : changes.variables.length + changes.handles.length + changes.omitted);
-  const variablesMissing = changes == null && detail?.code_run.namespace_change_counts != null;
+  const variablesMissing = changes == null && !unsettled && detail?.code_run.started_at != null;
   const nothingChanged = !variablesMissing && count === 0 && files !== undefined && files.touched_file_count === 0 && files.changes.length === 0;
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {

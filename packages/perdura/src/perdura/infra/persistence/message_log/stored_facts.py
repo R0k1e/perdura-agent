@@ -35,7 +35,7 @@ from perdura.kernel.context.message_migrations import (
     is_retired_fact,
     may_be_retired_fact,
 )
-from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL
+from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL, NamespaceWindow
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.unread_configuration import UnreadRunConfiguration
 from perdura.kernel.context.work.messages import (
@@ -61,8 +61,9 @@ from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.messages import (
     RUN_IDLE,
     STEP_EXIT_RECORDED,
+    StepExitRecorded,
 )
-from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES
+from perdura.kernel.syscall.messages import CALL_END_MESSAGE_NAMES, SYSCALL_REQUESTED
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
     LogPosition,
@@ -80,7 +81,7 @@ from .object_rows import SQLiteRows
 from .payload_bytes import decode_payload_bytes
 from .prompt_sections import hydrate_prompt_sections_on
 from .schema import NAMED_TIME_INDEX
-from .step_observations import RetainedStepCapture, hydrate_step_exit
+from .step_observations import RetainedStepCapture, hydrate_step_exit, step_window
 
 # The facts that also state each of these names.
 LOGICAL_NAME_ANCHORS = {
@@ -276,6 +277,27 @@ class StoredFacts:
         if len(changes) > NAMESPACE_INTERVAL and changes[-1][1].checkpoint is None:
             return ()
         return tuple(reversed(changes))
+
+    def step_namespace(
+        self, started: MessageId, settled: MessageId
+    ) -> NamespaceWindow | None:
+        """A released Step opens with its model request immediately after its start."""
+
+        rows = self._connection.execute(
+            """SELECT * FROM message_log WHERE name = ? AND seq = (
+                   SELECT seq + 1 FROM message_log WHERE message_id = ?
+               )
+               UNION ALL
+               SELECT * FROM message_log WHERE name = ? AND message_id = ?""",
+            (SYSCALL_REQUESTED, started, STEP_EXIT_RECORDED, settled),
+        ).fetchall()
+        if len(rows) != 2:
+            return None
+        request, ending = map(self._stored, rows)
+        exit = self.decode(ending, configuration_cache=None, step_cache={}).data
+        if not isinstance(exit, StepExitRecorded):
+            raise TypeError("Expected a Step exit")
+        return step_window(request.data_json, exit)
 
     def prompt_sections(
         self, ids: tuple[MessageId, ...]

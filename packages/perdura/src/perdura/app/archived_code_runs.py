@@ -26,6 +26,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunDetailView,
     DashboardCodeRunErrorView,
     DashboardCodeRunView,
+    DashboardNamespaceChanges,
     DashboardOperationView,
     DashboardTextOutputView,
 )
@@ -134,6 +135,7 @@ def archived_detail(
     archived: ArchivedCodeRun,
     view: DashboardCodeRunView,
     *,
+    changes: DashboardNamespaceChanges | None,
     cursor: MessageLogCursor,
     observed_at: OccurredAt,
 ) -> DashboardCodeRunDetailView:
@@ -142,6 +144,7 @@ def archived_detail(
         cursor=cursor,
         observed_at=observed_at,
         code=archived.code,
+        namespace_changes=changes,
         stdout=None
         if not archived.stdout
         else DashboardTextOutputView(

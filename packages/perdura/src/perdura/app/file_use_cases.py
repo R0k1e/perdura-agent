@@ -108,6 +108,9 @@ class FileRuntime(PluginCatalogRuntime, OperatorRowReads, Protocol):
     async def configuration_for(
         self, state: ContextNow, run_id: InferenceAddress | None = None
     ) -> ResolvedContext: ...
+    async def read_configuration(
+        self, state: ContextNow, run_id: InferenceAddress | None = None
+    ) -> ResolvedContext: ...
     def filesystem_roots(
         self, context_id: ContextId, run_id: InferenceAddress | None = None
     ) -> ContextFilesystemRoots: ...
@@ -321,12 +324,20 @@ class FileUseCases:
             call_context, context_id, partial(_files_asked, inference_id=inference_id)
         )
         configuration = await self._runtime.configuration_for(state, inference_id)
+        return state, self._project_filesystem(context_id, legacy_run_id, configuration)
+
+    def _project_filesystem(
+        self,
+        context_id: ContextId,
+        legacy_run_id: RunId | None,
+        configuration: ResolvedContext,
+    ) -> ContextFilesystemProjection:
         workspace_owner = (
             configuration.workspace_id or configuration.lineage[0].context_id
         )
         workspace_roots = self._runtime.filesystem_roots(workspace_owner)
         user_roots = self._runtime.filesystem_roots(configuration.lineage[0].context_id)
-        projection = build_context_filesystem_projection(
+        return build_context_filesystem_projection(
             context_id=context_id,
             run_id=legacy_run_id,
             roots=ContextFilesystemRoots(
@@ -339,7 +350,6 @@ class FileUseCases:
             user_owner_context_id=user_roots.workspace_owner_context_id,
             user_namespace=user_roots.workspace_namespace,
         )
-        return state, projection
 
     async def projection(
         self,
@@ -567,10 +577,17 @@ class FileUseCases:
                 context_id,
                 partial(code_run_file_calls, code_run_id=code_run_id),
             )
+            # Labelling recorded paths only needs the stored roots, even if
+            # the Plugin packages that ran the code have since changed.
+            configuration = await self._runtime.read_configuration(
+                calls.now, calls.inference_id
+            )
             return code_run_files_view(
                 calls,
-                await self._runtime.configuration_for(calls.now, calls.inference_id),
-                await self.projection(call_context, context_id, calls.inference_id),
+                configuration,
+                self._project_filesystem(
+                    context_id, calls.legacy_run_id, configuration
+                ),
             )
 
         return await boundary_result(read)

@@ -582,9 +582,15 @@ only changes, with a whole observation and write counts in place of the
 delta at the first settlement and every 32 settlements thereafter. A read
 of the settlement and its predecessor uses at most 33 entries in one indexed
 query. Live inspection resolves current Handle states. Historical inspection
-uses the recorded states. The Changes tab compares adjacent observations. Variable lifetimes count observed value changes including the
+uses the recorded states. The Changes tab compares adjacent observations for native CodeRuns. When the read cannot reach a whole, the tab reports missing variables and the detail still shows code and output. Variable lifetimes count observed value changes including the
 initial binding, and show removals at the settlement that recorded them.
 Function citations retain the CodeRun that defined them.
+
+For a released Step, the Changes tab compares the namespace in the model
+request (`syscall.requested`) with the observation in `step.exit_recorded`.
+The historical namespace shows the latter. Both are read on demand from
+the original log, using the Step's start and settlement identities. The
+Step exit reader resolves its bounded observation delta chain.
 
 ## Settings and diagnostics
 
