@@ -196,6 +196,60 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
 
 @pytest.mark.anyio
+async def test_a_timed_suspend_ends_although_maintenance_ran_in_between(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    passed = 0.0
+
+    def now(_clock: object) -> float:
+        return time() + passed
+
+    async def wait_until(clock: object, due: OccurredAt) -> None:
+        while now(clock) < due:
+            await anyio.sleep(0.05)
+
+    monkeypatch.setattr(SystemScheduleClock, "now", now)
+    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+    monkeypatch.setattr(ContextHostRuntime, "command_time", now)
+    suspend = execute_python_turn("Waiting two hours.", "await suspend(timeout=7200)")
+    turns = (suspend, _MAINTAIN, execute_python_turn("Woken.", "return"))
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await converse(host, context_id, "Look again in two hours")
+            asleep = runtime.resident_state(ContextId(context_id))
+            assert [run.phase for run in asleep.runs] == [RunPhase.WAITING]
+            await runtime.conversations.reconcile_idle_maintenance(
+                ContextId(context_id), OccurredAt(time() + 3600), lambda *_: True
+            )
+            await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.runs) == 2
+                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the idle Maintenance to settle",
+            )
+
+            passed = 7200.0
+
+            woken = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.runs) == 3
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the end of the suspend to wake the Agent",
+            )
+            assert [step.mode for step in woken.steps] == [
+                StepMode.NORMAL,
+                StepMode.MAINTENANCE,
+                StepMode.NORMAL,
+            ]
+
+
+@pytest.mark.anyio
 async def test_a_settled_goal_runs_no_idle_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

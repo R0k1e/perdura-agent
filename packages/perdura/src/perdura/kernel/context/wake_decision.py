@@ -25,6 +25,7 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
     restates_a_settlement,
 )
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.suspend_deadline import (
     SUSPEND_DEADLINE_REACHED,
     SuspendDeadlineReached,
@@ -100,7 +101,15 @@ def context_input_wakes(
         ).sender_endpoint_id != context_endpoint_id(state.record.context_id)
     if name == SUSPEND_DEADLINE_REACHED:
         deadline = SuspendDeadlineReached.model_validate(frame.payload)
-        current = state.runs[-1] if state.runs else None
+        # Idle Maintenance is no turn the Agent took: the suspend still holds.
+        current = next(
+            (
+                run
+                for run in reversed(state.runs)
+                if not is_idle_maintenance(run.invocation)
+            ),
+            None,
+        )
         if not (
             current is not None
             and current.invocation.run_id == deadline.run_id
