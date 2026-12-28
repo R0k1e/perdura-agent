@@ -41,7 +41,7 @@ from perdura.kernel.context.rows import (
     WORK_ITEM,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import LogPosition
 
 pytestmark = [pytest.mark.anyio, pytest.mark.no_dashboard_release_input]
@@ -177,6 +177,43 @@ async def test_work_completed_with_a_retired_wait_notice_survives(
         assert any(item.phase is WorkPhase.COMPLETED for item in rows.all(WORK_ITEM))
 
 
+async def test_the_upgrade_keeps_one_copy_of_the_recorded_mailbox(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    shutil.copytree(_RELEASED / "three_steps" / "instance", root)
+    stores = tuple((root / "contexts").glob("*/domain.db"))
+    report = await run_message_log_generation_upgrades(
+        root, (root / "_instance/db/domain.db", *stores)
+    )
+    assert not report.not_upgraded
+    for store in stores:
+        with closing(
+            sqlite3.connect(f"file:{store}?immutable=1", uri=True)
+        ) as connection:
+            mailbox = next(
+                (
+                    prompt["turn"]["mailbox_content"]
+                    for (frame,) in connection.execute(
+                        "SELECT data_json FROM message_log WHERE name = 'syscall.requested'"
+                    )
+                    if (prompt := json.loads(decode_payload_bytes(frame)).get("prompt"))
+                    is not None
+                    and prompt["turn"]["mailbox_content"]
+                ),
+                None,
+            )
+            if mailbox:
+                rows = SQLiteRows(connection, LogPosition(0))
+                assert all(
+                    json.dumps(mailbox, ensure_ascii=False)[1:-1] not in row.body
+                    for row in rows.select("code_run_archive", RowPage())
+                )
+                return
+    pytest.fail("The released fixture needs a recorded mailbox")
+
+
+@pytest.mark.anyio
 async def test_a_work_item_a_released_build_left_created_opens_active(
     tmp_path: Path,
 ) -> None:

@@ -106,7 +106,7 @@ class ArchivedCodeRun(BaseModel):
 
     code_run_id: str = Field(min_length=1)
     status: ArchivedCodeRunStatus
-    prompt_turn: ArchivedTurn | None = Field(
+    request_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # The Host stopped before any of its code ran.

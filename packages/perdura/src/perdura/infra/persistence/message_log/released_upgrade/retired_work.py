@@ -63,7 +63,6 @@ from perdura.kernel.context.archived_code_run import (
     ArchivedCodeRunStatus,
     ArchivedContextBudget,
     ArchivedToolCall,
-    ArchivedTurn,
 )
 from perdura.kernel.context.code_run_primitives import OUTPUT_TAIL_CHARS
 from perdura.kernel.context.code_run_state import (
@@ -613,7 +612,7 @@ def _archived(
     completion: _Completion | None,
     lineage: _Lineage,
     summary_at: int | None,
-    prompt_turn: ArchivedTurn | None,
+    request_message_id: MessageId | None,
 ) -> ArchivedCodeRun:
     execution = step.execution or _Execution()
     terminal = step.terminal or _Terminal()
@@ -636,7 +635,7 @@ def _archived(
     return ArchivedCodeRun(
         code_run_id=step.step_id,
         status=_status(step),
-        prompt_turn=prompt_turn,
+        request_message_id=request_message_id,
         before_code=terminal.interrupted_before_code,
         code=execution.canonical_code or _submitted_code(completion),
         value=None if returned is None else returned.value_excerpt,
@@ -1050,6 +1049,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         and runs[run_id].invocation.operation_id not in admitted
     )
     completions: dict[str, _Completion] = {}
+    requests: dict[str, MessageId] = {}
     # When the model answered with code, for each Step whose code then ran.
     answered: dict[str, float] = {}
     turns: list[InferenceTurnRecord] = []
@@ -1057,6 +1057,7 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
     for operation in sorted(models.values(), key=lambda item: item.requested_at):
         step = step_by_id[str(getattr(operation.origin, "step_id", ""))]
         run = runs.get(step.run_id)
+        requests[step.step_id] = operation.request_message_id
         completion = (
             _completion(operation)
             if operation.outcome is OperationOutcome.SUCCEEDED
@@ -1112,20 +1113,13 @@ def read_retired_work(connection: sqlite3.Connection) -> RetiredWork | None:
         (step.seq for step in steps if through is not None and step.seq <= through),
         default=None,
     )
-    prompts = {}
-    for (frame,) in connection.execute(
-        "SELECT data_json FROM message_log WHERE name = 'syscall.requested' ORDER BY seq"
-    ):
-        prompt = json.loads(decode_payload_bytes(frame)).get("prompt")
-        if prompt is not None:
-            prompts[prompt["step_id"]] = ArchivedTurn.model_validate(prompt["turn"])
     archive = tuple(
         _archived(
             step,
             completions.get(step.step_id),
             lineage,
             summary_at,
-            prompts.get(step.step_id),
+            requests.get(step.step_id),
         )
         for step in steps
     )

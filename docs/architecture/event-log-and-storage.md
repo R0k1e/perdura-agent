@@ -287,14 +287,9 @@ at one of them is refused with the instruction to open a copy a released build
 left. Until a release ships the current revision, a change to the stored format
 moves the current revision and changes that one step; it adds no step.
 The step's first transforms bring a revision 1 Context store to the shapes the
-later ones read. The first (`settled_input_upgrade`) does two things. It
+later ones read. The first (`settled_input_upgrade`)
 releases the pending deliveries an ended execution carried and never read,
-keeping each unread Message's original delivery, by the rule the running
-Context applies when an execution settles. It also replaces each Step prompt
-record's full copy with a reference to the log position of the request Message
-that carries the same body (`prompt_reference`); readers resolve the reference
-to the exact recorded bytes and refuse a body whose digest differs. The log is
-never rewritten. The second (`packed_history_upgrade`) stores each
+keeping each unread Message's original delivery. The log is never rewritten. The second (`packed_history_upgrade`) stores each
 record payload of 512 bytes or more as a tagged zlib frame when that is
 clearly smaller and drops the execution of every current Step whose Run is not
 executing together with the current Operations of those Steps. A packed payload keeps
@@ -348,7 +343,8 @@ now starts when it is created.
 Next (`retired_work`) it turns each retired Run into the Inference admission
 it was, each Step into a CodeRun record numbered as the Step was and an
 archived CodeRun that keeps the code, its output, the calls it made and how
-it ended, along with its recorded mailbox and observations. It discards the
+it ended, along with the identity of the request carrying the mailbox and
+observations. Opening the Step reads that one request. The upgrade discards the
 system prompt and fixed front and turns each model call into an
 Inference turn with the usage of every provider call. The converted model-call
 Operations, the Run and Step records and the conversation lineage go. The time

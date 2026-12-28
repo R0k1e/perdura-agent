@@ -24,7 +24,7 @@ from ..generation_upgrade import StructuralUpgrade, register_generation_migrator
 from ..grounded_write_upgrade import materialize_grounded_write_versions
 from ..packed_history_upgrade import pack_history_and_current_steps
 from ..retired_waits_and_actions_upgrade import retire_waits_and_event_actions
-from ..settled_input_upgrade import release_settled_input_and_prompt_copies
+from ..settled_input_upgrade import release_settled_inputs
 from .active_work import activate_created_work_items
 from .context_rows import write_context_rows
 from .deliveries import convert_deliveries
@@ -47,7 +47,7 @@ from .wait_positions import materialize_wait_positions
 from .workspace_delegations import delegate_open_hand_offs
 
 RELEASED_UPGRADE_TRANSFORMS: tuple[StructuralUpgrade, ...] = (
-    release_settled_input_and_prompt_copies,
+    release_settled_inputs,
     pack_history_and_current_steps,
     retire_waits_and_event_actions,
     materialize_grounded_write_versions,

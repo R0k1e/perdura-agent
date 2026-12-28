@@ -1,88 +1,30 @@
-"""Upgrade transform: release settled-execution deliveries and prompt copies.
-
-A revision 1 Context store holds two kinds of dead weight in
-its current state. Executions that ended unread each kept a pending delivery
-of every Message they carried, which a later execution reads through the
-Message's first delivery instead; and every Step's prompt record held a full
-copy of the prompt its request Message already stores in the immutable log.
-This step releases the first and replaces the second with a log reference. The
-log is untouched, and the rows it rewrites are checked against the same rules
-the running Context applies when an execution ends (`release_ended_run_carries`)
-and when a prompt is recorded (`referencing_payload`).
-"""
+"""Keep only the first delivery of an unread Message after a Run ended."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from hashlib import sha256
 
-from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
-    record_key,
-)
 from perdura.kernel.legacy.stored_execution import (
     STORED_PENDING_DELIVERY_PHASE,
     STORED_SETTLED_RUN_PHASES,
 )
-from perdura.primitive.json import canonical_json
 
-from .payload_bytes import decode_payload_bytes
-from .prompt_reference import is_prompt_reference, prompt_reference_payload
 from .released_upgrade.stored_records import delete_records
 from .retired_partitions import RetiredPartition
 
 _DELIVERY = RetiredPartition.RUN_INBOX_DELIVERY.value
-_PROMPT = RetiredPartition.STEP_PROMPT.value
 _RUN = RetiredPartition.RUN.value
 _STEP = RetiredPartition.STEP.value
 _INPUT = RetiredPartition.CONVERSATION_INPUT.value
 
 
-def release_settled_input_and_prompt_copies(connection: sqlite3.Connection) -> None:
+def release_settled_inputs(connection: sqlite3.Connection) -> None:
     scope = connection.execute(
         "SELECT scope FROM actor_state_root WHERE singleton = 1"
     ).fetchone()
     if scope is not None and scope[0] == "context":
-        _reference_prompts(connection)
         _release_ended_run_carries(connection)
-
-
-def _reference_prompts(connection: sqlite3.Connection) -> None:
-    held = {
-        key: digest
-        for key, digest, payload in connection.execute(
-            "SELECT record_key, payload_sha256, substr(payload_json, 1, 20) "
-            "FROM actor_state_record WHERE partition = ?",
-            (_PROMPT,),
-        )
-        if not is_prompt_reference(payload)
-    }
-    if not held:
-        return
-    updates: list[tuple[str, str, str]] = []
-    requests = connection.execute(
-        "SELECT seq, data_json FROM message_log WHERE name = 'syscall.requested' "
-        "ORDER BY seq"
-    )
-    for seq, frame in requests:
-        payload = json.loads(decode_payload_bytes(frame))
-        prompt = payload.get("prompt") if isinstance(payload, dict) else None
-        if not isinstance(prompt, dict):
-            continue
-        key = record_key(str(prompt.get("step_id")))
-        digest = held.get(key)
-        if digest is None:
-            continue
-        body = canonical_json(prompt)
-        if sha256(body.encode("utf-8")).hexdigest() != digest:
-            continue
-        reference = prompt_reference_payload(seq, digest)
-        updates.append((reference, sha256(reference.encode("utf-8")).hexdigest(), key))
-    connection.executemany(
-        "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
-        "WHERE partition = ? AND record_key = ?",
-        [(payload, digest, _PROMPT, key) for payload, digest, key in updates],
-    )
 
 
 def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
@@ -141,4 +83,4 @@ def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
     delete_records(connection, _DELIVERY, released)
 
 
-__all__ = ["release_settled_input_and_prompt_copies"]
+__all__ = ["release_settled_inputs"]

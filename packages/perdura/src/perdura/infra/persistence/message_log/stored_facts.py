@@ -12,6 +12,7 @@ from pathlib import Path
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import MessageName
+from perdura.kernel.context.archived_code_run import ArchivedTurn
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.change_views import (
     context_change_slot,
@@ -65,6 +66,7 @@ from .codec import (
     stored_row,
 )
 from .object_rows import SQLiteRows
+from .payload_bytes import decode_payload_bytes
 from .prompt_sections import hydrate_prompt_sections_on
 from .schema import NAMED_TIME_INDEX
 from .step_observations import RetainedStepCapture, hydrate_step_exit
@@ -220,6 +222,16 @@ class StoredFacts:
 
     def _stored(self, raw_row: sqlite3.Row | tuple[object, ...]) -> StoredRow:
         return stored_row(raw_row, path=self._path, scope=self._scope)
+
+    def archived_turn(self, message_id: MessageId) -> ArchivedTurn | None:
+        row = self._connection.execute(
+            "SELECT data_json FROM message_log WHERE message_id = ? AND name = 'syscall.requested'",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        prompt = json.loads(decode_payload_bytes(row[0])).get("prompt")
+        return None if prompt is None else ArchivedTurn.model_validate(prompt["turn"])
 
     def message(self, message_id: MessageId) -> PositionedMessage | None:
         return self.messages((message_id,)).get(message_id)

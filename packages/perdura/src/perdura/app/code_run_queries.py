@@ -129,9 +129,12 @@ class CodeRunReadPort(Protocol):
 
 
 def _archived_messages(
+    rows: ContextRows,
     archive: ArchivedCodeRun,
 ) -> tuple[DashboardProviderMessageView, ...] | None:
-    turn = archive.prompt_turn
+    if archive.request_message_id is None:
+        return None
+    turn = rows.facts.archived_turn(archive.request_message_id)
     if turn is None:
         return None
     return tuple(
@@ -224,20 +227,25 @@ class CodeRunQueries:
         self, call: BoundaryCallContext, context_id: ContextId, code_run_id: str
     ) -> Result[DashboardCodeRunPromptView, BoundaryError]:
         async def read() -> DashboardCodeRunPromptView:
-            fact, archived = await self._port.read(
-                call,
-                context_id,
-                lambda rows: (
-                    require_code_run(rows, code_run_id),
-                    archived_code_run(rows, code_run_id),
-                ),
-            )
+            def recorded(
+                rows: ContextRows,
+            ) -> tuple[
+                InferenceTurnRecord | None,
+                tuple[DashboardProviderMessageView, ...] | None,
+            ]:
+                fact = require_code_run(rows, code_run_id)
+                archived = archived_code_run(rows, code_run_id)
+                if archived is not None:
+                    return None, _archived_messages(rows, archived)
+                return fact.turn, None
+
+            turn, messages = await self._port.read(call, context_id, recorded)
             return DashboardCodeRunPromptView(
                 context_id=context_id,
                 code_run_id=DashboardCodeRunId(code_run_id),
-                messages=await self._turn_prompt(call, context_id, fact.turn)
-                if archived is None
-                else _archived_messages(archived),
+                messages=messages
+                if turn is None
+                else await self._turn_prompt(call, context_id, turn),
             )
 
         return await boundary_result(read)
