@@ -150,24 +150,18 @@ async def _next_output(
     )
 
 
-# The Context execution statuses a finished session reads once its work ended.
-_ENDED_STATUSES = frozenset({"idle", "failed"})
-
-
 async def _start_and_finish(
     store_root: Path,
     *,
     task: str,
     spec: _OutputObject,
-    inference: QueuedInferenceServer,
     options: tuple[str, ...] = (),
+    held: QueuedInferenceServer | None = None,
+    cancel: bool = False,
 ) -> tuple[_OutputObject, list[str]]:
     """Start one Context through a real `perdura session`, finish it once its
     work ended, and return that `session.finished` output with every stdout line.
 
-    A finish reads the Context's state as it stands. Once the scripted turns
-    were served, the session finishes, and while the state still reads
-    working it attaches again and finishes again.
     """
 
     process = await anyio.open_process(
@@ -227,45 +221,30 @@ async def _start_and_finish(
                     what="session.started",
                 )
                 context_id = started["context_id"]
-                await inference.await_script_consumed()
-                attempt = 0
-                while True:
-                    attempt += 1
-                    finish_line = json.dumps(
-                        {
-                            "kind": "session.finish",
-                            "request_id": f"request-finish-{attempt}",
-                            "context_id": context_id,
-                        }
+                if held is not None:
+                    await anyio.to_thread.run_sync(
+                        held.first_response_requested.wait, abandon_on_cancel=True
                     )
-                    await stdin.send((finish_line + "\n").encode())
-                    finished = await _next_output(
-                        receive_output,
-                        process,
-                        stderr,
-                        matching=lambda output: output["kind"] == "session.finished",
-                        what="session.finished",
-                    )
-                    state = finished["result"]
-                    assert isinstance(state, dict)
-                    if state["status"] in _ENDED_STATUSES:
-                        break
-                    await anyio.sleep(0.2)
-                    attach_line = json.dumps(
-                        {
-                            "kind": "session.attach",
-                            "request_id": f"request-attach-{attempt}",
-                            "context_id": context_id,
-                        }
-                    )
-                    await stdin.send((attach_line + "\n").encode())
-                    await _next_output(
-                        receive_output,
-                        process,
-                        stderr,
-                        matching=lambda output: output["kind"] == "session.attached",
-                        what="session.attached",
-                    )
+                finish_line = json.dumps(
+                    {
+                        "kind": "session.cancel" if cancel else "session.finish",
+                        "request_id": "request-finish",
+                        "context_id": context_id,
+                    }
+                )
+                await stdin.send((finish_line + "\n").encode())
+                if held is not None and not cancel:
+                    held.release_first_response()
+                terminal = "session.cancelled" if cancel else "session.finished"
+                finished = await _next_output(
+                    receive_output,
+                    process,
+                    stderr,
+                    matching=lambda output: output["kind"] == terminal,
+                    what=terminal,
+                )
+                if held is not None and cancel:
+                    held.release_first_response()
                 await stdin.aclose()
                 await process.wait()
     finally:
@@ -274,15 +253,13 @@ async def _start_and_finish(
 
 
 @pytest.mark.usefixtures("dashboard_release_input")
-@pytest.mark.parametrize(
-    "idle_completion", [False, True], ids=["provider-failure", "completed-idle"]
-)
-async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_failure(
+@pytest.mark.parametrize("expected", ["failed", "completed", "cancelled"])
+async def test_session_subprocess_reports_the_stop_in_one_ndjson_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    idle_completion: bool,
+    expected: str,
 ) -> None:
-    """A real Step hitting a real provider failure still leaves stdout as
+    """A real Inference hitting a provider failure still leaves stdout as
     one clean NDJSON stream.
 
     A session consumer requires every stdout line to be valid JSON with a
@@ -292,33 +269,34 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
     litellm's real exception-handling code to run against a malformed error
     body, whatever that code does internally.
 
-    The test addresses the created Context in `session.finish` and reads
-    its state once the work ended: idle after a return, failed after the
-    provider failure.
+    The first terminal reply reports completion, failure or cancellation.
     """
     store_root = tmp_path / "session-instance"
     responses = (
         [execute_python_turn("Finish the Run", return_expression("'done'"))]
-        if idle_completion
+        if expected != "failed"
         else [400]
     )
 
     with QueuedInferenceServer(responses) as inference:
         await configure_local_provider(store_root, inference.port, monkeypatch)
+        if expected != "failed":
+            inference.hold_first_response()
         finished, stdout_lines = await _start_and_finish(
             store_root,
-            task="attempt one turn against a failing provider",
+            held=inference if expected != "failed" else None,
+            cancel=expected == "cancelled",
+            task="attempt one turn",
             spec={
                 "model_id": SCRIPTED_MODEL_ID,
                 "mcp_servers": [],
                 "interaction_mode": "non_interactive",
                 "sandbox": "full-access",
             },
-            inference=inference,
         )
         state = finished["result"]
         assert isinstance(state, dict)
-        assert state["status"] == ("idle" if idle_completion else "failed")
+        assert state["stop"] == expected
         assert inference.request_count >= 1
 
     assert stdout_lines, "expected at least the session.started line on stdout"
@@ -358,12 +336,11 @@ async def test_session_start_works_in_its_prepared_folder(
                 "sandbox": "full-access",
                 "folder": str(folder),
             },
-            inference=inference,
         )
 
     state = finished["result"]
     assert isinstance(state, dict)
-    assert state["status"] == "idle"
+    assert state["stop"] == "completed"
     assert json.loads((folder / "seen.json").read_text()) == {
         "input": "prepared before the start",
         "cwd": str(folder.resolve()),
@@ -425,13 +402,12 @@ async def test_a_connected_session_starts_and_finishes_on_a_supervised_host(
                 store_root,
                 task="finish at once",
                 spec={"model_id": SCRIPTED_MODEL_ID, "mcp_servers": []},
-                inference=inference,
                 options=("--connect", address),
             )
 
     state = finished["result"]
     assert isinstance(state, dict)
-    assert state["status"] == "idle"
+    assert state["stop"] == "completed"
     parsed = [json.loads(line) for line in stdout_lines]
     assert [item["protocol_seq"] for item in parsed] == list(range(1, len(parsed) + 1))
 

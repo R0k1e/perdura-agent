@@ -15,8 +15,11 @@ from perdura.cli.session_protocol import (
     SessionStartInput,
 )
 from perdura.contracts.messaging.cursor import MessageLogCursor
+from perdura.contracts.public.context_completion import (
+    ContextCompletionView,
+    ContextStop,
+)
 from perdura.contracts.public.context_creation import ContextCreated
-from pydantic import BaseModel
 from returns.result import Result, Success
 
 
@@ -64,9 +67,12 @@ class _RecordingRemoteContexts:
             )
         )
 
-    async def state(self, context_id):
-        del context_id
-        return Success(_State())
+    async def completion(self, context_id, **kwargs):
+        return Success(
+            ContextCompletionView(
+                context_id=str(context_id), stop=ContextStop.COMPLETED
+            )
+        )
 
 
 class _SleepingChannels:
@@ -81,12 +87,6 @@ class _SleepingChannels:
         return Success(events())
 
 
-class _State(BaseModel):
-    context_id: str = "ctx-1"
-    control_revision: int = 0
-    status: str = "idle"
-
-
 class _RecordingRemoteClient:
     def __init__(self) -> None:
         self.contexts = _RecordingRemoteContexts()
@@ -95,8 +95,12 @@ class _RecordingRemoteClient:
 
 async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
     class Contexts:
-        async def scheduling(self, *args, **kwargs):
-            return Success(_State())
+        async def observe(self, call, context_id, **kwargs):
+            return Success(
+                ContextCompletionView(
+                    context_id=str(context_id), stop=ContextStop.COMPLETED
+                )
+            )
 
         async def control(self, *args, **kwargs):
             return Success(None)
@@ -107,7 +111,7 @@ async def _start_session(spec, *, monkeypatch, root, local=None, remote=None):
             yield SimpleNamespace(
                 context_creation=local,
                 channels=_SleepingChannels(),
-                contexts=Contexts(),
+                context_completion=Contexts(),
             )
 
         @asynccontextmanager

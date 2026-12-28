@@ -346,7 +346,7 @@ class _SessionAdapter:
         if binding is None:
             return
         binding.enter(SessionBindingPhase.FINISHING)
-        result = await self._client.state(binding.context_id)
+        result = await self._client.until_stopped(binding.context_id)
         if isinstance(result, Failure):
             binding.enter(SessionBindingPhase.ACTIVE)
             await self._emit_failure(
@@ -381,7 +381,7 @@ class _SessionAdapter:
         result = (
             cancelled
             if isinstance(cancelled, Failure)
-            else await self._client.state(binding.context_id)
+            else await self._client.until_stopped(binding.context_id)
         )
         if isinstance(result, Failure):
             binding.enter(SessionBindingPhase.FAILED)

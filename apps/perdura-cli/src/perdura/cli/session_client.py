@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
@@ -13,6 +13,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
     BoundaryError,
     BoundaryProblem,
+    TimeoutBoundaryError,
     ValidationBoundaryError,
 )
 from perdura.cli.local_call import (
@@ -41,6 +42,8 @@ from perdura.sdk import (
 from perdura.sdk import (
     Client,
     RemoteFailure,
+    RemoteProblem,
+    RemoteProblemKind,
 )
 from perdura.sdk import (
     ContextCreateRequest as RemoteContextCreateRequest,
@@ -167,6 +170,32 @@ class SessionClient(ABC):
     async def completion(
         self, context_id: ContextId, *, wait: bool, until_question: bool
     ) -> Result[CompletionReading, SessionFailure]: ...
+
+    async def until_stopped(
+        self,
+        context_id: ContextId,
+        *,
+        until_question: bool = False,
+        on_timeout: Callable[[ContextId], None] | None = None,
+    ) -> Result[CompletionReading, SessionFailure]:
+        """A single observation has a deadline. The work continues past it."""
+        while True:
+            read = await self.completion(
+                context_id, wait=True, until_question=until_question
+            )
+            if not isinstance(read, Failure):
+                return read
+            error = read.failure()
+            if not (
+                isinstance(error, TimeoutBoundaryError)
+                or (
+                    isinstance(error, RemoteProblem)
+                    and error.code is RemoteProblemKind.TIMEOUT
+                )
+            ):
+                return read
+            if on_timeout is not None:
+                on_timeout(context_id)
 
     @abstractmethod
     async def recent_messages(

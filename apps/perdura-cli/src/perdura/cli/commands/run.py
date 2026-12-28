@@ -16,7 +16,6 @@ import typer
 from loguru import logger
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.json import JsonObject
-from perdura.app.application_boundary import TimeoutBoundaryError
 from perdura.cli.connection_options import API_TOKEN_FILE_OPTION, CONNECT_OPTION
 from perdura.cli.context import CliDependencies, cli_dependencies
 from perdura.cli.local_im_profile import LocalIMProfileInput
@@ -34,7 +33,6 @@ from perdura.contracts.public.context_completion import ContextStop
 from perdura.contracts.public.context_creation import ContextCreateRequest
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ChannelId, ContextId
-from perdura.sdk import RemoteProblem, RemoteProblemKind
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from returns.result import Failure, Result
 from typer.models import OptionInfo
@@ -381,30 +379,14 @@ def _last_answer(messages: Sequence[JsonView], started: _Started) -> str | None:
     return None
 
 
-def _is_wait_limit(failure: BaseModel) -> bool:
-    """One read waits only as long as the Host's deadline; the work goes on."""
-
-    return isinstance(failure, TimeoutBoundaryError) or (
-        isinstance(failure, RemoteProblem) and failure.code is RemoteProblemKind.TIMEOUT
+def _note_wait(context_id: ContextId) -> None:
+    typer.echo(
+        json.dumps(
+            {"context_id": context_id, "status": "working", "waiting": True},
+            separators=(",", ":"),
+        ),
+        err=True,
     )
-
-
-async def _until_stopped(
-    client: SessionClient, context_id: ContextId, *, until_question: bool
-) -> Result[CompletionReading, SessionFailure]:
-    while True:
-        read = await client.completion(
-            context_id, wait=True, until_question=until_question
-        )
-        if not (isinstance(read, Failure) and _is_wait_limit(read.failure())):
-            return read
-        typer.echo(
-            json.dumps(
-                {"context_id": context_id, "status": "working", "waiting": True},
-                separators=(",", ":"),
-            ),
-            err=True,
-        )
 
 
 async def _end_on_signal(
@@ -452,8 +434,10 @@ async def _observe(
                     owns_host=owns_host,
                 )
             )
-            read = await _until_stopped(
-                client, started.context_id, until_question=task.unattended
+            read = await client.until_stopped(
+                started.context_id,
+                until_question=task.unattended,
+                on_timeout=_note_wait,
             )
         watching.cancel_scope.cancel()
     if read is not None:
