@@ -37,14 +37,13 @@ from helpers.queued_inference import (
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
-    input_text,
     instructed_with,
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_delegation import owner_failed_reason
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
-from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.delegation import (
     DELEGATION_OWNER_STOPPED,
@@ -145,22 +144,24 @@ async def _hands_over(host: LaneHost, inference: _HelperInference) -> ContextId:
 class _RefusedHelperInference(_HelperInference):
     """The provider refuses every request of the helper."""
 
+    reason = "refused"
+
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
-        if _TASK in input_text(request.payload) or _REMINDED in json.dumps(
-            request.payload
-        ):
-            return ProviderRefusal(400, {"error": {"message": "refused"}})
+        if instructed_with(request.payload, "Keep the log"):
+            return ProviderRefusal(400, {"error": {"message": self.reason}})
         return super()._answer_outside_the_script(request)
 
 
+@pytest.mark.parametrize("reason", ["refused", "prompt is too long"])
 async def test_code_that_awaits_an_owner_that_failed_reads_its_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
     """The WorkItem stays open; only the wait for it ends."""
 
     with _RefusedHelperInference(*["Noted."] * 12, tasks={}) as inference:
+        inference.reason = reason
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         async with open_lane_host(tmp_path) as host:
             inference.answer_when(
@@ -187,6 +188,12 @@ async def test_code_that_awaits_an_owner_that_failed_reads_its_failure(
                 host, _helper_of(host, workspace_id), _rests, "the helper to rest"
             )
             assert not helper.work_items[0].phase.is_terminal
+            failed = helper.inference_needing_attention
+            assert failed is not None and failed.lifecycle is not None
+            assert failed.lifecycle.failure is not None
+            assert owner_failed_reason(failed.lifecycle.failure) in str(ended.traceback)
+            assert not any(m.reply_to for m in helper.messages)
+            await converse(host, str(workspace_id), "Continue the log")
 
 
 async def test_each_stop_with_open_work_is_told_once(
@@ -343,31 +350,19 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
             )
             async with open_lane_host(root) as host:
                 parent = ContextId(await permitted_workspace_context(host))
-                dispatcher = (
+                conversations = host_server_state(
+                    host.app
+                ).services.runtime.conversations
+                dispatch = (
                     ContextConversationDispatcher.dispatch_pending_context_conversation
                 )
 
                 async def hold(
                     self: ContextConversationDispatcher, context_id: ContextId
                 ) -> None:
-                    view = await view_context(
-                        host_server_state(host.app).services.runtime, context_id
-                    )
-                    if any(
-                        i.claimed_by is None
-                        and i.channel_id is not None
-                        and i.channel_id != operator_channel_id(context_id)
-                        for i in view.inputs
-                    ):
-                        if cut == "child" or context_id == parent:
-                            return
+                    if context_id != parent:
                         self.hold_admission(context_id)
-                        try:
-                            await dispatcher(self, context_id)
-                        finally:
-                            self.release_admission(context_id)
-                        return
-                    await dispatcher(self, context_id)
+                    await dispatch(self, context_id)
 
                 if cut == "both":
                     model.answer_when(
@@ -426,6 +421,7 @@ def _hold_messages(root: Path, connection: Connection, cut: str) -> None:
                     assert any(
                         i.channel_id and not i.claimed_by for i in child_view.inputs
                     ), child_view.inputs
+                    conversations.hold_admission(parent)
                     model.release.set()
                 else:
                     await post_directed_message(host, str(parent), "Start the exchange")
