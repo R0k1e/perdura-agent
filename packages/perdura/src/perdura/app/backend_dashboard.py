@@ -224,18 +224,18 @@ class BackendApplicationService(Protocol):
 _PREREQUISITES: Mapping[
     RemoteAccessReasonKind, tuple[DashboardRemoteAccessAction | None, FunnelMapping]
 ] = {
-    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: (None, "closed"),
+    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: (None, FunnelMapping.CLOSED),
     RemoteAccessReasonKind.DAEMON_NOT_RUNNING: (
         DashboardRemoteAccessAction.SETUP,
-        "closed",
+        FunnelMapping.CLOSED,
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: (
         DashboardRemoteAccessAction.DISABLE,
-        "unknown",
+        FunnelMapping.UNKNOWN,
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
         DashboardRemoteAccessAction.DISABLE,
-        "unknown",
+        FunnelMapping.UNKNOWN,
     ),
 }
 
@@ -588,7 +588,8 @@ class BackendSurfaceService:
                     RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT,
                 )
                 else DashboardRemoteAccessAction.DISABLE
-                if phase is not DashboardRemoteAccessPhase.CONFLICT or mapping == "open"
+                if phase is not DashboardRemoteAccessPhase.CONFLICT
+                or mapping == FunnelMapping.OPEN
                 else None
             )
         elif listener_state.enabled:

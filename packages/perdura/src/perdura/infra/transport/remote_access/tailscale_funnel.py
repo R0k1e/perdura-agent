@@ -67,7 +67,7 @@ class TailscaleFunnelState(BaseModel):
     remote_url: str | None = None
     authorization_url: str | None = None
     failure: RemoteAccessReason | None = None
-    mapping: FunnelMapping = "closed"
+    mapping: FunnelMapping = FunnelMapping.CLOSED
 
 
 class TailscaleFunnelLifecycle:
@@ -272,7 +272,7 @@ class TailscaleFunnelController:
         if authorization_url is not None:
             self._lifecycle.mark("approval-required")
             self._state = TailscaleFunnelState(
-                mapping="unknown", authorization_url=authorization_url
+                mapping=FunnelMapping.UNKNOWN, authorization_url=authorization_url
             )
             return self._state
         self._lifecycle.mark("failed")
@@ -283,7 +283,7 @@ class TailscaleFunnelController:
             f"stdout={stdout!r} stderr={stderr!r}"
         )
         self._state = TailscaleFunnelState(
-            mapping="unknown",
+            mapping=FunnelMapping.UNKNOWN,
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
                 detail=stderr.strip() or None,
@@ -298,7 +298,7 @@ class TailscaleFunnelController:
     def _unconfirmed(self, stderr: str) -> TailscaleFunnelState:
         self._lifecycle.mark("unavailable")
         self._state = TailscaleFunnelState(
-            mapping="unknown",
+            mapping=FunnelMapping.UNKNOWN,
             authorization_url=self._state.authorization_url,
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
@@ -321,7 +321,7 @@ class TailscaleFunnelController:
         except ValueError as exc:
             self._lifecycle.mark("failed")
             self._state = TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 authorization_url=self._state.authorization_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
@@ -332,11 +332,11 @@ class TailscaleFunnelController:
         if status.conflict:
             self._lifecycle.mark("conflict")
             self._state = TailscaleFunnelState(
-                mapping="open"
+                mapping=FunnelMapping.OPEN
                 if status.enabled
-                else "unknown"
+                else FunnelMapping.UNKNOWN
                 if status.public_conflict
-                else "closed",
+                else FunnelMapping.CLOSED,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT,
                     detail=(
@@ -358,7 +358,7 @@ class TailscaleFunnelController:
         # Admit the configured authority so its own HTTPS readiness request can
         # reach the Host. QR publication still requires a successful probe.
         self._state = TailscaleFunnelState(
-            mapping="open", remote_url=status.dashboard_url
+            mapping=FunnelMapping.OPEN, remote_url=status.dashboard_url
         )
         if self._origin_wait_started is None:
             self._origin_wait_started = monotonic()
@@ -368,7 +368,7 @@ class TailscaleFunnelController:
             )
             self._lifecycle.mark("failed" if timed_out else "opening")
             self._state = TailscaleFunnelState(
-                mapping="open",
+                mapping=FunnelMapping.OPEN,
                 remote_url=status.dashboard_url,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT
@@ -378,7 +378,7 @@ class TailscaleFunnelController:
             )
             return self._state
         self._state = TailscaleFunnelState(
-            mapping="open",
+            mapping=FunnelMapping.OPEN,
             enabled=True,
             remote_url=status.dashboard_url,
         )
@@ -426,7 +426,10 @@ class TailscaleFunnelController:
 
     async def _disable(self) -> TailscaleFunnelState:
         current = await self._refresh()
-        if self._lifecycle.state == "conflict" and current.mapping != "open":
+        if (
+            self._lifecycle.state == "conflict"
+            and current.mapping != FunnelMapping.OPEN
+        ):
             return current
         # The daemon observation can be unknown even when Funnel reports an empty map.
         # An explicit close still targets only this Host's mapping.

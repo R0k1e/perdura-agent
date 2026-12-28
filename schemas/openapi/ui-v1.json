@@ -1733,13 +1733,7 @@
             "type": "string"
           },
           "mapping": {
-            "enum": [
-              "closed",
-              "open",
-              "unknown"
-            ],
-            "title": "Mapping",
-            "type": "string"
+            "$ref": "#/components/schemas/FunnelMapping"
           },
           "paired_device": {
             "anyOf": [
@@ -19123,6 +19117,15 @@
           "agent"
         ],
         "title": "FilesystemRoot",
+        "type": "string"
+      },
+      "FunnelMapping": {
+        "enum": [
+          "closed",
+          "open",
+          "unknown"
+        ],
+        "title": "FunnelMapping",
         "type": "string"
       },
       "GrantExtent": {

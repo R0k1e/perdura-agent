@@ -26,6 +26,13 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
     scripted_inference,
+    written_report_return,
+)
+from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
+from helpers.scripted_mailbox_run import (
+    a_started_run,
+    mailbox_permission_setup,
+    setup_program,
 )
 from helpers.tool_sandbox_lane_support import (
     network_endpoint_rule,
@@ -55,6 +62,7 @@ from perdura.primitive.identities import ContextId as KernelContextId
 from perdura.primitive.identities import OccurredAt, OperationId
 from perdura.primitive.identities import RunId as KernelRunId
 from perdura.sdk import (
+    ChannelId,
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
@@ -270,16 +278,47 @@ _REPLY_TEXT = "Answering the correspondent."
 
 _WAIT_FOR_MAIL = execute_python_turn("Waiting for one email.", "await suspend()")
 
+_CORRESPONDENT = "correspondent@example.test"
+_GUIDE = (
+    f"To answer {_CORRESPONDENT}, open the mail using its folder and IMAP UID, "
+    "then await message.reply(body=text)."
+)
+_INBOUND = (
+    f"From: {_CORRESPONDENT}\r\n"
+    "To: agent@example.test\r\n"
+    "Subject: A question\r\n"
+    "Message-ID: <question@example.test>\r\n"
+    "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+    "Question\r\n"
+).encode()
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Append a constant return to the fixed loopback mailbox setup with typed IMAP and SMTP ports.",
+)
+def _configure_mailbox(*, imap_port: int, smtp_port: int):
+    setup = setup_program(imap_port=imap_port, smtp_port=smtp_port)
+    return execute_python_turn("Saving the mailbox profile.", setup.code + "\nreturn")
+
+
 _ANSWER_THE_MAIL = execute_python_turn(
-    "Answering the email that arrived in the Channel.",
+    "Trying the Channel reply, then answering the original email.",
     f"""inbound = next(
     item for item in me.mailbox[me.step] if item.meta["name"] == {_POSTED!r}
 )
-receipt = await inbound.reply({_REPLY_TEXT!r})
-report = {{
-    "authority": inbound.meta["authority"],
-    "receipt_message_id": receipt.message_id,
-}}""",
+try:
+    await inbound.reply("This Channel reply must be refused.")
+except Exception as error:
+    refusal = str(error)
+else:
+    raise AssertionError("The Channel accepted an email reply.")
+report = {{"authority": inbound.meta["authority"], "refusal": refusal}}
+connecting = await comms.email.connect(name="default")
+account = await connecting.get()
+message = await account.open("INBOX", "1")
+await message.reply(body={_REPLY_TEXT!r})
+await suspend()""",
 )
 
 
@@ -288,72 +327,90 @@ async def test_an_email_is_an_external_message_that_can_be_answered(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store_root = tmp_path / "email-message-instance"
-    async with scripted_inference(
-        store_root,
-        monkeypatch,
-        (_WAIT_FOR_MAIL, _ANSWER_THE_MAIL, _RETURN_REPORT),
-    ) as inference:
-        app = create_test_http_app(store_root)
-        async with app.router.lifespan_context(app):
-            state = host_server_state(app)
-            async with Client.connect(
-                "http://perdura.test",
-                transport=httpx.ASGITransport(app=app),
-                token=http_app_token(app),
-            ) as client:
-                started_result = await client.contexts.create(
-                    ContextCreateRequest(
-                        goal="answer one email",
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID,
-                            mcp_servers=(),
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("run:email-is-a-message"),
-                )
-                assert isinstance(started_result, Success), started_result
-                started = started_result.unwrap()
-                await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: bool(snapshot.runs)
-                    and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="mailbox waiting for incoming message",
-                )
-                runtime = state.services.plugin_library_runtime
-                envelope = normalize_email_event(
-                    GatewayProfile(
-                        profile_id=GatewayProfileId("email:work"),
-                        owner=IMProfileOwner.instance(),
-                        platform="email",
-                        connection_name="work",
-                    ),
-                    EmailEvent(
-                        uidvalidity="1",
-                        imap_uid="1",
-                        folder="INBOX",
-                        subject="A question",
-                        sender=EmailAddress(address="correspondent@example.test"),
-                    ),
-                    occurred_at=OccurredAt(runtime.command_time()),
-                )
-                await CommunicationIngressService(
-                    runtime, goal_grants=GoalApprovalGrants()
-                ).ingest_bound(
-                    envelope,
-                    context_id=KernelContextId(str(started.context_id)),
-                    channel_id=KernelChannelId(str(started.channel_id)),
-                )
-                run_result = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
-                )
-    assert isinstance(run_result, Success), run_result
-    run = run_result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
-    assert isinstance(run.output, dict), run.output
-    assert run.output["authority"] == "external"
-    assert run.output["receipt_message_id"]
+    with (
+        ScriptedIMAPServer(mailbox={1: _INBOUND}, idle_silent=True) as imap,
+        ScriptedSMTPServer() as smtp,
+    ):
+        inference = QueuedInferenceServer(
+            (
+                _configure_mailbox(imap_port=imap.port, smtp_port=smtp.port),
+                _WAIT_FOR_MAIL,
+                _ANSWER_THE_MAIL,
+                execute_python_turn(
+                    "Recording the refusal after delivery.",
+                    written_report_return("report", return_value=None),
+                ),
+            )
+        )
+        async with a_started_run(
+            tmp_path / "email-message-instance",
+            monkeypatch,
+            inference,
+            task="Configure the mailbox.",
+            configure_created=mailbox_permission_setup(
+                imap_port=imap.port, smtp_port=smtp.port, recipients=(_CORRESPONDENT,)
+            ),
+        ) as (state, started, observe, client):
+            configured = await wait_for_context_completion(
+                client, ContextId(started.context_id)
+            )
+            assert isinstance(configured, Success), configured
+            directed = await client.channels.send_message(
+                ContextId(started.context_id),
+                ChannelId(started.channel_id),
+                MessageRequest(message="Wait for one email and answer it."),
+                idempotency_key=IdempotencyKey("wait-for-mail"),
+            )
+            assert isinstance(directed, Success), directed
+            await wait_for_context_state(
+                state,
+                context_id=started.context_id,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase is RunPhase.WAITING,
+                what="mailbox waiting for incoming message",
+            )
+            runtime = state.services.plugin_library_runtime
+            context_id = KernelContextId(str(started.context_id))
+            envelope = normalize_email_event(
+                GatewayProfile(
+                    profile_id=GatewayProfileId("email:default"),
+                    owner=IMProfileOwner.context(context_id),
+                    platform="email",
+                    connection_name="default",
+                ),
+                EmailEvent(
+                    uidvalidity="1",
+                    imap_uid="1",
+                    folder="INBOX",
+                    subject="A question",
+                    sender=EmailAddress(address=_CORRESPONDENT),
+                ),
+                occurred_at=OccurredAt(runtime.command_time()),
+            )
+            await CommunicationIngressService(
+                runtime, goal_grants=GoalApprovalGrants()
+            ).ingest_bound(
+                envelope,
+                context_id=context_id,
+                channel_id=KernelChannelId(str(started.channel_id)),
+            )
+            await inference.await_script_consumed()
+            report = (await observe()).output
+            (sent,) = smtp.accepted_messages
+
+    assert report["authority"] == "external"
+    assert (
+        "This message came by mail. A Channel reply cannot reach its sender, "
+        f"so nothing was sent. {_GUIDE}"
+    ) in str(report["refusal"])
+    assert sent.recipients == (_CORRESPONDENT,)
+    assert sent.parsed["In-Reply-To"] == "<question@example.test>"
+    assert _REPLY_TEXT.encode() in sent.raw
+    assert any(
+        _GUIDE in text
+        for payload in inference.received_payloads
+        for text in _strings(payload)
+    )
     posted_headers = {
         (kind, authority)
         for kind, name, authority in _rendered_headers(inference)
