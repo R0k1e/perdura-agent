@@ -44,7 +44,10 @@ watch = await events.subscribe(
     events.source.file.watch(["inbox/*.txt"], changes=["created"]), file_mail
 )
 watch.subscription_id"""
-_READ_ITS_RUNS = """(row,) = await events.list_subscriptions()
+_READ_ITS_RUNS = """listed = await events.list_subscriptions()
+(row,) = [item for item in listed if item["origin"] == "agent"]
+(instructions,) = [item for item in listed if item["origin"] == "runtime"]
+assert instructions["source"]["paths"] == ["AGENTS.md"]
 watch = me.get(row["subscription_id"])
 page = await watch.history()
 newest = await watch.history(limit=1)

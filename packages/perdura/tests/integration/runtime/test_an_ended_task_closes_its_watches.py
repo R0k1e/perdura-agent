@@ -217,7 +217,10 @@ async def _opened(
     if no_progress_limit is not None:
         write_runtime_overlay(
             store_root,
-            {"execution": {"max_code_runs_without_progress": no_progress_limit}},
+            {
+                "execution": {"max_code_runs_without_progress": no_progress_limit},
+                "residency": {"code_idle_reclaim_seconds": 0.5},
+            },
         )
     async with scripted_inference(store_root, monkeypatch, programs) as inference:
         app = create_test_http_app(store_root)
@@ -293,6 +296,8 @@ async def test_a_failed_run_releases_its_watchers(
         run = await session.start("run:watch-fails")
         await _wait_for_phase(run, RunPhase.FAILED)
         await _assert_no_watcher(session.watches)
+        (watch,) = await run.events()
+        assert watch.subscription.origin is EventSubscriptionOrigin.RUNTIME
 
 
 @pytest.mark.anyio

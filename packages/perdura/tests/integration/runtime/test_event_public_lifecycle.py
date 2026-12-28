@@ -399,7 +399,13 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert report["state_has_subscriptions"] is False
             expected_ids = {row.event_id for row in by_text.values()}
             runtime_ids = set(report["runtime_ids"])
-            assert runtime_ids == set()
+            all_events = (await host.sdk.events.list_events(context_id)).unwrap().root
+            (instructions,) = (
+                item for item in all_events if item.origin.value == "runtime"
+            )
+            assert instructions.source.kind.value == "file"
+            assert instructions.source.paths == ["AGENTS.md"]
+            assert runtime_ids == {instructions.event_id}
             assert set(report["listed_ids"]) == expected_ids | runtime_ids
             for key in ("completed_subscriptions", "cancelled_subscriptions"):
                 rows = report[key]
@@ -917,19 +923,18 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
 
 
 @pytest.mark.anyio
-async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
+async def test_a_workspace_without_an_agent_watch_watches_only_its_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    attempted = []
+    armed: set[Path] = set()
+    watching = anyio.Event()
 
-    class UnexpectedNotifications:
-        def __init__(self, _roots: object) -> None:
-            attempted.append(_roots)
-            raise AssertionError("no file Event source asked for an OS watcher")
+    def record(roots: tuple[NativeNotificationRoot, ...]) -> NativeNotifications:
+        armed.update(root.host_path for root in roots if root.host_path is not None)
+        watching.set()
+        return NativeNotifications(roots)
 
-    monkeypatch.setattr(
-        event_source_binding, "NativeNotifications", UnexpectedNotifications
-    )
+    monkeypatch.setattr(event_source_binding, "NativeNotifications", record)
     root = tmp_path / "public-event-no-file-subscription"
     async with scripted_inference(root, monkeypatch, (_NO_FILE_EVENT, "Finished.")):
         async with open_lane_host(root) as host:
@@ -937,7 +942,26 @@ async def test_a_context_with_no_file_subscription_asks_for_no_watcher(
                 host, "finish without a file Event subscription"
             )
             await _finish_current_work(host, context_id)
-    assert attempted == []
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await watching.wait()
+            (watch,) = (await host.sdk.events.list_events(context_id)).unwrap().root
+            assert watch.origin.value == "runtime"
+            assert watch.source.kind.value == "file"
+            assert watch.source.paths == ["AGENTS.md"]
+    assert armed == {context_workspace_root(root, RuntimeContextId(context_id.root))}
+
+
+async def _watching_while_running(host: LaneHost, context_id: ContextId) -> None:
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id.root,
+        predicate=lambda view: bool(view.running_code)
+        and any(
+            row.subscription.name == "the inbox changed"
+            for row in view.agent_subscriptions
+        ),
+        what="the running code to register its own watch",
+    )
 
 
 @pytest.mark.anyio
@@ -951,22 +975,27 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
     and once the OS grants it the Context is told and the subscription is ready.
     """
 
-    watch_attempted = anyio.Event()
+    exhaust_quota = anyio.Event()
     refusals = 0
     quota_freed = False
-    granted = event_source_binding.NativeNotifications
+
+    class QuotaLimited(NativeNotifications):
+        async def receive(self):
+            await exhaust_quota.wait()
+            if not quota_freed:
+                raise OSError(errno.ENOSPC, "inotify watch quota reached")
+            return await super().receive()
 
     def quota_limited_notifications(
         roots: tuple[NativeNotificationRoot, ...],
     ) -> NativeNotifications:
         nonlocal refusals
-        watch_attempted.set()
-        if not quota_freed:
+        if exhaust_quota.is_set() and not quota_freed:
             refusals += 1
             raise OSError(
                 errno.ENOSPC, "inotify watch quota reached", str(roots[0].host_path)
             )
-        return granted(roots)
+        return QuotaLimited(roots)
 
     monkeypatch.setattr(
         event_source_binding, "NativeNotifications", quota_limited_notifications
@@ -982,8 +1011,9 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
             context_id = await _create_context(
                 host, "continue after a file watcher refusal"
             )
+            await _watching_while_running(host, context_id)
+            exhaust_quota.set()
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                await watch_attempted.wait()
                 # Stated while the execution that subscribed is still running.
                 while not _committed_source_facts(root, context_id.root):
                     await anyio.sleep(0.05)
@@ -1051,10 +1081,12 @@ async def test_a_watch_that_fails_again_and_again_waits_longer_each_time(
 
     delays = record_source_delays(monkeypatch, seconds=0.2)
     started = 0
+    fail_watch = anyio.Event()
 
     class FailingNotifications(NativeNotifications):
         async def receive(self):
             nonlocal started
+            await fail_watch.wait()
             started += 1
             if started <= 4:
                 raise OSError(errno.ENOSPC, "the running watcher failed")
@@ -1069,6 +1101,8 @@ async def test_a_watch_that_fails_again_and_again_waits_longer_each_time(
     ):
         async with open_lane_host(root) as host:
             context_id = await _create_context(host, "keep watching the inbox")
+            await _watching_while_running(host, context_id)
+            fail_watch.set()
             release_computing_step(
                 context_shared_root(root, RuntimeContextId(context_id.root))
             )
