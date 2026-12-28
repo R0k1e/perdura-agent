@@ -18,6 +18,7 @@ async def read_context_history(
     context_id: ContextId,
     *,
     limit: int = 20,
+    step_seq: int | None = None,
     before: str | None = None,
     work_item_id: str | None = None,
     subscription_id: str | None = None,
@@ -25,6 +26,8 @@ async def read_context_history(
 ) -> JsonObject:
     """Read exact records of ``context_id`` through ``ContextHostOperation.HISTORY``."""
 
+    if refs and step_seq is not None:
+        raise ValueError("History refs cannot be combined with a Step index")
     if refs:
         return _JSON_OBJECT.validate_python(
             await get_sandbox_ctx().sys_call(
@@ -33,6 +36,8 @@ async def read_context_history(
             )
         )
     arguments: JsonObject = {"context_id": str(context_id), "limit": limit}
+    if step_seq is not None:
+        arguments["step_seq"] = step_seq
     if before is not None:
         arguments["before"] = before
     if work_item_id is not None:

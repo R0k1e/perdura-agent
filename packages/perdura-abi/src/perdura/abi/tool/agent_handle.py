@@ -33,7 +33,6 @@ from perdura.abi.tool.context_history import read_context_history
 from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.object_reference import read_current_fields
 from perdura.abi.tool.registration import builtin_handle
-from perdura.abi.tool.released_call import ReleasedCall
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
@@ -196,11 +195,6 @@ class AgentHandle(BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        released_as={
-            "history": (
-                ReleasedCall(name="agents.history", without={"step_seq": None}),
-            ),
-        },
         description="An Agent reference. state() reads instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available, and availability with its cause and reason when the Agent cannot serve. Code reads the authorized Context snapshot.",
         resource_type="context",
         identity_fields=("context_id",),
@@ -322,8 +316,8 @@ class AgentHandle(BaseHandle):
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
-                "Read this Agent's records, newest first; pass next_before as before for older rows. work_item_id= filters to one WorkItem; refs= reads the records those ids name, as me.history(refs=...) does.",
+                "async def history(*, limit: int = 20, step_seq: int | None = None, before: str | None = None, work_item_id: str | None = None, refs: list[str] | None = None) -> dict[str, object]",
+                "Read this Agent's records, newest first. step_seq= selects one archived Step; pass next_before as before for older rows. work_item_id= filters to one WorkItem; refs= reads the records those ids name, as me.history(refs=...) does.",
             ),
             context_control_method_contract(
                 "deliveries",
@@ -487,6 +481,7 @@ class AgentHandle(BaseHandle):
             self,
             *,
             limit: int = 20,
+            step_seq: int | None = None,
             before: str | None = None,
             work_item_id: str | None = None,
             refs: list[str] | tuple[str, ...] | None = None,
@@ -497,6 +492,7 @@ class AgentHandle(BaseHandle):
             return await read_context_history(
                 handle.context_id,
                 limit=limit,
+                step_seq=step_seq,
                 before=before,
                 work_item_id=work_item_id,
                 refs=refs,

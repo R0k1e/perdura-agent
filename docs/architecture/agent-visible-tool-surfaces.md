@@ -619,7 +619,7 @@ Every callable also declares `result_authority` on its spec, with no
 default: `RUNTIME` for the runtime's own record (shell and Python output,
 receipts, Context, Work, Plugin, Skill and events results) or `EXTERNAL` for
 content read from outside it (web search and request, browser members, file
-reads, email reads, MCP calls, Channel history, `me.context.search`,
+reads, email reads, MCP calls, Channel history, `me.get(me.context_id).search`,
 `workspace.plugins.search`). Protocol defaults state theirs: an
 `AsyncResultProtocol` declares the authority of its `get`, `messages` and
 `thread` are `EXTERNAL`, and every other default is `RUNTIME`. The dispatcher
@@ -1108,7 +1108,7 @@ suffix when the name is taken. The other Agent's directories stay closed.
 `capabilities()` answers what `me.capabilities()` tells that Agent itself, also
 only for the Agent that opened it. In Personal, `cancel_subscription(id)` ends
 an active subscription of a workspace; `state()` lists the ids.
-Its `search`, which `me.context.search` uses, reads the Context's recorded
+Its `search`, which `me.get(me.context_id).search` uses, reads the Context's recorded
 history, including native Inferences and CodeRuns and retained historical
 Step records, through the Context's history query authority.
 On a workspace's AgentHandle Personal also operates it as the person does:
@@ -1130,7 +1130,7 @@ processes the command; operator compare-and-set controls are unchanged.
 `await child.state()` reads the child's snapshot: instructions, status, open
 WorkItems, active subscriptions with next fire and latest result. history()
 reads recorded evidence on the held Handle, paged, with `refs=` for exact
-items.
+items. `history(step_seq=...)` reads one archived Step by its number.
 
 Each catalog callable has one availability condition, projected before
 Capabilities/man and checked during structural admission before object authorization. Personal lacks ordinary child creation, the timer, file and webhook
