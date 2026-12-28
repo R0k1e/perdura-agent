@@ -289,13 +289,9 @@ await events.subscribe(events.source.timer.every(3600), check, name="Ledger", no
             assert not await person.cards(str(context))
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("access", ["shell", "file", "network"])
-async def test_a_subscription_asks_once_for_its_own_access(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access: str
-) -> None:
-    outside = _outside(tmp_path, monkeypatch)
-    outside.write_text("ledger")
+def _refused_shell(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> tuple[list[str], list[bool]]:
     command = ["bash", "-c", "echo x >> /ledger/report; exit 0"]
     spawn = PersistentShell.spawn_with_env
     writes: list[bool] = []
@@ -312,12 +308,96 @@ async def test_a_subscription_asks_once_for_its_own_access(
                 else (
                     "bash",
                     "-c",
-                    "echo 'bash: /ledger/report: Permission denied' >&2; exit 0",
+                    f"echo 'bash: /ledger/report: Permission denied' >&2; exit {status}",
                 )
             )
         return await spawn(shell, argv, timeout, **kwargs)
 
     monkeypatch.setattr(PersistentShell, "spawn_with_env", run)
+    return command, writes
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("decision", ["approve", "deny", "other-error"])
+async def test_a_shell_refusal_counts_only_after_denial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    command, writes = _refused_shell(monkeypatch, 1)
+    program = f"""async def check(event):
+    try:
+        await shell.spawn({command!r})
+    except Exception:
+        if {decision == "other-error"!r}:
+            raise ValueError("the ledger is inconsistent")
+        raise
+
+await events.subscribe(events.source.timer.every(60), check, name="Ledger", notify="never")"""
+    async with (
+        scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                execute_python_turn("Check", program),
+                "Ready.",
+                "Noted.",
+                "Noted.",
+                "Noted.",
+            ),
+        ),
+        open_lane_host(tmp_path) as host,
+    ):
+        runtime, context = await _open_workspace(host, "refused-write")
+        opened = await _subscribed(host, context)
+        person = Person(host)
+
+        async def fire(ordinal: int) -> ContextView:
+            await _fire(runtime, context, ordinal, name="Ledger")
+            return await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context),
+                predicate=lambda view: len(_subscription_runs(view, opened)) == ordinal,
+                what="the shell command to end",
+            )
+
+        for ordinal in range(1, 5):
+            state = await fire(ordinal)
+            end = _subscription_runs(state, opened)[-1]
+            assert end.outcome is CodeRunOutcome.FAILED, end.detail
+            if decision == "other-error":
+                assert end.progress_limited == (ordinal == 3)
+                if ordinal == 3:
+                    return
+            else:
+                assert end.progress is None
+                assert not end.progress_limited
+        assert writes == [False] * 4
+        [card] = await person.asked(str(context))
+        await person.approve(str(context), card, decision=decision)
+        if decision == "approve":
+            state = await fire(5)
+            assert (
+                _subscription_runs(state, opened)[-1].outcome
+                is CodeRunOutcome.SUCCEEDED
+            )
+            assert writes[-1]
+        else:
+            for ordinal in range(5, 8):
+                state = await fire(ordinal)
+                assert _subscription_runs(state, opened)[-1].progress_limited == (
+                    ordinal == 7
+                )
+            assert not writes[-1]
+        assert not await person.cards(str(context))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("access", ["shell", "file", "network"])
+async def test_a_subscription_asks_once_for_its_own_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    outside = _outside(tmp_path, monkeypatch)
+    outside.write_text("ledger")
+    command, writes = _refused_shell(monkeypatch, 0)
     with WireRecordingOrigin() as origin:
         call = {
             "shell": f"await shell.spawn({command!r})",

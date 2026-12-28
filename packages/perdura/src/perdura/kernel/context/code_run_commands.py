@@ -38,8 +38,10 @@ from perdura.abi.notice.message import MessageMeta
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.plugin.provider import ModelCompletion
+from perdura.abi.plugin.shell_denial import SHELL_BOUNDARY_DENIED
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.effect import ToolEffect
+from perdura.kernel.communication.card_queries import pending_card
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
@@ -99,6 +101,7 @@ from perdura.kernel.context.events.firing_rows import (
     record_firing_end,
     take_pending_firing,
 )
+from perdura.kernel.context.file_permissions import reported_shell_write
 from perdura.kernel.context.inference_commands import (
     answered_work,
     chain_progress,
@@ -669,7 +672,8 @@ def _firing_progress(
 
     None for one that was cancelled, that the Host stopped or that ran beside
     the one that paused, which count as nothing, and for one with an unknown
-    effect, which pauses by itself.
+    effect, which pauses by itself. An unanswered shell refusal leaves the
+    streak where it was until the person decides.
     """
 
     if (
@@ -679,6 +683,29 @@ def _firing_progress(
         or ran_beside_a_pause(tx, subscription_id, fact.claim.code_run_id)
     ):
         return None
+    if fact.failed_operation_id is not None:
+        failed = next(
+            (op for op in operations if op.operation_id == fact.failed_operation_id),
+            None,
+        )
+        if (
+            failed is not None
+            and failed.error is not None
+            and failed.error.code == SHELL_BOUNDARY_DENIED
+        ):
+            requirement = reported_shell_write(failed.error.details)
+            if (
+                requirement is not None
+                and pending_card(
+                    tx,
+                    requirement,
+                    goal_epoch=tx.context.permission_goal_epoch,
+                    subscription_id=subscription_id,
+                    waits_for_decision=True,
+                )
+                is not None
+            ):
+                return None
     last = last_judged_firing(tx, subscription_id)
     failures = (
         0

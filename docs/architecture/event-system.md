@@ -399,7 +399,9 @@ that access for the same subscription until cancellation, including across
 Host restarts. A denial stands until a person changes it.
 
 A subscription pauses after three failed firings in a row.
-A firing that could not start counts as failed. A successful firing
+A firing that could not start counts as failed. An unanswered shell refusal
+leaves the count unchanged when that refusal alone ended the firing. After a
+denial, subsequent failures count. A successful firing
 resets the count, whatever it printed: a watch that finds nothing for days does
 its work. A firing already running when a subscription pauses counts
 for nothing, before a resume and after it; if it leaves an unknown effect, that

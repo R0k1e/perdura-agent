@@ -13,7 +13,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="b4cab446e4c3c8d82751e78aa96b2d34197ea6713db103a92ce84ba498e2b38f"  # pragma: allowlist secret
     ),
     "code_run_settlement": PersistedStructure(
-        digest="180783af8aeb6bf981f9f53f40889c537a471e80992758bc13b64449f8606609"  # pragma: allowlist secret
+        digest="6b2ce54e740d550922b7be92fd59133bb67aa2fb8858f7e9e3295f92b38d76e7"  # pragma: allowlist secret
     ),
     "code_run_record": PersistedStructure(
         digest="20d3a09fb4b315c865529afca46c325f824d0ffb7b7c7400766263c37be70617"  # pragma: allowlist secret

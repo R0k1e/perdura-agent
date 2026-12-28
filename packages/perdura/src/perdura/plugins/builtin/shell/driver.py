@@ -556,8 +556,11 @@ class ShellBoundaryDenied(OperationFailed):
     the exact cards already created by live authorization.
     """
 
-    def __init__(self, error: SyscallError) -> None:
+    def __init__(
+        self, error: SyscallError, operation_id: OperationId | None = None
+    ) -> None:
         super().__init__(error)
+        self.operation_id = operation_id
         details = ShellBoundaryDenialDetails.model_validate(error.details)
         self.permission_refusals = details.permission_refusals
         self.exit_code = details.exit_code
@@ -829,7 +832,7 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
             )
         except OperationFailed as failure:
             if failure.error.code == SHELL_BOUNDARY_DENIED:
-                raise ShellBoundaryDenied(failure.error) from failure
+                raise ShellBoundaryDenied(failure.error, self.operation_id) from failure
             raise
         return ShellInvocationHandle.result_value(committed)
 

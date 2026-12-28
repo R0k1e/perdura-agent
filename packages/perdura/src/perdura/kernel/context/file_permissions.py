@@ -4,22 +4,49 @@ from collections.abc import Iterable
 from pathlib import Path, PurePath
 from typing import Self
 
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     EscalationKind,
+    path_is_protected,
     protected_path_roots,
 )
+from perdura.abi.json import JsonValue
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
     ObjectPermissionDecision,
+    PermissionLevel,
     PermissionRequirement,
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import resolve_context_permissions
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import ContextId, InstanceId
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def reported_shell_write(details: JsonValue) -> PermissionRequirement | None:
+    """The exact write a shell report can submit to the live permission policy."""
+    path = details.get("denied_path") if isinstance(details, dict) else None
+    if (
+        not isinstance(path, str)
+        or not Path(path).is_absolute()
+        or path_is_protected(Path(path), home=Path.home(), instance_private_root=None)
+    ):
+        return None
+    return PermissionRequirement(
+        object=FilesystemPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID,
+            namespace=FilesystemNamespace.HOST,
+            owner_context_id=None,
+            path=path,
+            extent=FilesystemObjectExtent.EXACT,
+        ),
+        level=PermissionLevel.READ_WRITE,
+    )
 
 
 def names_leading_to(directory: PurePath, paths: Iterable[PurePath]) -> frozenset[str]:

@@ -230,6 +230,7 @@ def ended_with_result(
         decision=result.decision if outcome is CodeRunOutcome.NEEDS_DECISION else None,
         traceback=result.traceback if failed else None,
         exception_type=result.exception_type if failed else None,
+        failed_operation_id=result.failed_operation_id if failed else None,
         stopped_at=None
         if line is None
         else CodeRunStopPoint(line=line, text=_source_line(code, line)),

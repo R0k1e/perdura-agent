@@ -41,6 +41,7 @@ from typing import IO, Any, Protocol, Unpack, runtime_checkable
 
 import greenback
 from loguru import logger
+from perdura.abi.execution.syscall import OperationFailure
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import (
     CURRENT_SUBMISSIONS,
@@ -712,6 +713,8 @@ def _record_failure(
     report["exit"] = "failed"
     report["traceback"] = rendered
     report["exception_type"] = type(error).__name__
+    if isinstance(error, OperationFailure):
+        report["failed_operation_id"] = getattr(error, "operation_id", None)
     report["detail"] = failure_detail(error, run.filename, ns)
     report["failed_line"] = line
 

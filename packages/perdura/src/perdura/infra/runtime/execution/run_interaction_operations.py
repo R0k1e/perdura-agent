@@ -6,12 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from math import isfinite
-from pathlib import Path
 from typing import Literal, Protocol
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
-from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.sandbox_policy import (
@@ -20,7 +18,6 @@ from perdura.abi.execution.sandbox_policy import (
     boundary_refusal,
     command_runs_any_code,
     kind_boundary,
-    path_is_protected,
 )
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
@@ -32,7 +29,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.verified_route import GrantedObject, Refusal
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.channel import (
     InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
@@ -60,7 +56,6 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
     AuthorizationBlock,
-    FilesystemPermissionObject,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     ObjectPermissionDecision,
@@ -149,6 +144,7 @@ from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.events.subscription_reads import firing_subscription
+from perdura.kernel.context.file_permissions import reported_shell_write
 from perdura.kernel.context.flag_rows import code_call_flags
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
@@ -168,7 +164,6 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.inbox.claims import calling_code
-from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.rows import RowReader
@@ -481,27 +476,15 @@ class RunInteractionOperations:
             details = outcome.error.details
         else:
             return
-        path = details.get("denied_path") if isinstance(details, dict) else None
-        if (
-            not isinstance(path, str)
-            or not Path(path).is_absolute()
-            or path_is_protected(
-                Path(path), home=Path.home(), instance_private_root=None
-            )
-        ):
+        requirement = reported_shell_write(details)
+        if requirement is None:
             return
-        requirement = PermissionRequirement(
-            object=FilesystemPermissionObject(
-                instance_id=LOCAL_INSTANCE_ID,
-                namespace=FilesystemNamespace.HOST,
-                owner_context_id=None,
-                path=path,
-                extent=FilesystemObjectExtent.EXACT,
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
         async with self.context.coordinator.held():
-            await self._evaluate_permissions((requirement,), reason=path, reported=True)
+            await self._evaluate_permissions(
+                (requirement,),
+                reason=permission_object_label(requirement.object),
+                reported=True,
+            )
 
     async def post_request(
         self,

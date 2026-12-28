@@ -33,6 +33,7 @@ from perdura.kernel.execution.public_value_projection import (
 )
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.workspace_changes import WorkspaceChanges
+from perdura.primitive.identities import OperationId
 from pydantic import BaseModel, ConfigDict, Field
 
 CODE_RUN_START = "code_run_start"
@@ -109,6 +110,7 @@ class SandboxCodeRunResult:
     stderr_tail: str
     printed_sha256: str
     file_writes: tuple[CapturedFileWrite, ...]
+    failed_operation_id: OperationId | None = None
     file_reads: tuple[CapturedFileRead, ...] = ()
     # The versions of the files this code read and has not reported yet.
     source_reads: CapturedSourceReads | None = None
@@ -167,6 +169,9 @@ def parse_code_run_result(
         failed_line=(
             failed_line if type(failed_line) is int and failed_line > 0 else None
         ),
+        failed_operation_id=OperationId(msg["failed_operation_id"])
+        if isinstance(msg.get("failed_operation_id"), str)
+        else None,
         decision=(
             None
             if raw_decision is None

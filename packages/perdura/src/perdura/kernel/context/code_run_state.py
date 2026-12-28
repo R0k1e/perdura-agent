@@ -647,6 +647,9 @@ class CodeRunSettlement(BaseModel):
     )
     traceback: str | None = Field(default=None, max_length=TRACEBACK_CHARS)
     exception_type: str | None = None
+    failed_operation_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     stopped_at: CodeRunStopPoint | None = None
     operations: tuple[CodeRunOperationSummary, ...] = ()
     progress: StepProgress | None = None
