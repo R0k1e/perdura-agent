@@ -648,6 +648,46 @@ describe("BackendSection remote access phases", () => {
     await unmount();
   });
 
+  it.each([Locale.EN, Locale.ZH_CN])("leaves access unconfirmed when the status cannot be read in %s", async (locale) => {
+    setLocale(locale);
+    for (const kind of ["funnel-status-unavailable", "funnel-status-malformed", "no-answer"] as const) {
+      sectionObservation = kind === "no-answer" ? "failed" : "loaded";
+      if (kind !== "no-answer") {
+        accessView = {
+          ...DEMO_BACKEND_SECTIONS.failed.access,
+          reason: { kind },
+          primary_action: "disable",
+        };
+      }
+      disableRemoteAccess.mockClear();
+      enableRemoteAccess.mockClear();
+      disableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+      const { container, unmount } = await mountConnections();
+      const { local, remote } = scopeOptions(container);
+      expect(local.getAttribute("aria-pressed")).toBe("false");
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
+      expect(nextStep(container)?.textContent).toContain(
+        locale === Locale.EN ? "may still be reachable" : "可能仍可",
+      );
+      await act(async () => remote.click());
+      expect(enableRemoteAccess).not.toHaveBeenCalled();
+      await act(async () => local.click());
+      expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+      await unmount();
+    }
+  });
+
+  it.each(["unavailable", "daemon-not-running"] as const)("keeps a known local scope for %s", async (kind) => {
+    accessView = {
+      ...DEMO_BACKEND_SECTIONS.unavailable.access,
+      reason: { kind: kind === "unavailable" ? "client-not-installed" : kind },
+    };
+    const { container, unmount } = await mountConnections();
+    expect(scopeOptions(container).local.getAttribute("aria-pressed")).toBe("true");
+    expect(nextStep(container)?.textContent ?? "").not.toContain("may still be reachable");
+    await unmount();
+  });
+
   it("does not show Local only as reached until the closing is confirmed", async () => {
     accessView = {
       ...DEMO_BACKEND_SECTIONS.failed.access,

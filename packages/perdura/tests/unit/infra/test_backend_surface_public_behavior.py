@@ -322,6 +322,26 @@ def test_a_recorded_serve_failure_never_outranks_an_unreachable_daemon() -> None
     assert view.guide == ("perdura remote-access setup",)
 
 
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_known_stop_outranks_a_stale_closing(installed: bool) -> None:
+    view = _view(
+        listener=TailscaleFunnelState(
+            was_open=True,
+            failure=RemoteAccessReason(
+                kind=RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
+            ),
+        ),
+        login=_UNREACHABLE_LOGIN,
+        client_installed=installed,
+    )
+    assert view.phase is DashboardRemoteAccessPhase.UNAVAILABLE
+    assert view.reason.kind is (
+        RemoteAccessReasonKind.DAEMON_NOT_RUNNING
+        if installed
+        else RemoteAccessReasonKind.CLIENT_NOT_INSTALLED
+    )
+
+
 def test_port_conflict_is_derived_from_reason_kind_not_from_error_text() -> None:
     conflict_without_the_word = _view(
         listener=TailscaleFunnelState(

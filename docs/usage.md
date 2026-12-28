@@ -328,6 +328,10 @@ Tailscale Funnel approval link if shown, then enable again. When the connection
 is ready, scan the QR in a phone browser, compare the code on both devices and
 allow the phone on your computer. Retry with a new QR if the code expires.
 Manage or revoke devices from the computer's Connection settings.
+If the Host cannot read the access status, neither scope is selected. The
+computer may still be reachable. Choose **Local only** to request closure.
+A missing or stopped Tailscale client leaves **Local only** selected.
+
 Choose **Local only** to end access. If Tailscale does not confirm it, the page
 says that the computer may still be public and Perdura keeps trying, also after
 a restart.

@@ -202,7 +202,7 @@ export const settings = {
       checking: "Checking",
       loadingLabel: "Loading remote access",
       working: "Working",
-      statusUnavailable: "Server remote access status could not be loaded.",
+      statusUnavailable: "Server remote access status could not be loaded. This computer may still be reachable.",
       hostOutputLabel: "Host output",
       // The host projects which action a phase offers; naming it is the
       // Dashboard's job. Enable and disable are named by the scope switch's own
@@ -227,9 +227,9 @@ export const settings = {
         loginStartFailed: "Sign-in for access from anywhere could not be started.",
         loginFailed: "Sign-in for access from anywhere failed.",
         funnelPortConflict: "The HTTPS port is served by another target.",
-        funnelStatusUnavailable: "Access-from-anywhere status could not be read.",
+        funnelStatusUnavailable: "Access-from-anywhere status could not be read. This computer may still be reachable.",
         funnelStatusMalformed:
-          "Access-from-anywhere status was not readable JSON.",
+          "Access-from-anywhere status was not readable JSON. This computer may still be reachable.",
         funnelCommandFailed: "Enabling access from anywhere failed.",
         funnelOriginNotReady:
           "Opening public access. First use may take one minute…",

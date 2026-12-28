@@ -378,7 +378,11 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   // Until the closing is confirmed the computer may be public, so "Local only"
   // does not read as reached and can be chosen again.
   const maybePublic = liveAccess?.reason.kind === "funnel-closing-unconfirmed";
-  const remoteChosen = remoteEnabled || remoteOpening || maybePublic || choosingRemote;
+  const unknown = (liveAccess === null && sectionQuery.error !== null)
+    || liveAccess?.reason.kind === "funnel-status-unavailable"
+    || liveAccess?.reason.kind === "funnel-status-malformed";
+  const remoteChosen = !unknown && (remoteEnabled || remoteOpening || maybePublic || choosingRemote);
+  const localChosen = !unknown && !remoteChosen;
   // A projected scope command is expressed by the option it makes selectable.
   const actionLabelKey = projectedAction === null ? null : ACCESS_ACTION_BUTTON_LABEL_KEYS[projectedAction];
   const heading = { label: t("settings.backendSection.access.groupTitle"), labelId: "settings-connections-dashboard-access" };
@@ -393,11 +397,11 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
       <ConnectionRow {...heading} identity={loading ? <LoadingIndicator label={t("settings.backendSection.access.loadingLabel")} size="sm" /> : null}>
         <Grid columns="implicit" gap="normal" aria-label={t("settings.backendSection.access.scopeAriaLabel")} className="settings-scope-switch" role="group">
           <Button
-            aria-pressed={!remoteChosen}
-            className={`settings-scope-option${!remoteChosen ? " is-active" : ""}`}
+            aria-pressed={localChosen}
+            className={`settings-scope-option${localChosen ? " is-active" : ""}`}
             disabled={remoteEnabled && scopeCommand === null}
             onClick={() => {
-              if (!remoteChosen) return;
+              if (localChosen) return;
               setChoosingRemote(false);
               setChosenEarly(false);
               setLocalError(null);
@@ -412,7 +416,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             aria-pressed={remoteChosen}
             className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
             // The first answer says what choosing it does; a choice before it would be dropped.
-            disabled={busy || loading}
+            disabled={busy || loading || unknown}
             onClick={() => {
               if (!remoteChosen || (status.isFailure && scopeCommand !== null && !remoteEnabled)) {
                 setChoosingRemote(true);

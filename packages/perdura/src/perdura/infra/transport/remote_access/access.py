@@ -74,10 +74,10 @@ REMOTE_ACCESS_REASON_SENTENCES: Mapping[RemoteAccessReasonKind, str] = {
         "The HTTPS port is served by another target."
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: (
-        "Access-from-anywhere status could not be read."
+        "Access-from-anywhere status could not be read. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
-        "Access-from-anywhere status was not readable JSON."
+        "Access-from-anywhere status was not readable JSON. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED: (
         "Enabling access from anywhere failed."
@@ -255,7 +255,10 @@ async def _run_command(argv: tuple[str, ...], use_sudo: bool) -> tuple[int, str,
 
 async def _daemon_is_reachable(status_reader: AuthenticationStateReader) -> bool:
     observation = await status_reader()
-    return observation.state is not TailscaleAuthenticationState.UNAVAILABLE
+    return observation.state in (
+        TailscaleAuthenticationState.AUTHENTICATED,
+        TailscaleAuthenticationState.NEEDS_LOGIN,
+    )
 
 
 def _daemon_start_failure(

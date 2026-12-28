@@ -50,6 +50,8 @@ _ERROR_TAIL_LINES = 10
 class TailscaleAuthenticationState(StrEnum):
     AUTHENTICATED = "authenticated"
     NEEDS_LOGIN = "needs-login"
+    NOT_RUNNING = "not-running"
+    MALFORMED = "malformed"
     UNAVAILABLE = "unavailable"
 
 
@@ -68,10 +70,8 @@ class TailscaleAuthenticationObservation(BaseModel):
     signed-in account, when authenticated. `login_name` is always the account
     for the current authentication state, not a leftover from a prior read.
 
-    `detail` carries the CLI's own output for an UNAVAILABLE read, unchanged,
-    because that text is the evidence an operator needs and translating or
-    summarizing it destroys it. It is empty for every other state, whose
-    conclusion needs no evidence beyond itself.
+    `detail` carries the CLI's diagnostic or the reason its output could
+    not be read. It is empty when the reported state speaks for itself.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -105,10 +105,17 @@ def parse_tailscale_authentication_state(
     payload: Mapping[str, object],
 ) -> TailscaleAuthenticationState:
     backend_state = payload.get("BackendState")
-    if backend_state in {"NeedsLogin", "NeedsMachineAuth"}:
+    if backend_state in ("Stopped", "NoState"):
+        return TailscaleAuthenticationState.NOT_RUNNING
+    if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
         return TailscaleAuthenticationState.NEEDS_LOGIN
-    if backend_state != "Running":
+    if backend_state == "InUseOtherUser":
         return TailscaleAuthenticationState.UNAVAILABLE
+    if backend_state == "Starting":
+        # The daemon can report Funnel mappings before it has an IP address.
+        return TailscaleAuthenticationState.AUTHENTICATED
+    if backend_state != "Running":
+        return TailscaleAuthenticationState.MALFORMED
     ips = payload.get("TailscaleIPs")
     if (
         not isinstance(ips, list)
@@ -150,28 +157,33 @@ async def read_tailscale_authentication_state(
 ) -> TailscaleAuthenticationObservation:
     """The single authority on whether the Tailscale daemon is answering.
 
-    A command that does not exit zero, does not emit JSON, or emits JSON that
-    is not an object all mean the same thing — nothing on this host can be
-    concluded about Tailscale — so all three return UNAVAILABLE carrying the
-    evidence that produced it.
+    A stopped daemon is distinct from an observation that cannot establish
+    whether access is open. Keep the CLI evidence for both.
     """
 
     returncode, stdout, stderr = await command_runner(("tailscale", "status", "--json"))
     if returncode != 0:
+        diagnostic = stderr.strip().casefold()
+        no_daemon = (
+            diagnostic.startswith("failed to connect to local tailscale")
+            and "appears to be running" not in diagnostic
+        )
         return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
+            state=TailscaleAuthenticationState.NOT_RUNNING
+            if no_daemon
+            else TailscaleAuthenticationState.UNAVAILABLE,
             detail=stderr.strip() or None,
         )
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as exc:
         return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
+            state=TailscaleAuthenticationState.MALFORMED,
             detail=str(exc),
         )
     if not isinstance(payload, Mapping):
         return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
+            state=TailscaleAuthenticationState.MALFORMED,
             detail=f"tailscale status --json returned {type(payload).__name__}",
         )
     state = parse_tailscale_authentication_state(payload)
@@ -208,11 +220,16 @@ def login_state_from_observation(
         )
     if current.phase is RemoteLoginPhase.WAITING:
         return current
-    if observation.state is TailscaleAuthenticationState.UNAVAILABLE:
+    if observation.state is not TailscaleAuthenticationState.NEEDS_LOGIN:
+        reason = {
+            TailscaleAuthenticationState.NOT_RUNNING: RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
+            TailscaleAuthenticationState.UNAVAILABLE: RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+            TailscaleAuthenticationState.MALFORMED: RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+        }[observation.state]
         return RemoteLoginState(
             phase=RemoteLoginPhase.UNAVAILABLE,
             failure=RemoteAccessReason(
-                kind=RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
+                kind=reason,
                 detail=observation.detail,
             ),
         )

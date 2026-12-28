@@ -24,7 +24,7 @@ from perdura.infra.transport.remote_access.login import (
 )
 
 _UNREACHABLE = TailscaleAuthenticationObservation(
-    state=TailscaleAuthenticationState.UNAVAILABLE,
+    state=TailscaleAuthenticationState.NOT_RUNNING,
     detail="failed to connect to local Tailscale daemon for /localapi/v0/status",
 )
 _ANSWERING = TailscaleAuthenticationObservation(

@@ -170,6 +170,8 @@ _PREREQUISITE_ACTIONS: Mapping[
 ] = {
     RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: None,
     RemoteAccessReasonKind.DAEMON_NOT_RUNNING: DashboardRemoteAccessAction.SETUP,
+    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: DashboardRemoteAccessAction.DISABLE,
+    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: DashboardRemoteAccessAction.DISABLE,
 }
 
 
@@ -514,10 +516,17 @@ class BackendSurfaceService:
             listener_failure is not None
             and listener_failure.kind
             is RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
-            and (listener_state.was_open or unmet_prerequisite is None)
+            and (
+                unmet_prerequisite is None
+                or (
+                    listener_state.was_open
+                    and _PREREQUISITE_ACTIONS[unmet_prerequisite.kind]
+                    is DashboardRemoteAccessAction.DISABLE
+                )
+            )
         ):
-            # Before the prerequisite: a client that does not answer says
-            # nothing about what the internet still reaches.
+            # A known stop outranks a remembered opening. An unreadable status
+            # cannot settle a pending close.
             return self._dead_end_view(
                 actions_allowed=actions_allowed,
                 local_url=local_url,
@@ -526,12 +535,15 @@ class BackendSurfaceService:
                 primary_action=DashboardRemoteAccessAction.DISABLE,
             )
         if unmet_prerequisite is not None:
+            action = _PREREQUISITE_ACTIONS[unmet_prerequisite.kind]
             return self._dead_end_view(
                 actions_allowed=actions_allowed,
                 local_url=local_url,
-                phase=DashboardRemoteAccessPhase.UNAVAILABLE,
+                phase=DashboardRemoteAccessPhase.FAILED
+                if action is DashboardRemoteAccessAction.DISABLE
+                else DashboardRemoteAccessPhase.UNAVAILABLE,
                 reason=unmet_prerequisite,
-                primary_action=_PREREQUISITE_ACTIONS[unmet_prerequisite.kind],
+                primary_action=action,
             )
         if (
             listener_failure is None
@@ -562,7 +574,13 @@ class BackendSurfaceService:
             )
             reason = listener_failure
             primary_action = (
-                DashboardRemoteAccessAction.ENABLE
+                DashboardRemoteAccessAction.DISABLE
+                if listener_failure.kind
+                in (
+                    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+                    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+                )
+                else DashboardRemoteAccessAction.ENABLE
                 if phase is DashboardRemoteAccessPhase.FAILED
                 else DashboardRemoteAccessAction.DISABLE
                 if phase is DashboardRemoteAccessPhase.OPENING
