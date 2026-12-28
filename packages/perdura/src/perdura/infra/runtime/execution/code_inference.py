@@ -75,7 +75,11 @@ from perdura.kernel.context.code_run_state import (
     InferencePhase,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.context_sections import PromptChange, PromptSending
+from perdura.kernel.context.context_sections import (
+    PromptChange,
+    PromptRoom,
+    PromptSending,
+)
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.context.section_rows import sections_head
@@ -170,8 +174,8 @@ class RegistryCodeInference:
         conversation_anchor: MessageId | None = None,
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance: bool = False,
-        budget_chars: int | None = None,
-        input_limit: int | None = None,
+        room: PromptRoom | None = None,
+        room_for: Callable[[ContextRows], PromptRoom] | None = None,
         sending: PromptSending | None = None,
         steps_left: int | None = None,
         progress_limit: int = 5,
@@ -203,6 +207,9 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
+            if turn and room_for is not None and self.state_access is not None:
+                room = await self.state_access.read(self.context_id, room_for)
+            budget_chars = None if room is None else room.budget
             over_budget = budget_chars is not None and sent_chars > budget_chars
             if not turn and sending is not None and budget_chars is not None:
                 over_budget = (
@@ -240,7 +247,7 @@ class RegistryCodeInference:
                         admission_deadline(),
                         progress_limited=not tools_open,
                     )
-                if input_limit is not None and sent_chars > input_limit:
+                if room is not None and sent_chars > room.input_limit:
                     summary = "The request exceeds the model input limit"
                     raise InferenceRequestFailed(
                         summary,
@@ -270,6 +277,8 @@ class RegistryCodeInference:
                         maintenance=maintenance,
                         model_id=model_id,
                         messages=messages,
+                        sent_chars=sent_chars,
+                        room=room,
                         sending=sending if not turn else None,
                         inline=inline,
                         full=full,

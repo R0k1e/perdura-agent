@@ -33,6 +33,7 @@ from helpers.queued_inference import (
     ProviderRefusal,
     QueuedInferenceServer,
     ScriptedModel,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     scripted_inference,
     write_scripted_models,
@@ -650,7 +651,7 @@ async def test_an_over_budget_context_completes_maintenance(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pasted = "Pasted log line.\n" * 2600
-    with QueuedInferenceServer(
+    with UnmeasuredInferenceServer(
         (
             "Noted.",
             "Ready.",
@@ -715,7 +716,7 @@ async def test_a_paste_stays_visible_at_its_first_maintenance(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pasted = "Pasted log line.\n" * 800
-    with QueuedInferenceServer(("Noted.",)) as inference:
+    with UnmeasuredInferenceServer(("Noted.",)) as inference:
         await write_scripted_models(
             tmp_path,
             inference.port,
@@ -778,7 +779,7 @@ async def test_maintenance_shows_every_entry_it_retires(
     turns = ["Noted."] * len(messages)
     if case == "result":
         turns.insert(0, code_tool_turn("Read.", "print('result line. ' * 1200)"))
-    with QueuedInferenceServer((*turns, "Ready.")) as inference:
+    with UnmeasuredInferenceServer((*turns, "Ready.")) as inference:
         await write_scripted_models(
             tmp_path, inference.port, (ScriptedModel(context_window=200_000),)
         )
@@ -886,7 +887,7 @@ async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
 
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     pastes = [f"Paste {index}: " + f"line {index}. " * 320 for index in range(8)]
-    with QueuedInferenceServer(tuple(f"Noted {i}." for i in range(8))) as inference:
+    with UnmeasuredInferenceServer(tuple(f"Noted {i}." for i in range(8))) as inference:
         await write_scripted_models(
             tmp_path, inference.port, (ScriptedModel(context_window=200_000),)
         )

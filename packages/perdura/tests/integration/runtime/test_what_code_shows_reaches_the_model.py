@@ -29,9 +29,9 @@ from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
-    QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     scripted_inference,
     write_scripted_models,
@@ -333,7 +333,7 @@ async def test_images_that_do_not_fit_are_carried_on_after_maintenance(
         "I see them.",
     )
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
-    with QueuedInferenceServer(script) as inference:
+    with UnmeasuredInferenceServer(script) as inference:
         await write_scripted_models(
             tmp_path,
             inference.port,

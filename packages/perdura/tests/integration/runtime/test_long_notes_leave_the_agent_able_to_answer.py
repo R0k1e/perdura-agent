@@ -20,9 +20,9 @@ from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
     ProviderRequest,
-    QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     input_text,
     write_scripted_models,
@@ -58,7 +58,7 @@ def _long(place: str) -> str:
     )
 
 
-class _Notes(QueuedInferenceServer):
+class _Notes(UnmeasuredInferenceServer):
     """A model that writes three long notes, then answers, then repairs them."""
 
     def __init__(self, place: str) -> None:

@@ -41,13 +41,14 @@ from perdura.kernel.context.code_run_state import (
     NamespaceView,
 )
 from perdura.kernel.context.commands import PromptOutdated
-from perdura.kernel.context.context_sections import PromptChange
+from perdura.kernel.context.context_sections import PromptChange, PromptRoom
 from perdura.kernel.context.inference_commands import (
     continued_inference,
 )
 from perdura.kernel.context.now import ContextNow
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import INFERENCE, INPUT, NAMESPACE_VIEW
+from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.execution.current_state_rows import WorkspaceReading
 from perdura.kernel.execution.handle_state_refresh import handles_as_now
@@ -167,21 +168,25 @@ def _conversation_anchor(
 _CHARS_PER_TOKEN = 3
 
 
-class _PromptRoom(NamedTuple):
-    budget: int
-    input_limit: int
-
-
-def _prompt_room(configured: SystemRuntimeConfig, model_id: str) -> _PromptRoom:
+def _prompt_room(
+    rows: RowReader, *, configured: SystemRuntimeConfig, model_id: str
+) -> PromptRoom:
+    head = sections_head(rows)
     model = configured.models[model_id]
     answer_limit = model.reply_limit(configured.runtime.execution.max_output_tokens)
-    window = model.context_window * _CHARS_PER_TOKEN
-    input_limit = max(0, window - answer_limit * _CHARS_PER_TOKEN)
-    factor = min(
-        configured.context_budget_measured_factor,
-        configured.context_budget_estimated_factor,
+    measured = head.chars_per_token.get(model_id)
+    ratio = _CHARS_PER_TOKEN if measured is None else measured
+    factor = (
+        configured.context_budget_estimated_factor
+        if measured is None
+        else configured.context_budget_measured_factor
     )
-    return _PromptRoom(min(int(window * factor), input_limit), input_limit)
+    input_limit = int((model.context_window - answer_limit) * ratio)
+    budget = min(int(model.context_window * factor * ratio), input_limit)
+    if head.half_budget is not None and head.input_limit is not None:
+        budget = min(budget, head.half_budget * 2)
+        input_limit = min(input_limit, head.input_limit)
+    return PromptRoom(budget=budget, input_limit=input_limit)
 
 
 @dataclass(frozen=True)
@@ -292,7 +297,8 @@ class ContextCodeInferenceExecutor:
             admission.model_copy(update={"current_execution_skills": None}),
             configuration,
         )
-        room = _prompt_room(configured, model_id)
+        room_for = partial(_prompt_room, configured=configured, model_id=model_id)
+        room = await self.contexts.read(context_id, room_for)
         shown = partial(
             render_inference_prompt,
             execution=initial,
@@ -358,8 +364,8 @@ class ContextCodeInferenceExecutor:
                     conversation_anchor=anchor,
                     inference_origin=origin,
                     maintenance=maintenance,
-                    budget_chars=room.budget,
-                    input_limit=room.input_limit,
+                    room=room,
+                    room_for=room_for,
                     progress_limit=self.execution.max_code_runs_without_progress,
                     continues=asked.continues,
                     skill_pins=admission.execution_skills,

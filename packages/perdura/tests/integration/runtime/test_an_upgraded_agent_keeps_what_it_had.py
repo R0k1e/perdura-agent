@@ -34,9 +34,9 @@ from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
     ProviderRequest,
-    QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     input_text,
     write_scripted_models,
@@ -128,7 +128,7 @@ def _rests(view: ContextView) -> bool:
     return parked(view) and head.maintenance is None and not head.requests
 
 
-class _Maintained(QueuedInferenceServer):
+class _Maintained(UnmeasuredInferenceServer):
     """Answers every Maintenance without an edit."""
 
     @property
@@ -357,7 +357,7 @@ async def test_catalog_leaves_room_for_notes(
     provider = (
         _Maintained(("Seen.", "Confirmed."))
         if packed
-        else QueuedInferenceServer((*setup, "Seen.", "Confirmed."))
+        else UnmeasuredInferenceServer((*setup, "Seen.", "Confirmed."))
     )
     with provider as server:
         await write_scripted_models(

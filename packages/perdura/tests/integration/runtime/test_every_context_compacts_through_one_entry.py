@@ -26,9 +26,9 @@ from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
     ProviderRequest,
-    QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     scripted_inference,
     shown_state,
@@ -81,7 +81,7 @@ def _text(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-class _BudgetInference(QueuedInferenceServer):
+class _BudgetInference(UnmeasuredInferenceServer):
     """Answers Maintenance with no edit and refuses one prompt for its size."""
 
     def __init__(self, responses: tuple[ScriptedTurn, ...]) -> None:
@@ -115,7 +115,7 @@ class _BudgetInference(QueuedInferenceServer):
         return super()._answer_outside_the_script(request)
 
 
-def _maintenance_reasons(inference: QueuedInferenceServer) -> list[str]:
+def _maintenance_reasons(inference: UnmeasuredInferenceServer) -> list[str]:
     return [
         text
         for payload in inference.received_payloads

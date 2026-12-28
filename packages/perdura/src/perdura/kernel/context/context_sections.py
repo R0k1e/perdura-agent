@@ -243,6 +243,13 @@ class PromptPrefix(BaseModel):
         return self.model_copy(update={"told": tuple(told.items())})
 
 
+class PromptRoom(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    budget: int = Field(ge=0)
+    input_limit: int = Field(ge=0)
+
+
 class PromptSending(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -328,6 +335,9 @@ class ContextSectionsHead(BaseModel):
     steps: tuple[int, ...] = ()
     window: int = 10
     half_budget: int | None = None
+    input_limit: int | None = None
+    sent_chars: int = Field(default=0, ge=0)
+    chars_per_token: dict[str, float] = Field(default_factory=dict)
     pending: tuple[HeldEntry, ...] | None = None
     state_overrides: tuple[StateOverride, ...] = ()
     requests: tuple[MaintenanceRequest, ...] = ()

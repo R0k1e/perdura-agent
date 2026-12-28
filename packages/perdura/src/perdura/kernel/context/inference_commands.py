@@ -360,21 +360,19 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                         )
                     }
                 )
-        tx.put(
-            current.model_copy(
-                update={
-                    "prefix": sending.prefix,
-                    "refresh": False,
-                    "folded_refs": (),
-                    "folded_media": (),
-                    "full": data.full,
-                    "window": sending.window,
-                    "half_budget": sending.half_budget,
-                    "blocks": (*head.blocks, sending.block)
-                    if sending.block
-                    else head.blocks,
-                }
-            )
+        head = current.model_copy(
+            update={
+                "prefix": sending.prefix,
+                "refresh": False,
+                "folded_refs": (),
+                "folded_media": (),
+                "full": data.full,
+                "window": sending.window,
+                "half_budget": sending.half_budget,
+                "blocks": (*head.blocks, sending.block)
+                if sending.block
+                else head.blocks,
+            }
         )
     elif request.turn:
         for change in data.inline:
@@ -385,6 +383,16 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
             head = head.model_copy(update={"prefix": head.prefix.after(data.inline)})
         if request.purpose is InferencePromptPurpose.REPLY:
             head = head.model_copy(update={"full": data.full})
+        if data.room is not None:
+            head = head.model_copy(update={"half_budget": data.room.budget // 2})
+    if sending is not None or request.turn:
+        if data.room is not None:
+            head = head.model_copy(
+                update={
+                    "sent_chars": data.sent_chars,
+                    "input_limit": data.room.input_limit,
+                }
+            )
         tx.put(head)
     tx.fact(
         data.message_id,
@@ -632,20 +640,34 @@ def put_turn(
 
     origin = admission.origin
     head = sections_head(tx)
-    updated = head
-    if not admission.maintenance and finished.reason != FAILED_REQUEST_FINISH_REASON:
-        updated = head.model_copy(
+    answered = finished.reason != FAILED_REQUEST_FINISH_REASON
+    usage = finished.usages[-1] if answered and finished.usages else None
+    if (
+        admission.model_id is not None
+        and head.sent_chars
+        and usage is not None
+        and usage.input_tokens
+    ):
+        pair = head.sent_chars / usage.input_tokens
+        previous = head.chars_per_token.get(admission.model_id, pair)
+        head = head.model_copy(
+            update={
+                "chars_per_token": {
+                    **head.chars_per_token,
+                    admission.model_id: 0.3 * pair + 0.7 * previous,
+                }
+            }
+        )
+    if answered and not admission.maintenance:
+        head = head.model_copy(
             update={
                 "steps": (*head.steps, head.step_start),
                 "step_start": head.version + 1,
             }
         )
     if finished.media is not None and finished.media.refused:
-        updated = updated.model_copy(
-            update={"refusals": (*head.refusals, finished.media)}
-        )
-    if updated is not head:
-        tx.put(updated)
+        head = head.model_copy(update={"refusals": (*head.refusals, finished.media)})
+    tx.put(head.model_copy(update={"sent_chars": 0}))
     tx.put(
         InferenceTurnRecord(
             seq=next_number(tx, TURN, lambda row: row.seq),

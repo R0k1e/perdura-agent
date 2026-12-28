@@ -1778,6 +1778,13 @@ class QueuedInferenceServer:
         )
 
 
+class UnmeasuredInferenceServer(QueuedInferenceServer):
+    """A provider that supplies no input measurement for budget tests."""
+
+    def input_tokens(self, request_payload: object) -> int:
+        return 0
+
+
 class StalledInferenceServer:
     """An OpenAI-compatible SSE peer that connects, then goes permanently silent.
 
@@ -2019,6 +2026,7 @@ __all__ = [
     "ScriptedTurn",
     "SeveralCallsTurn",
     "StalledInferenceServer",
+    "UnmeasuredInferenceServer",
     "configure_local_provider",
     "execute_python_turn",
     "input_text",

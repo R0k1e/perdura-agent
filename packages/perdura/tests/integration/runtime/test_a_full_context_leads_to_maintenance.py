@@ -29,9 +29,9 @@ from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
     ProviderRequest,
-    QueuedInferenceServer,
     ScriptedModel,
     ScriptedTurn,
+    UnmeasuredInferenceServer,
     code_tool_turn,
     input_text,
     write_scripted_models,
@@ -85,7 +85,7 @@ def _size(payload: object) -> int:
     return calls + sum(len(text) for text in _texts(payload))
 
 
-class _Writer(QueuedInferenceServer):
+class _Writer(UnmeasuredInferenceServer):
     """A model that writes chapters one by one and maintains when asked to."""
 
     def __init__(self, *, chapters: int, output: int) -> None:
@@ -191,12 +191,24 @@ def scripted_provider_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _write_chapters(
-    root: Path, server: _Writer, *, window: int, late: str | None = None
+    root: Path,
+    server: _Writer,
+    *,
+    window: int,
+    late: str | None = None,
+    factors: dict[str, float] | None = None,
 ) -> ContextView:
     await write_scripted_models(
         root, server.port, (ScriptedModel(context_window=window, max_tokens=1024),)
     )
     async with open_lane_host(root) as host:
+        if factors is not None:
+            changed = await host.http.patch(
+                "/ui-api/v1/settings/instance",
+                json={"execution": factors},
+                headers=headers("factors", "factors"),
+            )
+            assert changed.status_code == 200, changed.text
         context = await personal_context_id(host)
         server.channel = str(operator_channel_id(ContextId(context)))
         server.job_id = "Unknown until posted"
@@ -256,6 +268,34 @@ async def test_large_outputs_lead_to_maintenance_and_the_work_goes_on(
         assert server.kinds[:3] == ["first chapter", "chapter", "chapter"]
         sizes = [_size(payload) for payload in server.received_payloads]
         assert max(sizes) <= (_WINDOW - 1024) * _CHARS_PER_TOKEN
+
+
+class _DenseWriter(_Writer):
+    def input_tokens(self, request_payload: object) -> int:
+        return _size(request_payload)
+
+
+async def test_measured_input_triggers_maintenance_before_provider_overflow(
+    tmp_path: Path,
+) -> None:
+    window = 40_000
+    with _DenseWriter(chapters=6, output=3900) as server:
+        state = await _write_chapters(
+            tmp_path,
+            server,
+            window=window,
+            factors={
+                "context_budget_measured_factor": 0.97,
+                "context_budget_estimated_factor": 0.8,
+            },
+        )
+        assert _phases(state) == {RunPhase.SUCCEEDED}, state.inference_facts
+        sizes = [_size(payload) for payload in server.received_payloads]
+        assert max(sizes) <= window - 1024, sizes
+        first_cut = server.kinds.index("maintenance")
+        assert window * 0.8 < sizes[first_cut - 1] <= window * 0.97
+        assert _maintenance_runs(state)
+        assert _chapters(state) == [f"Chapter {n}" for n in range(1, 7)]
 
 
 async def test_a_request_refused_for_its_size_leads_to_maintenance(
@@ -357,7 +397,7 @@ async def test_a_refusing_maintenance_does_not_interrupt_every_step(
         assert _maintenance_runs(state) == [RunPhase.FAILED, RunPhase.FAILED]
 
 
-class _LongNotes(QueuedInferenceServer):
+class _LongNotes(UnmeasuredInferenceServer):
     notes = "me.context.standing[:] = [{'kind': 'note', 'text': str(i) * 10000} for i in range(9)]"
 
     def _answer_outside_the_script(self, request: ProviderRequest) -> ScriptedTurn:
@@ -465,7 +505,7 @@ async def test_message_arriving_before_the_cut_is_read_once(tmp_path: Path) -> N
         assert "Thank you so far" in input_text(request)
 
 
-class _Pages(QueuedInferenceServer):
+class _Pages(UnmeasuredInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
@@ -1301,7 +1341,7 @@ async def test_a_page_leaves_room_to_finish(tmp_path: Path, case: str) -> None:
             assert "Batch 15" in text and "me.context.tail" in text
 
 
-class _LimitedProvider(QueuedInferenceServer):
+class _LimitedProvider(UnmeasuredInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
     ) -> ScriptedTurn | None:
@@ -1361,7 +1401,7 @@ async def test_size_failure_is_visible_without_an_agent_reply(
             )
             assert not any(m.reply_to == message for m in state.messages)
             count = len(state.inferences)
-    with QueuedInferenceServer(("Ready again.",)) as server:
+    with UnmeasuredInferenceServer(("Ready again.",)) as server:
         await write_scripted_models(
             tmp_path, server.port, (ScriptedModel(context_window=64000),)
         )

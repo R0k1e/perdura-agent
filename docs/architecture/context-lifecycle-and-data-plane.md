@@ -310,7 +310,14 @@ The context budget is the smaller of the model window less the answer limit
 and the budget set by the model's
 `context_window` (`context_budget_measured_factor` and
 `context_budget_estimated_factor`, declared in
-`kernel/instance/settings_models.py`). A crossing and a provider
+`kernel/instance/settings_models.py`). Before a measurement the Runtime
+uses three characters per token and the estimated factor. For each Context
+and model, the first answered request with a positive input token count
+sets the ratio of request characters to input tokens. Each later measurement
+contributes 30 percent of the updated ratio. The measured factor applies
+from the first measurement. A smaller allowance takes effect on the next
+request. An increase waits until Maintenance ends and the tail is chosen anew.
+A crossing and a provider
 `CONTEXT_OVERFLOW` rejection use Maintenance. A message named by the input still travels with the work after retirement.
 An inline result that crosses the mark ends the inference before the next request. More than `observation_window_ceiling` model steps
 (default 40) triggers the same path. A step is one model answer, with or without code. Inputs, code and late

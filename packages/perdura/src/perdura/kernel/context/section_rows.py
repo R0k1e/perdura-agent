@@ -240,6 +240,8 @@ def close_maintenance(
             else tuple(e for e in pending if e.transient != Transience.STATE),
             "maintenance_end": after.head.version,
             "blocks": (),
+            "half_budget": None,
+            "input_limit": None,
         }
     )
     tail = tuple(entry for entry in after.tail if entry.transient != Transience.STATE)
