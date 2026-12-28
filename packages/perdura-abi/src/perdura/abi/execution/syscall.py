@@ -228,6 +228,12 @@ class SyscallRequest(BaseModel):
     # same `current_tool()` observation as `tool_name`, at the same moment; both
     # are None for a syscall raised outside any Tool scope.
     invocation_key: str | None = None
+    parent_invocation_key: str | None = Field(
+        default=None, exclude_if=lambda key: key is None
+    )
+    source_line: int | None = Field(
+        default=None, gt=0, exclude_if=lambda line: line is None
+    )
     # The declared effect of the Tool scope that raised this syscall, from the
     # same observation; None when no Tool effect is attributed to the request.
     # A settled MUTATE Operation is a state change (kernel/run/no_progress.py).
@@ -607,6 +613,12 @@ class SandboxSyscallRequest(BaseModel):
     name: SyscallName
     tool_name: str | None = None
     invocation_key: str | None = None
+    parent_invocation_key: str | None = Field(
+        default=None, exclude_if=lambda key: key is None
+    )
+    source_line: int | None = Field(
+        default=None, gt=0, exclude_if=lambda line: line is None
+    )
     tool_effect: ToolEffect | None = None
     arguments: Annotated[
         JsonValue,

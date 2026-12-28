@@ -91,6 +91,7 @@ def operation_view(
     return DashboardOperationView(
         operation_id=str(operation.operation_id),
         parent_operation_id=parent_operation_id,
+        source_line=operation.request.source_line,
         name=str(operation.request.tool_name or operation.request.name),
         outcome=operation.outcome,
         certainty=operation.certainty,

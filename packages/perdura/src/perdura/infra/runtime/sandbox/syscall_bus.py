@@ -237,9 +237,6 @@ def build_syscall_request(
     args: dict[
         str, Any
     ],  # Type-boundary rationale: sandbox message; schema defined by sandbox subprocess protocol
-    tool_name: str | None = None,
-    invocation_key: str | None = None,
-    tool_effect: str | None = None,
 ) -> dict[str, Any]:
     """Single authority for the syscall_request wire message.
 
@@ -272,14 +269,19 @@ def build_syscall_request(
             basis["source_reads"] = reads.model_dump(mode="json")
     if released_names := current_released_names():
         basis["released_names"] = list(released_names)
+    tool = ctx.current_tool()
     return {
         "type": "syscall_request",
         "operation_id": operation_id,
         "step_id": ctx.current_step_id,
         "name": name,
-        "tool_name": tool_name,
-        "invocation_key": invocation_key,
-        "tool_effect": tool_effect,
+        "tool_name": None if tool is None else tool.tool_name,
+        "invocation_key": None if tool is None else tool.invocation_key,
+        "parent_invocation_key": None if tool is None else tool.parent_invocation_key,
+        "source_line": None if tool is None else tool.source_line,
+        "tool_effect": None
+        if tool is None or tool.effect is None
+        else tool.effect.value,
         "arguments": args,
         "trace_context": ctx.trace_context,
         "resolved_file_writes": ctx.take_resolved_writes_for_early_carry(),
@@ -394,15 +396,6 @@ async def _do_syscall(
                 operation_id=str(operation_id),
                 name=name,
                 args=args,
-                tool_name=tool_frame.tool_name if tool_frame is not None else None,
-                invocation_key=(
-                    tool_frame.invocation_key if tool_frame is not None else None
-                ),
-                tool_effect=(
-                    None
-                    if tool_frame is None or tool_frame.effect is None
-                    else tool_frame.effect.value
-                ),
             ),
         )
     except BaseException:

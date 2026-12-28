@@ -218,6 +218,8 @@ class ContextEffects:
             else self.registry.resolve_callable_result_authority(request.tool_name),
             tool_name=request.tool_name,
             invocation_key=request.invocation_key,
+            parent_invocation_key=request.parent_invocation_key,
+            source_line=request.source_line,
             tool_effect=request.tool_effect,
             arguments=request.arguments,
             based_on=request.based_on,

@@ -643,6 +643,8 @@ async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         invocation_key=(
             str(msg["invocation_key"]) if msg.get("invocation_key") else None
         ),
+        parent_invocation_key=msg.get("parent_invocation_key"),
+        source_line=msg.get("source_line"),
         tool_effect=(
             ToolEffect(str(msg["tool_effect"])) if msg.get("tool_effect") else None
         ),

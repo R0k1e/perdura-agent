@@ -186,26 +186,28 @@ def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
 def stated_operations(
     rows: RowReader, fact: CodeRunFact
 ) -> tuple[DashboardOperationView, ...]:
-    """The Operations one CodeRun committed, each stated once, in order.
-
-    A Tool call that raised its own Operations also records its outcome; that
-    record is shown only for a call nothing else in the ledger shows.
-    """
+    """The Operations one CodeRun committed, each stated once, in order."""
 
     archived = archived_code_run(rows, str(fact.code_run_id))
     if archived is not None:
         return archived_operations(rows, archived, fact)
     operations = code_run_operations(rows, fact)
-    raised = {
-        operation.request.invocation_key
+    calls = {
+        operation.request.invocation_key: str(operation.operation_id)
         for operation in operations
-        if operation.request.name != TOOL_OUTCOME_SYSCALL
+        if operation.request.name == TOOL_OUTCOME_SYSCALL
+        and operation.request.invocation_key is not None
     }
     return tuple(
-        operation_view(operation)
+        operation_view(
+            operation,
+            parent_operation_id=calls.get(
+                operation.request.parent_invocation_key
+                if operation.request.name == TOOL_OUTCOME_SYSCALL
+                else operation.request.invocation_key
+            ),
+        )
         for operation in operations
-        if operation.request.name != TOOL_OUTCOME_SYSCALL
-        or operation.request.invocation_key not in raised
     )
 
 
