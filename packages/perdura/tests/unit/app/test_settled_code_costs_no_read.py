@@ -97,7 +97,7 @@ def _looks_for_open_work(rows: ContextRows) -> None:
     next_inference(rows, definitions)
     forgotten_work(rows, definitions)
     maintenance_to_start(rows, idle_seconds=1.0, min_tail_chars=1)
-    running_code_entries(StateReading(rows=rows, now=OccurredAt(100.0)))
+    running_code_entries(StateReading(rows=rows))
 
 
 def _comes_to_rest(rows: ContextRows) -> None:

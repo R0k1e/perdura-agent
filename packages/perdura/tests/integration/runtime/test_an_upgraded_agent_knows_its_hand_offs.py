@@ -104,12 +104,12 @@ async def test_each_hand_off_is_there_with_its_helper_result_order_and_source(
         first.index(said)
         for said in (
             f"[{summary.id} ",
-            "Heard ledger: forty-two invoices are open",
-            "Heard freight: the second carrier is cheapest",
-            "What did you hand over?",
             "[Current state]",
             "got_freight: str = 'the second carrier is cheapest'",
             "got_ledger: str = 'forty-two invoices are open'",
+            "Heard ledger: forty-two invoices are open",
+            "Heard freight: the second carrier is cheapest",
+            "What did you hand over?",
         )
     ]
     assert in_order == sorted(in_order)

@@ -62,13 +62,13 @@ async def test_workspace_listing_shows_once_in_volatile_state_and_keeps_prefix_c
     first_open = payloads[0]["messages"]
     assert "[workspace_files]" not in first_open[0]["content"]
     assert "[workspace_files]" not in first_open[1]["content"]
-    assert "[workspace_files]" in first_open[2]["content"]
-    assert "report.csv" in first_open[2]["content"]
-    assert "docs/" in first_open[2]["content"]
-    assert "docs/guide.md" in first_open[2]["content"]
+    assert "[workspace_files]" in first_open[-1]["content"]
+    assert "report.csv" in first_open[-1]["content"]
+    assert "docs/" in first_open[-1]["content"]
+    assert "docs/guide.md" in first_open[-1]["content"]
 
     tool_turn = payloads[1]["messages"]
-    assert len(tool_turn) == 5
+    assert len(tool_turn) == len(first_open) + 2
     assert "[workspace_files]" not in tool_turn[-1]["content"]
 
     second_open = payloads[2]["messages"]

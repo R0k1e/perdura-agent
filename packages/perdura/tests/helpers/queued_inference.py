@@ -759,6 +759,23 @@ def _prompt_texts(
 _ENTRY_HEADER = re.compile(r"^\[[^\]\n]*\]", re.MULTILINE)
 
 
+def shown_state(payload: object) -> str:
+    """Read the latest row for each id from the snapshot and its updates."""
+
+    rows: dict[str, str] = {}
+    for message in _prompt_texts(payload, ("user",)):
+        for section in message.split("[Current state]\n")[1:]:
+            body = section.split("\n\n[", 1)[0]
+            for row in re.split(
+                r"\n(?=\[[^\]\n]+\]|[^\n]+ withdrawn$)", body, flags=re.MULTILINE
+            ):
+                if row.startswith("["):
+                    rows[row.partition("]")[0][1:]] = row
+                elif row.endswith(" withdrawn"):
+                    rows.pop(row.removesuffix(" withdrawn"), None)
+    return "\n".join(rows.values())
+
+
 def _named_entries(prompt: str, woken_by: str) -> list[str]:
     """The prompt's entries that hold what an `[Input]` names by reference."""
 

@@ -17,7 +17,7 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference, shown_state
 from perdura.kernel.context.code_run_state import CodeRunOutcome
 
 pytestmark = pytest.mark.anyio
@@ -52,8 +52,7 @@ def _state(payload: object) -> str:
     """The current state of a prompt."""
 
     assert isinstance(payload, dict)
-    volatile = str(payload["messages"][-1]["content"])
-    return volatile.split("[Current state]", 1)[1].split("\n\n[", 1)[0]
+    return shown_state(payload)
 
 
 async def test_a_hidden_and_a_rewritten_timer_stay_so_when_the_zone_changes(

@@ -11,7 +11,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.native_inference_inputs import native_input_facts
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference, shown_state
 from helpers.told_firing import ToldFiring
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -71,14 +71,9 @@ def _subscriptions(payload: object) -> tuple[str, ...]:
     """The subscription Handles the request's current state shows."""
 
     assert isinstance(payload, dict)
-    text = str(payload["messages"][-1]["content"])
-    _, separator, tail = text.partition("[Current state]\n")
-    if not separator:
-        return ()
+    tail = shown_state(payload)
     return tuple(
-        line
-        for line in tail.split("\n\n[", 1)[0].splitlines()
-        if ": EventSubscriptionHandle" in line
+        line for line in tail.splitlines() if ": EventSubscriptionHandle" in line
     )
 
 

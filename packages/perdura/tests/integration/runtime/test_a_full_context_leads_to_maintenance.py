@@ -71,7 +71,7 @@ def _texts(payload: object) -> list[str]:
 def _input(payload: object) -> str:
     """What the request says its inference answers."""
 
-    volatile = next(text for text in _texts(payload) if "[Current state]" in text)
+    volatile = next(text for text in _texts(payload) if "[Input]" in text)
     return volatile[volatile.rindex("[Input]") :]
 
 
@@ -761,7 +761,7 @@ async def test_notes_leave_room_for_the_next_crossing(tmp_path: Path) -> None:
             end = next(
                 j
                 for j, message in enumerate(messages)
-                if "[Current state]" in str(message["content"])
+                if "[Input]" in str(message["content"])
             )
             prefix = b"".join(
                 json.dumps(m, ensure_ascii=False).encode() for m in messages[:end]
@@ -815,9 +815,7 @@ async def test_a_backlog_keeps_its_shown_start_across_restart(
                 pages += "[Tail continues:" in str(payload)
                 continue
             messages = payload["messages"]
-            end = next(
-                j for j, m in enumerate(messages) if "[Current state]" in m["content"]
-            )
+            end = next(j for j, m in enumerate(messages) if "[Input]" in m["content"])
             prefix = b"".join(
                 json.dumps(m, ensure_ascii=False).encode() for m in messages[:end]
             )
@@ -865,7 +863,7 @@ async def test_state_growth_leaves_room_for_the_answer(tmp_path: Path) -> None:
             _input(server.received_payloads[-1])[-300:],
             [str(f.error)[:280] for f in state.inference_facts if f.error],
         )
-        assert not _maintenance_runs(state)
+        assert _maintenance_runs(state) == [RunPhase.SUCCEEDED]
         assert all(_size(p) <= 12000 for p in server.received_payloads)
         assert "me.context.state" in "".join(_texts(server.received_payloads[-1]))
 
@@ -941,7 +939,7 @@ async def test_work_after_a_refused_page_is_visible_and_crosses_again(
         assert all(_size(p) <= 96000 for p in server.received_payloads)
         assert requests[0].count("Pasted log") == 1
         assert any(
-            "result 0" in text.split("[Current state]")[0] and "Check 1" in text
+            "result 0" in text.split("[Input]")[0] and "Check 1" in text
             for text in requests
         ), (pages, [len(text) for text in requests], _maintenance_runs(state))
         assert _maintenance_runs(state) == [RunPhase.FAILED, RunPhase.SUCCEEDED]
@@ -960,7 +958,7 @@ async def test_work_after_a_refused_page_is_visible_and_crosses_again(
         assert any(note.text == "Done 4." for note in state.notes)
         for before, later in pairwise(after):
             prefix = _texts(before)
-            end = next(i for i, text in enumerate(prefix) if "[Current state]" in text)
+            end = next(i for i, text in enumerate(prefix) if "[Input]" in text)
             assert prefix[:end] == _texts(later)[:end]
 
 

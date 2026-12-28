@@ -4,8 +4,9 @@ The Runtime freezes the prompt prefix at its first sending. Standing context
 and work history are lists the Agent writes
 in Maintenance; the tail is the list of raw facts since the last Maintenance,
 appended when each fact commits; current state is derived from the Context's
-other snapshots at read time, and only the Agent's hide or replace overrides of
-its entries are stored. Every entry carries the snapshot version at which its
+other snapshots at read time. The prompt prefix holds the last state snapshot
+and the digests of the rows told since then. Code reads live facts with the
+Agent's hide or replace overrides applied. Every entry carries the snapshot version at which its
 text was last set, which is what a later edit is checked against.
 """
 
@@ -60,6 +61,10 @@ def context_entry_id(*parts: str) -> str:
     )
 
 
+class Transience(StrEnum):
+    STATE = "state"
+
+
 class ContextEntry(BaseModel):
     """One entry of a section, as the prompt and ``me.context`` show it."""
 
@@ -76,7 +81,9 @@ class ContextEntry(BaseModel):
     )
     # The snapshot version at which this text was set.
     version: int = Field(default=0, ge=0)
-    transient: bool = Field(default=False, exclude_if=lambda value: not value)
+    transient: bool | Transience = Field(
+        default=False, exclude_if=lambda value: not value
+    )
 
     def digest(self) -> str:
         """What a reader compares to tell whether this entry changed."""
@@ -191,14 +198,16 @@ class PromptChange(BaseModel):
     def render(self) -> str:
         return self.text if self.text is not None else f"{self.name} withdrawn"
 
-    def entries(self, version: int) -> tuple[ContextEntry, ...]:
+    def entries(
+        self, version: int, *, transient: bool | Transience = True
+    ) -> tuple[ContextEntry, ...]:
         text = self.render()
         return tuple(
             ContextEntry(
                 id=context_entry_id("change", str(version), self.name, str(offset)),
                 kind="update",
                 text=text[offset : offset + ENTRY_TEXT_CHARS],
-                transient=True,
+                transient=transient,
                 version=version + index + 1,
             )
             for index, offset in enumerate(range(0, len(text), ENTRY_TEXT_CHARS))
@@ -214,6 +223,7 @@ class PromptPrefix(BaseModel):
     standing: str
     history: str
     told: tuple[tuple[str, str], ...]
+    state: str | None = None
 
     def after(self, changes: tuple[PromptChange, ...]) -> Self:
         told = dict(self.told)
@@ -595,6 +605,7 @@ __all__ = [
     "StagedMaintenance",
     "StateOverride",
     "StoredContextEntry",
+    "Transience",
     "context_entry_id",
     "entry_digest",
 ]

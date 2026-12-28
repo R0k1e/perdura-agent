@@ -193,7 +193,9 @@ async def test_a_tail_edit_waits_for_publication_and_state_changes_immediately(
             assert "Raw export" in _volatile(after)
             assert any("Raw export" in entry.text for entry in state.sections.tail)
             assert any("Maintenance" in note for note in folding.context_notes)
-            assert "[var:export_rows]" not in _volatile(after), folding.context_notes
+            assert "var:export_rows withdrawn" in _volatile(after), (
+                folding.context_notes
+            )
             assert "Exports are CSV." not in _messages(after)[1]
             # The edit changed only what follows the breakpoints.
             assert breakpoints(after) == breakpoints(before)
@@ -230,7 +232,7 @@ async def test_a_hidden_state_entry_returns_when_its_value_changes(
             await converse(host, context, "Bump it")
             await converse(host, context, "Show me")
             payloads = inference.received_payloads
-            assert "[var:counter]" not in _volatile(payloads[hidden])
+            assert "var:counter withdrawn" in _volatile(payloads[hidden])
             assert "[var:counter]" in _volatile(payloads[-1])
 
 
@@ -257,7 +259,7 @@ async def test_variables_share_one_bound_in_the_current_state(
             await converse(host, context, "Make many variables")
             await converse(host, context, "What is left?")
             prompt = _volatile(inference.received_payloads[-1])
-            state = prompt[prompt.index("[Current state]") :]
+            state = prompt.rpartition("[Current state]")[2]
             assert "[var:v00]" in state
             assert "[var:v59]" not in state
             assert "variables omitted" in state

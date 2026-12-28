@@ -31,6 +31,7 @@ from helpers.queued_inference import (
     ScriptedTurn,
     code_tool_turn,
     scripted_inference,
+    shown_state,
     write_scripted_models,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
@@ -345,20 +346,9 @@ async def test_native_maintenance_keeps_an_unprinted_value_in_current_state(
             messages = first_maintenance["messages"]
             assert isinstance(messages, list)
             contents = [str(message["content"]) for message in messages]
-            (volatile,) = [
-                content for content in contents if "[Current state]\n" in content
-            ]
-            before_state, state_heading, after_state = volatile.partition(
-                "[Current state]\n"
-            )
-            current, input_heading, current_input = after_state.partition("[Input]\n")
-            assert state_heading and input_heading
-            assert token in current
-            assert token not in before_state
-            assert token not in current_input
-            assert all(
-                token not in content for content in contents if content != volatile
-            )
+            assert token in shown_state(first_maintenance)
+            assert token not in contents[-1]
+            assert sum(content.count(token) for content in contents) == 1
             assert all(
                 token not in entry.text
                 for entry in (*sections.standing, *sections.history, *sections.tail)

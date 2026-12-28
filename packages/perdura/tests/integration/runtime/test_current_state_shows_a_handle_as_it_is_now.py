@@ -14,7 +14,7 @@ from helpers.context_view import ContextView
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference, shown_state
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.primitive.identities import OccurredAt
@@ -45,14 +45,9 @@ class _HeldClock:
 
 def _handle_lines(payload: object) -> list[str]:
     assert isinstance(payload, dict)
-    text = str(payload["messages"][-1]["content"])
-    _, separator, tail = text.partition("[Current state]\n")
-    assert separator, text
+    tail = shown_state(payload)
     # A one-line entry leads with its id; the row follows it.
-    rows = (
-        re.sub(r"^\[[^\]]+\] ", "", line)
-        for line in tail.split("\n\n[", 1)[0].splitlines()
-    )
+    rows = (re.sub(r"^\[[^\]]+\] ", "", line) for line in tail.splitlines())
     return [row for row in rows if row.startswith("poll_timer: ")]
 
 

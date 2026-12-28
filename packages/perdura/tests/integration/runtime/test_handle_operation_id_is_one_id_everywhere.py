@@ -16,6 +16,7 @@ from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
+    shown_state,
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import (
@@ -36,23 +37,7 @@ def _current_state(payload: object) -> str:
     """The current state section of one Provider request."""
 
     assert isinstance(payload, dict)
-    texts: list[str] = []
-    for message in payload["messages"]:
-        content = message["content"]
-        if isinstance(content, str):
-            texts.append(content)
-        elif isinstance(content, list):
-            texts.extend(
-                str(part["text"])
-                for part in content
-                if isinstance(part, dict) and "text" in part
-            )
-    sections = [
-        text.partition("[Current state]\n")[2]
-        for text in texts
-        if "[Current state]\n" in text
-    ]
-    section = sections[-1].split("\n\n[", 1)[0] if sections else ""
+    section = shown_state(payload)
     # A one-line entry leads with its id; the row follows it.
     return _ENTRY_ID.sub("", section)
 

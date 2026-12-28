@@ -29,6 +29,7 @@ from helpers.queued_inference import (
     ExecutePythonTurn,
     execute_python_turn,
     scripted_inference,
+    shown_state,
     written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -190,23 +191,7 @@ _ENTRY_ID = re.compile(r"^\[[^\]\n]+\] ", flags=re.MULTILINE)
 
 def _current_state(payload: object) -> str:
     assert isinstance(payload, dict)
-    texts: list[str] = []
-    for message in payload["messages"]:
-        content = message["content"]
-        if isinstance(content, str):
-            texts.append(content)
-        elif isinstance(content, list):
-            texts.extend(
-                str(part["text"])
-                for part in content
-                if isinstance(part, dict) and "text" in part
-            )
-    sections = [
-        text.partition("[Current state]\n")[2]
-        for text in texts
-        if "[Current state]\n" in text
-    ]
-    section = sections[-1].split("\n\n[", 1)[0] if sections else ""
+    section = shown_state(payload)
     # A one-line entry leads with its id; the row follows it.
     return _ENTRY_ID.sub("", section)
 

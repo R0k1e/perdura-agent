@@ -69,6 +69,19 @@ def _stated(observation: AgentDataPlaneHandleObservation) -> dict[str, str]:
     return {match["key"]: match["value"] for match in _PAIR.finditer(comment)}
 
 
+def test_elapsed_seconds_alone_do_not_change_a_running_row() -> None:
+    handle = _row(
+        {"operation_id": "op-7"},
+        operation=AgentDataPlaneHandleOperation(elapsed_seconds=2, read=False),
+    )
+    later = handle.model_copy(
+        update={
+            "operation": AgentDataPlaneHandleOperation(elapsed_seconds=40, read=False)
+        }
+    )
+    assert render_handles_section((handle,)) == render_handles_section((later,))
+
+
 def test_a_handle_keeps_its_state_fields_when_the_result_is_read() -> None:
     running = _stated(
         _row(

@@ -601,9 +601,9 @@ async def test_a_second_message_continues_the_first_conversation(
     requests = [request_text(payload) for payload in inference.received_payloads]
     assert len(requests) == 4, requests
     first_request, second_request = requests[0], requests[2]
-    # The second inference opens on all the first one was sent before its state,
+    # The second inference opens on all the first one was sent before its volatile end,
     # and the first exchange follows there before the new message.
-    sent, _, _ = first_request.rpartition("[Current state]")
+    sent, _, _ = first_request.rpartition("[Now]")
     opening = second_request.removeprefix(sent)
     assert sent and opening != second_request
     assert opening.count("Create the work first") == 1, opening

@@ -1,4 +1,4 @@
-"""Render a Context's frozen prefix, tail blocks and volatile state.
+"""Render a Context's frozen prefix, tail blocks and volatile input.
 
 The sent beginning is stored by program version and publication. Facts that
 change between publications travel in the tail. Each request seals the new
@@ -49,8 +49,10 @@ from perdura.kernel.context.context_sections import (
     ENTRY_TEXT_CHARS,
     ContextEntry,
     ContextSections,
+    PromptChange,
     PromptPrefix,
     PromptSending,
+    Transience,
 )
 from perdura.kernel.context.context_tail import (
     SETTLEMENT_KIND,
@@ -117,6 +119,8 @@ from perdura.kernel.execution.agent_prompt_sections import (
 )
 from perdura.kernel.execution.agent_provider_message import MEDIA_CHARS, request_chars
 from perdura.kernel.execution.current_state_rows import (
+    CURRENT_STATE_ELEMENTS,
+    VOLATILE_STATE_ELEMENTS,
     StateReading,
     WorkspaceReading,
     current_state_entries,
@@ -633,8 +637,6 @@ def render_inference_prompt(
     current_inference = execution.admission.origin.operation_id
     reading = StateReading(
         rows,
-        now=now,
-        current_inference=current_inference,
         workspaces=workspaces,
         namespace=namespace,
         initial_workspace=(
@@ -693,9 +695,31 @@ def render_inference_prompt(
         keep, departing = retirement(rows, head, answering=answering)
         leaving = tuple(row.entry.id for row in departing)
     reading.named_messages = set(named.entries)
-    state = overridden(current_state_entries(reading), view.head.state_overrides)
-    current_state = entries_within(state, half_budget, place="me.context.state")
-    state_text = _section("Current state", _render_state(current_state))
+    waiting = overridden(
+        current_state_entries(reading, VOLATILE_STATE_ELEMENTS), head.state_overrides
+    )
+    state = overridden(
+        current_state_entries(reading, CURRENT_STATE_ELEMENTS), head.state_overrides
+    )
+    waiting_text = (
+        _section(
+            "Waiting",
+            _render_state(
+                entries_within(waiting, half_budget, place="me.context.state")
+            ),
+        )
+        if waiting
+        else ""
+    )
+    anchor = None if head.prefix is None or head.refresh else head.prefix.state
+    state_text = (
+        anchor
+        if anchor is not None
+        else _section(
+            "Current state",
+            _render_state(entries_within(state, half_budget, place="me.context.state")),
+        )
+    )
     step = _continued_step(rows, named.continued, tail)
     about = (*named.entries.values(), *step)
     asked = sum(len(entry.text) for entry in about)
@@ -747,7 +771,7 @@ def render_inference_prompt(
         filter(
             None,
             (
-                state_text,
+                waiting_text,
                 render_data_plane_sections((changed_model,), describe=False)
                 if changed_model is not None
                 else "",
@@ -761,7 +785,12 @@ def render_inference_prompt(
             ),
         )
     )
-    fixed = fixed_prefix + sum(map(len, changing)) + len(facts.media) * MEDIA_CHARS
+    fixed = (
+        fixed_prefix
+        + len(state_text)
+        + sum(map(len, changing))
+        + len(facts.media) * MEDIA_CHARS
+    )
     shown_notes = notes
     if budget_chars is not None and (view.head.prefix is None or publishing):
         available = budget_chars - fixed
@@ -823,6 +852,8 @@ def render_inference_prompt(
         agent,
         standing,
         history,
+        state,
+        state_text,
         (
             catalog,
             *agent_parts,
@@ -836,6 +867,7 @@ def render_inference_prompt(
         len(page_prefix.agent)
         + len(page_prefix.standing)
         + len(page_prefix.history)
+        + len(state_text)
         + sum(map(len, changing))
         + len(facts.media) * MEDIA_CHARS
     )
@@ -888,10 +920,9 @@ def render_inference_prompt(
     blocks = () if maintenance else head.blocks
     sealed = max((i for block in blocks for i, _ in block), default=-1) + 1
     sealed_size = sum(length for block in blocks for _, length in block)
-    if limit is not None:
-        fresh = sum(entry_chars(e) for e in tail[sealed:])
-        needed = fresh if blocks else min(fresh, 2000)
-        state_room = limit - fixed + len(state_text) - sealed_size - needed
+    if limit is not None and (anchor is None or maintenance):
+        needed = min(sum(map(entry_chars, tail)), 2000)
+        state_room = limit - fixed + len(state_text) - needed
         if state_room < len(state_text):
             current_state = entries_within(
                 state,
@@ -900,7 +931,9 @@ def render_inference_prompt(
             )
             bounded = _section("Current state", _render_state(current_state))
             fixed += len(bounded) - len(state_text)
-            changing = (bounded, *changing[1:])
+            state_text = bounded
+            if not maintenance:
+                prefix = prefix.model_copy(update={"state": state_text})
     block: Block = ()
     carried: tuple[ContextEntry, ...] = ()
     if maintenance:
@@ -979,7 +1012,7 @@ def render_inference_prompt(
         agent=page_prefix.agent,
         standing=page_prefix.standing,
         history=page_prefix.history,
-        tail=rendered_blocks,
+        tail=(state_text, *rendered_blocks),
         volatile=SEGMENT_SEPARATOR.join(filter(None, (line, unnamed, *changing))),
         media=(*facts.media, *delivery.media),
     )
@@ -1054,10 +1087,16 @@ def _freeze(
     agent: str,
     standing: str,
     history: str,
+    state: tuple[ContextEntry, ...],
+    state_text: str,
     sections: tuple[PromptSection, ...],
 ) -> tuple[PromptPrefix, tuple[ContextEntry, ...]]:
     previous = view.head.prefix
-    parts = named_entries(sections)
+    current = PromptSection(
+        "Current state",
+        tuple(PromptEntry(name=e.id, text=_render_state((e,))) for e in state),
+    )
+    parts = named_entries((*sections, current))
     if previous is None or view.head.refresh:
         prefix = PromptPrefix(
             program=program,
@@ -1066,15 +1105,28 @@ def _freeze(
             standing=standing,
             history=history,
             told=(),
+            state=state_text,
         )
         return prefix.after(changes({}, parts)), ()
     updates = changes(dict(previous.told), parts)
     entries = []
+    rows = []
     for change in updates:
-        entries.extend(change.entries(view.head.version + len(entries)))
+        if change.name.startswith(f"[{current.title}] "):
+            rows.append(change.render().removeprefix(f"[{current.title}]").lstrip())
+        else:
+            entries.extend(change.entries(view.head.version + len(entries)))
+    if rows and previous.state is not None:
+        update = PromptChange(
+            name=current.title, text=_section(current.title, "\n".join(rows))
+        )
+        entries.extend(
+            update.entries(view.head.version + len(entries), transient=Transience.STATE)
+        )
     return previous.after(updates).model_copy(
         update={
             "program": program,
+            "state": state_text,
             "system": system if previous.program != program else previous.system,
         }
     ), tuple(entries)

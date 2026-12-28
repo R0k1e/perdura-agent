@@ -823,9 +823,7 @@ def _apply_context_edit(
         edit,
         shown=lambda entry: shown_entry(tx, entry),
         instructions=instructions_entry(tx.context),
-        current_state=lambda: current_state_entries(
-            StateReading(tx, now=data.occurred_at)
-        ),
+        current_state=lambda: current_state_entries(StateReading(tx)),
         author=str(fact.claim.claim_id),
         maintenance_run=None,
         maintenance_inference=maintaining,

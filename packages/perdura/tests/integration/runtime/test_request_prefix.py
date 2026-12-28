@@ -15,7 +15,12 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.mcp_fixture import running_mcp_fixture
-from helpers.queued_inference import code_tool_turn, input_text, scripted_inference
+from helpers.queued_inference import (
+    ProviderRefusal,
+    code_tool_turn,
+    input_text,
+    scripted_inference,
+)
 from mcp.server.fastmcp import FastMCP
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_workspace_root
@@ -45,9 +50,7 @@ def _message_bytes(messages: list[dict]) -> bytes:
 
 def _prefix(payload: object) -> bytes:
     messages = _messages(payload)
-    end = next(
-        i for i, m in enumerate(messages) if "[Current state]" in str(m["content"])
-    )
+    end = next(i for i, m in enumerate(messages) if "[Input]" in str(m["content"]))
     return _message_bytes(messages[:end])
 
 
@@ -318,7 +321,10 @@ async def test_publication_keeps_ten_steps(
         retained = "".join(
             str(m["content"]) for m in _messages(inference.received_payloads[-2])[2:-1]
         )
-        assert frozen[frozen.index("stdout:\nresult-02") :] in retained
+        kept = frozen[frozen.index("stdout:\nresult-02") :].partition(" update]")[0]
+        assert kept.rpartition("\n\n[")[0] in retained
+        assert "[var:old_id]" in retained
+        assert " update]" not in retained
 
 
 async def test_large_answers_keep_only_the_newest_steps_that_fit(
@@ -679,3 +685,88 @@ async def test_a_page_reuses_the_beginning_after_an_instruction_change(
             _messages(before)[:2]
         )
         assert "Use the first ledger." in str(_messages(page)[1])
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_state_changes_once_per_inference_across_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    page = (
+        ProviderRefusal(
+            status=400,
+            body={"error": {"message": "Refused.", "type": "invalid_request_error"}},
+        )
+        if failed
+        else "Published."
+    )
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Set.", "counter = 1"),
+            "Set.",
+            code_tool_turn("Change.", "counter = 2"),
+            "Changed.",
+            code_tool_turn("Delete.", "del counter"),
+            "Deleted.",
+            "Same.",
+            code_tool_turn("Create.", "for i in range(40): globals()[f'v{i:02}'] = i"),
+            "Created.",
+            code_tool_turn("Tidy.", "await me.maintain('tidy')"),
+            "Asked.",
+            page,
+            "Seen.",
+            "Done.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "Set it")
+            await converse(host, context, "Change it")
+        async with open_lane_host(tmp_path) as host:
+            for message in ("Delete it", "Same again", "Make forty", "Tidy"):
+                await converse(host, context, message)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: state.sections.head.maintenance_end > 0,
+                what="the Maintenance to end",
+            )
+            await converse(host, context, "Show the state")
+            await converse(host, context, "Again")
+            state = await view_context(
+                host_server_state(host.app).services.runtime, context
+            )
+        requests = [
+            p
+            for p in inference.received_payloads
+            if not any(m["role"] == "tool" for m in _messages(p))
+            and "This inference is Maintenance" not in str(p)
+        ]
+
+        def stable(p: object) -> bytes:
+            return _message_bytes(_messages(p)[:-1])
+
+        def additions(before: object, after: object) -> str:
+            assert stable(after).startswith(stable(before))
+            return stable(after)[len(stable(before)) :].decode()
+
+        set_row, changed, gone, same, forty = [
+            additions(a, b) for a, b in pairwise(requests[:6])
+        ]
+        assert "[var:counter] counter: int = 1" in set_row
+        assert "[var:counter] counter: int = 2" in changed
+        assert "var:counter withdrawn" in gone
+        assert "var:counter" not in same
+        assert all(
+            text.count(" update]") == 1 for text in (set_row, changed, gone, forty)
+        )
+        assert forty.count("[var:v") == 40
+        assert stable(requests[-2]).count(b"[Current state]") == 1
+        assert stable(requests[-2]).count(b"[var:v") == 40
+        assert b"var:counter" not in stable(requests[-2])
+        assert b"[var:v" not in additions(requests[-2], requests[-1]).encode()
+        assert not any(
+            "var:counter" in e.text for e in state.sections.tail if e.kind == "update"
+        )
+        assert not inference.unserved_turns

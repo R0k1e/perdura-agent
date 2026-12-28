@@ -66,8 +66,8 @@ class ContextSegmentsPrompt(BaseModel):
 
     The system section is the snapshot's static prompt. ``agent`` is the rest
     of the system section that names this Context; with ``standing`` and
-    ``history`` it forms the first user message, followed by immutable tail blocks. The last user message carries current
-    state and this inference's input.
+    ``history`` it forms the first user message, followed by the state snapshot and immutable
+    tail blocks. The last user message carries this inference's input and notices.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

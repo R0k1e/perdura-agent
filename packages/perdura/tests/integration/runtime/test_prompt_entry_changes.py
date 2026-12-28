@@ -53,9 +53,7 @@ def _messages(payload: object) -> list[dict]:
 
 def _prefix(payload: object) -> bytes:
     messages = _messages(payload)
-    end = next(
-        i for i, m in enumerate(messages) if "[Current state]" in str(m["content"])
-    )
+    end = next(i for i, m in enumerate(messages) if "[Input]" in str(m["content"]))
     return b"".join(json.dumps(m, ensure_ascii=False).encode() for m in messages[:end])
 
 

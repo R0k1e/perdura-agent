@@ -16,14 +16,13 @@ from perdura.kernel.execution.current_state_rows import (
     overridden,
 )
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import OccurredAt, OperationId
+from perdura.primitive.identities import OperationId
 
 
 def context_view(
     rows: RowReader,
     *,
     maintenance_inference: OperationId | None = None,
-    now: OccurredAt | None = None,
     workspaces: tuple[WorkspaceReading, ...] = (),
     timezone_name: str | None = None,
 ) -> ContextView:
@@ -33,7 +32,7 @@ def context_view(
     staged = staged_revision(sections.head, inference_id=maintenance_inference)
     shown_lists = sections if staged is None else staged
     facts = current_state_entries(
-        StateReading(rows, now=now, workspaces=workspaces, timezone_name=timezone_name)
+        StateReading(rows, workspaces=workspaces, timezone_name=timezone_name)
     )
     state = overridden(facts, sections.head.state_overrides)
     digests = {entry.id: entry.digest() for entry in facts}

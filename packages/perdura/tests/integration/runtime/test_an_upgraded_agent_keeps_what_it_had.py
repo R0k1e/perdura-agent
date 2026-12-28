@@ -207,6 +207,8 @@ async def test_every_section_of_the_last_released_request_has_its_place(
         for text in map(_text, inference.received_payloads)
         if f"\n[Agent]\nContext {context}," in text
     )
+    assert first.count("[Current state]\n") == 1
+    assert first.index("[Current state]\n") < first.index("[Input]\n")
     if "[Tail continues:" in first:
         assert "me.context.tail" in first
         first_page_sources = {
@@ -389,9 +391,7 @@ async def test_catalog_leaves_room_for_notes(
             p for p in requests if "This inference is Maintenance" not in _text(p)
         ][-2:]
         end = next(
-            i
-            for i, m in enumerate(first["messages"])
-            if "[Current state]" in str(m["content"])
+            i for i, m in enumerate(first["messages"]) if "[Input]" in str(m["content"])
         )
         if "earlier tail entries omitted" in _text(last):
             assert first["messages"][:2] == last["messages"][:2]

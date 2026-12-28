@@ -1343,7 +1343,6 @@ class ContextCodeEffects:
                     maintenance_inference=None
                     if inference is None
                     else inference.operation_id,
-                    now=runtime.clock(),
                     workspaces=workspaces,
                     timezone_name=settings.user_timezone,
                 ).reading(),

@@ -15,7 +15,11 @@ from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import configure_local_provider, execute_python_turn
+from helpers.queued_inference import (
+    configure_local_provider,
+    execute_python_turn,
+    shown_state,
+)
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.primitive.identities import ContextId
@@ -51,12 +55,13 @@ def _cards(state: ContextView) -> list[str]:
 def _current_state_at(inference: DelegatedWorkInference, marker: str) -> str:
     """The current state of the first request that shows the marker."""
 
-    prompt = next(
-        text
-        for payload in inference.received_payloads
-        if marker in (text := str(payload["messages"]))
+    return shown_state(
+        next(
+            payload
+            for payload in inference.received_payloads
+            if marker in str(payload["messages"])
+        )
     )
-    return prompt.rpartition("[Current state]")[2]
 
 
 @pytest.mark.anyio

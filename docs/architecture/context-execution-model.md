@@ -160,8 +160,8 @@ goal, the inputs and the return schema of a delegation, a message, code.
 `kernel/context/entry_text.py` builds every such entry. What fits is shown
 whole; otherwise the short parts stay whole and the long ones are shortened,
 each with how much is left out and the call that reads the record whole. One
-fact of the current state takes at most 32,000 characters, because every prompt
-repeats it.
+fact of the current state takes at most 32,000 characters in a snapshot or
+update.
 
 ## Scheduling
 
@@ -239,11 +239,13 @@ snapshot, never from raw records, in this order:
    permissions;
 3. `AGENTS.md` and the active Skills, then the maintained standing context;
 4. the work history;
-5. the conversation tail, where the Agent's own notes interleave with the
-   Channel's messages, and the current state (the running CodeRuns with their
-   titles, running times and written names, the observed namespace, the Memory
-   Index and what Plugins contribute);
-6. the permissions granted so far, the time, the claimed input and the
+5. the conversation tail, starting with a state snapshot at the first
+   request and after every Maintenance. Running CodeRuns show their titles,
+   start times and written names. The observed namespace, work, cards,
+   subscriptions and Workspace directory follow. Later changes to these
+   rows, permissions, the Memory Index and Plugin contributions join the
+   Agent's notes and Channel messages as updates in the tail;
+6. the time, waiting messages, routing notices, the claimed input and the
    memories its text recalls, then its images.
 
 Upgrading a Context of a released build carries its earlier work into the
@@ -260,7 +262,8 @@ Cache breakpoints follow parts 2 and 3 and the last tail block.
 The first request freezes the beginning until Maintenance publishes.
 Publication refreshes the system catalog along with the other sections.
 Changes arrive as tail entries. Each request seals the new entries in
-one block. An arrival between rendering and recording causes a fresh render. Current state and input follow in a separate message.
+one block. An arrival between rendering and recording causes a fresh render.
+The last message carries waiting notices, time and input.
 `ContextInferenceFacts` gathers what the snapshot does not hold, at the start
 of each inference. It asks the Context's file policy, which also checks every
 call, for the answers the permissions state, under the flags of the request

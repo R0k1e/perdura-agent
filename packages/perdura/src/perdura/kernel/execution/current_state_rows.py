@@ -1,8 +1,7 @@
 """The current-state section: one entry per live fact, read from the Context's rows.
 
 Each element below reads one kind of current fact and returns its entries;
-``CURRENT_STATE_ELEMENTS`` lists them in prompt order, and a new kind of
-current fact is one more element there. Entry ids are stable names of the
+The snapshot and the waiting notices each have their own prompt order. Entry ids are stable names of the
 fact they show (``work:w_…``, ``var:invoices``), so an Agent's hide or rewrite
 of an entry, stored as a ``StateOverride``, holds until that fact's own text
 changes.
@@ -24,6 +23,7 @@ from perdura.abi.plugin.events import (
     RuntimeEventSourceSpec,
     SubscriptionHoldReason,
 )
+from perdura.abi.temporal import render_iso_timestamp
 from perdura.kernel.communication.card_queries import approval_still_applies
 from perdura.kernel.communication.message_rows import response_to
 from perdura.kernel.communication.models import (
@@ -84,8 +84,6 @@ from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
-    OccurredAt,
-    OperationId,
     WorkItemId,
 )
 from perdura.primitive.text import (
@@ -117,7 +115,7 @@ _PROGRESS_CHARS = 160
 # How many routed messages the routed entry names.
 _ROUTED_LATEST = 5
 _PAYLOAD_EXCERPT_CHARS = 1500
-# The most one fact of the current state takes of every prompt while it holds.
+# The most one fact of the current state takes in a snapshot or update.
 STATE_ENTRY_CHARS = 32_000
 
 
@@ -243,8 +241,6 @@ class StateReading:
         self,
         rows: RowReader,
         *,
-        now: OccurredAt | None = None,
-        current_inference: OperationId | None = None,
         workspaces: tuple[WorkspaceReading, ...] = (),
         namespace: AgentDataPlaneNamespaceObservation | None = None,
         initial_workspace: WorkdirListing | None = None,
@@ -252,8 +248,6 @@ class StateReading:
     ) -> None:
         self.named_messages: set[MessageId] = set()
         self.rows = rows
-        self.now = now
-        self.current_inference = current_inference
         self.workspaces = workspaces
         self.namespace = namespace
         self.initial_workspace = initial_workspace
@@ -460,7 +454,7 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 
 
 def running_code_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
-    """Each running CodeRun: its title, running time and the names it writes."""
+    """Each running CodeRun: its title, start time and the names it writes."""
 
     rows = reading.rows
     entries = []
@@ -470,13 +464,8 @@ def running_code_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         if submission is not None:
             if submission.title is not None:
                 text += f" {json.dumps(submission.title, ensure_ascii=False)}"
-            if reading.now is not None and submission.submitted_at is not None:
-                elapsed = max(
-                    0, int(float(reading.now) - float(submission.submitted_at))
-                )
-                # Whole minutes keep the entry's text, and so a hide, stable
-                # between inferences close together.
-                text += f"  running {elapsed // 60} min"
+            if submission.submitted_at is not None:
+                text += f"  started {render_iso_timestamp(float(submission.submitted_at), timezone_name=None)}"
             if submission.write_names:
                 text += f"  writes {', '.join(submission.write_names)}"
         entries.append(
@@ -812,7 +801,6 @@ def initial_workspace_entries(reading: StateReading) -> tuple[ContextEntry, ...]
 # The current-state elements in prompt order. Another kind of current fact
 # adds its element here.
 CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
-    inbox_entries,
     lost_work_entries,
     needs_decision_entries,
     work_item_entries,
@@ -822,6 +810,9 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     namespace_entries,
     damaged_subscription_entries,
     workspace_directory_entries,
+)
+VOLATILE_STATE_ELEMENTS: tuple[StateElement, ...] = (
+    inbox_entries,
     initial_workspace_entries,
     routed_since_entries,
 )
@@ -829,12 +820,14 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
 
 def current_state_entries(
     reading: StateReading,
+    elements: tuple[StateElement, ...] = (
+        *CURRENT_STATE_ELEMENTS,
+        *VOLATILE_STATE_ELEMENTS,
+    ),
 ) -> tuple[ContextEntry, ...]:
     """Every current-state entry as the Runtime renders it, before overrides."""
 
-    return tuple(
-        entry for element in CURRENT_STATE_ELEMENTS for entry in element(reading)
-    )
+    return tuple(entry for element in elements for entry in element(reading))
 
 
 def overridden(
@@ -864,6 +857,7 @@ __all__ = [
     "RUNNING_CODE_KIND",
     "SUBSCRIPTION_KIND",
     "VARIABLE_KIND",
+    "VOLATILE_STATE_ELEMENTS",
     "WORKSPACE_ENTRY_PREFIX",
     "WORKSPACE_FILES_KIND",
     "WORKSPACE_KIND",

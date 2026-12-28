@@ -11,7 +11,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.person_at_the_host import AgentScript, Person
-from helpers.queued_inference import configure_local_provider
+from helpers.queued_inference import configure_local_provider, shown_state
 from perdura.abi.context import ContextLifecycle
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.infra.runtime import context_residency
@@ -134,7 +134,7 @@ async def test_a_command_and_a_waiting_call_end_with_the_workspace(
             # The person's message is all that asked the model, and the Handle it
             # is shown now says how the command ended.
             [read] = script.received_payloads[requests:]
-            current = str(read).rpartition("[Current state]")[2]
+            current = shown_state(read)
             assert "[handle:job]" in current
             assert "status=outcome_unknown" in current
     assert list(folder.iterdir()) == []

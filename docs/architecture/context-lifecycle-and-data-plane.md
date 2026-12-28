@@ -121,8 +121,8 @@ or synthetic tool row.
 | T1 system | Protocol, capabilities, role, me and permissions | Runtime | First request and publication. A new program version refreshes the system message | Routing |
 | T2 standing | Instructions, active Skills, lasting facts and decisions | Agent in Maintenance | Publication | Extended |
 | T3 history | Work history | Agent in Maintenance | Publication | Prefix |
-| Tail | Messages, code, settlements and changed facts in commit order | Agent | Publication | End of last block |
-| Current state | Inbox, WorkItems, running code, variables and Workspace directory | Agent | Next inference | Volatile |
+| Tail | State snapshot, messages, code, settlements and updates in commit order | Agent | Publication | End of last block |
+| Input | Time, waiting messages, routing notices and the current task | Runtime | Each inference | Volatile |
 
 The first request freezes the beginning. Each later inference compares the
 current entries with those last told. A new or changed entry joins the tail
@@ -136,24 +136,34 @@ retires their updates. A Skill change delivered with a code result enters
 the tail when that request is recorded. The next inference carries that
 entry in its prefix. The raw records remain readable through `me.history`.
 
+The first request and the first after either end of Maintenance start the
+tail with the current state. Each later inference compares rows by id and
+sends all changes in one tail update. The latest row wins. A withdrawal
+removes the row. An unchanged state adds nothing. At either end the new
+snapshot replaces these updates. A failure keeps the frozen beginning
+and its updates. A Maintenance page uses that beginning unless it needs
+a shorter one to fit.
+
 A hidden or rewritten entry of the current state stays so until its fact
 changes. Its digest is of the text without a time zone, so a new time zone
 changes only the times that are shown.
 
-The current state section carries, besides the Inbox and the Agent's open
-WorkItems: the running code, one row per CodeRun with its id, the `title` the
-model gave it, how long it has run, what it is waiting on (an Operation, a
-message or a WorkItem) and the top-level names it writes; the variable
-observation below; the Memory Index; and, for Personal, the Workspace directory, one row per
+The current state includes open WorkItems, outstanding decisions, lost
+work, cards, subscriptions, variables, functions and Handles. Running code
+has one row per CodeRun with its id, title, start time and the top-level
+names it writes. Elapsed time alone never changes a row. Personal sees
+the Workspace directory, one row per
 workspace with its name, instructions, status (idle, inferring, running code,
 waiting for the user, paused) and its open delegations, each with the phase
 and latest progress line of its WorkItem. A row is read from that Workspace's
 own current state when the prompt is rendered or code reads `me.context`, and
-nothing keeps a copy; hiding a row lasts until the row changes. When several
+hiding a row lasts until the row changes. When several
 statuses hold, the order is paused, waiting for the user, running code,
 inferring. Personal's state also lists the routes taken since its last
-inference, counted by target. Every rendered state line is current state; a
-standing rule about how to read it is stated once, in T1.
+inference, counted by target. The last message carries those notices,
+the Inbox, the initial Workspace listing when present, the time and input.
+These describe this request alone. Code reads the live state through
+`me.context.state`.
 
 ### `me.context`
 
@@ -232,7 +242,7 @@ Runtime sets a floor on each and no ceiling.
 ## Rendering and cache boundaries
 
 One renderer produces the prompt from the five sections in order -- T1, T2,
-T3, tail, current state -- followed by the current inference's own `code`
+T3, tail, input -- followed by the current inference's own `code`
 calls and their results. The element renderers stay as they are: namespace and
 variable rows, data-plane sections, state forms, media, tool contracts and
 definition changes, and cache boundaries. The system section contains one
@@ -248,7 +258,7 @@ boundaries fall at the ends of T1, T2 and the tail. `derive_prompt_cache_key`
 derives the opaque routing key from the T1 fingerprint and the API model alone.
 Each request seals one block of new tail entries. Later arrivals start
 another block, including late results of earlier code. The last user
-message holds volatile state and input. Within an inference the model
+message holds waiting messages, time and input. Within an inference the model
 turns follow it and the next inference sees their entries in the tail. Each boundary carries its own
 message index, character offset and fingerprint. `PromptCacheDirective`
 carries them, and `apply_anthropic_prompt_cache_directive`
@@ -335,7 +345,7 @@ within the room left by the fixed prefix. The input
 states the number of departing entries and retained steps and the room in
 characters for standing context and history. The allowance also fits the
 space left by this page for the code and settlement of the edit. The page
-shortens instructions to fit, including those supplied by files. A failed
+uses the frozen beginning, shortening instructions and notes when needed. A failed
 or interrupted Maintenance discards the edits, keeps the
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
@@ -353,7 +363,7 @@ meanwhile wait for the next inference, and running code is not affected.
 Idle Maintenance counts only characters due to leave against
 `maintenance_idle_min_tail_chars`. The Agent can request Maintenance
 with `await me.maintain(reason)`. The first request and the first after either ending of Maintenance choose
-the shown tail. A failure leaves the frozen beginning and all entries intact.
+the shown tail. A failure leaves the frozen beginning and all entries except state updates intact.
 Subtract the beginning, current state, input and other sections from the
 budget. The tail takes at most three quarters of the room left. First give
 the messages being answered and the latest code and result of continuing
@@ -381,8 +391,9 @@ names the calls that read them: `me.history` page by page or by id, and the
 search of the Agent's own Handle for messages, code and results.
 
 What stands beside the tail must not take the room of the message to answer,
-nor of the Maintenance that repairs it. The current state takes at most half
-of the budget and yields further room to sealed blocks and the input.
+nor of the Maintenance that repairs it. A fresh state snapshot takes at most half
+of the budget and yields room to the input. Its size stays fixed until
+Maintenance ends. Each update takes space in the tail.
 The standing context and history do too, but only once they do
 not fit whole at publication. Over its room,
 an entry longer than one common size keeps its start and its end; that size is

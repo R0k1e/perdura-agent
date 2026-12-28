@@ -92,7 +92,7 @@ def _text(rendered: RenderedInference) -> str:
 
 
 def _state(text: str) -> str:
-    return text.split("[Current state]\n", 1)[1].split("\n[Input]\n", 1)[0]
+    return text.split("[Current state]\n", 1)[1].split("\n\n[", 1)[0]
 
 
 def _shown(text: str) -> dict[str, str]:
@@ -129,9 +129,10 @@ async def test_what_waits_for_the_agent_stays_before_other_open_facts(
     unread = [await context.hears(f"Unread {number}") for number in range(20)]
     await _opens(context, 1000, 1_000)
     asked = await context.answers(await context.hears(_ASKED))
-    state = _state(_text(await _prompt(context, asked, _NARROW)))
+    text = _text(await _prompt(context, asked, _NARROW))
+    state = text.split("[Waiting]\n", 1)[1]
     assert all(f"[inbox:{message}]" in state for message in unread)
-    assert "omitted" in state
+    assert "omitted" in text
 
 
 async def test_a_message_longer_than_the_prompt_is_shown_shortened(

@@ -1,5 +1,5 @@
-"""Every inference's [Current state] lists active subscriptions from Context rows,
-and firing timers never mutate the cached prompt prefix before [Current state].
+"""The snapshot and updates list active subscriptions from Context rows,
+and firing timers never mutate the cached prompt prefix before the last block.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from helpers.conversation_runs import converse, permitted_workspace_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, scripted_inference, shown_state
 
 pytestmark = pytest.mark.anyio
 
@@ -25,13 +25,10 @@ def _prompt_parts(payload: object) -> tuple[str, str, str, str]:
     assert len(messages) >= 3
     system = messages[0]["content"]
     cached_prefix = messages[1]["content"]
-    volatile = "".join(m["content"] for m in messages[2:])
+    tail = "".join(m["content"] for m in messages[2:-1])
     assert isinstance(system, str)
     assert isinstance(cached_prefix, str)
-    assert isinstance(volatile, str)
-    tail_before_state, after_state = volatile.split("[Current state]\n", 1)
-    current_state = after_state.split("\n\n[", 1)[0]
-    return system, cached_prefix, tail_before_state, current_state
+    return system, cached_prefix, tail, shown_state(payload)
 
 
 async def test_unbound_active_subscription_appears_in_current_state_until_cancelled(
@@ -125,7 +122,7 @@ async def test_prompt_before_current_state_stays_byte_identical_across_ten_turns
             await converse(host, context_id, f"Follow-up {turn}.")
         payloads = list(inference.received_payloads)
 
-    # Opening requests end in the current state before the first code call.
+    # Opening requests include the snapshot and any updates.
     opening_payloads = [
         payload for payload in payloads if payload["messages"][-1]["role"] == "user"
     ]
@@ -137,7 +134,7 @@ async def test_prompt_before_current_state_stays_byte_identical_across_ten_turns
 
     # System and [Agent]/[Standing]/[History] stay byte-identical across all 10 turns.
     assert len(set(cached_pairs)) == 1
-    # [Tail] before [Current state] is strictly append-only once populated (never mutated).
+    # The tail is strictly append-only once populated (never mutated).
     for earlier, later in itertools.pairwise(tails[1:]):
         assert later.startswith(earlier), (earlier[-200:], later[:200])
     # And the timer subscription was actually observed in [Current state] and fired.

@@ -22,6 +22,7 @@ from perdura.kernel.context.context_sections import (
     MessageEntry,
     StagedMaintenance,
     StoredContextEntry,
+    Transience,
 )
 from perdura.kernel.context.context_tail import discard_maintenance
 from perdura.kernel.context.maintenance_effect import publish_maintenance
@@ -227,13 +228,22 @@ def close_maintenance(
         if phase is InferencePhase.SUCCEEDED
         else discard_maintenance(before)
     )
+    prefix = after.head.prefix
+    if prefix is not None:
+        prefix = prefix.model_copy(update={"state": None})
+    pending = after.head.pending
     head = after.head.model_copy(
         update={
+            "prefix": prefix,
+            "pending": None
+            if pending is None
+            else tuple(e for e in pending if e.transient != Transience.STATE),
             "maintenance_end": after.head.version,
             "blocks": (),
         }
     )
-    write_sections(tx, before, after.model_copy(update={"head": head}))
+    tail = tuple(entry for entry in after.tail if entry.transient != Transience.STATE)
+    write_sections(tx, before, after.model_copy(update={"head": head, "tail": tail}))
 
 
 __all__ = [

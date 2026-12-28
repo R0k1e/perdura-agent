@@ -60,3 +60,8 @@ action = "Select the visible tail within the room left by other sections and che
 id = "STEP-007"
 requirements = ["REQ-001"]
 action = "Check the first request after each Maintenance ending, including crowded inputs, long instructions, the room for edits and a visible reply when the model cannot fit the request."
+
+[[change.execution.steps]]
+id = "STEP-008"
+requirements = ["REQ-001"]
+action = "Keep the frozen beginning on Maintenance pages, identify each input channel and compare state rows between snapshots across restarts and both Maintenance outcomes."
