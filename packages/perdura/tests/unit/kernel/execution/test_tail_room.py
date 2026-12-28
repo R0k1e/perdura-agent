@@ -1,9 +1,14 @@
 """The visible part of a growing tail between Maintenance endings."""
 
+from functools import partial
 from random import Random
 
 from perdura.kernel.context.context_sections import ContextEntry
-from perdura.kernel.execution.inference_prompt import entry_chars, render_tail
+from perdura.kernel.execution.inference_prompt import (
+    entry_chars,
+    render_tail,
+    tail_notice,
+)
 from perdura.kernel.execution.tail_room import choose_tail
 
 
@@ -62,6 +67,7 @@ def test_tail_across_publications_and_refusals() -> None:
                 room=room - used,
                 limit=room - used,
                 reset=reset,
+                notice=partial(tail_notice, tuple(entries)),
             )
             shown = dict(chosen)
             blocks = (*blocks, chosen)
@@ -95,3 +101,42 @@ def test_tail_across_publications_and_refusals() -> None:
             assert used <= room
             assert len(prefix) + fixed <= budget
             sealed = len(entries)
+
+
+def test_many_messages_near_the_limit() -> None:
+    rng = Random(61227)
+    for count in range(1, 61):
+        messages = tuple(range(count))
+        entries = tuple(
+            ContextEntry(
+                id=f"e_{i}",
+                kind="message",
+                sources=(f"m_{i}",),
+                text=f"m_{i} from the person:\n" + "a" * rng.randint(1000, 3000),
+            )
+            for i in messages
+        )
+        sizes = tuple(map(entry_chars, entries))
+        window = rng.choice((8000, 16000, 32000, 64000, 100000, 200000))
+        budget = 3 * (window - min(window // 2, 32000))
+        instructions = rng.randint(0, 30000)
+        fixed = min(budget // 2, instructions) + rng.randrange(budget // 4, budget // 2)
+        # The fixed sections include room for the omission line and headers.
+        fixed = min(fixed, budget - 1200)
+        limit = budget - fixed
+        block = choose_tail(
+            sizes,
+            messages,
+            (),
+            sealed=0,
+            room=limit,
+            limit=limit,
+            reset=True,
+            notice=partial(tail_notice, entries),
+        )
+        rendered, omitted = render_tail(entries, (block,))
+        assert sum(map(len, rendered)) + fixed <= budget
+        assert entries[-1].text[:70] in rendered[-1]
+        assert len(block) + len(omitted) == count
+        assert all(e.id in omitted for e in entries[: len(omitted)])
+        assert rendered[-1].count("from the person:") == len(block)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from enum import StrEnum, unique
+from itertools import pairwise
 from typing import NamedTuple, Self
 
 from perdura.abi.json import JsonObject
@@ -183,6 +184,30 @@ def replayed_call_text(call: ModelToolCall) -> str:
     return json.dumps(call.arguments, ensure_ascii=False)
 
 
+MEDIA_CHARS = 4_800
+
+
+def request_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
+    """The characters messages add to a request: text, images and call arguments."""
+
+    # Consecutive user messages can share one provider message.
+    joins = sum(
+        a.role == b.role == AgentProviderRole.USER for a, b in pairwise(messages)
+    )
+    return joins + sum(
+        (
+            len(message.content)
+            if isinstance(message.content, str)
+            else sum(
+                len(str(block["text"])) if "text" in block else MEDIA_CHARS
+                for block in message.content
+            )
+        )
+        + sum(len(replayed_call_text(call)) for call in message.tool_calls)
+        for message in messages
+    )
+
+
 def call_precedes(
     completion: ModelCompletion | None,
     *,
@@ -240,6 +265,7 @@ def replayed_call_messages(
 
 
 __all__ = [
+    "MEDIA_CHARS",
     "NO_OBSERVATION",
     "AgentProviderMessage",
     "AgentProviderRole",
@@ -249,5 +275,6 @@ __all__ = [
     "joined_message_text",
     "replayed_call_messages",
     "replayed_call_text",
+    "request_chars",
     "turn_user_content",
 ]

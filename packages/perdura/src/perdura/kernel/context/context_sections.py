@@ -229,7 +229,7 @@ class PromptSending(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     prefix: PromptPrefix
-    whole_chars: int
+    whole_chars: int | None
     through: int
     window: int
     half_budget: int | None

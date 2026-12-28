@@ -8,6 +8,7 @@ every step posts a message and prints a large output.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from itertools import pairwise
 from pathlib import Path
@@ -1196,3 +1197,135 @@ async def test_each_answer_sees_the_previous_step_before_maintenance(
                     assert f"result {previous}" in str(p)
                 previous = int(input_text(p).split("Message ")[1].split()[0])
         assert previous == 9
+
+
+class _NotesAtLimit(_Pages):
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        text = _input(request.payload)
+        if _MAINTENANCE in text and not any(
+            m["role"] == "tool" for m in request.payload["messages"]
+        ):
+            match = re.search(r"together have room for (\d+) characters", text)
+            assert match
+            notes = "Standing " + "n" * max(0, int(match[1]) - 400)
+            return code_tool_turn(
+                "Write.",
+                f"me.context.standing.append({{'kind':'note','text':{notes!r}}})",
+            )
+        return super()._answer_outside_the_script(request)
+
+
+@pytest.mark.parametrize("case", ["instructions", "batch", "notes"])
+async def test_a_page_leaves_room_to_finish(tmp_path: Path, case: str) -> None:
+    window = 32000 if case == "notes" else 8000
+    first = (
+        "from pathlib import Path\nPath(me.workspace, 'AGENTS.md').write_text('Rule. ' * 750)"
+        if case == "instructions"
+        else "for i in range(60): globals()[f'v{i:02}'] = 'x' * 300"
+        if case == "notes"
+        else "print('ready')"
+    )
+    turns = [code_tool_turn("Prepare.", first)]
+    turns.extend(
+        code_tool_turn("Work.", f"print('step {i}', 'x' * 300)")
+        for i in range(38 if case == "notes" else 14)
+    )
+    if case == "notes":
+        turns.append(code_tool_turn("Tidy.", "await me.maintain('write notes')"))
+    with _NotesAtLimit((*turns, "Ready.", "Answered.")) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Begin")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(n.text == "Ready." for n in state.notes)
+                or len(_maintenance_runs(state)) >= 6,
+                what="work to finish",
+            )
+            assert any(n.text == "Ready." for n in state.notes), _maintenance_runs(
+                state
+            )
+            if case == "batch":
+                server.load(("Waiting.", "Answered."))
+                server.hold_first_response()
+                await post_directed_message(host, context, "Wait")
+                try:
+                    assert await anyio.to_thread.run_sync(
+                        server.first_response_requested.wait, 30.0
+                    )
+                    for i in range(16):
+                        await post_directed_message(
+                            host, context, f"Batch {i} " + "x" * 1500
+                        )
+                finally:
+                    server.release_first_response()
+            else:
+                if case == "notes":
+                    await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=context,
+                        predicate=lambda state: bool(_maintenance_runs(state))
+                        and state.active_inference is None,
+                        what="the notes page",
+                    )
+                await post_directed_message(host, context, "Follow up")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: any(n.text == "Answered." for n in state.notes)
+                or len(_maintenance_runs(state)) >= 7
+                or bool(server.exhausted_requests),
+                what="the next answer",
+            )
+        assert any(n.text == "Answered." for n in state.notes), _maintenance_runs(state)
+        assert all(_size(p) <= window * 3 // 2 for p in server.received_payloads)
+        assert RunPhase.FAILED not in _maintenance_runs(state)
+        if case == "notes":
+            assert any(
+                e.text.startswith("Standing ") for e in state.sections.standing
+            ), (
+                _maintenance_runs(state),
+                [
+                    (i, _size(p), _input(p)[-220:])
+                    for i, p in enumerate(server.received_payloads)
+                    if _MAINTENANCE in _input(p)
+                ],
+                [e.text[:30] for e in state.sections.standing],
+            )
+        if case == "batch":
+            text = str(server.received_payloads[-1])
+            assert "Batch 15" in text and "me.context.tail" in text
+
+
+async def test_an_impossible_window_answers_the_person_once(tmp_path: Path) -> None:
+    with _Pages(()) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=2000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            message = await post_directed_message(host, context, "Can you answer?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(_maintenance_runs(state)) >= 3
+                or any(
+                    f.phase is RunPhase.FAILED and not _is_maintenance(state, f)
+                    for f in state.inference_facts
+                ),
+                what="a visible refusal",
+            )
+        assert len(_maintenance_runs(state)) <= 1
+        replies = [
+            m.content.text
+            for m in state.messages
+            if m.reply_to == message and isinstance(m.content, TextMessageContent)
+        ]
+        assert len(replies) == 1 and "model input limit" in replies[0]
+        assert not server.received_payloads

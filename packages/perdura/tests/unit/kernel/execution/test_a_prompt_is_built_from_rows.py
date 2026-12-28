@@ -227,11 +227,13 @@ async def test_claimed_messages_outside_the_shown_tail(tmp_path: Path) -> None:
         admission = await context.answers(second, claims=(first,))
         shown = await _rendered(context, admission)
         cut = await _rendered(context, admission, window_chars=1)
-        assert cut.sending.whole_chars == shown.sending.whole_chars
+        assert cut.sending.whole_chars <= shown.sending.whole_chars
+        assert str(first) in _volatile(cut) and str(second) in _volatile(cut)
+        assert len(cut.omitted) == 1 and cut.omitted[0] in _tail(cut)
         for text in ("One claim", "Another claim"):
             assert (_tail(shown) + "\n" + _volatile(shown)).splitlines().count(
                 text
             ) == 1
-            assert (_tail(cut) + "\n" + _volatile(cut)).splitlines().count(text) == 1
+        assert "Another claim" in _tail(cut)
     finally:
         await context.close()

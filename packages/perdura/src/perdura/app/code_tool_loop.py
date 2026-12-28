@@ -43,11 +43,11 @@ from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
+    MEDIA_CHARS,
     AgentProviderMessage,
     AgentProviderRole,
     required_reasoning,
 )
-from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.workspace_changes import render_workspace_changes
 from perdura.kernel.inbox.waiting_rows import messages_ending_code_window

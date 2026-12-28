@@ -54,3 +54,9 @@ action = "Check that a continued request carries the newest work beside the mess
 id = "STEP-006"
 requirements = ["REQ-001"]
 action = "Select the visible tail within the room left by other sections and check both endings, continued steps, and sealed additions across windows."
+
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-001"]
+action = "Check the first request after each Maintenance ending, including crowded inputs, long instructions, the room for edits and a visible reply when the model cannot fit the request."

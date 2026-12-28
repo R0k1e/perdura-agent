@@ -115,6 +115,7 @@ from perdura.kernel.execution.agent_prompt_sections import (
     me_binding,
     named_entries,
 )
+from perdura.kernel.execution.agent_provider_message import MEDIA_CHARS, request_chars
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
     WorkspaceReading,
@@ -269,8 +270,6 @@ _NO_FACTS = InferenceFacts()
 _NO_NAMESPACE = AgentDataPlaneNamespaceObservation(
     functions=(), handles=(), variables=(), variable_memory_total_bytes=0
 )
-# What one image takes of the request's budget, in characters.
-MEDIA_CHARS = 4_800
 # Room kept for naming what code showed that did not fit.
 _LEFT_OUT_RESERVE_CHARS = 2_000
 # Room kept for what stands between the parts of a prompt and for the count of
@@ -468,7 +467,12 @@ def _within(entry: ContextEntry, room: int) -> ContextEntry:
     if entry_chars(entry) <= room:
         return entry
     where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
-    overhead = len(entry.id) + len(entry.kind) + 200
+    overhead = (
+        entry_chars(entry)
+        - len(entry.text)
+        + len(omission_line(len(entry.text), where))
+        + 2
+    )
     text = fold_text(
         entry.text,
         limit=max(1, entry.text.find("\n") + 2, room - overhead),
@@ -500,6 +504,13 @@ def _notes_within(
 
 def entry_chars(entry: ContextEntry) -> int:
     return len(entry.text) + len(entry.id) + len(entry.kind) + 6
+
+
+def tail_notice(tail: tuple[ContextEntry, ...], start: int) -> int:
+    if not start:
+        return 0
+    line = _omission_line(tuple(e.id for e in tail[:start]), maintenance=False)
+    return len(line) + len("[Tail]\n") - len(SEGMENT_SEPARATOR)
 
 
 def render_tail(
@@ -701,12 +712,22 @@ def render_inference_prompt(
         room = min(room - len(_render_entries(notes)), half_budget - len(agent))
     system, catalog = _system_text(facts, room)
     fixed_prefix += len(system)
-    if window_chars is not None and (view.head.prefix is None or view.head.refresh):
+    if window_chars is not None and (view.head.prefix is None or publishing):
         available = min(window_chars, half_budget or window_chars) - fixed_prefix
         if available < 0:
             before = len(instructions.text)
             instructions = _within(instructions, before + available)
             fixed_prefix += len(instructions.text) - before
+            excess = fixed_prefix - min(window_chars, half_budget or window_chars)
+            if excess > 0 and contributed_standing:
+                shown_standing = fold_text(
+                    contributed_standing,
+                    limit=max(1, len(contributed_standing) - excess - 100),
+                    keep=Keep.START,
+                    where=whole_at("the instruction sources named above"),
+                ).text
+                fixed_prefix += len(shown_standing) - len(contributed_standing)
+                contributed_standing = shown_standing
     notes_room = None
     if budget_chars is not None and publishing:
         notes_room = _notes_room(budget_chars, fixed_prefix, tail, set(leaving))
@@ -742,7 +763,7 @@ def render_inference_prompt(
     )
     fixed = fixed_prefix + sum(map(len, changing)) + len(facts.media) * MEDIA_CHARS
     shown_notes = notes
-    if budget_chars is not None and (view.head.prefix is None or view.head.refresh):
+    if budget_chars is not None and (view.head.prefix is None or publishing):
         available = budget_chars - fixed
         room = available if notes_room is None else notes_room
         shown_notes = _notes_within(
@@ -810,10 +831,16 @@ def render_inference_prompt(
         ),
     )
     tail = (*tail, *changes)
+    if maintenance:
+        page_prefix = prefix.model_copy(
+            update={"agent": agent, "standing": standing, "history": history}
+        )
+    else:
+        page_prefix = prefix
     fixed = (
-        len(prefix.agent)
-        + len(prefix.standing)
-        + len(prefix.history)
+        len(page_prefix.agent)
+        + len(page_prefix.standing)
+        + len(page_prefix.history)
         + sum(map(len, changing))
         + len(facts.media) * MEDIA_CHARS
     )
@@ -901,6 +928,7 @@ def render_inference_prompt(
             room=room,
             limit=available,
             reset=not blocks and limit is not None,
+            notice=lambda start: tail_notice(entries, start),
         )
         block = tuple((i, length) for i, length in selection if i < len(tail))
         if block:
@@ -941,9 +969,9 @@ def render_inference_prompt(
     line = _omission_line(omitted, maintenance=True) if maintenance and omitted else ""
     unnamed = _unnamed_records(rows, (*shown_notes, *shown))
     segments = ContextSegmentsPrompt(
-        agent=prefix.agent,
-        standing=prefix.standing,
-        history=prefix.history,
+        agent=page_prefix.agent,
+        standing=page_prefix.standing,
+        history=page_prefix.history,
         tail=rendered_blocks,
         volatile=SEGMENT_SEPARATOR.join(filter(None, (line, unnamed, *changing))),
         media=(*facts.media, *delivery.media),
@@ -968,6 +996,20 @@ def render_inference_prompt(
         dashboard_assembly=None,
         context_segments=segments,
     )
+    if maintenance_body is not None and notes_room is not None and limit is not None:
+        remaining = limit - request_chars(snapshot.provider_messages)
+        allowance = min(notes_room, max(0, remaining - _LAYOUT_CHARS))
+        if allowance < notes_room:
+            volatile = segments.volatile.replace(
+                _notes_notice(notes_room), _notes_notice(allowance), 1
+            )
+            snapshot = snapshot.model_copy(
+                update={
+                    "context_segments": segments.model_copy(
+                        update={"volatile": volatile}
+                    )
+                }
+            )
     if not maintenance and budget_chars is not None:
         whole_chars += (
             len(unnamed) + (len(rendered_blocks[0]) if omitted else 0) - _LAYOUT_CHARS
@@ -975,13 +1017,15 @@ def render_inference_prompt(
 
     steps = view.head.steps
     before = bisect_right(steps, view.head.maintenance_end)
-    if before > observation_window_ceiling:
+    if before >= observation_window_ceiling:
         steps = steps[before:]
     return RenderedInference(
         snapshot=snapshot,
         sending=PromptSending(
             prefix=prefix,
-            whole_chars=whole_chars,
+            whole_chars=None
+            if not head.blocks and head.maintenance_end
+            else whole_chars,
             through=view.head.version + len(changes),
             changes=changes,
             unshown=omitted if maintenance else (),
@@ -1029,6 +1073,10 @@ def _freeze(
     ), tuple(entries)
 
 
+def _notes_notice(room: int) -> str:
+    return f"Standing context and history together have room for {room} characters."
+
+
 def _maintenance_input(
     rows: RowReader,
     sources: tuple[ChangedSource, ...],
@@ -1043,9 +1091,7 @@ def _maintenance_input(
         "reasons": reasons,
     }
     if notes_room is not None:
-        body["notes"] = (
-            f"Standing context and history together have room for {notes_room} characters."
-        )
+        body["notes"] = _notes_notice(notes_room)
     if changed or sources:
         body["changed_sources"] = [
             *changed,
@@ -1191,14 +1237,16 @@ class _NamedInputs:
         self.reader = reader
         self.entries: dict[MessageId, ContextEntry] = {}
         self.continued: InferenceContextFull | None = None
+        self.channels: set[str] = set()
 
     def name(self, message: PostedCommunicationMessage) -> dict[str, object]:
         entry = message_entry(context_of(self.rows), message)
         self.entries[message.message_id] = entry
-        return {
-            "message_id": str(message.message_id),
-            "channel_id": str(message.channel_id),
-        }
+        named = {"message_id": str(message.message_id)}
+        if message.channel_id not in self.channels:
+            self.channels.add(message.channel_id)
+            named["channel_id"] = str(message.channel_id)
+        return named
 
 
 def _current_input(
@@ -1443,4 +1491,5 @@ __all__ = [
     "is_first_inference",
     "render_inference_prompt",
     "render_tail",
+    "tail_notice",
 ]

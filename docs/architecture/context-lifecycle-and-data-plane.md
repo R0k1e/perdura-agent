@@ -333,7 +333,10 @@ the budget after the frozen beginning and retained tail. When a retained
 step would consume that space, notes can use up to a quarter of the budget
 within the room left by the fixed prefix. The input
 states the number of departing entries and retained steps and the room in
-characters for standing context and history. A failed or interrupted Maintenance discards them all, keeps the
+characters for standing context and history. The allowance also fits the
+space left by this page for the code and settlement of the edit. The page
+shortens instructions to fit, including those supplied by files. A failed
+or interrupted Maintenance discards the edits, keeps the
 previous revision and returns its requests. A Host that was killed discards
 them when it next starts that Context, before any inference. A returned
 request waits for idle instead of starting Maintenance again by itself; a
@@ -361,6 +364,12 @@ precedence over the three-quarter target, up to the model input limit.
 The start, omission line and lengths of shown entries stay fixed across
 restarts until the next Maintenance ends. Every new entry joins the next
 block. A size crossing asks for Maintenance before sending that request.
+The first ordinary request after Maintenance uses the new selection. It
+can cross the size mark again only after new work. If the fixed sections
+alone exceed the model input limit, the inference fails and the Runtime
+replies to the unanswered messages with the reason. When many messages
+arrive together, the newest readable ones take precedence. The input names
+all the claims and the omission line identifies the earlier entries.
 This leaves a quarter of the room for growth after either ending. Earlier
 entries stay in `me.context.tail` and the next Maintenance shows them first.
 A message that has left the tail travels with the input.

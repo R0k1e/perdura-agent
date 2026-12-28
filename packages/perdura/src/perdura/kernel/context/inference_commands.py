@@ -11,12 +11,16 @@ from collections.abc import Callable
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
+from perdura.abi.execution.run_limit import RunLimit
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import MessageSource
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.tool.object_reference import OBJECT_GET
+from perdura.kernel.communication.channel_rows import channel_row, is_member
+from perdura.kernel.communication.message_commands import new_post
+from perdura.kernel.communication.message_rows import write_post
 from perdura.kernel.context.code_run_definitions import (
     CANCEL_CODE_RUN,
     CLAIM_CODE_RUN,
@@ -116,11 +120,12 @@ from perdura.kernel.inbox.claims import (
     sound_input,
 )
 from perdura.kernel.inbox.damaged_inputs import sound_inputs
-from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.row_commands import RowCommand, row_command
 from perdura.kernel.messaging.rows import RowKind, RowPage, RowReader
 from perdura.primitive.identities import (
+    CommandId,
     CommandName,
     ContextId,
     MessageId,
@@ -471,6 +476,39 @@ def stop_inference(
     record_open_request(tx, active, at=at, source=source)
     tx.fact(fact_id, INFERENCE_TERMINATED, ended, at=at, source=source)
     end_lifecycle(tx, active, ended.phase, fact_id=fact_id, at=at, failure=ended)
+    if (
+        not active.maintenance
+        and ended.failure
+        and ended.failure.limit is RunLimit.CONTEXT_WINDOW
+    ):
+        sender = context_endpoint_id(tx.context.context_id)
+        for input_id in (active.origin.input_message_id, *active.additional_input_ids):
+            continued = continued_inference(tx, input_id)
+            inputs = unfinished_inputs(tx, continued) if continued else (input_id,)
+            for item in inputs:
+                entry = sound_input(tx, item)
+                if entry is None or entry.channel_id is None or replied_to(tx, item):
+                    continue
+                channel = entry.channel_id
+                if not channel_row(tx, channel).is_open or not is_member(
+                    tx, channel, sender
+                ):
+                    continue
+                identity = CommandId(
+                    derive_intent_digest("inference.limit", str(fact_id), str(item))
+                )
+                write_post(
+                    tx,
+                    new_post(
+                        derive_message_id(identity, 0),
+                        channel_id=channel,
+                        sender=sender,
+                        says=ended.failure.agent_sentence,
+                        reply_to=entry.source_message_id,
+                        at=at,
+                    ),
+                    caused_by=fact_id,
+                )
 
 
 def record_request(tx: ContextTransaction, data: RecordInferenceRequest) -> None:

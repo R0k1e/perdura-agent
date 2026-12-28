@@ -80,12 +80,10 @@ from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
-    AgentProviderMessage,
 )
 from perdura.kernel.execution.agent_provider_message import (
-    replayed_call_text,
+    request_chars,
 )
-from perdura.kernel.execution.inference_prompt import MEDIA_CHARS
 from perdura.kernel.execution.media_history import (
     fold_media_reports,
     request_media_showings,
@@ -103,23 +101,6 @@ from returns.result import Failure, Result, Success
 
 CODE_TOOL_MAX_TURNS = 64
 _REFUSED_FOR_SIZE = "the model provider refused the request for its size"
-
-
-def _request_chars(messages: tuple[AgentProviderMessage, ...]) -> int:
-    """The characters messages add to a request: text, images and call arguments."""
-
-    return sum(
-        (
-            len(message.content)
-            if isinstance(message.content, str)
-            else sum(
-                len(str(block["text"])) if "text" in block else MEDIA_CHARS
-                for block in message.content
-            )
-        )
-        + sum(len(replayed_call_text(call)) for call in message.tool_calls)
-        for message in messages
-    )
 
 
 @dataclass(frozen=True)
@@ -202,7 +183,7 @@ class RegistryCodeInference:
         messages = [to_llm_message(message) for message in snapshot.provider_messages]
         # Maintenance is what a full context waits for, so it never waits itself.
         full_origin = None if maintenance or not looping else inference_origin
-        request_chars = _request_chars(snapshot.provider_messages)
+        sent_chars = request_chars(snapshot.provider_messages)
         code_options = code_tool_request_kwargs()
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.
@@ -214,9 +195,12 @@ class RegistryCodeInference:
         while True:
             turn_key = turn if looping else None
             offered = tools_open and turn < self.max_turns
-            over_budget = budget_chars is not None and request_chars > budget_chars
+            over_budget = budget_chars is not None and sent_chars > budget_chars
             if not turn and sending is not None and budget_chars is not None:
-                over_budget = max(request_chars, sending.whole_chars) > budget_chars
+                over_budget = (
+                    sending.whole_chars is not None
+                    and max(sent_chars, sending.whole_chars) > budget_chars
+                )
             full = over_budget or (steps_left is not None and turn >= steps_left)
             answered = len(messages) > len(snapshot.provider_messages)
             recorded = await read_model_inference(
@@ -248,7 +232,7 @@ class RegistryCodeInference:
                         admission_deadline(),
                         progress_limited=not tools_open,
                     )
-                if input_limit is not None and request_chars > input_limit:
+                if input_limit is not None and sent_chars > input_limit:
                     summary = "The request exceeds the model input limit"
                     raise InferenceRequestFailed(
                         summary,
@@ -259,6 +243,7 @@ class RegistryCodeInference:
                             subject="This Agent",
                         ),
                         model_failure=None,
+                        limit=RunLimit.CONTEXT_WINDOW,
                     )
                 if self.require_model is not None:
                     self.require_model(model_id)
@@ -426,7 +411,7 @@ class RegistryCodeInference:
                         ),
                     )
                     messages.extend(to_llm_message(message) for message in told)
-                    request_chars += _request_chars(told)
+                    sent_chars += request_chars(told)
                 turn += 1
                 continue
             completion, receipt = recorded.completion, recorded.receipt
@@ -493,7 +478,7 @@ class RegistryCodeInference:
                 ),
             )
             messages.extend(to_llm_message(message) for message in told)
-            request_chars += _request_chars(told)
+            sent_chars += request_chars(told)
             if settlement is not None and settlement.progress_limited:
                 tools_open = False
             turn += 1
