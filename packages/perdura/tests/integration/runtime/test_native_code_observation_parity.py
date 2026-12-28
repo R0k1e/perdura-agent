@@ -283,28 +283,30 @@ async def test_a_synthetic_secret_reference_is_displayed_by_name_and_placeholder
         assert variables["ref"].type_label == "OpaqueSecretRef"
         assert variables["ref"].excerpt == repr(_PLACEHOLDER)
         assert variables["nested"].excerpt == repr({"k": _PLACEHOLDER})
-        (store,) = tuple(
-            operation
-            for operation in detail.code_run.operations
-            if operation.name == "workspace.secrets.store"
+        operations = detail.code_run.operations
+        store_call, store = sorted(
+            (op for op in operations if op.name == "workspace.secrets.store"),
+            key=lambda op: not op.tool_call,
         )
-        (listed,) = tuple(
-            operation
-            for operation in detail.code_run.operations
-            if operation.name == "workspace.secrets.list"
+        list_call, listed = sorted(
+            (op for op in operations if op.name == "workspace.secrets.list"),
+            key=lambda op: not op.tool_call,
         )
-        assert store.result_excerpt is not None
+        for call, operation in ((store_call, store), (list_call, listed)):
+            assert call.tool_call and not operation.tool_call
+            assert operation.parent_operation_id == call.operation_id
+            assert call.result_excerpt is not None
+            assert operation.result_excerpt is not None
+        assert json.loads(store_call.result_excerpt) == _PLACEHOLDER
         assert json.loads(store.result_excerpt) == expected_reference
-        assert (
-            listed.result_excerpt is not None and _SECRET_NAME in listed.result_excerpt
-        )
+        assert _SECRET_NAME in listed.result_excerpt
+        assert _SECRET_NAME in list_call.result_excerpt
         assert _SYNTHETIC_TOKEN not in json.dumps(
             (
                 read.value_excerpt,
                 variables["ref"].excerpt,
                 variables["nested"].excerpt,
-                store.result_excerpt,
-                listed.result_excerpt,
+                [op.result_excerpt for op in operations],
             )
         )
 
