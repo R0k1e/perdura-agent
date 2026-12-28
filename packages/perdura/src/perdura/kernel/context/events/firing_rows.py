@@ -204,7 +204,10 @@ def _fire(
         source=value,
         action=record.subscription.action,
     )
-    waits = occurrence.runs_for(counted, owner=owner)
+    waits = occurrence.runs_for(counted, owner=owner) and not any(
+        pending.subscription_id == subscription_id
+        for pending in tx.where(EVENT_OCCURRENCE, *EVENT_OCCURRENCE.unfinished)
+    )
     tx.put(occurrence.model_copy(update={"waits": waits}))
     fired = EventFired(
         subscription_id=subscription_id,
@@ -409,6 +412,7 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
     """
 
     owner = context_of(rows).context_id
+    busy = {code.subscription_id for code in open_code_runs(rows)}
     records: dict[SubscriptionId, EventSubscriptionRecord | None] = {}
     after = None
     while page := rows.readable(
@@ -426,7 +430,13 @@ def waiting_firings(rows: RowReader) -> Iterator[WaitingFiring]:
                     records[identity] = sound_subscription(rows, identity)
                 record = records[identity]
                 runs = firing.runs_for(record, owner=owner)
-            if record is not None and runs and record.hold is None:
+            if (
+                record is not None
+                and runs
+                and record.hold is None
+                and record.subscription.subscription_id not in busy
+            ):
+                busy.add(record.subscription.subscription_id)
                 yield WaitingFiring(firing, record)
 
 
@@ -484,6 +494,10 @@ def take_pending_firing(
             and not tx.context.paused
             and (record := sound_subscription(tx, firing.subscription_id)) is not None
             and record.hold is None
+            and not any(
+                code.subscription_id == firing.subscription_id
+                for code in open_code_runs(tx)
+            )
         ):
             tx.put(firing.model_copy(update={"waits": False}))
             return firing.message_id

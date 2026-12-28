@@ -45,6 +45,7 @@ def _firing(
         ),
         action=None if selected is False else event_action_id(action),
         command_selected=selected,
+        waits=selected is None,
     )
 
 

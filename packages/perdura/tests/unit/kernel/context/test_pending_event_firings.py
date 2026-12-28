@@ -186,8 +186,12 @@ async def test_held_firing_waits_while_another_subscription_dispatches(
         active = await _fire(context, "active", "fourth")
         assert await _pending(context) == (held, active)
         assert await _dispatchable(context) == (active,)
-        await _submit(context, active)
+        active_claim = await _submit(context, active)
         later = await _fire(context, "active", "fifth")
+        assert await _dispatchable(context) == ()
+        with pytest.raises(EventFiringDispatchRefused):
+            await _submit(context, later)
+        await _settle(context, active_claim, CodeRunOutcome.SUCCEEDED)
         assert await _pending(context) == (held, later)
         obsolete = await _fire(context, "replaced", "obsolete")
         original = await context.store.read(

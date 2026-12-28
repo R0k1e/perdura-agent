@@ -24,7 +24,9 @@ and the wake table decides whether the model wakes. `notify` sets when the
 action's settlement wakes the model, by default only on failure,
 `needs_decision` or an unknown outcome; the action's return value is written to
 that settlement. There is no message or spawn action: an action that runs a
-program calls `shell` like any other code. Action CodeRuns share the Agent's
+program calls `shell` like any other code. While an action runs, its subscription keeps one further occurrence waiting.
+Further hits count toward the firing limit and skip the action. The waiting
+occurrence starts after the earlier CodeRun settles. Action CodeRuns share the Agent's
 namespace and execution lane with other CodeRuns. A subscription belongs to
 the Context and goes on after its instructions change: its source stays active,
 and a firing not yet dispatched runs under the instructions current then. The
@@ -392,7 +394,7 @@ A subscription pauses after as many failed firings in a row as the no-progress
 ceiling allows (`runtime.execution.max_code_runs_without_progress`, five by
 default). A firing that could not start counts as failed. A successful firing
 resets the count, whatever it printed: a watch that finds nothing for days does
-its work. A firing that ran beside the one that paused and ends after it counts
+its work. A firing already running when a subscription pauses counts
 for nothing, before a resume and after it; if it leaves an unknown effect, that
 becomes the reason of the pause. An orderly stop of the Host, an update
 included, ends a firing and its commands itself: the Agent reads that it was

@@ -72,6 +72,50 @@ def _action_outcomes(state: ContextView) -> list[CodeRunOutcome]:
     ]
 
 
+async def test_a_timer_keeps_one_firing_while_its_action_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = (
+        code_tool_turn(
+            "Hold the first firing.",
+            """import asyncio
+release = asyncio.Event()
+async def tick(event):
+    await release.wait()
+await events.subscribe(events.source.timer.every(1, max_fires=4), tick)""",
+        ),
+        "Waiting.",
+        code_tool_turn("Release it.", "release.set()"),
+        "Released.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            server = host_server_state(host.app)
+            await post_directed_message(host, context, "Start the timer")
+            held = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: any(
+                    s.fire_count == 4 for s in state.subscriptions
+                )
+                and bool(state.running_code),
+                what="the fourth firing while the first is held",
+            )
+            await post_directed_message(host, context, "Release the first firing")
+            ended = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: len(_action_outcomes(state)) >= 2
+                and not state.running_code
+                and not state.pending_firings,
+                what="the admitted firings to finish",
+            )
+            assert len(held.running_code) == 1
+            assert len(held.pending_firings) == 1
+            assert _action_outcomes(ended) == [CodeRunOutcome.SUCCEEDED] * 2
+
+
 async def test_timer_file_and_webhook_actions_wake_no_inference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

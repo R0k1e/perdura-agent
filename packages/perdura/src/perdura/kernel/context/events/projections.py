@@ -27,6 +27,7 @@ from perdura.kernel.context.events.subscription_reads import (
     sound_subscriptions,
 )
 from perdura.kernel.context.rows import (
+    CODE_RUN_RECORD,
     EVENT_OCCURRENCE,
     SUBSCRIPTION,
 )
@@ -120,20 +121,29 @@ def _is_last_firing(
     if not record.used_up:
         return False
     subscription_id = str(occurrence.subscription_id)
-    newest = _newest(rows, "subscription", subscription_id)
-    if newest is not None and newest.command_selected is False:
-        # A release skipped the firings that came while a command still waited.
-        newest = _newest(rows, "released_command", subscription_id)
-    return newest is not None and newest.message_id == occurrence.message_id
-
-
-def _newest(rows: RowReader, lookup: str, value: str) -> EventOccurrence | None:
-    found = rows.readable(
-        EVENT_OCCURRENCE, RowPage(lookup=(lookup, value), limit=1, newest_first=True)
-    )
-    if not found or isinstance(found[0][1], StoredRowInvalid):
-        return None
-    return found[0][1]
+    before = None
+    while page := rows.readable(
+        EVENT_OCCURRENCE,
+        RowPage(
+            lookup=("subscription", subscription_id),
+            before=before,
+            limit=_PAGE,
+            newest_first=True,
+        ),
+    ):
+        before = page[-1][0]
+        for _, firing in page:
+            if isinstance(firing, StoredRowInvalid):
+                return False
+            if firing.message_id == occurrence.message_id:
+                return True
+            if (
+                firing.waits
+                or firing.command_selected
+                or rows.get(CODE_RUN_RECORD, str(firing.code_run_id)) is not None
+            ):
+                return False
+    return False
 
 
 def readable_occurrence(
