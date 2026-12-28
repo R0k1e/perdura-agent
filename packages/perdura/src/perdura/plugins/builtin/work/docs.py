@@ -41,9 +41,10 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         name="WorkItemTerminalResultDict",
         summary="The item after completion or cancellation, and current active Agent subscriptions.",
         descriptions={
+            "still_open": "Only on completion with an open wait. Its kind and target_id name the outstanding dependency.",
             "active_subscriptions": "Readable subscription lines with source, fire count and next scheduled fire; completing this item does not cancel them.",
         },
-        type_text={"active_subscriptions": "list[str]"},
+        type_text={"active_subscriptions": "list[str]", "still_open": "dict[str, str]"},
     )
     return (
         terminal.model_copy(

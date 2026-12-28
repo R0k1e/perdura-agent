@@ -41,6 +41,43 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _TASK_TEXT = "Extract the title of every PDF in the inbox folder."
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_completion_reports_only_the_open_wait_it_ends(
+    host: LaneHost, lane_inference: QueuedInferenceServer
+) -> None:
+    lane_inference.load(
+        (
+            code_tool_turn(
+                "Finish the item.",
+                """pending = await work.create("Pending", refs=[], done_when="ready")
+item = await work.create("Finish", refs=[], done_when="done")
+await item.update(waiting_for=pending)
+completed = await item.complete()
+assert completed["phase"] == "completed", completed
+assert completed["still_open"] == {"kind": "work_item", "target_id": pending.work_item_id}, completed
+assert "still_open" not in await item.state()
+await item.reopen()
+await item.update(waiting_for=pending)
+await pending.complete()
+assert "still_open" not in await item.complete()""",
+            ),
+            "Done.",
+        )
+    )
+    created = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            instructions="Finish with an open dependency",
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
+        ),
+        idempotency_key=IdempotencyKey("open-dependency"),
+    )
+    result = await wait_for_context_completion(
+        host.sdk, SdkContextId(created.unwrap().context_id)
+    )
+    (end,) = result.unwrap().state.code_run_ends
+    assert end.outcome is CodeRunOutcome.SUCCEEDED, end.traceback
+
+
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
     reason="The interpolated values are invalid Work declaration shapes and scenario-owned Context refs in a fixed API-refusal program.",

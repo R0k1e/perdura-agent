@@ -139,6 +139,7 @@ class RunWorkOperations:
             )
         if prepared.work_item_id is None:
             raise ValueError("Prepared Work effect lacks its exact item identity")
+        still_open: WorkWait | None = None
         if prepared.command is not None:
             command = prepared.command
             if isinstance(command.data, CompleteWorkItem):
@@ -155,8 +156,14 @@ class RunWorkOperations:
                         )
                     }
                 )
+            if isinstance(command.data, CompleteWorkItem):
+                # Completion clears the declaration in the same commit.
+                item = await self.context.read(
+                    partial(require_item, work_item_id=prepared.work_item_id)
+                )
+                still_open = item.waiting_for
             await self.context.submit(command)
-        return await self.context.read(
+        result = await self.context.read(
             partial(
                 _viewed,
                 work_item_id=prepared.work_item_id,
@@ -164,6 +171,9 @@ class RunWorkOperations:
                 in {WorkOperation.COMPLETE, WorkOperation.CANCEL},
             )
         )
+        if still_open is not None:
+            result["still_open"] = still_open.model_dump(mode="json")
+        return result
 
     async def _work_command(
         self, operation: WorkOperation, work_item_id: WorkItemId, arguments: JsonObject

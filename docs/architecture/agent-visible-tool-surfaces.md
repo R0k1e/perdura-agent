@@ -1383,7 +1383,9 @@ files with `files=`. Pass the completed result's attachment selectors to
 reopens completed work. Cancelled work stays final. `update()` edits ready or
 active fields only: `progress=` reaches the delegator's snapshot and the
 Dashboard without waking anyone, and `waiting_for=` declares the object the
-work waits on. Create the item before starting the work it covers. Time and
+work waits on. Completion clears the declaration. When its target is still
+open, only the result of that `complete()` includes `still_open` with the
+target's kind and id. Create the item before starting the work it covers. Time and
 cost follow the CodeRuns that called the item's methods. `me` has no goal: the
 Agent's instructions describe what it is responsible for, and no root item is
 implicit. An Agent that becomes idle -- no running code, no pending input, no

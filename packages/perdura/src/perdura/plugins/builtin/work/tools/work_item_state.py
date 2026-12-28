@@ -29,6 +29,7 @@ class WorkItemTerminalSubscriptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     active_subscriptions: tuple[str, ...]
+    still_open: JsonObject | None = None
 
 
 WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
@@ -58,15 +59,20 @@ def work_item_state(handle: BaseHandle) -> JsonObject:
 def work_item_terminal_result(
     handle: BaseHandle,
     active_subscriptions: tuple[ContextSubscriptionObservation, ...],
+    *,
+    still_open: JsonObject | None,
 ) -> JsonObject:
     """Extend the item's existing projection with its current subscriptions."""
 
     observation = WorkItemTerminalSubscriptions(
+        still_open=still_open,
         active_subscriptions=tuple(
             subscription_line(row) for row in active_subscriptions
-        )
+        ),
     )
-    payload = _JSON_OBJECT.validate_python(observation.model_dump(mode="json"))
+    payload = _JSON_OBJECT.validate_python(
+        observation.model_dump(mode="json", exclude_none=True)
+    )
     return {**work_item_state(handle), **payload}
 
 

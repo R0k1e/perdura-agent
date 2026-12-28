@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 # than transcribed (kernel/job/work/records.py).
 _CANCEL_RESULT_VALUES = frozenset(member.value for member in WorkCancellationOutcome)
 _SUBSCRIPTIONS = TypeAdapter(tuple[ContextSubscriptionObservation, ...])
+_JSON_OBJECT = TypeAdapter(JsonObject)
 _JSON_VALUE = TypeAdapter(JsonValue)
 _EMPTY_FILES: Final[list[str]] = []
 
@@ -113,10 +114,16 @@ def _finalize(handle: _WorkHandle, result: object, *, operation: str) -> JsonObj
         )
     handle._apply_work_item(result, operation=operation)
     if operation in {"work.complete", "work.cancel"}:
-        rows = _SUBSCRIPTIONS.validate_python(
-            _validated_result(result, operation=operation)["active_subscriptions"]
+        view = _validated_result(result, operation=operation)
+        rows = _SUBSCRIPTIONS.validate_python(view["active_subscriptions"])
+        still_open = view.get("still_open")
+        return work_item_terminal_result(
+            handle,
+            rows,
+            still_open=None
+            if still_open is None
+            else _JSON_OBJECT.validate_python(still_open),
         )
-        return work_item_terminal_result(handle, rows)
     return work_item_state(handle)
 
 
