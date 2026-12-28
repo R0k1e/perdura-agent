@@ -670,10 +670,22 @@ describe("BackendSection remote access phases", () => {
     accessView = DEMO_BACKEND_SECTIONS.disabled.access;
     await refresh();
     expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("false");
+    expect(nextStep(container)).toBeNull();
     expect(container.textContent).not.toContain("Access from anywhere is ready.");
     enableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.enabled.access);
     await act(async () => scopeOptions(container).remote.click());
     expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+  });
+
+  it("clears the closed-access instructions once the Host confirms the opening", async () => {
+    const { container, refresh, unmount } = await mountConnections();
+    enableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.enabled.access);
+    await chooseRemote(container);
+    accessView = DEMO_BACKEND_SECTIONS.enabled.access;
+    await refresh();
+    expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("true");
+    expect(nextStep(container)).toBeNull();
     await unmount();
   });
 

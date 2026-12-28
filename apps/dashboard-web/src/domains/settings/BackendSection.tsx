@@ -310,7 +310,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const { busy, failure: localError, run, setFailure: setLocalError } = useAction();
   // Choosing anywhere access before the Host can open it is a choice this surface
   // holds, so the next step shows only once a person asks for it.
-  const [choosingRemote, setChoosingRemote] = useState(false);
+  const [choice, setChoice] = useState<"prerequisite" | "enable" | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const pairings = usePendingPairings();
 
@@ -350,7 +350,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
     access: liveAccess,
     queryError: sectionQuery.error,
   });
-  const choosingPrerequisite = choosingRemote && !canRetry && !status.isFailure;
+  const choosingPrerequisite = choice === "prerequisite" && !canRetry && !status.isFailure;
+  const choosingRemote = choosingPrerequisite || (choice === "enable" && !remoteEnabled);
   const remoteChosen = !unknown && (remoteEnabled || remoteOpening || choosingPrerequisite);
   const localChosen = !unknown && !remoteChosen;
   const { refetch } = sectionQuery;
@@ -362,7 +363,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
     return () => window.clearInterval(timer);
   }, [busy, liveAccess?.paired_device, refetch, remoteOpening]);
   const guideCommand = liveAccess?.guide?.[0] ?? null;
-  const showsNextStep = maybePublic || choosingRemote || remoteOpening || status.isFailure || localError !== null;
+  const showsNextStep = maybePublic || choosingRemote || remoteOpening
+    || (choice !== null && liveAccess?.phase === "approval-required") || status.isFailure || localError !== null;
   // The raw CLI command is a way forward, so it appears only while remote access
   // is not running, and only when the host projects nothing in-app (e.g. tailscale
   // not installed) or as a fallback after a failure (e.g. needs root).
@@ -393,7 +395,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             disabled={busy || loading || (liveAccess !== null && (remoteEnabled || unknown) && !canClose)}
             onClick={() => {
               if (localChosen) return;
-              setChoosingRemote(false);
+              setChoice(null);
               setLocalError(null);
               const waitingForLogin = liveAccess?.phase === "approval-required" && projectedAction === null;
               if (canClose || liveAccess === null || waitingForLogin) void runAction("disable");
@@ -410,7 +412,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             disabled={busy || loading || (unknown && !canRetry)}
             onClick={() => {
               if (!remoteChosen) {
-                setChoosingRemote(true);
+                setChoice(canRetry ? "enable" : "prerequisite");
                 if (canRetry) void runAction("enable");
                 else if (status.isFailure && projectedAction === "login") void runAction("login");
               }
