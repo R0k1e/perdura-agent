@@ -280,7 +280,7 @@ const WALKTHROUGH_CONTRACT: Readonly<
     hostOutput: null,
     loginHref: null,
     nextStep: true,
-    nextStepBeforeChoice: true,
+    nextStepBeforeChoice: false,
     primaryKey: "settings.backendSection.access.actions.setup",
     reasonKey: "settings.backendSection.access.reasons.daemonNotRunning",
     reasonIsFailure: false,
@@ -410,15 +410,8 @@ describe("BackendSection remote access phases", () => {
       // The next step is held back until anywhere access is chosen, unless the
       // host itself forces it open.
       expect(nextStep(container) !== null).toBe(contract.nextStepBeforeChoice);
-      if (name === "unavailable" || name === "daemon-not-running") {
-        expect(scopeOptions(container).local.getAttribute("aria-pressed")).toBe(
-          String(name === "unavailable"),
-        );
-      }
       await chooseRemote(container);
-      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe(
-        String(name !== "daemon-not-running"),
-      );
+      expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("true");
       expect(nextStep(container) !== null).toBe(contract.nextStep);
 
       expect(container.querySelector(".settings-remote-guide") !== null).toBe(
@@ -466,10 +459,7 @@ describe("BackendSection remote access phases", () => {
           nextStep(container)?.querySelectorAll<HTMLElement>(".settings-inline-note") ?? [],
         ).map((note) => note.textContent);
         const failureNote = nextStep(container)?.querySelector(".failure-note__statement");
-        if (name === "daemon-not-running") {
-          expect(failureNote?.textContent).toBe(t("settings.backendSection.access.maybePublic"));
-          expect(neutralNotes[0]).toBe(t(contract.reasonKey));
-        } else if (contract.reasonIsFailure) {
+        if (contract.reasonIsFailure) {
           expect(failureNote?.textContent).toBe(t(contract.reasonKey));
           expect(neutralNotes).not.toContain(t(contract.reasonKey));
         } else {
@@ -528,24 +518,31 @@ describe("BackendSection remote access phases", () => {
     await unmountFailed();
   });
 
-  it.each([Locale.EN, Locale.ZH_CN])("leaves both choices open and lets the person close an unreadable Funnel in %s", async (locale) => {
-    setLocale(locale);
-    accessView = {
-      ...DEMO_BACKEND_SECTIONS.failed.access,
-      reason: { kind: "funnel-status-unavailable" },
-      primary_action: "disable",
-    };
+  it.each([
+    ["not installed", DEMO_BACKEND_SECTIONS.unavailable.access, "local"],
+    ["not signed in", DEMO_BACKEND_SECTIONS["signed-out"].access, "local"],
+    ["stopped", DEMO_BACKEND_SECTIONS["daemon-not-running"].access, "local"],
+    ["not running", DEMO_BACKEND_SECTIONS["daemon-not-running"].access, "local"],
+    ["off", DEMO_BACKEND_SECTIONS.disabled.access, "local"],
+    ["on", DEMO_BACKEND_SECTIONS.enabled.access, "remote"],
+    ["no answer", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, "unknown"],
+    ["status garbage", { ...DEMO_BACKEND_SECTIONS["daemon-not-running"].access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable" }, "unknown"],
+    ["funnel error", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, "unknown"],
+    ["funnel garbage", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-malformed" }, primary_action: "disable" }, "unknown"],
+  ] as const)("shows the access scope and handles Local only when %s", async (_name, access, scope) => {
+    accessView = access;
     disableRemoteAccess.mockResolvedValue(accessView);
     const { container, unmount } = await mountConnections();
     const { local, remote } = scopeOptions(container);
-    expect(local.getAttribute("aria-pressed")).toBe("false");
-    expect(remote.getAttribute("aria-pressed")).toBe("false");
-    expect(remote.disabled).toBe(true);
-    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.maybePublic"));
-    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.localOnlyTitle"));
-    expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.reasons.funnelStatusUnavailable"));
+    expect(local.getAttribute("aria-pressed")).toBe(String(scope === "local"));
+    expect(remote.getAttribute("aria-pressed")).toBe(String(scope === "remote"));
+    expect(container.textContent?.includes(t("settings.backendSection.access.maybePublic"))).toBe(scope === "unknown");
+    if (scope === "unknown") {
+      expect(remote.disabled).toBe(true);
+      expect(nextStep(container)?.textContent).toContain(t("settings.backendSection.access.localOnlyTitle"));
+    }
     await act(async () => local.click());
-    expect(disableRemoteAccess).toHaveBeenCalledTimes(1);
+    expect(disableRemoteAccess).toHaveBeenCalledTimes(scope === "local" ? 0 : 1);
     expect(enableRemoteAccess).not.toHaveBeenCalled();
     await unmount();
   });

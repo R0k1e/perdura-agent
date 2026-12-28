@@ -402,8 +402,8 @@ class TailscaleFunnelController:
         current = await self._refresh()
         if self._lifecycle.state == "conflict":
             return current
-        if not current.enabled and current.failure is None:
-            return current
+        # The daemon observation can be unknown even when Funnel reports an empty map.
+        # An explicit close still targets only this Host's mapping.
         returncode, _, stderr = await self._command_runner(
             build_funnel_disable_argv(self._target)
         )

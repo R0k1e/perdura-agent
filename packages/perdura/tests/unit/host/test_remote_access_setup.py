@@ -70,16 +70,20 @@ def test_extract_tailscale_authorization_url_accepts_only_tailscale() -> None:
             TailscaleAuthenticationState.NEEDS_LOGIN,
         ),
         (
+            {"BackendState": "Stopped"},
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
             {"BackendState": "unexpected", "TailscaleIPs": []},
-            TailscaleAuthenticationState.UNAVAILABLE,
+            TailscaleAuthenticationState.MALFORMED,
         ),
         (
             {"BackendState": [], "TailscaleIPs": []},
-            TailscaleAuthenticationState.UNAVAILABLE,
+            TailscaleAuthenticationState.MALFORMED,
         ),
         (
             {"BackendState": "Running", "TailscaleIPs": 42},
-            TailscaleAuthenticationState.UNAVAILABLE,
+            TailscaleAuthenticationState.MALFORMED,
         ),
     ],
 )

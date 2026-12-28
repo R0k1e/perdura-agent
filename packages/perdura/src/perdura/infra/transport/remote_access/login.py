@@ -43,7 +43,9 @@ _ERROR_TAIL_LINES = 10
 class TailscaleAuthenticationState(StrEnum):
     AUTHENTICATED = "authenticated"
     NEEDS_LOGIN = "needs-login"
+    NOT_RUNNING = "not-running"
     UNAVAILABLE = "unavailable"
+    MALFORMED = "malformed"
 
 
 class RemoteLoginState(BaseModel):
@@ -60,7 +62,7 @@ class TailscaleAuthenticationObservation(BaseModel):
     signed-in account, when authenticated. `login_name` is always the account
     for the current authentication state, not a leftover from a prior read.
 
-    `detail` carries the CLI's own output for an UNAVAILABLE read, unchanged,
+    `detail` carries the CLI's own output for a failed read, unchanged,
     because that text is the evidence an operator needs and translating or
     summarizing it destroys it. It is empty for every other state, whose
     conclusion needs no evidence beyond itself.
@@ -97,15 +99,17 @@ def parse_tailscale_authentication_state(
     payload: Mapping[str, object],
 ) -> TailscaleAuthenticationState:
     backend_state = payload.get("BackendState")
+    if backend_state in ("Stopped", "NoState"):
+        return TailscaleAuthenticationState.NOT_RUNNING
     if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
         return TailscaleAuthenticationState.NEEDS_LOGIN
     if backend_state != "Running":
-        return TailscaleAuthenticationState.UNAVAILABLE
+        return TailscaleAuthenticationState.MALFORMED
     ips = payload.get("TailscaleIPs")
     if not isinstance(ips, list) or not all(
         isinstance(address, str) and bool(address) for address in ips
     ):
-        return TailscaleAuthenticationState.UNAVAILABLE
+        return TailscaleAuthenticationState.MALFORMED
     if not ips:
         return TailscaleAuthenticationState.NEEDS_LOGIN
     return TailscaleAuthenticationState.AUTHENTICATED
@@ -138,32 +142,36 @@ def parse_tailscale_login_name(payload: Mapping[str, object]) -> str | None:
 
 
 async def read_tailscale_authentication_state() -> TailscaleAuthenticationObservation:
-    """The single authority on whether the Tailscale daemon is answering.
-
-    A command that does not exit zero, does not emit JSON, or emits JSON that
-    is not an object all mean the same thing — nothing on this host can be
-    concluded about Tailscale — so all three return UNAVAILABLE carrying the
-    evidence that produced it.
-    """
-
-    returncode, stdout, stderr = await run_tailscale_command(
-        ("tailscale", "status", "--json")
-    )
-    if returncode != 0:
+    """Read the daemon's verdict only after the command has finished."""
+    try:
+        returncode, stdout, stderr = await run_tailscale_command(
+            ("tailscale", "status", "--json"), raise_on_timeout=True
+        )
+    except TimeoutError as exc:
         return TailscaleAuthenticationObservation(
             state=TailscaleAuthenticationState.UNAVAILABLE,
+            detail=str(exc),
+        )
+    if returncode != 0 and not stdout.strip():
+        no_daemon = stderr.strip().startswith(
+            "failed to connect to local Tailscale daemon for /localapi/v0/status;"
+        )
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.NOT_RUNNING
+            if no_daemon
+            else TailscaleAuthenticationState.UNAVAILABLE,
             detail=stderr.strip() or None,
         )
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as exc:
         return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
+            state=TailscaleAuthenticationState.MALFORMED,
             detail=str(exc),
         )
     if not isinstance(payload, Mapping):
         return TailscaleAuthenticationObservation(
-            state=TailscaleAuthenticationState.UNAVAILABLE,
+            state=TailscaleAuthenticationState.MALFORMED,
             detail=f"tailscale status --json returned {type(payload).__name__}",
         )
     state = parse_tailscale_authentication_state(payload)
@@ -172,7 +180,10 @@ async def read_tailscale_authentication_state() -> TailscaleAuthenticationObserv
         if state is TailscaleAuthenticationState.AUTHENTICATED
         else None
     )
-    return TailscaleAuthenticationObservation(state=state, login_name=login_name)
+    detail = stderr.strip() or None if returncode else None
+    return TailscaleAuthenticationObservation(
+        state=state, login_name=login_name, detail=detail
+    )
 
 
 def login_state_from_observation(
@@ -195,15 +206,17 @@ def login_state_from_observation(
         )
     if current.phase is RemoteLoginPhase.WAITING:
         return current
-    if observation.state is TailscaleAuthenticationState.UNAVAILABLE:
-        return RemoteLoginState(
-            phase=RemoteLoginPhase.UNAVAILABLE,
-            failure=RemoteAccessReason(
-                kind=RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
-                detail=observation.detail,
-            ),
-        )
-    return RemoteLoginState()
+    if observation.state is TailscaleAuthenticationState.NEEDS_LOGIN:
+        return RemoteLoginState()
+    reason = {
+        TailscaleAuthenticationState.NOT_RUNNING: RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
+        TailscaleAuthenticationState.UNAVAILABLE: RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+        TailscaleAuthenticationState.MALFORMED: RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+    }[observation.state]
+    return RemoteLoginState(
+        phase=RemoteLoginPhase.UNAVAILABLE,
+        failure=RemoteAccessReason(kind=reason, detail=observation.detail),
+    )
 
 
 class _AnyioLoginProcess:

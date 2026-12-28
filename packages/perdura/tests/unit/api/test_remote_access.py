@@ -101,7 +101,7 @@ async def test_a_daemon_that_does_not_answer_is_reported_with_its_own_output() -
         command_probe=lambda _command: "/usr/bin/tailscale",
         status_reader=_answers(
             TailscaleAuthenticationObservation(
-                state=TailscaleAuthenticationState.UNAVAILABLE,
+                state=TailscaleAuthenticationState.NOT_RUNNING,
                 detail=evidence,
             )
         ),

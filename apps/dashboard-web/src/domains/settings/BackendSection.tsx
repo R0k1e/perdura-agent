@@ -503,17 +503,14 @@ function DashboardAccessGroup({
   const remoteEnabled = liveAccess?.phase === "enabled";
   const remoteOpening = liveAccess?.phase === "opening";
   const projectedAction = liveAccess?.primary_action ?? null;
-  const maybePublic = liveAccess?.reason.kind === "daemon-not-running" ||
-    (liveAccess?.phase === "failed" && projectedAction === "disable");
+  const maybePublic = liveAccess?.reason.kind === "funnel-status-unavailable" ||
+    liveAccess?.reason.kind === "funnel-status-malformed";
   const scope = liveAccess === null || maybePublic
     ? "unknown"
     : remoteEnabled || remoteOpening || choosingRemote ? "remote" : "local";
-  const scopeCommand =
-    maybePublic && projectedAction === "setup"
-      ? "disable"
-      : projectedAction === "enable" || projectedAction === "disable"
-        ? projectedAction
-        : null;
+  const scopeCommand = projectedAction === "enable" || projectedAction === "disable"
+    ? projectedAction
+    : null;
   const pairingUrl = liveAccess?.pairing?.dashboard_url ?? null;
   const hostLoginName = liveAccess?.host_login_name ?? null;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;

@@ -222,6 +222,8 @@ _PREREQUISITE_ACTIONS: Mapping[
 ] = {
     RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: None,
     RemoteAccessReasonKind.DAEMON_NOT_RUNNING: DashboardRemoteAccessAction.SETUP,
+    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: DashboardRemoteAccessAction.DISABLE,
+    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: DashboardRemoteAccessAction.DISABLE,
 }
 
 
@@ -554,7 +556,9 @@ class BackendSurfaceService:
         # the default reason names the sign-in that is actually missing, and
         # every branch below that requires a session overrides it.
         reason = RemoteAccessReason(kind=RemoteAccessReasonKind.DEVICE_NOT_SIGNED_IN)
-        if listener_failure is not None:
+        if login_state.phase is RemoteLoginPhase.IDLE:
+            remote_url = authorization_url = None
+        elif listener_failure is not None:
             phase = (
                 DashboardRemoteAccessPhase.CONFLICT
                 if listener_failure.kind is RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT
