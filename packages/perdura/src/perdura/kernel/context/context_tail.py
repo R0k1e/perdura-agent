@@ -45,7 +45,7 @@ def fact_entry_id(kind: str, source: str) -> str:
 def settlement_extra_detail(settlement: CodeRunSettlement) -> str | None:
     """Guidance in `settlement.detail` not already present in `settlement.traceback`."""
 
-    if not settlement.detail or settlement.outcome.value == "succeeded":
+    if not settlement.detail:
         return None
     if not settlement.traceback:
         return settlement.detail

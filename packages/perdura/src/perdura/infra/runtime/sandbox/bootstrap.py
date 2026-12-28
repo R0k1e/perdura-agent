@@ -721,6 +721,13 @@ class TaskExecutionNamespace(dict):
             if dict.__contains__(self, key):
                 self.__delitem__(key)
             return
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        if (
+            scope is not None
+            and self.binds_kernel_name(key)
+            and not dict.__contains__(self, key)
+        ):
+            scope.newly_hidden.add(key)
         self._record_variable_write(key, value)
         super().__setitem__(key, value)
 

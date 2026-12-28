@@ -128,6 +128,7 @@ class SubmissionScope:
     # That CodeRun's id, which a core dump written while it runs names.
     code_run_id: str | None = None
     namespace_reads: set[str] = field(default_factory=set)
+    newly_hidden: set[str] = field(default_factory=set)
     # Refuses the paths this CodeRun may not reach though its process may.
     file_limit: FileCheck | None = None
     # What the CodeRun awaits right now, for its stop point.

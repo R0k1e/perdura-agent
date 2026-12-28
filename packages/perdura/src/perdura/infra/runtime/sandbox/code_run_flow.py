@@ -804,15 +804,11 @@ def _hidden_name_remedy(
         if re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", line)
         and (not isinstance(error, AttributeError) or value is error.obj)
     ]
-    return (
-        " ".join(
-            f"{name} is a variable of yours that hides the runtime {name}: "
-            f"run `del {name}` to use the runtime {name} again, or give your "
-            "variable a different name."
-            for name in used
-        )
-        or None
-    )
+    return " ".join(_restore_name(name) for name in used) or None
+
+
+def _restore_name(name: str) -> str:
+    return f"{name} hides the runtime {name}. Run `del {name}` to restore it."
 
 
 def failure_detail(
@@ -974,6 +970,13 @@ async def _run(
         _SCOPES.pop(run.token, None)
     try:
         bind_submitted_handles(ns)
+        if (
+            report["exit"] == "succeeded"
+            and scope is not None
+            and isinstance(ns, _RuntimeNames)
+        ):
+            hidden = scope.newly_hidden.intersection(ns.hidden_runtime_names())
+            report["detail"] = "\n".join(_restore_name(name) for name in sorted(hidden))
         report["file_writes"] = ctx.resolved_step_file_writes()
         report["file_reads"] = ctx.resolved_step_file_reads()
         if workdir_before is not None:

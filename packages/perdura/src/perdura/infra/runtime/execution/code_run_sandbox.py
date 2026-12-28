@@ -218,7 +218,7 @@ def ended_with_result(
         outcome = CodeRunOutcome.FAILED
     succeeded = outcome is CodeRunOutcome.SUCCEEDED
     failed = outcome is CodeRunOutcome.FAILED
-    detail = result.detail if failed or outcome is CodeRunOutcome.CANCELLED else ""
+    detail = result.detail if outcome is not CodeRunOutcome.NEEDS_DECISION else ""
     line = result.failed_line if failed else None
     edit, notes = _context_edit(result)
     return CodeRunSettlement(

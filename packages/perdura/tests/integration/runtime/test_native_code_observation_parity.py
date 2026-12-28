@@ -459,3 +459,22 @@ prices = json.loads((folder / "prices.json").read_text())""",
         for name in ("rates.csv", "prices.json")
     ]
     assert not later.get("context")
+
+
+async def test_newly_hidden_runtime_names_give_a_working_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn("Bind a name.", "show = 1"),
+        code_tool_turn("Use the value.", "print(show)"),
+        code_tool_turn("Restore the name.", "del show\nawait show('restored')"),
+        "Read.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, await personal_context_id(host), "Check the binding")
+    first, second, third = map(_tool_result, inference.received_payloads[1:])
+    assert first["outcome"] == second["outcome"] == third["outcome"] == "succeeded"
+    assert "del show" in json.dumps(first)
+    assert "del show" not in json.dumps(second)
+    assert "restored" in json.dumps(third["shown"])
