@@ -563,8 +563,8 @@ class TailscaleFunnelController:
         refusal: str | None = None
         for target in self._closing:
             if (
-                isinstance(payload, RemoteAccessReason)
-                or not parse_funnel_status(payload, target).enabled
+                not isinstance(payload, RemoteAccessReason)
+                and not parse_funnel_status(payload, target).enabled
             ):
                 continue
             returncode, stdout, stderr = await self._command_runner(

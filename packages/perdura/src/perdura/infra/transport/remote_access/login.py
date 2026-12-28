@@ -105,6 +105,8 @@ def parse_tailscale_authentication_state(
     payload: Mapping[str, object],
 ) -> TailscaleAuthenticationState:
     backend_state = payload.get("BackendState")
+    if not isinstance(backend_state, str):
+        return TailscaleAuthenticationState.UNAVAILABLE
     if backend_state in ("Stopped", "NoState"):
         return TailscaleAuthenticationState.NOT_RUNNING
     if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
