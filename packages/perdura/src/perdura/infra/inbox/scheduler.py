@@ -43,6 +43,7 @@ from perdura.abi.plugin.events import (
     event_task_argument,
 )
 from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
     provider_stop_marked,
 )
 from perdura.abi.runtime_diagnostics import (
@@ -719,7 +720,11 @@ class ContextLanes:
         it up.
         """
 
-        if provider_stop_marked():
+        independent: Exception | None = None
+        if isinstance(error, ExceptionGroup):
+            # A stop can close one search while a sibling fails independently.
+            _, independent = error.split(ProviderRequestStopped)
+        if provider_stop_marked() and independent is None:
             logger.info(
                 "[context-execution] host stop left a queued inference context_id={} inference_id={} after={!r}",
                 self.context_id,
@@ -730,11 +735,14 @@ class ContextLanes:
         if not await self._is_active(admission):
             return
         request = error if isinstance(error, InferenceRequestFailed) else None
+        summary = str(error)
+        if independent is not None:
+            summary = f"ExceptionGroup: {_root_cause(independent)}"
         failure = RunFailure(
-            category=error_category(error),
-            developer=DeveloperDiagnostic(summary=str(error)),
+            category=error_category(independent or error),
+            developer=DeveloperDiagnostic(summary=summary),
             agent_sentence=stated_text_sentence(
-                None, str(error), FailureClause.DID_NOT_COMPLETE, subject="This Agent"
+                None, summary, FailureClause.DID_NOT_COMPLETE, subject="This Agent"
             )
             if request is None
             else request.agent_sentence,

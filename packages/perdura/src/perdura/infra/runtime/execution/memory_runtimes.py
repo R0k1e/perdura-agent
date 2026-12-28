@@ -29,6 +29,10 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
 )
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderRequestStopped,
+    provider_stop_marked,
+)
 from perdura.app.context_memory_access import (
     ContextMemoryAccess,
     NativeMemoryCaller,
@@ -551,6 +555,8 @@ class MemoryRuntimes:
         """Prepare bound metadata; actual operations initialize the owner once."""
 
         if not self._active:
+            if provider_stop_marked():
+                raise ProviderRequestStopped("Host stop ended the memory lifetime")
             raise ValueError("Memory binding requires an open Host lifetime")
         key = configuration.model_dump_json()
         async with self._binding_lock:

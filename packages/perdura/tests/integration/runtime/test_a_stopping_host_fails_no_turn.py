@@ -11,7 +11,7 @@ import json
 import math
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import anyio
 import pytest
@@ -31,7 +31,10 @@ from perdura.bootstrap import context_inference_facts
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.runtime.execution.memory_filesystem import HostMemoryResource
-from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
+from perdura.infra.runtime.execution.memory_runtimes import (
+    AuthorizedMemoryRuntime,
+    MemoryRuntimes,
+)
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.kernel.context.code_run_state import CodeRunOutcome, InferencePhase
 
@@ -142,6 +145,69 @@ async def test_the_next_host_answers_what_the_stop_cut(
             assert answer.lifecycle is not None
             assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
         assert inference.request_count == 1
+
+
+@pytest.mark.parametrize(
+    ("count", "nested", "mixed"),
+    [(1, False, False), (2, False, False), (2, True, False), (2, True, True)],
+)
+async def test_stop_during_recall_distinguishes_an_independent_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    nested: bool,
+    mixed: bool,
+) -> None:
+    root = tmp_path / "instance"
+    entered = anyio.Event()
+    calls = 0
+
+    async def search(
+        runtime: AuthorizedMemoryRuntime, query: str, **options: object
+    ) -> Never:
+        async def read(number: int) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == count:
+                entered.set()
+            with anyio.CancelScope(shield=True):
+                await wait_for_provider_stop(math.inf)
+                if mixed and number == 0:
+                    raise ValueError("The search index is invalid")
+                runtime.resource.close()
+                runtime.resource.require_current()
+
+        async def recall() -> None:
+            async with anyio.create_task_group() as group:
+                for number in range(count):
+                    group.start_soon(read, number)
+
+        if nested:
+            async with anyio.create_task_group() as group:
+                group.start_soon(recall)
+        else:
+            await recall()
+        raise AssertionError("The recall should have failed")
+
+    async with scripted_inference(root, monkeypatch, ("I am here.",)) as inference:
+        with monkeypatch.context() as patched:
+            patched.setattr(AuthorizedMemoryRuntime, "search", search)
+            context = await _stop_while_held(root, patched, entered)
+        assert calls == count
+        async with open_lane_host(root) as host:
+            (answer,) = (await _answered(host, context)).inferences
+            assert answer.lifecycle is not None
+            if mixed:
+                assert answer.lifecycle.phase is InferencePhase.FAILED
+                assert answer.lifecycle.failure is not None
+                assert "ExceptionGroup" in answer.lifecycle.failure.developer.summary
+                assert (
+                    "The search index is invalid"
+                    in answer.lifecycle.failure.developer.summary
+                )
+            else:
+                assert answer.lifecycle.phase is InferencePhase.SUCCEEDED
+        assert inference.request_count == (0 if mixed else 1)
 
 
 async def test_the_next_host_answers_a_turn_whose_configuration_the_stop_took(
