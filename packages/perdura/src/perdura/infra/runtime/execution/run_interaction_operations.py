@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from math import isfinite
+from pathlib import Path
 from typing import Literal, Protocol
 
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.interaction_mode import RunInteractionMode
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.sandbox_policy import (
@@ -17,15 +19,22 @@ from perdura.abi.execution.sandbox_policy import (
     allow_covers,
     boundary_refusal,
     command_runs_any_code,
+    command_text,
     kind_boundary,
+    path_is_protected,
 )
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationPhase,
+    RecordedSyscallFailure,
+    RecordedSyscallOutcome,
+    RecordedSyscallSuccess,
+    SyscallRequest,
 )
 from perdura.abi.execution.verified_route import GrantedObject, Refusal
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.access_level import FilesystemObjectExtent
 from perdura.abi.plugin.channel import (
     InteractionRequestLifecycleState,
     InteractionRequestLifecycleView,
@@ -35,6 +44,7 @@ from perdura.abi.plugin.endpoint import (
     context_endpoint_id,
     dashboard_endpoint_id,
 )
+from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.interaction import Interaction
 from perdura.abi.plugin.interaction_protocol import (
@@ -52,6 +62,7 @@ from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
     AuthorizationBlock,
+    FilesystemPermissionObject,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     ObjectPermissionDecision,
@@ -66,6 +77,8 @@ from perdura.abi.plugin.permission import (
     PluginRequestFacts,
     RequestDisplay,
     RuntimeResourcePermissionObject,
+    SubscriptionAction,
+    SubscriptionSourceKind,
     is_person_answered_object,
 )
 from perdura.abi.plugin.permission_presentation import (
@@ -73,7 +86,10 @@ from perdura.abi.plugin.permission_presentation import (
     permission_level_label,
     permission_object_label,
 )
+from perdura.abi.plugin.permission_refusal import PermissionRefusal
+from perdura.abi.plugin.shell_denial import SHELL_BOUNDARY_DENIED
 from perdura.abi.tool.async_result import InteractionHandleError
+from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.app.card_lifecycle import card_lifecycle
 from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import agent_interaction_request_lifecycle
@@ -136,6 +152,7 @@ from perdura.kernel.context.call_source import require_live_call
 from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.flag_rows import code_call_flags
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
@@ -155,6 +172,7 @@ from perdura.kernel.context.rows import (
     context_of,
 )
 from perdura.kernel.inbox.claims import calling_code
+from perdura.kernel.instance.rows import LOCAL_INSTANCE_ID
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.rows import RowReader
@@ -172,6 +190,8 @@ from pydantic import (
 from returns.result import Result
 
 _INTERACTION_REQUEST = TypeAdapter(InteractionRequest)
+_REFUSALS = TypeAdapter(tuple[PermissionRefusal, ...])
+_REQUIREMENTS = TypeAdapter(tuple[PermissionRequirement, ...])
 _TAKEN_BACK = (
     "A permission this call started with was taken back before the call took "
     "effect, so the call was stopped. A new call can ask for it again."
@@ -456,6 +476,63 @@ class RunInteractionOperations:
             expected_members=prepared.members,
         )
 
+    async def scheduled_refusal(
+        self,
+        subscription: HeldSubscription,
+        request: SyscallRequest,
+        outcome: RecordedSyscallOutcome,
+    ) -> None:
+        """Ask for what a command met, independently of its exit status."""
+        requirements = _refused_access(outcome)
+        if not requirements:
+            return
+        decision = await self.live_permissions.resolve(requirements)
+        if not decision.missing or decision.structural:
+            return
+        identity = subscription.subscription_id
+
+        def missing(rows: ContextRows) -> tuple[PermissionRequirement, ...]:
+            return tuple(
+                item
+                for item in decision.missing
+                if denied_card(
+                    rows,
+                    item,
+                    goal_epoch=_goal_epoch(rows),
+                    subscription_id=identity,
+                    stands=partial(refusal_stands, rows),
+                )
+                is None
+            )
+
+        wanted = await self.context.read(missing)
+        if not wanted or not isinstance(request.arguments, dict):
+            return
+        command = bind_shell_spawn(request.arguments)
+        permission = PermissionRequest(
+            requirements=wanted,
+            reason=", ".join(permission_object_label(item.object) for item in wanted),
+            boundaries=tuple(dict.fromkeys(item.kind for item in decision.asks)),
+            action=SubscriptionAction(
+                source=SubscriptionSourceKind.SCHEDULED_COMMAND,
+                target=command_text(command.command),
+                subscription=subscription.name or str(identity),
+            ),
+        )
+        channel, _reader = await self.context.read(_operator)
+        async with self.context.coordinator.held():
+            await self.post_request(
+                ask_for(
+                    permission,
+                    goal_epoch=self.source.goal_epoch,
+                    always_allow=decision.asks,
+                    scope_options=decision.scope_options,
+                ),
+                channel,
+                f"refused-command:{identity}",
+                subscription_id=identity,
+            )
+
     async def post_request(
         self,
         request: InteractionRequest,
@@ -466,6 +543,7 @@ class RunInteractionOperations:
         expected_members: tuple[EndpointId, ...] | None = None,
         disclosure: PermissionDisclosureContext = PUBLIC_PERMISSION_DISCLOSURE,
         authorizes_call: bool = True,
+        subscription_id: SubscriptionId | None = None,
         shared_by: tuple[ContextNow, tuple[RequesterConversation, ...]] | None = None,
     ) -> JsonObject:
         await self.context.read(partial(_require_person, channel_id=channel_id))
@@ -482,6 +560,7 @@ class RunInteractionOperations:
         # through that card.
         in_flight = (
             isinstance(request, ApprovalRequest)
+            and subscription_id is None
             and authorizes_call
             and request.waits_for_decision
             and operation.phase is OperationPhase.EXECUTING
@@ -494,12 +573,13 @@ class RunInteractionOperations:
                 kind=MessageContentKind.INTERACTION_REQUEST,
                 context_id=self.context.context_id,
                 run_id=None,
+                subscription_id=subscription_id,
                 request=request,
                 permission_disclosure=disclosure,
                 in_flight_operation_id=operation.operation_id if in_flight else None,
             ),
             at=self.context.clock(),
-            code_run_id=code_run_id,
+            code_run_id=code_run_id if subscription_id is None else None,
             delivery_targets=delivery_targets,
             expected_members=expected_members,
         )
@@ -512,7 +592,7 @@ class RunInteractionOperations:
         if isinstance(request, ApprovalRequest) and authorizes_call:
             # The call is what proves a card of code.
             authorization_message_id = None
-            if request.waits_for_decision:
+            if request.waits_for_decision and subscription_id is None:
                 if self.source.goal_epoch != request.goal_epoch:
                     raise ContextCommandRefused(
                         "Authorization wait belongs to an expired task goal"
@@ -533,7 +613,9 @@ class RunInteractionOperations:
                     data=AdmitPermissionApproval(
                         context_id=self.context.context_id,
                         post=post,
-                        operation_id=operation.operation_id,
+                        operation_id=operation.operation_id
+                        if subscription_id is None
+                        else None,
                         authorization_message_id=authorization_message_id,
                         needs_its_code=self.context.needs_its_code,
                         notices=()
@@ -549,6 +631,7 @@ class RunInteractionOperations:
                     _admitted_card,
                     posted_id=message_id,
                     operation_id=operation.operation_id,
+                    subscription_id=subscription_id,
                     request=request,
                 )
             )
@@ -1374,11 +1457,55 @@ def _note_missing(
     )
 
 
+def _refused_access(
+    outcome: RecordedSyscallOutcome,
+) -> tuple[PermissionRequirement, ...]:
+    if isinstance(outcome, RecordedSyscallSuccess):
+        details = outcome.result.value
+    elif isinstance(outcome, RecordedSyscallFailure):
+        details = outcome.error.details
+        if outcome.error.code != SHELL_BOUNDARY_DENIED:
+            return _REQUIREMENTS.validate_python(
+                details.get("requirements", ()) if isinstance(details, dict) else ()
+            )
+    else:
+        return ()
+    if not isinstance(details, dict):
+        return ()
+    requirements = [
+        item
+        for refusal in _REFUSALS.validate_python(details.get("permission_refusals", ()))
+        for item in refusal.to_exception().requirements
+    ]
+    path = details.get("denied_path")
+    if (
+        isinstance(path, str)
+        and Path(path).is_absolute()
+        and not path_is_protected(
+            Path(path), home=Path.home(), instance_private_root=None
+        )
+    ):
+        requirements.append(
+            PermissionRequirement(
+                object=FilesystemPermissionObject(
+                    instance_id=LOCAL_INSTANCE_ID,
+                    namespace=FilesystemNamespace.HOST,
+                    owner_context_id=None,
+                    path=path,
+                    extent=FilesystemObjectExtent.EXACT,
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+        )
+    return tuple(dict.fromkeys(requirements))
+
+
 def _admitted_card(
     rows: RowReader,
     *,
     posted_id: MessageId,
     operation_id: OperationId,
+    subscription_id: SubscriptionId | None,
     request: ApprovalRequest,
 ) -> MessageId:
     """The card of an admission: the new one, or the one it kept instead."""
@@ -1391,6 +1518,7 @@ def _admitted_card(
     pending = _pending_ids(
         rows,
         requirements=requested_requirements(request.permissions),
+        subscription_id=subscription_id,
         blocks=request.blocks,
         waits_for_decision=request.waits_for_decision,
     )
@@ -1404,6 +1532,7 @@ def _pending_ids(
     *,
     requirements: tuple[PermissionRequirement, ...],
     goal_epoch: int | None = None,
+    subscription_id: SubscriptionId | None = None,
     blocks: tuple[AuthorizationBlock, ...] | None = None,
     waits_for_decision: bool | None = None,
     among: tuple[MessageId, ...] | None = None,
@@ -1415,6 +1544,7 @@ def _pending_ids(
             rows,
             requirement,
             goal_epoch=_goal_epoch(rows) if goal_epoch is None else goal_epoch,
+            subscription_id=subscription_id,
             blocks=blocks,
             waits_for_decision=waits_for_decision,
             among=among,

@@ -192,6 +192,7 @@ from perdura.infra.runtime.sandbox.process_ipc import CallPlace, TellTaskFailure
 from perdura.infra.runtime.source_questions import current_instructions
 from perdura.infra.runtime.source_reconciliation import SourceBasis, SourceRefused
 from perdura.infra.telemetry.otel import get_tracer
+from perdura.kernel.communication.card_queries import allowed_once_for_subscription
 from perdura.kernel.communication.channel_rows import (
     channel_members,
     endpoint_row,
@@ -222,6 +223,7 @@ from perdura.kernel.context.delegation_records import (
     DelegationOutcome,
 )
 from perdura.kernel.context.events.registration import subscription_handle_row
+from perdura.kernel.context.events.released_commands import scheduled_command
 from perdura.kernel.context.events.subscription_reads import readable_subscription
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -233,6 +235,7 @@ from perdura.kernel.context.observation_rows import (
     with_recorded_result,
 )
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.permissions import note_allow_once
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.rows import (
@@ -844,6 +847,28 @@ class ContextCodeEffects:
         ):
             await entry.start(None)
             return await self._cancel_without_plugin(request)
+        subscription = None
+        if request.name == "shell.spawn":
+            subscription = await runtime.contexts.read(
+                self.context_id,
+                partial(scheduled_command, claim_id=origin.claim_message_id),
+            )
+            if subscription is not None:
+                grants = await runtime.contexts.read(
+                    self.context_id,
+                    partial(
+                        allowed_once_for_subscription,
+                        subscription_id=subscription.subscription_id,
+                        goal_epoch=state.record.permission_goal_epoch,
+                    ),
+                )
+                note_allow_once(grants)
+                policy = policy.model_copy(
+                    update={
+                        "subscription_id": str(subscription.subscription_id),
+                        "granted": grants,
+                    }
+                )
         operations = await code_call_operations(
             runtime,
             context_id=self.context_id,
@@ -900,12 +925,17 @@ class ContextCodeEffects:
                 ),
                 deadline=LocalDeadline.idle_only(),
             )
-            return await DriverCall(
+            outcome = await DriverCall(
                 selected.dispatcher,
                 context,
                 operations.call,
                 selected.registry.resolve_callable_documentation,
             ).run(request, operation_id=operation_id, entry=entry)
+            if subscription is not None:
+                await operations.conversations.interactions(
+                    operations.call
+                ).scheduled_refusal(subscription, request, outcome)
+            return outcome
 
     def _require_available(
         self,

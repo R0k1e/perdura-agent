@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,7 @@ from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.native_inference_inputs import native_current_inputs
+from helpers.person_at_the_host import Person
 from helpers.queued_inference import scripted_inference
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.abi.plugin.events import (
@@ -33,8 +36,16 @@ from perdura.abi.plugin.events import (
     SubscriptionId,
 )
 from perdura.bootstrap.context_inference_facts import ContextInferenceFacts
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.released_upgrade.stored_records import (
+    released_records,
+    rewrite_record,
+)
+from perdura.infra.runtime.sandbox.shell import PersistentShell
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunRecord, InferencePhase
 from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.permissions import current_allow_once
 from perdura.kernel.context.rows import INPUT
 from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.inbox.said_rows import what_input_says
@@ -280,6 +291,82 @@ async def test_a_released_run_keeps_its_record_when_messages_join_it(
         "request_flags",
         "lifecycle",
     }
+
+
+async def test_a_successful_command_asks_once_for_its_refused_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, context = _released(tmp_path, "live_command")
+    path = "/ledger/report"
+    command = ["bash", "-c", "echo x >> /ledger/report; exit 0"]
+    partition = "context.event_subscription"
+    with (
+        closing(sqlite3.connect(context_store_path(root, ContextId(context)))) as db,
+        db,
+    ):
+        for row in released_records(db, partition):
+            data = row.fields
+            sub = json_object(data["subscription"], context="subscription")
+            if sub["origin"] == "agent":
+                action = json_object(sub["action"], context="action")
+                call = json_object(action["call"], context="call")
+                call["command"] = command
+                action["call"] = call
+                sub["action"] = action
+                data["subscription"] = sub
+                rewrite_record(db, partition, row.key, data)
+
+    # The shell stand-in reports the refusal for a virtual file. No command
+    # writes outside the test directory, even on a Host without confinement.
+    spawn = PersistentShell.spawn_with_env
+    writes: list[bool] = []
+
+    async def run(shell, argv, timeout, **kwargs):
+        if list(argv) == command:
+            allowed = any(entry.target == path for entry in current_allow_once())
+            writes.append(allowed)
+            argv = (
+                ("true",)
+                if allowed
+                else (
+                    "bash",
+                    "-c",
+                    "echo 'bash: /ledger/report: Permission denied' >&2; exit 0",
+                )
+            )
+        return await spawn(shell, argv, timeout, **kwargs)
+
+    monkeypatch.setattr(PersistentShell, "spawn_with_env", run)
+    async with (
+        scripted_inference(root, monkeypatch, ["Seen."] * 5),
+        open_lane_host(root) as host,
+    ):
+        first = await _reached(
+            host, context, lambda view: bool(_runs(view)), "the first command to end"
+        )
+        assert writes == [False]
+        assert first.code_run_ends[-1].outcome.value == "succeeded", (
+            first.code_run_ends[-1].detail
+        )
+        cards = [
+            message
+            for message in first.messages
+            if isinstance(message.content, InteractionRequestContent)
+            and message.content.subscription_id
+            == _command(first).subscription.subscription_id
+        ]
+        assert len(cards) == 1
+        person = Person(host)
+        await person.approve(context, (await person.asked(context))[0])
+        final = await _reached(
+            host,
+            context,
+            lambda view: len(_runs(view)) == 2,
+            "the second command to end",
+        )
+        assert writes == [False, True]
+        assert not await person.cards(context)
+        assert final.code_run_ends[-1].outcome.value == "succeeded"
 
 
 async def test_a_live_command_runs_once_at_each_of_its_times(

@@ -605,7 +605,7 @@ class SubscriptionAction(BaseModel):
     its firings is refused, and the card's items name the refused access.
     Allow once on a file watch covers that watch's own observations until it
     is cancelled, also after a restart, and no other read. Allow once on a
-    scheduled command covers the one firing that asked.
+    scheduled command covers that subscription's later firings until cancelled.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

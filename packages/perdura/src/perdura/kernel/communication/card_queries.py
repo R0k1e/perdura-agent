@@ -137,6 +137,7 @@ def denied_card(
     *,
     goal_epoch: int,
     stands: Callable[[PostedCommunicationMessage], bool],
+    subscription_id: SubscriptionId | None = None,
 ) -> ApprovalCard | None:
     """The latest refusal of exactly this object and level by code's card.
 
@@ -146,7 +147,7 @@ def denied_card(
 
     for card in reversed(cards_of_goal(rows, goal_epoch)):
         if (
-            card.content.subscription_id is None
+            card.content.subscription_id == subscription_id
             and card.asks_for(requirement)
             and (answer := approval_answer(rows, card.message_id)) is not None
             and answer.decision is ApprovalDecision.DENY
@@ -225,6 +226,20 @@ def code_waits_on_card(rows: RowReader, card_id: MessageId) -> bool:
     return any(
         isinstance(operation.origin, CodeRunOperationOrigin)
         for operation in calls_waiting_on(rows, card_id)
+    )
+
+
+def allowed_once_for_subscription(
+    rows: RowReader, subscription_id: SubscriptionId, goal_epoch: int
+) -> tuple[AlwaysAllowEntry, ...]:
+    """A scheduled command's card admits its later firings alone."""
+    return tuple(
+        entry
+        for card in cards_of_goal(rows, goal_epoch)
+        if card.content.subscription_id == subscription_id
+        and (answer := approval_answer(rows, card.message_id)) is not None
+        and answer.decision is ApprovalDecision.APPROVE
+        for entry in card.request.sandbox_entries_for(answer)
     )
 
 
@@ -397,6 +412,7 @@ def approval_still_applies(
 __all__ = [
     "ApprovalCard",
     "allowed_once_for_call",
+    "allowed_once_for_subscription",
     "approval_answer",
     "approval_card",
     "approval_refusal",

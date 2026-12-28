@@ -391,6 +391,11 @@ A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other
 CodeRun.
 
+An upgraded scheduled command that meets a requestable refusal raises one
+approval card for its subscription even when the command exits successfully.
+The original firing keeps its result. Allow once covers later firings of that
+subscription until cancellation. A denial stands until a person changes it.
+
 An upgraded scheduled command runs one firing at a time and pauses after
 three failed firings in a row.
 Other subscriptions use the no-progress ceiling

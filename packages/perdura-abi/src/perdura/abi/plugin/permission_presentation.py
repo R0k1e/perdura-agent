@@ -237,8 +237,8 @@ def permission_action_lines(
             (
                 f"Scheduled command: {action.subscription or action.target}",
                 f"Command: {action.target}",
-                "Allow once covers this firing of the scheduled command and no "
-                "later one.",
+                "Allow once covers this scheduled command's later firings until "
+                "the subscription is cancelled.",
             )
         )
     if isinstance(action, SubscriptionAction):

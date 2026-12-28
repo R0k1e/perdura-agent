@@ -180,6 +180,8 @@ async def code_run_kernel_context(
                     workspace_root=filesystem.workdir,
                     personal_root=filesystem.user_root,
                     home=Path.home(),
+                    subscription_id=policy.subscription_id,
+                    granted=policy.granted,
                 ),
                 security,
             )

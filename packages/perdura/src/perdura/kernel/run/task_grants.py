@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from perdura.kernel.communication.models import PostedCommunicationMessage
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
 from perdura.kernel.context.code_run_state import (
     InferenceAdmission,
     InferencePhase,
@@ -20,6 +23,11 @@ def refusal_stands(rows: RowReader, card: PostedCommunicationMessage) -> bool:
     and lasted until that Run ended.
     """
 
+    if (
+        isinstance(card.content, InteractionRequestContent)
+        and card.content.subscription_id is not None
+    ):
+        return True
     record = (
         None
         if card.code_run_id is None
