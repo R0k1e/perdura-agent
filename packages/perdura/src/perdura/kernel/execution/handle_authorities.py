@@ -209,12 +209,19 @@ def observe_work_item_handle(
 ) -> DurableControlObservation | None:
     """The owner holds the WorkItem and the delegator holds its delegation."""
 
-    item = rows.get(WORK_ITEM, work_item_id)
-    if item is not None:
+    try:
+        item = rows.get(WORK_ITEM, work_item_id)
+        if item is not None:
+            return DurableControlObservation(
+                refresh_details=True, data=work_item_handle_data(rows, item)
+            )
+        delegation = next(iter(rows.where(DELEGATION, "work_item", work_item_id)), None)
+    except StoredRowInvalid:
+        # A damaged delegation must not prevent the next Step from starting.
         return DurableControlObservation(
-            refresh_details=True, data=work_item_handle_data(rows, item)
+            data={"work_item_id": work_item_id},
+            states=HandleStates(reference=ReferenceState.UNKNOWN),
         )
-    delegation = next(iter(rows.where(DELEGATION, "work_item", work_item_id)), None)
     if delegation is None:
         return None
     return DurableControlObservation(
