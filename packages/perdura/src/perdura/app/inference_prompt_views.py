@@ -3,6 +3,7 @@
 import json
 
 from perdura.abi.json import is_string_object_dict
+from perdura.abi.notice.message_transform import AgentContentBlockKind
 from perdura.contracts.dashboard.code_runs import (
     DashboardPromptRole,
     DashboardProviderMessageView,
@@ -70,14 +71,12 @@ def request_view(
         )
     )
     text = ""
-    media: tuple[JsonObject, ...] = ()
     if parts is not None:
         content = messages[parts.current_message].content
         if isinstance(content, str):
             text = content
         else:
             text = "".join(str(block.get("text", "")) for block in content)
-            media = tuple(block for block in content if "media_type" in block)
     return DashboardInferenceRequestView(
         sections=None if parts is None else dict(parts.sections),
         inputs=inputs,
@@ -85,7 +84,13 @@ def request_view(
         memory_hits=()
         if parts is None
         else tuple(text[a:b] for a, b in parts.memory_hits),
-        media=media,
+        media=tuple(
+            block
+            for message in messages
+            if not isinstance(message.content, str)
+            for block in message.content
+            if block.get("type") == AgentContentBlockKind.MEDIA_REF
+        ),
         kept_steps=() if parts is None else parts.kept_steps,
         leaving=() if parts is None else parts.leaving,
         unshown=() if parts is None else parts.unshown,

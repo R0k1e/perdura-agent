@@ -5,7 +5,8 @@ import type { DashboardInferenceRequestRefOutput, DashboardInferenceRequestViewO
 import { t } from "@/infra/i18n/t";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
 import { RecordedOutput } from "@/primitives/RecordedOutput";
-import { RecordedValue } from "@/primitives/RecordedValue";
+import { ResourceAttachment } from "@/domains/files/ResourceAttachment";
+import { providerMessageBlockField } from "@/primitives/ProviderMessageContent";
 import { Button } from "@/primitives/Button";
 import { Grid, Row, Text } from "@/primitives/StyleUtilities";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
@@ -18,7 +19,7 @@ function requestLabel(request: DashboardInferenceRequestRefOutput): string {
   return request.purpose === "naming" ? t("workbench.inferenceRequest.naming") : t("workbench.inferenceRequest.turn", { number: request.turn + 1 });
 }
 
-function TurnEvidence({ request }: { request: DashboardInferenceRequestViewOutput }) {
+function TurnEvidence({ target, request }: { target: ContextTarget; request: DashboardInferenceRequestViewOutput }) {
   const parts = request.sections;
   return <Grid columns="single" gap="normal">
     {parts == null ? <Text role="metadata">{t("workbench.inferenceRequest.unavailable")}</Text> : <>
@@ -34,7 +35,11 @@ function TurnEvidence({ request }: { request: DashboardInferenceRequestViewOutpu
       {request.memory_hits.length === 0 ? null : <DisclosurePanel summary={t("workbench.inferenceRequest.memory", { count: request.memory_hits.length })}>
         {request.memory_hits.map((text, index) => <RecordedOutput key={index} text={text} />)}
       </DisclosurePanel>}
-      {request.media.length === 0 ? null : <RecordedValue value={request.media} />}
+      {request.media.map((block, index) => <Row key={index} align="baseline" gap="normal">
+        <ResourceAttachment connectionId={target.connectionId} contextId={target.contextId}
+          resourceId={providerMessageBlockField(block, "resource_id")} name={providerMessageBlockField(block, "filename")} />
+        <Text role="metadata">{providerMessageBlockField(block, "media_type")}</Text>
+      </Row>)}
       {request.purpose !== "maintenance" ? null : <Grid columns="single" gap="tight">
         <Text role="metadata">{t("workbench.inferenceRequest.retained", { steps: request.kept_steps.length, leaving: request.leaving.length, unshown: request.unshown.length })}</Text>
         {request.kept_steps.length === 0 ? null : <code>{request.kept_steps.join(", ")}</code>}
@@ -55,7 +60,7 @@ function InferenceRequest({ target, request }: { target: ContextTarget; request:
       <Button aria-expanded={open} onClick={() => setOpen((value) => !value)} size="sm" variant="link">{requestLabel(request)}</Button>
       <Text role="metadata">{formatAbsoluteInstant(request.requested_at)} · {request.model_id}</Text>
     </Row>
-    {open ? <><ReadState connectionId={target.connectionId} read={content} />{content.data === undefined ? null : <TurnEvidence request={content.data} />}</> : null}
+    {open ? <><ReadState connectionId={target.connectionId} read={content} />{content.data === undefined ? null : <TurnEvidence target={target} request={content.data} />}</> : null}
   </section>;
 }
 

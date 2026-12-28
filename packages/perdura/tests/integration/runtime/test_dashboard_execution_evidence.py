@@ -3,9 +3,14 @@
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    permitted_workspace_context,
+    personal_context_id,
+)
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.raster_fixtures import TINY_PNG
 
 pytestmark = pytest.mark.anyio
 
@@ -143,6 +148,41 @@ async def test_turn_explains_what_the_model_read(
             assert sum(sections.values()) == sum(
                 len(item["content"]) for item in request["messages"]
             )
+
+
+async def test_a_request_shows_the_memory_and_image_the_model_received(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Remember",
+            'await wiki.write("notes/quorum.md", type="insight", title="Quorum size", '
+            'content="Quorum size is three nodes.", description="Use when sizing a quorum")',
+        ),
+        "Saved.",
+        code_tool_turn("Show", f'await show({TINY_PNG!r}, mime="image/png")'),
+        "Done.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            await converse(host, context, "Remember the quorum size")
+            await converse(host, context, "quorum size")
+            base = f"/ui-api/v1/contexts/{context}"
+            run = (await host.http.get(f"{base}/code-runs")).json()["items"][-1]
+            requests = f"{base}/inferences/{run['inference_id']}/requests"
+            refs = (await host.http.get(requests)).json()["items"]
+            ref = next(item for item in refs if item["turn"] == 1)
+            request = (await host.http.get(f"{requests}/{ref['request_id']}")).json()
+            (image,) = (
+                block
+                for message in request["messages"]
+                if message["role"] == "tool"
+                for block in message["content"]
+                if block.get("media_type") == "image/png"
+            )
+            assert request["media"] == [image]
+            assert "notes/quorum.md" in str(request["memory_hits"])
 
 
 async def test_turn_diagnostics_show_section_growth_and_cache_shares(

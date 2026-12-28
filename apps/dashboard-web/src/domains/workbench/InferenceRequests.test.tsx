@@ -8,10 +8,10 @@ import { expect, it, vi } from "vitest";
 
 const served = vi.hoisted(() => ({ paths: [] as string[] }));
 const ref = (request_id: string, purpose: string, turn: number) => ({ request_id, purpose, turn, model_id: "model", requested_at: 1793173200 });
-vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: { fetch: (input: string) => {
+vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: { rootUrl: () => "", fetch: (input: string) => {
   served.paths.push(String(input));
   const body = String(input).includes("/requests/")
-    ? { ...ref("failed", "reply", 1), context_id: "work", inference_id: "run", tools: [], messages: [{ role: "user", content: "Compare both bills", tool_calls: [], tool_call_id: null }] }
+    ? { ...ref("failed", "reply", 1), context_id: "work", inference_id: "run", tools: [], sections: { current: 18 }, inputs: [], guides: [], memory_hits: ["notes/quorum.md"], media: [{ resource_id: "image", filename: "quorum.png", media_type: "image/png" }], messages: [{ role: "user", content: "Compare both bills", tool_calls: [], tool_call_id: null }] }
     : { context_id: "work", inference_id: "run", items: [ref("failed", "reply", 1), ref("name", "naming", 0)], next_before: null };
   return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
 } } }) }));
@@ -33,6 +33,8 @@ it("reads the requests of an Inference, and the content of the chosen one, only 
   await press(t("workbench.inferenceRequest.turn", { number: 2 }));
   await untilSettled(client);
   expect(container.textContent).toContain("Compare both bills");
+  expect(container.textContent).toContain(t("workbench.inferenceRequest.memory", { count: 1 }));
+  expect([...container.querySelectorAll("button")].some(button => button.textContent?.includes("quorum.png"))).toBe(true);
   expect(served.paths).toHaveLength(2);
   await act(async () => root.unmount());
 });
