@@ -299,6 +299,14 @@ class ContextCodeInferenceExecutor:
         )
         room_for = partial(_prompt_room, configured=configured, model_id=model_id)
         room = await self.contexts.read(context_id, room_for)
+        facts = await self.facts(
+            context_id,
+            initial,
+            asked.work_input,
+            anchor=anchor,
+            maintenance=maintenance,
+            now=now,
+        )
         shown = partial(
             render_inference_prompt,
             execution=initial,
@@ -315,14 +323,7 @@ class ContextCodeInferenceExecutor:
             changed_sources=await self.changed_sources(committed)
             if maintenance
             else (),
-            facts=await self.facts(
-                context_id,
-                initial,
-                asked.work_input,
-                anchor=anchor,
-                maintenance=maintenance,
-                now=now,
-            ),
+            facts=facts,
             namespace=None
             if asked.namespace is None
             else await handles_as_now(
@@ -350,6 +351,12 @@ class ContextCodeInferenceExecutor:
                 result = await adapter.complete(
                     model_id=model_id,
                     snapshot=rendered.snapshot,
+                    facts=facts,
+                    input_ids=tuple(
+                        dict.fromkeys(
+                            (asked.work_input, *admission.additional_input_ids)
+                        )
+                    ),
                     sending=rendered.sending,
                     steps_left=rendered.steps_left,
                     inference_id=origin.operation_id,

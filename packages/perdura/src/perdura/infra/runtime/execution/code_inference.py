@@ -91,6 +91,7 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_provider_message import (
     request_chars,
 )
+from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.execution.media_history import (
     fold_media_reports,
     request_media_showings,
@@ -171,6 +172,8 @@ class RegistryCodeInference:
         *,
         model_id: str,
         snapshot: AgentPromptSnapshot,
+        facts: InferenceFacts | None = None,
+        input_ids: tuple[MessageId, ...] = (),
         inference_id: OperationId,
         goal_revision: int,
         deadline: Callable[[], LocalDeadline],
@@ -271,6 +274,12 @@ class RegistryCodeInference:
                     service = await _until_host_stop(
                         partial(self.registry.get, model_id, chain=self.chain)
                     )
+                options = snapshot_request_kwargs(
+                    snapshot,
+                    context_id=self.context_id,
+                    model_id=model_id,
+                    tool_options={**code_options} if offered else {},
+                )
                 requested_at = self.clock()
                 if inference_origin is not None:
                     await record_inference_prompt(
@@ -284,7 +293,11 @@ class RegistryCodeInference:
                         messages=messages,
                         sent_chars=sent_chars,
                         room=room,
-                        sending=sending if not turn else None,
+                        sending=sending,
+                        snapshot=snapshot,
+                        facts=facts,
+                        input_ids=input_ids,
+                        prefix=options.get("prompt_cache_directive"),
                         inline=inline,
                         full=full,
                         tools=code_tools() if offered else (),
@@ -299,12 +312,7 @@ class RegistryCodeInference:
                         stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
                         model_name=model_id,
                         request_kwargs=_with_media_history(
-                            snapshot_request_kwargs(
-                                snapshot,
-                                context_id=self.context_id,
-                                model_id=model_id,
-                                tool_options={**code_options} if offered else {},
-                            ),
+                            options,
                             fold_media_reports(sent_media, model=model_id),
                         ),
                         context_id=self.context_id,

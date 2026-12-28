@@ -1,8 +1,11 @@
 import { useState } from "react";
 import type { ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
-import type { DashboardInferenceRequestRefOutput } from "@/generated/ui/schemas";
+import type { DashboardInferenceRequestRefOutput, DashboardInferenceRequestViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
+import { DisclosurePanel } from "@/primitives/DisclosurePanel";
+import { RecordedOutput } from "@/primitives/RecordedOutput";
+import { RecordedValue } from "@/primitives/RecordedValue";
 import { Button } from "@/primitives/Button";
 import { Grid, Row, Text } from "@/primitives/StyleUtilities";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
@@ -15,6 +18,34 @@ function requestLabel(request: DashboardInferenceRequestRefOutput): string {
   return request.purpose === "naming" ? t("workbench.inferenceRequest.naming") : t("workbench.inferenceRequest.turn", { number: request.turn + 1 });
 }
 
+function TurnEvidence({ request }: { request: DashboardInferenceRequestViewOutput }) {
+  const parts = request.sections;
+  return <Grid columns="single" gap="normal">
+    {parts == null ? <Text role="metadata">{t("workbench.inferenceRequest.unavailable")}</Text> : <>
+      <Grid columns="implicit" gap="tight" as="dl" className="code-run-meta-grid">
+        {Object.entries(parts).map(([section, count]) => <div key={section}>
+          <dt>{section}</dt><dd>{t("workbench.codeRun.characters", { count })}</dd>
+        </div>)}
+      </Grid>
+      {request.inputs.map(item => <RecordedOutput key={item.message_id} text={item.text} />)}
+      {request.guides.length === 0 ? null : <DisclosurePanel summary={t("workbench.inferenceRequest.guides", { count: request.guides.length })}>
+        {request.guides.map((text, index) => <RecordedOutput key={index} text={text} />)}
+      </DisclosurePanel>}
+      {request.memory_hits.length === 0 ? null : <DisclosurePanel summary={t("workbench.inferenceRequest.memory", { count: request.memory_hits.length })}>
+        {request.memory_hits.map((text, index) => <RecordedOutput key={index} text={text} />)}
+      </DisclosurePanel>}
+      {request.media.length === 0 ? null : <RecordedValue value={request.media} />}
+      {request.purpose !== "maintenance" ? null : <Grid columns="single" gap="tight">
+        <Text role="metadata">{t("workbench.inferenceRequest.retained", { steps: request.kept_steps.length, leaving: request.leaving.length, unshown: request.unshown.length })}</Text>
+        {request.kept_steps.length === 0 ? null : <code>{request.kept_steps.join(", ")}</code>}
+      </Grid>}
+    </>}
+    <DisclosurePanel defaultOpen={parts == null} summary={t("workbench.inferenceRequest.messages")}>
+      <PromptMessages messages={request.messages} />
+    </DisclosurePanel>
+  </Grid>;
+}
+
 function InferenceRequest({ target, request }: { target: ContextTarget; request: DashboardInferenceRequestRefOutput }) {
   const { api } = useConnectionApi(target.connectionId);
   const [open, setOpen] = useState(false);
@@ -24,7 +55,7 @@ function InferenceRequest({ target, request }: { target: ContextTarget; request:
       <Button aria-expanded={open} onClick={() => setOpen((value) => !value)} size="sm" variant="link">{requestLabel(request)}</Button>
       <Text role="metadata">{formatAbsoluteInstant(request.requested_at)} · {request.model_id}</Text>
     </Row>
-    {open ? <><ReadState connectionId={target.connectionId} read={content} />{content.data === undefined ? null : <PromptMessages messages={content.data.messages} />}</> : null}
+    {open ? <><ReadState connectionId={target.connectionId} read={content} />{content.data === undefined ? null : <TurnEvidence request={content.data} />}</> : null}
   </section>;
 }
 

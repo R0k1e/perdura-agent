@@ -210,6 +210,13 @@ class DashboardInferenceRequestPage(BaseModel):
     next_before: MessageId | None
 
 
+class DashboardRequestInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: MessageId
+    text: str
+
+
 class DashboardInferenceRequestView(DashboardInferenceRequestRef):
     """One request as the model received it, with secrets masked."""
 
@@ -217,6 +224,14 @@ class DashboardInferenceRequestView(DashboardInferenceRequestRef):
     inference_id: InferenceAddress
     messages: tuple[DashboardProviderMessageView, ...]
     tools: tuple[JsonObject, ...]
+    sections: dict[str, int] | None = None
+    inputs: tuple[DashboardRequestInput, ...] = ()
+    guides: tuple[str, ...] = ()
+    memory_hits: tuple[str, ...] = ()
+    media: tuple[JsonObject, ...] = ()
+    kept_steps: tuple[int, ...] = ()
+    leaving: tuple[str, ...] = ()
+    unshown: tuple[str, ...] = ()
 
 
 class DashboardInferenceTurnPage(BaseModel):

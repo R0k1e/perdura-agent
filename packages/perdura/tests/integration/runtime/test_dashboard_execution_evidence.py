@@ -117,3 +117,29 @@ async def test_namespace_is_the_selected_settlement(
                 f"{base}/namespace", params={"code_run_id": "absent"}
             )
             assert missing.status_code == 404
+
+
+async def test_turn_explains_what_the_model_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (code_tool_turn("Count", "total = 12"), "Done.")
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Count the crates")
+            base = f"/ui-api/v1/contexts/{context}"
+            run = (await host.http.get(f"{base}/code-runs")).json()["items"][0]
+            requests = f"{base}/inferences/{run['inference_id']}/requests"
+            ref = (await host.http.get(requests)).json()["items"][-1]
+            response = await host.http.get(f"{requests}/{ref['request_id']}")
+            assert response.status_code == 200
+            request = response.json()
+            assert "Count the crates" in str(request["inputs"])
+            sections = request["sections"]
+            assert sections["system"] > 0
+            assert sections["standing"] > 0
+            assert sections["history"] > 0
+            assert sections["current"] > 0
+            assert sum(sections.values()) == sum(
+                len(item["content"]) for item in request["messages"]
+            )

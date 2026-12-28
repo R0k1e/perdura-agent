@@ -9,7 +9,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.provider import LLMMessage
+from perdura.abi.plugin.provider import LLMMessage, PromptCacheDirective
 from perdura.app.code_run_submission import CodeSubmissionWriter
 from perdura.kernel.context.context_sections import (
     PromptChange,
@@ -20,9 +20,13 @@ from perdura.kernel.context.inference_prompt_record import (
     RECORD_INFERENCE_PROMPT,
     InferencePromptPurpose,
     InferencePromptRecorded,
+    PromptParts,
     RecordInferencePrompt,
     prompt_revision,
 )
+from perdura.kernel.execution.agent_prompt import SEGMENT_SEPARATOR, AgentPromptSnapshot
+from perdura.kernel.execution.agent_prompt_rendering import render_memory_lines
+from perdura.kernel.execution.inference_prompt import InferenceFacts
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.identities import (
@@ -90,6 +94,73 @@ def _masked(value: object, secret_values: Mapping[str, str]) -> JsonValue:
     )
 
 
+def _text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(
+        str(block.get("text", "")) for block in _BLOCKS.validate_python(content)
+    )
+
+
+_BLOCKS = TypeAdapter(tuple[dict[str, JsonValue], ...])
+
+
+def _parts(
+    snapshot: AgentPromptSnapshot,
+    messages: tuple[dict[str, JsonValue], ...],
+    facts: InferenceFacts | None,
+    sending: PromptSending | None,
+    prefix: object,
+    input_ids: tuple[MessageId, ...],
+    secrets: Mapping[str, str],
+) -> PromptParts | None:
+    segments = snapshot.context_segments
+    if segments is None:
+        return None
+    current = 2 + len(segments.tail)
+    text = _text(messages[current]["content"])
+    agent = len(str(_masked(segments.agent, secrets)))
+    standing = len(str(_masked(segments.standing, secrets)))
+    separator = len(SEGMENT_SEPARATOR)
+    stable = len(_text(messages[1]["content"]))
+    sections = {
+        "system": len(_text(messages[0]["content"])) + agent + separator,
+        "standing": standing + separator,
+        "history": stable - agent - standing - 2 * separator,
+        "tail": sum(len(_text(message["content"])) for message in messages[2:current]),
+        "current": len(text),
+    }
+    if len(messages) > current + 1:
+        sections["replay"] = sum(
+            len(_text(message["content"])) for message in messages[current + 1 :]
+        )
+
+    def spans(lines: tuple[str, ...]) -> tuple[tuple[int, int], ...]:
+        ranges = []
+        end = len(text)
+        for line in reversed(lines):
+            masked = str(_masked(line, secrets))
+            start = text.rfind(masked, 0, end)
+            if start >= 0:
+                ranges.append((start, start + len(masked)))
+                end = start
+        return tuple(reversed(ranges))
+
+    return PromptParts(
+        sections=tuple(sections.items()),
+        input_ids=input_ids,
+        current_message=current,
+        guides=spans(facts.guides) if facts is not None else (),
+        memory_hits=spans(tuple(render_memory_lines(facts.recalled)[1:]))
+        if facts is not None
+        else (),
+        kept_steps=() if sending is None else sending.kept_steps,
+        leaving=() if sending is None else sending.leaving,
+        unshown=() if sending is None else sending.unshown,
+        prefix=prefix.fingerprint if isinstance(prefix, PromptCacheDirective) else None,
+    )
+
+
 async def record_inference_prompt(
     writer: CodeSubmissionWriter,
     *,
@@ -102,6 +173,10 @@ async def record_inference_prompt(
     messages: Sequence[LLMMessage],
     sent_chars: int,
     room: PromptRoom | None,
+    snapshot: AgentPromptSnapshot,
+    facts: InferenceFacts | None,
+    input_ids: tuple[MessageId, ...],
+    prefix: object,
     tools: Sequence[Mapping[str, object]] = (),
     sending: PromptSending | None = None,
     inline: tuple[PromptChange, ...] = (),
@@ -136,7 +211,7 @@ async def record_inference_prompt(
                 source=_SOURCE,
                 sent_chars=sent_chars,
                 room=room,
-                sending=sending,
+                sending=sending if not turn else None,
                 inline=inline,
                 full=full,
                 request=InferencePromptRecorded(
@@ -149,6 +224,15 @@ async def record_inference_prompt(
                     requested_at=requested_at,
                     revision=prompt_revision(sent, offered),
                     messages=sent,
+                    parts=_parts(
+                        snapshot,
+                        _BLOCKS.validate_python(sent),
+                        facts,
+                        sending,
+                        prefix,
+                        input_ids,
+                        secret_values,
+                    ),
                     tools=offered,
                 ),
             ),

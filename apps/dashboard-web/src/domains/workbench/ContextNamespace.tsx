@@ -189,7 +189,7 @@ function VariableRow({
           </Text>
         ) : null}
         {variable.created_by == null ? null : <Text role="metadata">{t("workbench.namespace.createdBy", { id: variable.created_by })}</Text>}
-        {variable.writes == null ? null : <Text role="metadata">{t(variable.writes === 1 ? "workbench.namespace.oneWrite" : "workbench.namespace.writes", { count: variable.writes })}</Text>}
+        {variable.writes == null ? null : <Text role="metadata">{variable.writes === 1 ? t("workbench.namespace.oneWrite") : t("workbench.namespace.writes", { count: variable.writes })}</Text>}
         <WrittenBy writer={variable.written_by} title={variable.written_by_title} onOpen={onOpen} />
       </Grid>
     </DisclosurePanel>
@@ -338,7 +338,7 @@ export function NamespaceContent({
         {removed.map(item => <Grid key={item.name} columns="single" gap="tight" className="namespace-entry">
           <code title={item.name} className="namespace-variable-preview">{item.name}</code>
           {item.created_by === null ? null : <Text role="metadata">{t("workbench.namespace.createdBy", { id: item.created_by })}</Text>}
-          <Text role="metadata">{t(item.writes === 1 ? "workbench.namespace.oneWrite" : "workbench.namespace.writes", { count: item.writes })}</Text>
+          <Text role="metadata">{item.writes === 1 ? t("workbench.namespace.oneWrite") : t("workbench.namespace.writes", { count: item.writes })}</Text>
           <Text role="metadata">{t("workbench.namespace.removedBy", { id: item.removed_by })}</Text>
         </Grid>)}
       </section>}

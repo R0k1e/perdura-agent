@@ -3,6 +3,11 @@ import { workbench } from "@/infra/i18n/domains/workbench";
 
 export const zhCNWorkbench = {
   inferenceRequest: {
+    unavailable: "分段详情不可用",
+    guides: "指南（{count}）",
+    memory: "记忆命中（{count}）",
+    retained: "保留 {steps} 步 · 移出 {leaving} 项 · 本页未显示 {unshown} 项",
+    messages: "模型请求消息",
     turn: "第 {number} 次请求",
     naming: "命名请求",
     none: "这次推理没有记录请求。",

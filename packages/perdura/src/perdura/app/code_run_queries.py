@@ -336,13 +336,23 @@ class CodeRunQueries:
         request_id: MessageId,
     ) -> Result[DashboardInferenceRequestView, BoundaryError]:
         async def read() -> DashboardInferenceRequestView:
-            admission = await self._port.read(
-                call, context_id, lambda rows: require_inference(rows, inference_id)
-            )
-            return request_view(
-                await self._request(call, context_id, request_id, admission),
-                inference_id=inference_public_id(admission.origin),
-            )
+            positioned = (
+                await self._port.messages(call, context_id, (request_id,))
+            ).get(request_id)
+
+            def view(rows: ContextRows) -> DashboardInferenceRequestView:
+                admission = require_inference(rows, inference_id)
+                if positioned is None or not _request_owned_by(
+                    recorded_prompt(positioned), admission
+                ):
+                    raise LookupError("This Inference recorded no such request")
+                return request_view(
+                    positioned,
+                    inference_id=inference_public_id(admission.origin),
+                    rows=rows,
+                )
+
+            return await self._port.read(call, context_id, view)
 
         return await boundary_result(read)
 

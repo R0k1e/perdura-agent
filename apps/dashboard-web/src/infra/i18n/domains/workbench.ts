@@ -2,6 +2,11 @@
 // plain strings with {param} placeholders (no concatenation) — see infra/i18n/t.ts.
 export const workbench = {
   inferenceRequest: {
+    unavailable: "Section details unavailable",
+    guides: "Guides ({count})",
+    memory: "Memory hits ({count})",
+    retained: "Kept {steps} steps · {leaving} entries leaving · {unshown} outside this page",
+    messages: "Provider messages",
     turn: "Request {number}",
     naming: "Request for the name",
     none: "No request was recorded for this inference.",

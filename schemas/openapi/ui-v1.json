@@ -9642,10 +9642,58 @@
             "title": "Context Id",
             "type": "string"
           },
+          "guides": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guides",
+            "type": "array"
+          },
           "inference_id": {
             "minLength": 1,
             "title": "Inference Id",
             "type": "string"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DashboardRequestInput"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "kept_steps": {
+            "default": [],
+            "items": {
+              "type": "integer"
+            },
+            "title": "Kept Steps",
+            "type": "array"
+          },
+          "leaving": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Leaving",
+            "type": "array"
+          },
+          "media": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/JsonObject-Output"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "memory_hits": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Memory Hits",
+            "type": "array"
           },
           "messages": {
             "items": {
@@ -9671,6 +9719,20 @@
             "title": "Requested At",
             "type": "number"
           },
+          "sections": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sections"
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/JsonObject-Output"
@@ -9682,6 +9744,14 @@
             "minimum": 0.0,
             "title": "Turn",
             "type": "integer"
+          },
+          "unshown": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Unshown",
+            "type": "array"
           }
         },
         "required": [
@@ -13225,6 +13295,26 @@
           "code"
         ],
         "title": "DashboardReplayedCallView",
+        "type": "object"
+      },
+      "DashboardRequestInput": {
+        "additionalProperties": false,
+        "properties": {
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "text"
+        ],
+        "title": "DashboardRequestInput",
         "type": "object"
       },
       "DashboardResourceReportView": {

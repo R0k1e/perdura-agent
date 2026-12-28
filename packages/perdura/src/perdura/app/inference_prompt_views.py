@@ -12,8 +12,12 @@ from perdura.contracts.dashboard.inferences import (
     DashboardInferenceRequestPurpose,
     DashboardInferenceRequestRef,
     DashboardInferenceRequestView,
+    DashboardRequestInput,
 )
 from perdura.kernel.context.inference_prompt_record import InferencePromptRecorded
+from perdura.kernel.context.message_entry import message_entry
+from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.rows import MESSAGE
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.primitive.identities import InferenceAddress
 from perdura.primitive.json import JsonObject
@@ -41,7 +45,10 @@ def request_ref(positioned: PositionedMessage) -> DashboardInferenceRequestRef:
 
 
 def request_view(
-    positioned: PositionedMessage, *, inference_id: InferenceAddress | None = None
+    positioned: PositionedMessage,
+    *,
+    inference_id: InferenceAddress | None = None,
+    rows: ContextRows | None = None,
 ) -> DashboardInferenceRequestView:
     fact = recorded_prompt(positioned)
     if inference_id is None and fact.run_id is not None:
@@ -50,11 +57,42 @@ def request_view(
         if fact.inference_id is None:
             raise ValueError("A model request has no execution identity")
         inference_id = InferenceAddress(str(fact.inference_id))
+    messages = request_messages(fact)
+    parts = fact.parts
+    inputs = (
+        ()
+        if rows is None or parts is None
+        else tuple(
+            DashboardRequestInput(
+                message_id=item.message_id, text=message_entry(rows.context, item).text
+            )
+            for item in rows.named(MESSAGE, parts.input_ids).values()
+        )
+    )
+    text = ""
+    media: tuple[JsonObject, ...] = ()
+    if parts is not None:
+        content = messages[parts.current_message].content
+        if isinstance(content, str):
+            text = content
+        else:
+            text = "".join(str(block.get("text", "")) for block in content)
+            media = tuple(block for block in content if "media_type" in block)
     return DashboardInferenceRequestView(
+        sections=None if parts is None else dict(parts.sections),
+        inputs=inputs,
+        guides=() if parts is None else tuple(text[a:b] for a, b in parts.guides),
+        memory_hits=()
+        if parts is None
+        else tuple(text[a:b] for a, b in parts.memory_hits),
+        media=media,
+        kept_steps=() if parts is None else parts.kept_steps,
+        leaving=() if parts is None else parts.leaving,
+        unshown=() if parts is None else parts.unshown,
         **request_ref(positioned).model_dump(),
         context_id=fact.context_id,
         inference_id=inference_id,
-        messages=request_messages(fact),
+        messages=messages,
         tools=_OBJECTS.validate_python(fact.tools),
     )
 

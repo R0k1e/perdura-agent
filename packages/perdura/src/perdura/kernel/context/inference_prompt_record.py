@@ -45,6 +45,22 @@ class InferencePromptPurpose(StrEnum):
     NAMING = "naming"
 
 
+class PromptParts(BaseModel):
+    """The cuts in a recorded request, in characters of the masked text."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sections: tuple[tuple[str, int], ...]
+    input_ids: tuple[MessageId, ...]
+    current_message: int
+    guides: tuple[tuple[int, int], ...]
+    memory_hits: tuple[tuple[int, int], ...]
+    kept_steps: tuple[int, ...]
+    leaving: tuple[str, ...]
+    unshown: tuple[str, ...]
+    prefix: str | None
+
+
 class InferencePromptRecorded(BaseModel):
     """One request: its messages and tools in the shape every Provider adapter reads.
 
@@ -66,6 +82,9 @@ class InferencePromptRecorded(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     messages: Annotated[JsonValue, ExternalProtocolData(protocol="provider.messages")]
     tools: Annotated[JsonValue, ExternalProtocolData(protocol="provider.tools")]
+    parts: PromptParts | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _request_identity(self) -> InferencePromptRecorded:
