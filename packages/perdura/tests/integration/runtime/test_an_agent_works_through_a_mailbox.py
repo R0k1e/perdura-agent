@@ -180,6 +180,7 @@ async def test_a_reply_to_a_mail_goes_by_mail_or_is_refused(
             inbox.arrives(7, _question())
             said = await person.allows(context, "Refused: ", "always")
             assert "lin@example.test" in said
+            assert "nothing was sent" in said
             assert "message.reply(body=...)" in said
             await outbox.until(lambda: bool(outbox.accepted_messages), what="the reply")
             [sent] = outbox.accepted_messages
