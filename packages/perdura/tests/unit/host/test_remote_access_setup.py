@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import anyio
 import pytest
 from perdura.contracts.dashboard.backend import (
@@ -15,6 +18,7 @@ from perdura.infra.transport.remote_access.login import (
     extract_tailscale_authorization_url,
     parse_tailscale_authentication_state,
     parse_tailscale_login_name,
+    read_tailscale_authentication_state,
 )
 
 
@@ -54,6 +58,66 @@ def test_extract_tailscale_authorization_url_accepts_only_tailscale() -> None:
     assert extract_tailscale_authorization_url("https://example.com/a/abc") is None
 
 
+# Tailscale cmd/tailscale/cli/diag.go in v1.60.0, v1.80.0 and main.
+# The no-process diagnostic is specific to main. The library format is from
+# client/tailscale/localclient.go in both releases and client/local/local.go on main.
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "failed to connect to local Tailscale service; is Tailscale running?",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local tailscaled process; it doesn't appear to be running",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local tailscaled process; is the Tailscale service running?",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local tailscaled (no tailscaled process found): permission denied",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local tailscaled (which appears to be running as tailscaled, pid 42). Got error: permission denied",
+            TailscaleAuthenticationState.UNAVAILABLE,
+        ),
+        (
+            "Failed to connect to local Tailscale daemon for /localapi/v0/status; not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "failed to connect to local Tailscaled process and failed to enumerate processes while looking for it",
+            TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        (
+            "error: failed to connect to local Tailscale service",
+            TailscaleAuthenticationState.UNAVAILABLE,
+        ),
+    ],
+)
+async def test_daemon_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    expected: TailscaleAuthenticationState,
+) -> None:
+    cli = tmp_path / "tailscale"
+    cli.write_text('#!/bin/sh\nprintf "%s\\n" "$DIAGNOSTIC" >&2\nexit 1\n')
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path), os.environ["PATH"])))
+    monkeypatch.setenv("DIAGNOSTIC", message)
+    observed = await read_tailscale_authentication_state()
+    assert observed.state is expected
+    assert observed.detail == message
+
+
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
@@ -72,6 +136,16 @@ def test_extract_tailscale_authorization_url_accepts_only_tailscale() -> None:
         (
             {"BackendState": "Stopped"},
             TailscaleAuthenticationState.NOT_RUNNING,
+        ),
+        ({"BackendState": "NoState"}, TailscaleAuthenticationState.NOT_RUNNING),
+        ({"BackendState": "InUseOtherUser"}, TailscaleAuthenticationState.UNAVAILABLE),
+        (
+            {"BackendState": "NeedsMachineAuth"},
+            TailscaleAuthenticationState.NEEDS_LOGIN,
+        ),
+        (
+            {"BackendState": "Starting", "TailscaleIPs": []},
+            TailscaleAuthenticationState.AUTHENTICATED,
         ),
         (
             {"BackendState": "unexpected", "TailscaleIPs": []},

@@ -103,6 +103,11 @@ def parse_tailscale_authentication_state(
         return TailscaleAuthenticationState.NOT_RUNNING
     if backend_state in ("NeedsLogin", "NeedsMachineAuth"):
         return TailscaleAuthenticationState.NEEDS_LOGIN
+    if backend_state == "InUseOtherUser":
+        return TailscaleAuthenticationState.UNAVAILABLE
+    if backend_state == "Starting":
+        # The daemon can report Funnel mappings before it has an IP address.
+        return TailscaleAuthenticationState.AUTHENTICATED
     if backend_state != "Running":
         return TailscaleAuthenticationState.MALFORMED
     ips = payload.get("TailscaleIPs")
@@ -153,8 +158,10 @@ async def read_tailscale_authentication_state() -> TailscaleAuthenticationObserv
             detail=str(exc),
         )
     if returncode != 0 and not stdout.strip():
-        no_daemon = stderr.strip().startswith(
-            "failed to connect to local Tailscale daemon for /localapi/v0/status;"
+        diagnostic = stderr.strip().casefold()
+        no_daemon = (
+            diagnostic.startswith("failed to connect to local tailscale")
+            and "appears to be running" not in diagnostic
         )
         return TailscaleAuthenticationObservation(
             state=TailscaleAuthenticationState.NOT_RUNNING

@@ -20,13 +20,10 @@ from perdura.abi.json import JsonObject
 from perdura.infra.runtime.config import runtime_queries
 from perdura.infra.transport.remote_access import login
 
-_STATUS_STDERR = (
-    "failed to connect to local Tailscale daemon for /localapi/v0/status; "
-    "is Tailscale running?"
-)
+_STATUS_STDERR = "failed to connect to local Tailscale service; is Tailscale running?"
 _SERVE_STDERR = (
-    "getting serve config: Failed to connect to local Tailscale daemon "
-    "for /localapi/v0/serve-config"
+    "Failed to connect to local Tailscale daemon for /localapi/v0/serve-config; "
+    "not running? Error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory"
 )
 
 
@@ -78,6 +75,7 @@ async def _read_backend_access(
 
 
 _RUNNING = """echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}'"""
+_STARTING = """echo '{"BackendState":"Starting"}'"""
 _OFF = """echo '{"Web":{}}'"""
 _ON = """echo '{"Web":{"test.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}},"AllowFunnel":{"test.example.ts.net:8443":true}}'"""
 _DOWN = f"echo '{_STATUS_STDERR}' >&2; exit 1"
@@ -107,6 +105,18 @@ _BAD = "funnel-status-malformed"
         pytest.param(_DOWN, "exit 1", "daemon-not-running", "setup", id="no-daemon"),
         pytest.param(_RUNNING, _OFF, "daemon-ready", "enable", id="off"),
         pytest.param(_RUNNING, _ON, "daemon-ready", "disable", id="on"),
+        pytest.param(_STARTING, _OFF, "daemon-ready", "enable", id="starting-off"),
+        pytest.param(_STARTING, _ON, "daemon-ready", "disable", id="starting-on"),
+        pytest.param(
+            _STARTING, "exit 1", _UNKNOWN, "disable", id="starting-unreadable"
+        ),
+        pytest.param(
+            """echo '{"BackendState":"InUseOtherUser"}'""",
+            _OFF,
+            _UNKNOWN,
+            "disable",
+            id="other-user",
+        ),
         pytest.param("exec sleep 30", _OFF, _UNKNOWN, "disable", id="status-timeout"),
         pytest.param("echo broken", _OFF, _BAD, "disable", id="status-garbage"),
         pytest.param(

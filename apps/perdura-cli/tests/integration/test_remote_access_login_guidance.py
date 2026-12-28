@@ -199,7 +199,8 @@ async def test_managerless_daemon_keeps_a_private_log_after_installer_exit(
         "import pathlib, sys\n"
         f"ready = pathlib.Path({str(ready)!r}).exists()\n"
         'print(\'{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}\' '
-        "if ready else 'failed to connect to local Tailscale daemon')\n"
+        "if ready else 'failed to connect to local Tailscale service; is Tailscale running?', "
+        "file=sys.stdout if ready else sys.stderr)\n"
         "sys.exit(0 if ready else 1)\n",
     )
     _write_executable(

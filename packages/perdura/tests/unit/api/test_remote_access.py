@@ -96,7 +96,7 @@ async def test_a_signed_in_daemon_is_reported_as_available() -> None:
 
 
 async def test_a_daemon_that_does_not_answer_is_reported_with_its_own_output() -> None:
-    evidence = "failed to connect to local Tailscale daemon for /localapi/v0/status"
+    evidence = "failed to connect to local Tailscale service; is Tailscale running?"
     diagnostic = await observe_remote_access(
         command_probe=lambda _command: "/usr/bin/tailscale",
         status_reader=_answers(
