@@ -93,14 +93,13 @@ from perdura.kernel.execution.inference_prompt import (
     is_first_inference,
 )
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationUnreadable
-from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.skill_pin import ExecutionSkillPin
 from perdura.kernel.execution.workdir_listing import WorkdirListing
 from perdura.kernel.inbox.claims import is_opening_input, sound_input
 from perdura.kernel.memory.message_recall import recall_text_memory
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.run.generation_recovery import (
-    namespace_restore_notes,
+    namespace_checkpoint_notes,
     read_latest_namespace_generation,
 )
 from perdura.kernel.run.runtime_projection import instance_flags
@@ -360,15 +359,12 @@ class ContextInferenceFacts:
             return ()
         store = FilesystemNamespaceGenerationStore(runtime.instance_root)
         try:
-            stored = await read_latest_namespace_generation(store, context_id, lineage)
+            checkpoint = await read_latest_namespace_generation(
+                store.read_observation, context_id, lineage
+            )
         except NamespaceGenerationUnreadable as error:
             return (str(error),)
-        generation = (
-            None
-            if stored is None
-            else await to_thread.run_sync(decode_generation, stored.payload)
-        )
-        return namespace_restore_notes(lineage, stored, generation)
+        return namespace_checkpoint_notes(lineage, checkpoint)
 
     def skill_update(
         self,

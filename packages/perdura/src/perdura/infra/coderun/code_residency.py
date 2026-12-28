@@ -2097,7 +2097,7 @@ class ContextCodeRuntimeFactory:
             )
             restore_notes: tuple[str, ...] = ()
             stored = (
-                await read_latest_namespace_generation(store, owner, lineage)
+                await read_latest_namespace_generation(store.read, owner, lineage)
                 if lineage
                 else None
             )
@@ -2242,7 +2242,9 @@ class ContextCodeRuntimeFactory:
                 if not lineage:
                     await reconcile_sessions(())
                     return
-                stored = await read_latest_namespace_generation(store, owner, lineage)
+                stored = await read_latest_namespace_generation(
+                    store.read, owner, lineage
+                )
                 if stored is None:
                     # No generation could be read: the process started empty,
                     # so no committed handle holds a session.

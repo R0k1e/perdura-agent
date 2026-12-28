@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from hashlib import file_digest, sha256
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from perdura.kernel.execution.namespace_generation import (
 )
 from perdura.kernel.execution.namespace_transport import encode_generation
 from perdura.kernel.messaging.json_codec import parse_json_object
+from perdura.kernel.run.generation_recovery import NamespaceCheckpoint
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
@@ -169,6 +171,26 @@ class FilesystemNamespaceGenerationStore:
         owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
+        return self._read(context_id, owner, candidates, self._read_generation_lanes)
+
+    def read_observation(
+        self,
+        context_id: ContextId,
+        owner: NamespaceGenerationOwner,
+        candidates: tuple[NamespaceGenerationRef, ...],
+    ) -> NamespaceCheckpoint | None:
+        """Read the observation and the manifest's availability without opening values."""
+        return self._read(context_id, owner, candidates, self._read_checkpoint)
+
+    def _read[T](
+        self,
+        context_id: ContextId,
+        owner: NamespaceGenerationOwner,
+        candidates: tuple[NamespaceGenerationRef, ...],
+        reader: Callable[
+            [Path, NamespaceGenerationDiskManifest, NamespaceGenerationRef], T
+        ],
+    ) -> T | None:
         """The first candidate that is neither absent nor damaged.
 
         Raises ``NamespaceGenerationUnreadable`` when one that is there cannot
@@ -197,20 +219,20 @@ class FilesystemNamespaceGenerationStore:
                 ),
             ):
                 try:
-                    restored = self._read_candidate(
+                    manifest = self._read_candidate(
                         context_id=context_id,
                         owner=owner,
                         directory=directory,
                         reference=candidate,
                     )
+                    if manifest is not None:
+                        return reader(directory, manifest, candidate)
                 except OSError as error:
                     raise NamespaceGenerationUnreadable(
                         "The saved namespace could not be read "
                         f"({error.strerror or type(error).__name__}). It is kept; "
                         "run the code again to start from it"
                     ) from error
-                if restored is not None:
-                    return restored
         return None
 
     def remove_orphans(
@@ -406,7 +428,7 @@ class FilesystemNamespaceGenerationStore:
         owner: NamespaceGenerationOwner,
         directory: Path,
         reference: NamespaceGenerationRef,
-    ) -> NamespaceGenerationRead | None:
+    ) -> NamespaceGenerationDiskManifest | None:
         manifest_bytes = self._read_manifest_bytes(directory, reference)
         if manifest_bytes is None:
             return None
@@ -426,7 +448,7 @@ class FilesystemNamespaceGenerationStore:
         ):
             return None
 
-        return self._read_generation_lanes(directory, disk_manifest, reference)
+        return disk_manifest
 
     @staticmethod
     def _read_manifest_bytes(
@@ -439,6 +461,19 @@ class FilesystemNamespaceGenerationStore:
             return None
         return manifest_bytes
 
+    def _read_checkpoint(
+        self,
+        directory: Path,
+        disk_manifest: NamespaceGenerationDiskManifest,
+        reference: NamespaceGenerationRef,
+    ) -> NamespaceCheckpoint:
+        observation = self._read_observation(directory, disk_manifest.observation)
+        return NamespaceCheckpoint(
+            reference,
+            observation if observation is not None else self._empty_observation(),
+            disk_manifest.value_graph_unavailable,
+        )
+
     def _read_generation_lanes(
         self,
         directory: Path,
@@ -446,17 +481,12 @@ class FilesystemNamespaceGenerationStore:
         reference: NamespaceGenerationRef,
     ) -> NamespaceGenerationRead:
         handle_bindings = self._read_handles(directory / disk_manifest.handles_filename)
-        observation = self._read_observation(
-            directory,
-            disk_manifest.observation,
-        )
+        checkpoint = self._read_checkpoint(directory, disk_manifest, reference)
         value_graph = self._read_lane(directory, disk_manifest.value_graph)
         buffers = self._read_buffers(directory, disk_manifest.value_graph_buffers)
-        unavailable = disk_manifest.value_graph_unavailable
+        unavailable = checkpoint.unavailable
         if handle_bindings is None:
             handle_bindings = ()
-        if observation is None:
-            observation = self._empty_observation()
         if disk_manifest.value_graph is not None and (
             value_graph is None or buffers is None
         ):
@@ -470,7 +500,7 @@ class FilesystemNamespaceGenerationStore:
                 value_graph=value_graph,
                 value_graph_buffers=buffers,
                 handle_bindings=handle_bindings,
-                observation=observation,
+                observation=checkpoint.observation,
             )
         else:
             payload = NamespaceGenerationPayload(
@@ -481,7 +511,7 @@ class FilesystemNamespaceGenerationStore:
                     summary="value graph unavailable",
                 ),
                 handle_bindings=handle_bindings,
-                observation=observation,
+                observation=checkpoint.observation,
             )
         return NamespaceGenerationRead(
             reference=reference,
