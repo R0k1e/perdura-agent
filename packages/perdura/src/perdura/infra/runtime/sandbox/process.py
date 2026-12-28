@@ -2523,23 +2523,13 @@ class SandboxProcess:
             self._expected_process_exit_reason = reason
             self._bootstrap.kill()
 
-    def abandon_step_for_suspended_authorization(self) -> None:
-        """End the in-flight Step without delivering a syscall result.
-
-        Host stop suspended an authorization wait. The operation stays at its
-        recorded phase. A syscall result would finish that call, so the Step
-        observes a sandbox stop instead and the Host can release it.
-        """
+    def abandon_interrupted_step(self, interruption: StepInterruptedByHostStop) -> None:
+        """Leave the operation at its recorded phase for recovery."""
 
         pending = self._pending_exec
         if pending is not None and not pending.done():
-            pending.set_exception(
-                StepInterruptedByHostStop(
-                    "SandboxProcess: host stop suspended an authorization wait; "
-                    f"task_id={self._runtime_identity!r}"
-                )
-            )
-        self.kill_process(reason="authorization_wait_suspended")
+            pending.set_exception(interruption)
+        self.kill_process(reason="step_interrupted_by_host_stop")
 
     def abort_current_step(self, error: SyscallHandlerStepAbort) -> None:
         """End the in-flight Step with `error` and stop the subprocess.

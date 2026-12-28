@@ -24,6 +24,10 @@ from perdura.abi.plugin.provider_stream_liveness import wait_for_provider_stop
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.infra.runtime import context_execution
 from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
+from perdura.infra.runtime.execution.memory_runtimes import AuthorizedMemoryRuntime
+from perdura.infra.runtime.execution.production_factories import (
+    ContextAgentProjectionResolver,
+)
 from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxStepAdapter
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
@@ -46,11 +50,100 @@ pytestmark = [
     pytest.mark.contract_family("runtime.execution"),
 ]
 
-_ANSWER = execute_python_turn(
-    "Answering.",
+_REPLY = (
     'question = [item for item in me.mailbox[me.step] if item.meta["authority"] == "user"][-1]\n'
-    'await question.reply("I am here.")\nreturn',
+    'await question.reply("I am here.")\n'
 )
+_ANSWER = execute_python_turn("Answering.", _REPLY + "return")
+_WRITE_AND_REPLY = (
+    "from pathlib import Path\n"
+    'with (Path(me.agentdir) / "sent").open("a") as sent:\n'
+    '    sent.write("1")\n' + _REPLY
+)
+_ANSWER_WITH_SEARCH = execute_python_turn(
+    "Answering.", _WRITE_AND_REPLY + 'await wiki.search("ledger", limit=5)\nreturn'
+)
+
+
+@pytest.mark.parametrize(
+    ("count", "nested", "mixed"),
+    [(1, False, False), (2, False, False), (2, True, False), (2, True, True)],
+)
+async def test_shutdown_during_message_recall(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    nested: bool,
+    mixed: bool,
+) -> None:
+    root = tmp_path / "instance"
+    entered = anyio.Event()
+    calls = 0
+    recall = ContextAgentProjectionResolver.recall_message_memory
+
+    async def search(runtime, query, **options):
+        nonlocal calls
+        calls += 1
+        number = calls
+        if number == count:
+            entered.set()
+        with anyio.CancelScope(shield=True):
+            await wait_for_provider_stop(math.inf)
+            if mixed and number == 1:
+                raise ValueError("The search index is invalid")
+            runtime.resource.close()
+            runtime.resource.require_current()
+
+    async def recall_together(resolver, *, state, step, messages):
+        inbound = next(
+            item
+            for item in messages
+            if item.meta.name == "communication.message_posted"
+        )
+
+        async def run():
+            return await recall(
+                resolver, state=state, step=step, messages=(inbound,) * count
+            )
+
+        if nested:
+            async with anyio.create_task_group() as group:
+                group.start_soon(run)
+            raise AssertionError("The nested recall should have failed")
+        return await run()
+
+    async with scripted_inference(root, monkeypatch, (_ANSWER,)):
+        with monkeypatch.context() as patched:
+            patched.setattr(AuthorizedMemoryRuntime, "search", search)
+            patched.setattr(
+                ContextAgentProjectionResolver, "recall_message_memory", recall_together
+            )
+            async with open_lane_host(root) as host:
+                context = await personal_context_id(host)
+                await post_directed_message(host, context, "Recall the ledger")
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+        assert calls == count
+        async with open_lane_host(root) as host:
+            server = host_server_state(host.app)
+            await server.services.runtime.snapshot(ContextId(context))
+            after = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: state.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the turn to settle after recall",
+            )
+        assert [run.phase for run in after.runs] == [
+            RunPhase.FAILED if mixed else RunPhase.SUCCEEDED
+        ]
+        terminal = after.step(after.runs[0].step_ids[0]).terminal
+        assert terminal is not None
+        if mixed:
+            failure = after.runs[0].error
+            assert failure is not None
+            assert "ExceptionGroup" in failure.developer.summary
+        else:
+            assert terminal.failure_origin is StepFailureOrigin.RUNTIME_INTERRUPTED
 
 
 @pytest.mark.parametrize(
@@ -116,6 +209,7 @@ async def test_only_a_resource_lost_to_shutdown_leaves_the_turn_open(
         (LiveAgentStepExecution, "restore_namespace"),
         (SandboxStepAdapter, "start"),
         (SandboxStepAdapter, "execute"),
+        (AuthorizedMemoryRuntime, "search"),
     ],
 )
 async def test_a_stop_during_sandbox_work_leaves_the_step_for_recovery(
@@ -124,8 +218,22 @@ async def test_a_stop_during_sandbox_work_leaves_the_step_for_recovery(
     root = tmp_path / "instance"
     reached = anyio.Event()
     original = getattr(owner, boundary)
+    code_began = boundary in {"execute", "search"}
 
     async def stop_here(*args, **kwargs):
+        if boundary == "search":
+            runtime, query = args
+            if query != "ledger":
+                return await original(*args, **kwargs)
+
+            async def recall():
+                reached.set()
+                await wait_for_provider_stop(math.inf)
+                runtime.resource.close()
+                runtime.resource.require_current()
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(recall)
         if boundary == "execute":
             await original(*args, **kwargs)
         reached.set()
@@ -134,18 +242,15 @@ async def test_a_stop_during_sandbox_work_leaves_the_step_for_recovery(
             raise StepInterruptedByHostStop("Host stopped the sandbox after the reply")
         return await original(*args, **kwargs)
 
-    answer = execute_python_turn(
-        "Answering.",
-        "from pathlib import Path\n"
-        'with (Path(me.agentdir) / "sent").open("a") as sent:\n'
-        '    sent.write("1")\n' + _ANSWER.code,
-    )
+    answer = execute_python_turn("Answering.", _WRITE_AND_REPLY + "return")
+    if boundary == "search":
+        answer = _ANSWER_WITH_SEARCH
     async with scripted_inference(root, monkeypatch, (_ANSWER,)) as provider:
         async with open_lane_host(root) as host:
             context_id = await personal_context_id(host)
             if boundary == "restore_namespace":
                 await converse(host, context_id, "First question")
-            if boundary == "execute":
+            if code_began:
                 provider.load((answer,))
             with monkeypatch.context() as patched:
                 patched.setattr(owner, boundary, stop_here)
@@ -160,9 +265,7 @@ async def test_a_stop_during_sandbox_work_leaves_the_step_for_recovery(
                 run_id = state.runs[-1].invocation.run_id
                 step = state.active_step(run_id)
                 assert step is not None
-        next_turn = (
-            execute_python_turn("Done.", "return") if boundary == "execute" else _ANSWER
-        )
+        next_turn = execute_python_turn("Done.", "return") if code_began else _ANSWER
         provider.load((next_turn, next_turn))
         async with open_lane_host(root) as host:
             server = host_server_state(host.app)
@@ -188,10 +291,10 @@ async def test_a_stop_during_sandbox_work_leaves_the_step_for_recovery(
     assert terminal is not None
     assert terminal.failure_origin is StepFailureOrigin.RUNTIME_INTERRUPTED, terminal
     assert terminal.interruption is not None
-    assert terminal.interruption.execution.code_began is (boundary == "execute")
+    assert terminal.interruption.execution.code_began is code_began
     assert len(replies) == 1
     assert after.runs[-1].phase is RunPhase.SUCCEEDED
-    if boundary == "execute":
+    if code_began:
         assert (
             context_shared_root(root, ContextId(context_id)) / "sent"
         ).read_text() == "1"

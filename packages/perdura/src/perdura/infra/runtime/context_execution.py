@@ -485,6 +485,14 @@ class ContextRunLoop:
         directive: ExecuteCommittedStep | None = None,
         refused: tuple[Command, int] | None = None,
     ) -> None:
+        if StepInterruptedByHostStop.matches(error):
+            logger.info(
+                "[context-execution] host stop left an interrupted Step "
+                "context_id={} run_id={}",
+                self.context_id,
+                run.invocation.run_id,
+            )
+            return
         state = await self._snapshot()
         current = state.run(run.invocation.run_id)
         if current.phase in SETTLED_RUN_PHASES:
@@ -956,13 +964,6 @@ class ContextRunLoop:
                 report.exit, (StepFailedExit, StepErroredExit)
             ) and is_dead_residency_error(report.exit.error):
                 await self._close_resident()
-        except StepInterruptedByHostStop:
-            logger.info(
-                "[context-execution] host stop left an interrupted Step "
-                "context_id={} run_id={}",
-                self.context_id,
-                run.invocation.run_id,
-            )
         except Exception as error:
             await self._fail(run, error, directive=directive)
             await self._close_resident(hard=True)

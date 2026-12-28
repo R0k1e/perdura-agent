@@ -132,6 +132,14 @@ class StepInterruptionEvidence(BaseModel):
 class StepInterruptedByHostStop(RuntimeError):
     """The Host stop prevented a Step outcome. Recovery owns the open Step."""
 
+    @classmethod
+    def matches(cls, error: Exception) -> bool:
+        if isinstance(error, ExceptionGroup):
+            # A sibling's independent failure still needs to be recorded.
+            _, remaining = error.split(cls)
+            return remaining is None
+        return isinstance(error, cls)
+
 
 __all__ = [
     "EFFECT_SETTLEMENT_SURFACE",
