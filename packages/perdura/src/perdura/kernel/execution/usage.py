@@ -139,6 +139,7 @@ class RecordedRequest:
     inference_id: InferenceAddress
     completed_at: float
     calls: tuple[ModelCall, ...]
+    maintenance: bool = False
 
 
 _TOKEN_FIELDS = (

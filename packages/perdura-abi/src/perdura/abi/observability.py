@@ -281,6 +281,22 @@ class UsageModelRowView(BaseModel):
     measured_cost: MeasuredCostView = Field(default_factory=MeasuredCostView)
 
 
+class CacheShareView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input_tokens: int
+    read_share: float | None
+    write_share: float | None
+
+
+class UnstablePrefixView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: str
+    inference_id: str
+    model_id: str | None
+
+
 class UsageView(BaseModel):
     """Every usage view the dashboard renders, from one derivation.
 
@@ -292,6 +308,9 @@ class UsageView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     summary: UsageSummaryView
+    ordinary: CacheShareView | None = None
+    maintenance: CacheShareView | None = None
+    unstable_prefixes: tuple[UnstablePrefixView, ...] = ()
     history: tuple[UsageHistoryBucketView, ...] = ()
     by_model: tuple[UsageModelRowView, ...] = ()
 
@@ -681,6 +700,8 @@ class ObservedInferenceTurnView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     turn: int = Field(ge=0)
+    sections: dict[str, int] | None = None
+    section_changes: dict[str, int] | None = None
     status: ObservedInferenceTurnStatus
     # Absent when the provider reported no usage for this turn; never 0 for unknown.
     input_tokens: int | None = Field(default=None, ge=0)

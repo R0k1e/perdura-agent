@@ -174,6 +174,10 @@ export const observability = {
     sharedEnvironmentsDetail: "shared by Contexts, belongs to none",
   },
   usage: {
+    ordinary: "Ordinary work",
+    maintenance: "Maintenance",
+    cacheShares: "Cache read {read} · write {write}",
+    unstablePrefixes: "Prefixes changed between Maintenances",
     title: "Cost & tokens",
     summaryNote: "{cost} · {hit} cache hit",
     costLabel: "Cost",

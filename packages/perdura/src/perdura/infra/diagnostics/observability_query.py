@@ -48,6 +48,7 @@ from perdura.app.code_run_fact import CodeRunFact
 from perdura.app.code_run_facts import code_ms, code_run_fact
 from perdura.app.code_run_views import stated_operations
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.inference_prompt_record import inference_prompt_message_id
 from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.telemetry.resource_sampler import ResourceSample
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticFileReader
@@ -867,6 +868,26 @@ def _inference_totals(rows: RowReader, admission: InferenceAdmission) -> _Infere
     return work
 
 
+def _turn_sizes(
+    rows: ContextRows,
+    page: tuple[InferenceTurnRecord, ...],
+    previous: InferenceTurnRecord | None,
+) -> dict[int, dict[str, int]]:
+    turns = page if previous is None else (previous, *page)
+    ids = {
+        inference_prompt_message_id(
+            context_id=rows.context.context_id,
+            run_id=turn.run_id,
+            inference_id=turn.inference_id,
+            turn=turn.turn,
+            requested_at=turn.requested_at,
+        ): turn.turn
+        for turn in turns
+        if turn.requested_at is not None
+    }
+    return {ids[key]: sizes for key, sizes in rows.prompt_sections(tuple(ids)).items()}
+
+
 def _inference_work(
     rows: ContextRows,
     *,
@@ -896,20 +917,27 @@ def _inference_work(
         start = bisect_left(recorded, True, key=follows)
 
     if admission.origin.run_id is None:
-        begun = None if start == 0 else recorded[start - 1][0]
-        page_turns = tuple(
+        begun = None if start < 2 else recorded[start - 2][0]
+        window = tuple(
             turn
             for _number, turn in rows.page(
-                TURN, RowPage(lookup=("inference", identity), after=begun, limit=limit)
+                TURN,
+                RowPage(
+                    lookup=("inference", identity),
+                    after=begun,
+                    limit=limit + int(start > 0),
+                ),
             )
         )
     else:
-        page_turns = tuple(
+        window = tuple(
             turn
-            for _number, key in recorded[start : start + limit]
+            for _number, key in recorded[max(0, start - 1) : start + limit]
             if (turn := rows.get(TURN, *key)) is not None
         )
 
+    previous = window[0] if start and window else None
+    page_turns = window[1:] if start else window
     code_run_details: dict[str, _CodeRunTurnDetail] = {}
     for turn in page_turns:
         if turn.code_run_id is not None:
@@ -922,6 +950,21 @@ def _inference_work(
     trailing = _trailing_turn(rows, admission, recorded, code_run_details)
     total_turns = len(recorded) + (0 if trailing is None else 1)
     shown = [_observed_turn(turn, admission, code_run_details) for turn in page_turns]
+    sizes = _turn_sizes(rows, page_turns, previous)
+    for index, turn in enumerate(shown):
+        current = sizes.get(turn.turn)
+        prior = sizes.get(turn.turn - 1)
+        changes = (
+            None
+            if current is None or prior is None
+            else {
+                key: current.get(key, 0) - prior.get(key, 0)
+                for key in dict.fromkeys((*current, *prior))
+            }
+        )
+        shown[index] = turn.model_copy(
+            update={"sections": current, "section_changes": changes}
+        )
     included_trailing = False
     if (
         trailing is not None

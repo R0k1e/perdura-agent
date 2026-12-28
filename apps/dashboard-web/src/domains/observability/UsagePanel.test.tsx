@@ -24,6 +24,7 @@ function viewWith(failed: FailedModelCallsViewOutput): UsageViewOutput {
     },
     history: [],
     by_model: [],
+    unstable_prefixes: [],
   };
 }
 

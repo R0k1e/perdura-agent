@@ -37,6 +37,7 @@ def recorded_requests(
                 inference_turn_public_id(turn),
                 float(turn.completed_at),
                 turn_calls(turn),
+                maintenance=turn.maintenance,
             )
             for turn in turns
         ),

@@ -346,6 +346,17 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
         head = sections_head(tx)
         if head.version != sending.through - len(sending.changes):
             raise PromptOutdated("The tail changed before this request was recorded")
+        if (
+            request.inference_id is not None
+            and request.purpose is InferencePromptPurpose.REPLY
+            and head.prefix is not None
+            and not head.refresh
+            and head.prefix.model_copy(update={"told": sending.prefix.told})
+            != sending.prefix
+        ):
+            admitted = tx.get(INFERENCE, str(request.inference_id))
+            if admitted is not None:
+                tx.put(admitted.model_copy(update={"prefix_changed": True}))
         for change in sending.changes:
             append_to_tail(tx, change)
         current = sections_head(tx)
@@ -682,6 +693,7 @@ def put_turn(
             completed_at=at,
             model_id=admission.model_id,
             finish_reason=finished.reason,
+            maintenance=admission.maintenance,
             usages=finished.usages,
             failure_codes=finished.failure_codes,
             code_run_id=code_run_id,

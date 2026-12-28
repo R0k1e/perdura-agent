@@ -1325,6 +1325,44 @@
         "title": "CacheRootUsageView",
         "type": "object"
       },
+      "CacheShareView": {
+        "additionalProperties": false,
+        "properties": {
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "read_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Share"
+          },
+          "write_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Share"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "read_share",
+          "write_share"
+        ],
+        "title": "CacheShareView",
+        "type": "object"
+      },
       "CallableAvailability": {
         "additionalProperties": false,
         "properties": {
@@ -21848,6 +21886,34 @@
             ],
             "title": "Output Tokens"
           },
+          "section_changes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Changes"
+          },
+          "sections": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sections"
+          },
           "status": {
             "$ref": "#/components/schemas/ObservedInferenceTurnStatus"
           },
@@ -26731,6 +26797,37 @@
         "title": "UnreadableRecord",
         "type": "object"
       },
+      "UnstablePrefixView": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "title": "Context Id",
+            "type": "string"
+          },
+          "inference_id": {
+            "title": "Inference Id",
+            "type": "string"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          }
+        },
+        "required": [
+          "context_id",
+          "inference_id",
+          "model_id"
+        ],
+        "title": "UnstablePrefixView",
+        "type": "object"
+      },
       "UsageHistoryBucketView": {
         "properties": {
           "bucket_start": {
@@ -27035,8 +27132,36 @@
             "title": "History",
             "type": "array"
           },
+          "maintenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheShareView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ordinary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheShareView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "summary": {
             "$ref": "#/components/schemas/UsageSummaryView"
+          },
+          "unstable_prefixes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UnstablePrefixView"
+            },
+            "title": "Unstable Prefixes",
+            "type": "array"
           }
         },
         "required": [

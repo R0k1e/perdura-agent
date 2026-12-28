@@ -145,6 +145,15 @@ function FocusedTurnCard({
           })}
         </span>
       </Cluster>
+      {turn.sections == null ? null : <Grid columns="implicit" gap="tight" as="dl">
+        {Object.entries(turn.sections).map(([name, size]) => {
+          const change = turn.section_changes?.[name];
+          return <div key={name}>
+            <dt>{name}</dt>
+            <dd>{t("workbench.codeRun.characters", { count: size })}{change === undefined ? "" : ` (${change > 0 ? "+" : ""}${fmtNum(change)})`}</dd>
+          </div>;
+        })}
+      </Grid>}
       {turn.code_run_title ? <Text as="p" role="supporting">{turn.code_run_title}</Text> : null}
       {turn.code_run_id === null || turn.code_run_id === undefined ? (
         <Text as="p" role="supporting">{t("observability.runDetail.turnWithoutCodeRun")}</Text>

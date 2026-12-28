@@ -143,3 +143,35 @@ async def test_turn_explains_what_the_model_read(
             assert sum(sections.values()) == sum(
                 len(item["content"]) for item in request["messages"]
             )
+
+
+async def test_turn_diagnostics_show_section_growth_and_cache_shares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (code_tool_turn("Count", "total = 12"), "Done.")
+    async with scripted_inference(tmp_path, monkeypatch, script):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Count the crates")
+            base = f"/ui-api/v1/contexts/{context}"
+            run = (await host.http.get(f"{base}/code-runs")).json()["items"][0]
+            url = f"{base}/inferences/{run['inference_id']}/observability"
+            first = (await host.http.get(url, params={"limit": 1})).json()["turns"][0]
+            second = (await host.http.get(url, params={"after": 0, "limit": 1})).json()[
+                "turns"
+            ][0]
+            assert first["section_changes"] is None
+            assert second["section_changes"]["system"] == 0
+            assert second["section_changes"]["replay"] > 0
+            assert second["section_changes"]["replay"] == second["sections"]["replay"]
+            usage = (
+                await host.http.get(
+                    "/ui-api/v1/diagnostics/usage", params={"context_id": context}
+                )
+            ).json()
+            assert (
+                usage["ordinary"]["input_tokens"]
+                == usage["summary"]["total_input_tokens"]
+            )
+            assert usage["maintenance"]["input_tokens"] == 0
+            assert usage["unstable_prefixes"] == []

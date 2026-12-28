@@ -49,6 +49,10 @@ class ContextFacts(Protocol):
 
     def message(self, message_id: MessageId) -> PositionedMessage | None: ...
 
+    def prompt_sections(
+        self, ids: tuple[MessageId, ...]
+    ) -> dict[MessageId, dict[str, int]]: ...
+
     def positions(
         self, message_ids: tuple[MessageId, ...], *, through: LogPosition
     ) -> Mapping[MessageId, int]: ...
@@ -146,6 +150,13 @@ class ContextRows(RowReader):
             facts=self._facts,
             read_ahead=self._read_ahead,
         )
+
+    def prompt_sections(
+        self, ids: tuple[MessageId, ...]
+    ) -> dict[MessageId, dict[str, int]]:
+        if self._facts is None or not ids:
+            return {}
+        return self.facts.prompt_sections(ids)
 
     @property
     def facts(self) -> ContextFacts:

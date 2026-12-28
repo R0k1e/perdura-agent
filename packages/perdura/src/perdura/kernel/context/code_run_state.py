@@ -234,6 +234,7 @@ class InferenceAdmission(BaseModel):
     goal_revision: int = Field(ge=0)
     responsible_endpoint_id: EndpointId
     maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
+    prefix_changed: bool = Field(default=False, exclude_if=lambda value: not value)
     execution_skills: tuple[ExecutionSkillPin, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
@@ -855,6 +856,7 @@ class InferenceTurnRecord(BaseModel):
     completed_at: OccurredAt
     model_id: str | None = None
     finish_reason: str = Field(min_length=1)
+    maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
     # The spend of each provider call this turn made, its own call last.
     usages: tuple[UsageMetrics | None, ...]
     # Why each call that did not complete the turn ended, in call order. Such
@@ -897,6 +899,7 @@ class TurnFigures(BaseModel):
     requested_at: OccurredAt | None = None
     completed_at: OccurredAt
     model_id: str | None = None
+    maintenance: bool = False
     usages: tuple[UsageMetrics | None, ...] = ()
     failed_call_count: int = 0
     failure_codes: tuple[FailedCallReason, ...] = ()

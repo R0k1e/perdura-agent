@@ -437,6 +437,7 @@ INFERENCE = EndingKind(
             else str(row.communication_origin.message_id)
         ),
         "continues": lambda row: _text(row.continued_from),
+        "prefix_changed": lambda row: _when(row.prefix_changed),
         # The message, event or control that started it.
         "request": lambda row: _text(row.request_message_id),
         "figures": _naming_figures,

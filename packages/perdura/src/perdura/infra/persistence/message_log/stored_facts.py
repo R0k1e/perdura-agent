@@ -20,6 +20,10 @@ from perdura.kernel.context.change_views import (
 )
 from perdura.kernel.context.configuration_reference import RunConfigurationRef
 from perdura.kernel.context.configuration_rows import kept_configuration
+from perdura.kernel.context.inference_prompt_record import (
+    INFERENCE_PROMPT_RECORDED,
+    InferencePromptRecorded,
+)
 from perdura.kernel.context.message_migrations import (
     context_message_version,
     is_retired_fact,
@@ -235,6 +239,23 @@ class StoredFacts:
 
     def message(self, message_id: MessageId) -> PositionedMessage | None:
         return self.messages((message_id,)).get(message_id)
+
+    def prompt_sections(
+        self, ids: tuple[MessageId, ...]
+    ) -> dict[MessageId, dict[str, int]]:
+        """Read the cuts without loading the provider text from its content store."""
+
+        sections = {}
+        for raw in self._connection.execute(
+            "SELECT * FROM message_log WHERE message_id IN "
+            "(SELECT value FROM json_each(?)) AND name = ?",
+            (json.dumps(ids), INFERENCE_PROMPT_RECORDED),
+        ):
+            row = self._stored(raw)
+            request = InferencePromptRecorded.model_validate_json(row.data_json)
+            if request.parts is not None:
+                sections[MessageId(row.message_id)] = dict(request.parts.sections)
+        return sections
 
     def messages(
         self, message_ids: tuple[MessageId, ...]

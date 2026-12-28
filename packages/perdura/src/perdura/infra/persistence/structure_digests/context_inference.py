@@ -7,19 +7,19 @@ from perdura.infra.persistence.structure_digests.structure import PersistedStruc
 
 ROWS: dict[str, PersistedStructure] = {
     "inference": PersistedStructure(
-        digest="780ec345dbbb87887b652f37c23557cce46f8344870f6bf456bddbf0219a7833"  # pragma: allowlist secret
+        digest="940eccf1aa6abbf9ef5a29b1a7c0bc9b3c7274a6cbe5eb637185ebf4efa8a893"  # pragma: allowlist secret
     ),
     "note": PersistedStructure(
         digest="3b6c403807007cd880971f0d27729349c86af9ebffa7833aba18b9f4805bbbc5"  # pragma: allowlist secret
     ),
     "turn": PersistedStructure(
-        digest="f82b6f6b908e7438e50edfe474263ce07b78723cc14c13df81b7bff2bba4db0f"  # pragma: allowlist secret
+        digest="7c71219b0f73d7c809eed3c68a186dfe70f7c9fccd3272cf69fe8e5e50d5486f"  # pragma: allowlist secret
     ),
 }
 
 STRUCTURES: dict[MessageName, PersistedStructure] = {
     MessageName("inference.admitted"): PersistedStructure(
-        digest="780ec345dbbb87887b652f37c23557cce46f8344870f6bf456bddbf0219a7833"  # pragma: allowlist secret
+        digest="940eccf1aa6abbf9ef5a29b1a7c0bc9b3c7274a6cbe5eb637185ebf4efa8a893"  # pragma: allowlist secret
     ),
     MessageName("inference.terminated"): PersistedStructure(
         digest="8db524e39daff8f087c74d015ef150c7bc0c01902cbe694fd4e86c3ebc02e9fc"  # pragma: allowlist secret

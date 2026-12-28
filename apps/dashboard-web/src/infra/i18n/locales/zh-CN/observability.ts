@@ -171,6 +171,10 @@ export const zhCNObservability = {
     sharedEnvironmentsDetail: "由各工作区共用，不属于任何工作区",
   },
   usage: {
+    ordinary: "常规工作",
+    maintenance: "维护",
+    cacheShares: "缓存读取 {read} · 写入 {write}",
+    unstablePrefixes: "两次维护之间发生前缀变化",
     title: "成本与 Token",
     summaryNote: "{cost} · 缓存命中 {hit}",
     costLabel: "花费",

@@ -179,6 +179,21 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           })}
         />
       </Grid>
+      <Grid columns="single" gap="tight" className="observability-subpanel">
+        {[view.ordinary, view.maintenance].map((mode, index) => mode == null ? null : <Row key={index} gap="normal" align="baseline">
+          <Text role="metadata">{t(index === 0 ? "observability.usage.ordinary" : "observability.usage.maintenance")}</Text>
+          <Text role="metadata">{t("observability.usage.cacheShares", {
+            read: mode.read_share === null ? "—" : fmtPercent(mode.read_share),
+            write: mode.write_share === null ? "—" : fmtPercent(mode.write_share),
+          })}</Text>
+        </Row>)}
+        {view.unstable_prefixes.length === 0 ? null : <>
+          <h3>{t("observability.usage.unstablePrefixes")}</h3>
+          {view.unstable_prefixes.map(item => <Text role="metadata" key={item.context_id}>
+            {item.context_id} · {item.inference_id} · {item.model_id}
+          </Text>)}
+        </>}
+      </Grid>
       {failed !== undefined && failed.call_count > 0 ? <FailedCalls failed={failed} /> : null}
       <Grid columns="single" gap="tight" className="observability-subpanel">
         <Cluster gap="normal" className="panel-title">
