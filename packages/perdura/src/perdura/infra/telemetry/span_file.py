@@ -7,10 +7,12 @@ asyncio event loop, and owns the only writer of the file.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
+from typing import IO
 
 from anyio import to_thread
 from opentelemetry.sdk.resources import SERVICE_NAME
@@ -40,6 +42,57 @@ def _rotated_path(path: Path) -> Path:
     return path.with_name(ROTATED_SPAN_FILE_NAME)
 
 
+def _retention_path(path: Path) -> Path:
+    return path.with_suffix(".retention")
+
+
+@contextmanager
+def _replacing(path: Path) -> Iterator[IO[bytes]]:
+    with NamedTemporaryFile(dir=path.parent, mode="wb", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            yield handle
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _remember(latest: dict[str, int], span: SpanRecord) -> None:
+    latest[span.trace_id] = max(latest.get(span.trace_id, 0), span.start_ns)
+
+
+def _newest(latest: dict[str, int], limit: int) -> dict[str, int]:
+    return dict(
+        sorted(latest.items(), key=lambda item: (item[1], item[0]), reverse=True)[
+            :limit
+        ]
+    )
+
+
+def _limit(path: Path) -> int | None:
+    try:
+        return int(_retention_path(path).read_text(encoding="ascii"))
+    except FileNotFoundError:
+        return None
+
+
+def _lines(path: Path) -> Iterator[tuple[bytes, SpanRecord]]:
+    # Read the tail first so a concurrent compaction cannot hide it.
+    for file in (path, _rotated_path(path)):
+        try:
+            handle = file.open("rb")
+        except FileNotFoundError:
+            continue
+        with handle:
+            for line in handle:
+                try:
+                    yield line, SpanRecord.model_validate_json(line)
+                except ValidationError:
+                    # A torn final line from an interrupted write is not a span.
+                    continue
+
+
 class JsonlSpanExporter(SpanExporter):
     """The active file appends new spans. Pruning compacts the retained traces."""
 
@@ -62,32 +115,31 @@ class JsonlSpanExporter(SpanExporter):
         try:
             with self._lock:
                 self._path.parent.mkdir(exist_ok=True)
-                reader = SpanFileReader(self._path)
                 latest = self._latest
                 if latest is None:
                     latest = {}
-                    for span in reader.read_all():
-                        latest[span.trace_id] = max(
-                            latest.get(span.trace_id, 0), span.start_ns
-                        )
+                    for _, span in _lines(self._path):
+                        _remember(latest, span)
+                    previous = _limit(self._path)
+                    if previous is not None and previous != self._max_traces:
+                        latest = _newest(latest, previous)
+                        self._compact((), latest)
+                        _retention_path(self._path).unlink()
                 for span in batch:
-                    latest[span.trace_id] = max(
-                        latest.get(span.trace_id, 0), span.start_ns
-                    )
-                if len(latest) > self._max_traces:
-                    kept = dict(
-                        sorted(
-                            latest.items(),
-                            key=lambda item: (item[1], item[0]),
-                            reverse=True,
-                        )[: self._max_traces]
-                    )
-                    self._compact(reader, batch, kept)
-                    self._latest = kept
+                    _remember(latest, span)
+                if (
+                    len(latest) > self._max_traces
+                    and not _retention_path(self._path).exists()
+                ):
+                    with _replacing(_retention_path(self._path)) as marker:
+                        marker.write(str(self._max_traces).encode("ascii"))
+                if len(latest) > self._max_traces + self._max_traces // 10:
+                    latest = _newest(latest, self._max_traces)
+                    self._compact(batch, latest)
                 else:
                     with self._path.open("a", encoding="utf-8") as handle:
                         handle.writelines(_encode(span) + "\n" for span in batch)
-                    self._latest = latest
+                self._latest = latest
         except OSError:
             self._latest = None
             return SpanExportResult.FAILURE
@@ -95,23 +147,19 @@ class JsonlSpanExporter(SpanExporter):
 
     def _compact(
         self,
-        reader: SpanFileReader,
         batch: tuple[SpanRecord, ...],
         kept: dict[str, int],
     ) -> None:
-        with NamedTemporaryFile(
-            dir=self._path.parent, mode="w", encoding="utf-8", delete=False
-        ) as handle:
-            temporary = Path(handle.name)
-            try:
-                for span in (*reader.read_all(), *batch):
-                    if span.trace_id in kept:
-                        handle.write(_encode(span) + "\n")
-                handle.close()
-                temporary.replace(_rotated_path(self._path))
-                self._path.unlink(missing_ok=True)
-            finally:
-                temporary.unlink(missing_ok=True)
+        with _replacing(_rotated_path(self._path)) as handle:
+            for line, span in _lines(self._path):
+                if span.trace_id in kept:
+                    handle.write(line)
+                    if not line.endswith(b"\n"):
+                        handle.write(b"\n")
+            for span in batch:
+                if span.trace_id in kept:
+                    handle.write((_encode(span) + "\n").encode())
+        self._path.unlink(missing_ok=True)
 
     def shutdown(self) -> None:
         return None
@@ -170,19 +218,36 @@ class SpanFileReader:
     @property
     def rotated(self) -> bool:
         """Whether older traces were pruned."""
-        return _rotated_path(self._path).is_file()
+        return (
+            _rotated_path(self._path).is_file() or _retention_path(self._path).is_file()
+        )
+
+    def _read(
+        self, *, trace_ids: set[str] | None = None, metadata: bool = False
+    ) -> tuple[SpanRecord, ...]:
+        retained: dict[str, SpanRecord] = {}
+        latest: dict[str, int] = {}
+        for _, span in _lines(self._path):
+            _remember(latest, span)
+            if trace_ids is not None and span.trace_id not in trace_ids:
+                continue
+            if metadata:
+                span = span.model_copy(update={"attributes": {}, "status_message": ""})
+            retained[span.span_id] = span
+        limit = _limit(self._path)
+        if limit is not None and len(latest) > limit:
+            keep = _newest(latest, limit)
+            retained = {
+                key: span for key, span in retained.items() if span.trace_id in keep
+            }
+        return _with_effective_identity(tuple(retained.values()))
 
     def read_all(self) -> tuple[SpanRecord, ...]:
         """Every retained span with its effective Context and Run.
 
-        A span that records no Context or Run takes its trace root's. The
-        active tail reads first so a concurrent compaction cannot hide it.
+        A span that records no Context or Run takes its trace root's.
         """
-        retained: dict[str, SpanRecord] = {}
-        for path in (self._path, _rotated_path(self._path)):
-            for record in _read_file(path):
-                retained[record.span_id] = record
-        return _with_effective_identity(tuple(retained.values()))
+        return self._read()
 
     async def list_recent_traces(
         self,
@@ -196,7 +261,7 @@ class SpanFileReader:
             raise ValueError(
                 f"SpanFileReader.list_recent_traces: limit must be >= 1; got {limit}"
             )
-        spans = await to_thread.run_sync(self.read_all)
+        spans = await to_thread.run_sync(lambda: self._read(metadata=True))
         return _summaries(
             spans,
             limit,
@@ -206,20 +271,20 @@ class SpanFileReader:
         )
 
     async def get_trace_spans(self, trace_id: str) -> list[SpanRecord]:
-        spans = await to_thread.run_sync(self.read_all)
-        return _in_order(span for span in spans if span.trace_id == trace_id)
+        spans = await to_thread.run_sync(lambda: self._read(trace_ids={trace_id}))
+        return _in_order(spans)
 
     async def list_inference_spans(
         self, *, context_id: ContextId, inference_id: InferenceAddress
     ) -> list[SpanRecord]:
         """Every retained span of the traces one Inference opened."""
-        spans = await to_thread.run_sync(self.read_all)
+        spans = await to_thread.run_sync(lambda: self._read(metadata=True))
         owned = {
             span.trace_id
             for span in spans
             if span.context_id == context_id and span.inference_id == inference_id
         }
-        return _in_order(span for span in spans if span.trace_id in owned)
+        return _in_order(await to_thread.run_sync(lambda: self._read(trace_ids=owned)))
 
     async def list_context_spans(
         self, *, context_ids: tuple[ContextId, ...], limit: int
@@ -236,15 +301,13 @@ class SpanFileReader:
             )
         if not context_ids:
             return []
-        spans = await to_thread.run_sync(self.read_all)
+        spans = await to_thread.run_sync(lambda: self._read(metadata=True))
         selected = set(context_ids)
-        by_trace: dict[str, list[SpanRecord]] = {}
         latest: dict[tuple[ContextId, str], int] = {}
         for span in spans:
             effective = span.context_id
             if effective is None or effective not in selected:
                 continue
-            by_trace.setdefault(span.trace_id, []).append(span)
             key = (effective, span.trace_id)
             latest[key] = max(latest.get(key, 0), span.start_ns)
         admitted: list[str] = []
@@ -264,6 +327,11 @@ class SpanFileReader:
                     break
             if len(admitted) >= limit:
                 break
+        records = await to_thread.run_sync(lambda: self._read(trace_ids=set(admitted)))
+        by_trace: dict[str, list[SpanRecord]] = {trace: [] for trace in admitted}
+        for span in records:
+            if span.context_id in selected:
+                by_trace[span.trace_id].append(span)
         return [span for trace_id in admitted for span in _in_order(by_trace[trace_id])]
 
 
@@ -286,21 +354,6 @@ def _with_effective_identity(
             )
         )
     return tuple(projected)
-
-
-def _read_file(path: Path) -> Iterable[SpanRecord]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        try:
-            yield SpanRecord.model_validate_json(line)
-        except ValidationError:
-            # A torn final line from an interrupted write is not a span.
-            continue
 
 
 def _in_order(spans: Iterable[SpanRecord]) -> list[SpanRecord]:

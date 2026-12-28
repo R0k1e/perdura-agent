@@ -245,6 +245,43 @@ async def test_span_file_keeps_the_newest_traces_within_its_bound(
 
 
 @pytest.mark.asyncio
+async def test_retention_hides_old_traces_before_compacting_the_file(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "spans.jsonl"
+    provider = build_tracer_provider(CAPTURE_OFF, _capture(path, max_traces=10))
+    assert provider is not None
+    tracer = provider.get_tracer("capture-test")
+    for index in range(10):
+        with tracer.start_as_current_span(f"step-{index}"):
+            pass
+    provider.force_flush()
+    first = path.read_bytes()
+    oldest = (await SpanFileReader(path).list_recent_traces())[-1]
+    with tracer.start_as_current_span("step-10"):
+        pass
+    provider.shutdown()
+
+    reader = SpanFileReader(path)
+    assert reader.rotated
+    assert await reader.get_trace_spans(oldest.trace_id) == []
+    assert [span.root_name for span in await reader.list_recent_traces()] == [
+        f"step-{index}" for index in range(10, 0, -1)
+    ]
+    assert path.exists() and path.read_bytes().startswith(first)
+
+    restarted = build_tracer_provider(CAPTURE_OFF, _capture(path, max_traces=10))
+    assert restarted is not None
+    with restarted.get_tracer("capture-test").start_as_current_span("step-11"):
+        pass
+    restarted.shutdown()
+    assert [span.root_name for span in await reader.list_recent_traces()] == [
+        f"step-{index}" for index in range(11, 1, -1)
+    ]
+    assert len(reader.read_all()) == 10
+
+
+@pytest.mark.asyncio
 async def test_unknown_trace_id_reads_as_empty(tmp_path: Path) -> None:
     store = SpanFileReader(tmp_path / "spans.jsonl")
     assert await store.get_trace_spans("0" * 32) == []

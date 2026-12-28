@@ -164,10 +164,12 @@ instrumentation stays in place and feeds optional exports configured through
 the profile: an external OTLP collector (or the console exporter) and, while
 `trace_enabled` is on, the local span file `_instance/logs/spans.jsonl`
 (`perdura.infra.telemetry.span_file`). The span file holds one `SpanRecord` JSON
-object per line. The exporter keeps the newest `retention_max_traces` trace
-IDs by latest span start. Pruning removes every span of an evicted trace
-from both files. The compacted prefix is `spans.1.jsonl` and new spans append
-to `spans.jsonl`. The diagnostics bundle writes retained spans as
+object per line. Readers keep the newest `retention_max_traces` trace IDs by
+latest span start. Once the files exceed that count, `spans.retention` records
+the limit for readers outside the Host. New spans append to `spans.jsonl`.
+When the count exceeds the limit by more than a tenth, the exporter streams
+the retained traces into `spans.1.jsonl` and removes the active file. The
+diagnostics bundle writes retained spans as
 `spans.jsonl`; `perdura observe trace` and the Dashboard Traces view read the
 pair through `SpanFileReader`, which gives each span without its own
 Context or Run the identity of its trace root. Startup phase timings are also
