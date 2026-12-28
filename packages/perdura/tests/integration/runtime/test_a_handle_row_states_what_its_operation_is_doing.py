@@ -44,6 +44,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
+from perdura.abi.tool.shell_arguments import DEFAULT_SHELL_TIMEOUT_SECONDS
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId, OperationId
 
@@ -342,7 +343,7 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
     )
     assert records["quick"].outcome is OperationOutcome.SUCCEEDED
     assert records["slow"].outcome is OperationOutcome.SUCCEEDED
-    assert records["quick"].deadline_at is None
+    assert records["quick"].deadline_at is not None
     assert records["slow"].deadline_at is not None
 
     # A bound Handle is listed while its name is bound, through its ending and
@@ -381,6 +382,12 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
         probe = json_field(probes, key, context="handle row probes")
         for name, public_path in (("quick", "quick_job"), ("slow", "slow_job")):
             reported = json_field(probe, name, context=f"handle row probes.{key}")
+            expected = (
+                DEFAULT_SHELL_TIMEOUT_SECONDS
+                if name == "quick"
+                else _SLOW_TIMEOUT_SECONDS
+            )
+            assert reported["deadline_seconds"] == expected
             row = rows[f"probe-{key}"][public_path]
             # A present reference is not stated in the row.
             assert reported["reference"] == row.get("reference", "present"), (
