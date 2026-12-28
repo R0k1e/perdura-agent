@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import anyio
 import pytest
 from perdura.contracts.dashboard.backend import (
     RemoteAccessReason,
@@ -366,3 +367,33 @@ async def test_controller_refresh_reports_non_object_status_json() -> None:
             kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
         ),
     )
+
+
+@pytest.mark.anyio
+async def test_access_is_closed_although_the_page_leaves_during_the_status_read() -> (
+    None
+):
+    target = TailscaleFunnelTarget(port=8765)
+    is_open = True
+
+    async def command_runner(argv: tuple[str, ...]) -> tuple[int, str, str]:
+        nonlocal is_open
+        if argv == build_funnel_disable_argv(target):
+            is_open = False
+            return 0, "", ""
+        assert argv == ("tailscale", "funnel", "status", "--json")
+        request.cancel()
+        await anyio.lowlevel.checkpoint()
+        return 0, _status_json(8765) if is_open else '{"Web": {}}', ""
+
+    controller = TailscaleFunnelController(
+        target=target,
+        command_runner=command_runner,
+        origin_probe=_ready_origin,
+    )
+
+    with anyio.CancelScope() as request:
+        await controller.disable()
+
+    assert is_open is False
+    assert controller.state().enabled is False

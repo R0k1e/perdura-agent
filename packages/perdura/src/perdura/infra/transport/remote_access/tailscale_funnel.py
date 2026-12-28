@@ -547,12 +547,14 @@ class TailscaleFunnelController:
         return await self._refresh()
 
     async def disable(self) -> TailscaleFunnelState:
-        self._open_wanted = False
-        if self._target not in self._closing:
-            self._set_closing((*self._closing, self._target))
-        self._closing_asked.set()
-        async with self._observation_lock:
-            return await self._current()
+        # The request ends when its page closes; access must still be closed.
+        with anyio.CancelScope(shield=True):
+            self._open_wanted = False
+            if self._target not in self._closing:
+                self._set_closing((*self._closing, self._target))
+            self._closing_asked.set()
+            async with self._observation_lock:
+                return await self._current()
 
     async def _close(self) -> TailscaleFunnelState:
         """Close what is asked to be closed; it stays asked until confirmed."""
