@@ -23,6 +23,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.infra.coderun.code_residency import ContextCodeRuntimeFactory
 from perdura.infra.inbox.scheduler import ExecuteCodeRun, SettleCodeRunCallback
+from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
@@ -30,11 +31,65 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.primitive.identities import ContextId
 
 pytestmark = pytest.mark.anyio
 
 _MARKER = "written-by-cancelled-code"
 _WAIT = "import asyncio\nawait asyncio.sleep(3600)"
+
+
+async def test_cleanup_uses_the_configured_cancellation_allowance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "config.yml").write_text(
+        "runtime:\n  execution:\n    cancellation_escalation_seconds: 900\n"
+    )
+    turns = (
+        code_tool_turn(
+            "Wait for cancellation.",
+            """import asyncio
+try:
+    await me.dashboard.send("started")
+    await asyncio.Event().wait()
+finally:
+    await asyncio.sleep(12)
+    (me.agentdir / "cleaned").touch()""",
+            background=True,
+        ),
+        "Waiting.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, turns) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            server = host_server_state(host.app)
+            root = context_shared_root(tmp_path, ContextId(context))
+            await post_directed_message(host, context, "Start waiting")
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: bool(state.running_code)
+                and any(
+                    getattr(msg.content, "text", None) == "started"
+                    for msg in state.messages
+                ),
+                what="the code to enter its wait",
+            )
+            (claim,) = running.running_code
+            inference.enqueue_response(
+                code_tool_turn("Cancel.", "None", cancel=(str(claim.code_run_id),))
+            )
+            inference.enqueue_response("Cancelled.")
+            await post_directed_message(host, context, "Cancel the wait")
+            await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda state: any(
+                    item.claim == claim for item in state.code_run_ends
+                ),
+                what="the cancelled code to settle",
+            )
+            assert (root / "cleaned").is_file()
 
 
 async def test_the_model_cancels_the_code_run_it_names(

@@ -311,6 +311,11 @@ are excluded. A timeout adds no effect retry.
 Body-free log-advance subscriptions wake reconciliation and own no recovery
 cursor. There is no periodic state-polling loop.
 
+A cancelled CodeRun has `runtime.execution.cancellation_escalation_seconds`
+to finish its cleanup before the Host interrupts its process. Unless set,
+the allowance is the sum of the decision and operation budgets, five seconds
+of stop grace and the settlement budget.
+
 The first stop request assigns the existing complete cancellation escalation
 window to the execution subsystem's owned TaskGroup. Repeated or concurrent
 requests do not extend it. Expiry cancels the scheduler and the code host,

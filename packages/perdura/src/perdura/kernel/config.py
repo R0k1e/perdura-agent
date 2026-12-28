@@ -71,6 +71,11 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     settlement_timeout_seconds: float = Field(
         default=_DEFAULT_SETTLEMENT_TIMEOUT_SECONDS, gt=0, allow_inf_nan=False
     )
+    cancellation_escalation_seconds: float = Field(
+        default=370.0,
+        gt=0,
+        allow_inf_nan=False,
+    )
     # How many consecutive CodeRuns without new input, state change or new
     # observation stop their progress chain. The retained Step execution path
     # uses this same ceiling for its consecutive no-progress outcomes.
@@ -80,28 +85,25 @@ class ExecutionConfig(BaseModel, frozen=True, extra="forbid"):
     @model_validator(mode="before")
     @classmethod
     def _resolve_unstated_decision_phase_timeout(cls, data: object) -> object:
-        if not isinstance(data, dict) or "decision_phase_timeout_seconds" in data:
+        if not isinstance(data, dict):
             return data
         ceiling = data.get("runtime_operation_timeout_seconds")
         if not isinstance(ceiling, int | float):
             return data  # Let the field validator report the real problem.
-        return {**data, "decision_phase_timeout_seconds": ceiling}
-
-    @property
-    def cancellation_escalation_seconds(self) -> float:
-        """Past this a cancelling Task holds no legitimately running work.
-
-        CANCELLED-STEP-011: a decision and a compute phase run one after the
-        other, then the stop grace and the settlement budget, so raising a
-        ceiling cannot start hard-cancelling work that is merely slow.
-        """
-
-        return (
-            self.decision_phase_timeout_seconds
-            + self.runtime_operation_timeout_seconds
-            + _COMPUTE_STOP_GRACE_SECONDS
-            + self.settlement_timeout_seconds
+        decision = data.get("decision_phase_timeout_seconds", ceiling)
+        settlement = data.get(
+            "settlement_timeout_seconds", _DEFAULT_SETTLEMENT_TIMEOUT_SECONDS
         )
+        resolved = {**data, "decision_phase_timeout_seconds": decision}
+        if (
+            "cancellation_escalation_seconds" not in data
+            and isinstance(decision, int | float)
+            and isinstance(settlement, int | float)
+        ):
+            resolved["cancellation_escalation_seconds"] = (
+                decision + ceiling + _COMPUTE_STOP_GRACE_SECONDS + settlement
+            )
+        return resolved
 
 
 class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):

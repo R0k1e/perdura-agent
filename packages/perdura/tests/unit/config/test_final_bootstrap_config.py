@@ -594,13 +594,13 @@ def test_removed_keys_load_with_a_log_line_and_no_writeback(tmp_path: Path) -> N
         logger.remove(sink)
 
     assert config.runtime.execution.runtime_operation_timeout_seconds == 30
+    assert config.runtime.execution.cancellation_escalation_seconds == 900
     logged = "".join(messages)
     for name in (
         "strategy_kind",
         "provider_app_config",
         "runtime.syscall_limits",
         "runtime.security.step_timeout",
-        "runtime.execution.cancellation_escalation_seconds",
     ):
         assert name in logged
     assert path.read_bytes() == before
