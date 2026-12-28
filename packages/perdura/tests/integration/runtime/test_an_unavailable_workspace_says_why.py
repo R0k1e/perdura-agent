@@ -280,6 +280,14 @@ async def test_a_delegation_to_an_unavailable_workspace_stays_listed_with_its_ca
         _fail_opening(monkeypatch, workspace)
         async with open_lane_host(root) as host:
             (kept,) = await _delegations(host, request)
+            report = await host.http.get(
+                f"/api/v1/contexts/{personal}/completion",
+                params={"message_id": request},
+            )
+            assert report.status_code == 200, report.text
+            evidence = report.json()
+            assert evidence["missing_delegates"] == [workspace]
+            assert evidence["code_run_count"] == evidence["own_code_run_count"] > 0
     # Only the workspace knows the phase of a delegation Personal has seen no
     # end for; everything Personal recorded and the cause stay listed.
     assert kept == {

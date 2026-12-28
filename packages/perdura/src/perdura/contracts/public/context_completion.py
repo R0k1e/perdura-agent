@@ -60,13 +60,15 @@ class ContextCompletionView(BaseModel):
     """``stop`` is absent while the Context runs or waits for its own work.
 
     ``remaining`` names the triggers that hold nothing up: they have no end, or
-    wait for somebody else.
+    wait for somebody else. When ``missing_delegates`` names an unavailable
+    receiver, the totals cover only the work that could be read.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
     stop: ContextStop | None = None
+    missing_delegates: tuple[ContextId, ...] = ()
     own_usage: UsageMetrics = Field(default_factory=UsageMetrics)
     usage: UsageMetrics = Field(default_factory=UsageMetrics)
     model_calls: int = Field(default=0, ge=0)

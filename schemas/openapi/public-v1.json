@@ -2193,7 +2193,7 @@
       },
       "ContextCompletionView": {
         "additionalProperties": false,
-        "description": "``stop`` is absent while the Context runs or waits for its own work.\n\n``remaining`` names the triggers that hold nothing up: they have no end, or\nwait for somebody else.",
+        "description": "``stop`` is absent while the Context runs or waits for its own work.\n\n``remaining`` names the triggers that hold nothing up: they have no end, or\nwait for somebody else. When ``missing_delegates`` names an unavailable\nreceiver, the totals cover only the work that could be read.",
         "properties": {
           "active_duration_ms": {
             "default": 0,
@@ -2241,6 +2241,15 @@
                 "type": "null"
               }
             ]
+          },
+          "missing_delegates": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Missing Delegates",
+            "type": "array"
           },
           "model_calls": {
             "default": 0,

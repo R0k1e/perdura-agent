@@ -39,6 +39,7 @@ from perdura.app.application_boundary import (
     TimeoutBoundaryError,
     boundary_result,
 )
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_use_cases import ContextResultRuntime
 from perdura.app.file_diffs import captured_file_changes
@@ -79,6 +80,7 @@ from perdura.kernel.execution.agent_projection import interaction_request_headli
 from perdura.kernel.execution.usage import UsageTally
 from perdura.kernel.inbox.claims import find_input
 from perdura.kernel.inbox.next_inference import forgotten_work, next_inference
+from perdura.kernel.instance.context_provisioning import ContextGoneError
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -331,12 +333,18 @@ class ContextCompletionUseCases:
             )
         }
         pending = list(family[view.context_id].delegates)
+        missing: list[ContextId] = []
         for member, request in pending:
-            if member not in family:
+            if member in family or member in missing:
+                continue
+            try:
                 family[member] = await self._runtime.read(
                     call, member, partial(_evidence, message_id=request)
                 )
-                pending.extend(family[member].delegates)
+            except (ContextGoneError, ContextRuntimeUnavailableError):
+                missing.append(member)
+                continue
+            pending.extend(family[member].delegates)
         own = family[view.context_id]
         usage = UsageTally()
         observed_at = float(self._runtime.command_time())
@@ -356,6 +364,7 @@ class ContextCompletionUseCases:
         start, end = own.period.earliest_recorded_at, own.period.latest_recorded_at
         return view.model_copy(
             update={
+                "missing_delegates": tuple(missing),
                 "own_usage": own.usage.spend().usage,
                 "usage": spend.usage,
                 "model_calls": spend.model_calls,

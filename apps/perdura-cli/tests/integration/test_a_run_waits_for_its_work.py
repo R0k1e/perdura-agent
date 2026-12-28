@@ -51,6 +51,8 @@ from perdura.sdk import (
     InteractionIntent,
     MessageRequest,
     PublicContextControlRequest,
+    PublicWorkspaceArchiveRequest,
+    PublicWorkspaceDeleteRequest,
 )
 from perdura.sdk import IdempotencyKey as RemoteKey
 from returns.result import Success
@@ -540,9 +542,7 @@ async def test_a_paused_context_ends_the_run_before_its_end(
     assert (status, result["outcome"], result["answer"]) == (3, "paused", None)
 
 
-async def test_personal_reports_only_the_current_request_and_its_delegations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _ledger() -> DelegatedWorkInference:
     inference = DelegatedWorkInference(
         execute_python_turn(
             "Delegate.",
@@ -557,6 +557,54 @@ async def test_personal_reports_only_the_current_request_and_its_delegations(
         },
     )
     inference.answer_when("Keep the ledger", "Ready.")
+    return inference
+
+
+async def test_a_deleted_delegate_is_missing_from_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _host(tmp_path, monkeypatch, _ledger()) as (cli, sdk):
+        status, first = await cli.run("--in", "personal")
+        assert status == 0
+        personal = ContextId(str(first["context_id"]))
+        (workspace,) = (
+            ContextId(row.context_id)
+            for row in (await sdk.contexts.list()).unwrap().items
+            if row.layer == AgentRole.WORKSPACE
+        )
+        contexts = host_server_state(cli.app).services.runtime.contexts
+        assert await contexts.release(workspace)
+        rested = (await sdk.contexts.completion(personal)).unwrap()
+        assert rested.code_run_count == first["code_run_count"]
+        assert rested.changed_files
+        assert contexts.open_position(workspace) is None
+        lifecycle = (await sdk.workspaces.lifecycle(workspace)).unwrap()
+        archived = await sdk.workspaces.archive(
+            workspace,
+            PublicWorkspaceArchiveRequest(expected_revision=lifecycle.revision),
+            wait_for_archived=True,
+            idempotency_key=RemoteKey("archive-ledger"),
+        )
+        assert isinstance(archived, Success), archived
+        deleted = await sdk.workspaces.delete(
+            workspace,
+            PublicWorkspaceDeleteRequest(),
+            idempotency_key=RemoteKey("delete-ledger"),
+        )
+        assert isinstance(deleted, Success), deleted
+        report = (await sdk.contexts.completion(personal)).unwrap()
+        assert [delegate.root for delegate in report.missing_delegates] == [
+            workspace.root
+        ]
+        assert report.usage == report.own_usage
+        assert report.own_usage == rested.own_usage
+        assert report.code_run_count == rested.own_code_run_count
+
+
+async def test_personal_reports_only_the_current_request_and_its_delegations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inference = _ledger()
     async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
         status, first = await cli.run("--in", "personal")
         assert (status, first["answer"]) == (0, "Written.")

@@ -192,8 +192,10 @@ GET `/api/v1/contexts/{context_id}/completion` reports the stop and the work
 since `message_id`. A read without that parameter starts at the latest operator
 request, or at creation for a new Context. Each delegation starts the receiver's
 report at its request. The report gives the Context's own usage and settled
-CodeRun count and the recursive totals, counting each Context once. Retries
-are additional calls within a model request. Elapsed time spans the recorded
+CodeRun count and the recursive totals, counting each Context once. If a
+receiver is gone or unavailable, `missing_delegates` names it and the totals
+cover only readable work. Reading a resting receiver leaves it at rest.
+Retries are additional calls within a model request. Elapsed time spans the recorded
 work of the requesting Context. Active time adds the receipt time of each
 member. Changed files are the recorded Python writes. The summary is the
 Agent's latest text or caption on its operator Channel for that work.

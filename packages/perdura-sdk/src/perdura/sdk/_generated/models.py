@@ -656,6 +656,14 @@ class DurationMs(RootModel[float]):
     root: Annotated[float, Field(ge=0.0, title="Duration Ms")]
 
 
+class MissingDelegate(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1)]
+
+
 class Folder(RootModel[str]):
     model_config = ConfigDict(
         defer_build=True,
@@ -3153,7 +3161,8 @@ class ContextCompletionView(BaseModel):
     ``stop`` is absent while the Context runs or waits for its own work.
 
     ``remaining`` names the triggers that hold nothing up: they have no end, or
-    wait for somebody else.
+    wait for somebody else. When ``missing_delegates`` names an unavailable
+    receiver, the totals cover only the work that could be read.
     """
 
     model_config = ConfigDict(
@@ -3169,6 +3178,9 @@ class ContextCompletionView(BaseModel):
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
     duration_ms: Annotated[DurationMs | None, Field(title="Duration Ms")] = None
     error: ContextFailureView | None = None
+    missing_delegates: Annotated[
+        list[MissingDelegate], Field(title="Missing Delegates", validate_default=True)
+    ] = Field(default_factory=list)
     model_calls: Annotated[int, Field(ge=0, title="Model Calls")] = 0
     own_code_run_count: Annotated[int, Field(ge=0, title="Own Code Run Count")] = 0
     own_usage: UsageMetrics | None = None
