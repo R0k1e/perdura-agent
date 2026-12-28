@@ -11,6 +11,8 @@ from helpers.conversation_runs import (
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from helpers.raster_fixtures import TINY_PNG
+from perdura.kernel.context import code_run_commands
+from perdura.kernel.context.namespace_rows import NAMESPACE_INTERVAL
 
 pytestmark = pytest.mark.anyio
 
@@ -122,6 +124,32 @@ async def test_namespace_is_the_selected_settlement(
                 f"{base}/namespace", params={"code_run_id": "absent"}
             )
             assert missing.status_code == 404
+
+
+async def test_uncovered_namespace_leaves_code_and_output_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Put the first whole just outside the reader's window.
+    count = NAMESPACE_INTERVAL + 2
+    monkeypatch.setattr(code_run_commands, "NAMESPACE_INTERVAL", count)
+    script = [code_tool_turn("Count", f"x = {i}\nprint(x)") for i in range(count)]
+    async with scripted_inference(tmp_path, monkeypatch, (*script, "Done.")):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Count")
+            base = f"/ui-api/v1/contexts/{context}"
+            runs = (await host.http.get(f"{base}/code-runs")).json()["items"]
+            assert len(runs) == count
+            last = runs[-1]["code_run_id"]
+            detail = await host.http.get(f"{base}/code-runs/{last}")
+            namespace = await host.http.get(
+                f"{base}/namespace", params={"code_run_id": last}
+            )
+            assert namespace.status_code == 404
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["namespace_changes"] is None
+            assert detail.json()["code"] == f"x = {count - 1}\nprint(x)"
+            assert detail.json()["stdout"]["text"].strip() == str(count - 1)
 
 
 async def test_turn_explains_what_the_model_read(

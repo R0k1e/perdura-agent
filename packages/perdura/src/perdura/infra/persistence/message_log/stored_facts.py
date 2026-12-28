@@ -274,7 +274,7 @@ class StoredFacts:
             if len(changes) > 1 and change.checkpoint is not None:
                 break
         if len(changes) > NAMESPACE_INTERVAL and changes[-1][1].checkpoint is None:
-            raise LookupError("No retained namespace checkpoint covers this CodeRun")
+            return ()
         return tuple(reversed(changes))
 
     def prompt_sections(

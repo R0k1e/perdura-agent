@@ -113,6 +113,7 @@ export const workbench = {
     change: "Changes to {path}",
   },
   namespace: {
+    notKept: "The variables for this execution were not kept.",
     gone: "This namespace entry is no longer available.",
     heading: "What its code holds now",
     empty: "Its code holds no variables, functions or Handles.",

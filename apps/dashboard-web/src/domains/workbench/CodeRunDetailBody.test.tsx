@@ -153,6 +153,13 @@ describe("CodeRunDetailBody", () => {
   });
 
   describe("changes", () => {
+    it("reports unavailable variables when the settlement kept only counts", async () => {
+      const detail = recordedCodeRunDetail({ namespace_change_counts: { variables: 1, handles: 0, functions: 0 } });
+      await render({ pane: "changes", detail });
+      expect(host.textContent).toContain("The variables for this execution were not kept.");
+      expect(host.textContent).not.toContain(t("workbench.codeRun.noChanges"));
+    });
+
     it("shows the previous and current values, omitted names and expandable Handle details", async () => {
       const detail = DashboardCodeRunDetailView.parse({ ...recordedCodeRunDetail(), namespace_changes: {
         variables: [{ name: "price", type_label: "int", kind: "changed", previous: "42", current: "57" }],

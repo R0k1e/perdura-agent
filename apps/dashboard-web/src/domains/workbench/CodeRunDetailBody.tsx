@@ -208,7 +208,8 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
   const unsettled = detail !== null && detail.code_run.settled_at === null;
   const changes = detail?.namespace_changes;
   const count = transitions.length + (changes == null ? 0 : changes.variables.length + changes.handles.length + changes.omitted);
-  const nothingChanged = count === 0 && files !== undefined && files.touched_file_count === 0 && files.changes.length === 0;
+  const variablesMissing = changes == null && detail?.code_run.namespace_change_counts != null;
+  const nothingChanged = !variablesMissing && count === 0 && files !== undefined && files.touched_file_count === 0 && files.changes.length === 0;
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
     const index = nextTabIndex(event.key, TABS.findIndex((tab) => tab.key === pane), TABS.length, "horizontal");
@@ -239,6 +240,7 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
         <div aria-label={TABS.find((tab) => tab.key === pane)?.label()} className="code-run-detail-pane" role="tabpanel">
           {detail === null ? (detailQuery.isLoading ? <ReadState connectionId={connectionId} read={detailQuery} /> : null) : pane === "output" ? <CodeRunOutputPane detail={detail} /> : pane === "changes" ? (
             <Grid as="section" columns="single" gap="normal">
+              {variablesMissing ? <Text as="p" role="supporting">{t("workbench.namespace.notKept")}</Text> : null}
               {changes == null ? null : <NamespaceChanges changes={changes} />}
               <WorkTransitions goal={workItemGoal} onOpen={onOpenWorkItem} transitions={transitions} />
               <ReadState connectionId={connectionId} read={filesQuery} />

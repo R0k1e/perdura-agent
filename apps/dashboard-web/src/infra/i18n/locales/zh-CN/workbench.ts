@@ -114,6 +114,7 @@ export const zhCNWorkbench = {
     change: "{path} 的改动",
   },
   namespace: {
+    notKept: "这次执行的变量未保留。",
     gone: "此命名空间条目已不可用。",
     heading: "代码当前持有的内容",
     empty: "代码没有持有任何变量、函数或 Handle。",
