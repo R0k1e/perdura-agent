@@ -1457,17 +1457,18 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
         )
         for subscription_id, (source, filesystem_source) in sources.items()
     ]
-    commands += [
-        (
-            FIRE_EVENT_TIMER,
-            FireEventTimer(
+
+    def fire(ordinal: int) -> Command:
+        return Command(
+            command_id=CommandId(f"timer-{ordinal}"),
+            name=FIRE_EVENT_TIMER,
+            data=FireEventTimer(
                 schedule_id=derive_event_schedule_id(timer, FireOrdinal(ordinal)),
                 fired_at=OccurredAt(begun + 60 * ordinal),
                 event_message_id=MessageId(f"fired-{ordinal}"),
             ),
         )
-        for ordinal in (1, 2)
-    ]
+
     commands.append(
         (
             RECORD_EXTERNAL_EVENT_FIRE,
@@ -1490,6 +1491,7 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
                 Command(command_id=CommandId(f"event-{number}"), name=name, data=data),
                 deadline=create_local_deadline(2),
             )
+        await contexts.submit(_OWNER, fire(1), deadline=create_local_deadline(2))
         async with build_native_scheduler(
             contexts,
             tmp_path,
@@ -1497,6 +1499,8 @@ async def test_an_interrupted_action_names_the_event_it_was_for(tmp_path: Path) 
             code_runtime_factory=refuse,
         ) as supervisor:
             await supervisor.start(_OWNER)
+            await _settled(contexts, 2)
+            await contexts.submit(_OWNER, fire(2), deadline=create_local_deadline(2))
             settled = (await _settled(contexts, 3)).settled
     assert {item.outcome for item in settled} == {CodeRunOutcome.INTERRUPTED}
     told = [
