@@ -19,6 +19,7 @@ import { ContextQueryView, SourceUnavailable } from "./ContextQueryView";
 import type { ReceiptTarget } from "./receiptStore";
 import { ReceiptDialog } from "./ReceiptDialog";
 import { WorkSubmissionDialog } from "./WorkCollectionRoutes";
+import { ContextNamespacePanel } from "@/domains/workbench/ContextNamespace";
 import { ContextWorkItemDetail } from "@/domains/workbench/ContextWorkItemDetail";
 import { ContextExportAccess } from "@/domains/resources/ContextExportAccess";
 
@@ -29,6 +30,9 @@ export function ContextDetailLayer({ target, focus, onNavigate, onClose, headerA
   const { commitWorkspaceSnapshot, focusContext, goBack, hasReturnableFocus, snapshotFromWorkspace } = useWorkspaceNavigation();
   const close = onClose ?? (() => { if (hasReturnableFocus()) goBack(); else focusContext(null, "replace"); });
   if (!hasContextDetailOverlay(target, focus)) return null;
+  if (focus?.kind === "code_run" && focus.binding !== undefined) {
+    return <NamespaceDetail target={target} focus={focus} onNavigate={onNavigate} onClose={close} headerActions={headerActions} />;
+  }
   if (focus?.kind === "code_run") {
     // Moving to another CodeRun replaces where the dialog points rather than adding history, so
     // one close leaves the dialog however many CodeRuns were read in it.
@@ -49,6 +53,19 @@ export function ContextDetailLayer({ target, focus, onNavigate, onClose, headerA
   return null;
 }
 
+function NamespaceDetail({ target, focus, onNavigate, onClose, headerActions }: {
+  target: ContextTarget;
+  focus: Extract<ContextFocus, { kind: "code_run" }>;
+  onNavigate: Navigate;
+  onClose: () => void;
+  headerActions?: ReactNode;
+}) {
+  const { api } = useConnectionApi(target.connectionId);
+  return <AppDialog open headerActions={headerActions} onClose={onClose} title={focus.binding?.publicPath ?? focus.codeRunId} heightTier="document" peek>
+    {api === null ? <SourceUnavailable /> : <ContextNamespacePanel api={api} target={target} codeRunId={focus.codeRunId} binding={focus.binding} onNavigate={onNavigate} embedded />}
+  </AppDialog>;
+}
+
 function ContextReceiptPreview({ target, onClose, onNavigate }: { target: ReceiptTarget; onClose: () => void; onNavigate: Navigate }) {
   const { api } = useConnectionApi(target.connectionId);
   return <ReceiptDialog api={api} target={target} onClose={onClose} onNavigate={onNavigate} />;
@@ -62,4 +79,3 @@ function ContextResource({ target, resourceId, headerActions, onClose }: { targe
     {api === null ? <SourceUnavailable /> : <><ContextQueryView connectionId={target.connectionId} query={query}>{(blob) => <FileBlobContent key={resourceId} blob={blob} path={resourceId} />}</ContextQueryView><ContextExportAccess target={target} resourceId={resourceId} /></>}
   </AppDialog>;
 }
-

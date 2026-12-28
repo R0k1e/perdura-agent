@@ -95,6 +95,9 @@ Channels, messages, reply threads, files, directories, or Memory concepts.
 Files retain the declared root, optional mount name, and path. Conversation
 focus retains ChannelId separately from MessageId. Handle and Variable focus
 also retains the exact CodeRun settlement whose namespace snapshot it reads.
+Saved Step identities address their converted CodeRuns. A saved Handle or
+Variable opens that settlement's binding by public path or reports it
+unavailable. A saved Steps filter selects CodeRuns.
 
 `readContextFocus` validates the discriminated value. Memory index and concept focus require a
 live Context. The index has its own typed focus; an empty concept path is not

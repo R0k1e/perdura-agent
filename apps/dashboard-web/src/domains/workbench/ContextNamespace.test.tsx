@@ -91,6 +91,22 @@ const FIXTURE: DashboardNamespaceViewOutput = {
 };
 
 describe("NamespaceContent", () => {
+  it("opens the exact binding and reports a missing one", async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const open = vi.fn();
+    await act(async () => root.render(<NamespaceContent namespace={FIXTURE} onOpen={open} binding={{ kind: "variable", publicPath: "summary" }} />));
+    expect(container.querySelector("details")?.open).toBe(true);
+    expect(container.textContent).toContain("'ready'");
+    await act(async () => root.render(<NamespaceContent namespace={FIXTURE} onOpen={open} binding={{ kind: "handle", publicPath: "proc" }} />));
+    expect(container.querySelector("details")?.open).toBe(true);
+    expect(container.textContent).toContain("o_proc01");
+    await act(async () => root.render(<NamespaceContent namespace={FIXTURE} onOpen={open} binding={{ kind: "variable", publicPath: "missing" }} />));
+    expect(container.textContent).toContain(t("workbench.namespace.gone"));
+    await act(async () => root.unmount());
+  });
+
   it("shows variable size, share, oversized, saved/unsaved state, masked secret, and open Handles with state chips and since", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");

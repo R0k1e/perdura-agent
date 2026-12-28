@@ -3,6 +3,25 @@ import { describe, expect, it } from "vitest";
 import { buildWorkspaceSearch, readWorkspaceHistoryState, readWorkspaceUrlSnapshot, writeWorkspaceUrl } from "./workspaceUrlState";
 
 describe("product URL boundary", () => {
+  it("opens a saved Step and preserves its history selection", () => {
+    const item = { kind: "step", stepId: "s-old", returnTo: { filter: "steps", range: "week", workItemId: null, eventId: null } };
+    const selected = readWorkspaceUrlSnapshot(`?center=work&connection=remote&context=owner&run=old&page=records&item=${encodeURIComponent(JSON.stringify(item))}`);
+    expect(selected.contextFocus).toEqual({ kind: "code_run", codeRunId: "s-old", returnTo: { ...item.returnTo, filter: "code_runs" } });
+    expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selected))).toEqual(selected);
+  });
+
+  it.each(["variable", "handle"])("keeps the original settlement and path of a saved %s", (kind) => {
+    const preview = { target: { connectionId: "remote", contextId: "owner", runId: "run-old" }, focus: { kind, stepId: "s-old", publicPath: "stock[2]" } };
+    const selected = readWorkspaceUrlSnapshot(`?preview=${encodeURIComponent(JSON.stringify(preview))}`);
+    expect(selected.preview?.focus).toEqual({ kind: "code_run", codeRunId: "s-old", binding: { kind, publicPath: "stock[2]" } });
+    expect(readWorkspaceUrlSnapshot(buildWorkspaceSearch(selected))).toEqual(selected);
+  });
+
+  it("opens the Steps filter on the CodeRuns of the saved range", () => {
+    const item = { kind: "history", filter: "steps", range: "month", workItemId: null, eventId: null };
+    const selected = readWorkspaceUrlSnapshot(`?center=history&item=${encodeURIComponent(JSON.stringify(item))}`);
+    expect(selected.contextFocus).toEqual({ ...item, filter: "code_runs" });
+  });
   it("keeps preview ownership separate from a global or searched body and refuses body-page preview targets", () => {
     const preview = { target: { connectionId: "remote", contextId: "artifact-owner", inferenceId: null }, focus: { kind: "submission", submissionId: "report" } };
     const selection = readWorkspaceUrlSnapshot(`?center=results&search=1&q=report&preview=${encodeURIComponent(JSON.stringify(preview))}`);

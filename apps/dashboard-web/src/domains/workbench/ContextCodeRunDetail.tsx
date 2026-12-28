@@ -1,3 +1,5 @@
+import { ApiError } from "@/infra/platform/apiError";
+import { t } from "@/infra/i18n/t";
 import { useState } from "react";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
@@ -25,6 +27,7 @@ export function ContextCodeRunDetail({ target, codeRunId, inferenceName = null, 
   // A WorkItem is named by its goal, which the Context's current work carries.
   const work = useContextProgressQuery(api, pane === "changes" ? target : null);
   if (api === null) return <SourceUnavailable />;
+  if (detail.error instanceof ApiError && detail.error.status === 404) return <p role="status">{t("workbench.codeRun.gone")}</p>;
   return <CodeRunDetailBody
     connectionId={target.connectionId}
     detailQuery={detail}

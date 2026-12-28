@@ -14,6 +14,7 @@ export const zhCNWorkbench = {
     earlier: "加载更早的请求",
   },
   codeRun: {
+    gone: "此代码运行已不可用。",
     heading: "代码运行",
     previous: "上一次代码运行",
     next: "下一次代码运行",
@@ -113,6 +114,7 @@ export const zhCNWorkbench = {
     change: "{path} 的改动",
   },
   namespace: {
+    gone: "此命名空间条目已不可用。",
     heading: "代码当前持有的内容",
     empty: "代码没有持有任何变量、函数或 Handle。",
     variables: "变量",

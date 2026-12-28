@@ -1,4 +1,4 @@
-import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
+import type { ContextFocus, ContextPage, ContextTarget, NamespaceBinding } from "@/app/contextTarget";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { ContextQueryView } from "@/domains/personal/ContextQueryView";
 import type {
@@ -17,6 +17,7 @@ import { RecordedOutput } from "@/primitives/RecordedOutput";
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 import { ProductSection } from "@/shell/ProductPage";
+import { ApiError } from "@/infra/platform/apiError";
 import { useContextNamespace } from "./codeRunQueries";
 import { HandleStateChips } from "./HandleStateChips";
 
@@ -138,11 +139,13 @@ function VariableRow({
   variable,
   totalBytes,
   oversizedThreshold,
+  expanded = false,
   onOpen,
 }: {
   variable: DashboardNamespaceVariableViewOutput;
   totalBytes: number;
   oversizedThreshold: number;
+  expanded?: boolean;
   onOpen: OpenCodeRun;
 }) {
   const share = variableSharePercent(variable.estimated_bytes, totalBytes);
@@ -150,6 +153,7 @@ function VariableRow({
   return (
     <DisclosurePanel
       className="namespace-entry"
+      defaultOpen={expanded}
       summary={
         <Grid columns="single" gap="tight" className="namespace-entry-summary">
           <Cluster align="baseline" gap="normal" className="namespace-entry-head">
@@ -196,7 +200,7 @@ function VariableRow({
   );
 }
 
-function HandleRow({ handle }: { handle: DashboardNamespaceHandleViewOutput }) {
+function HandleRow({ handle, expanded = false }: { handle: DashboardNamespaceHandleViewOutput; expanded?: boolean }) {
   const subject = handleSubject(handle);
   const sinceText =
     handle.since == null
@@ -208,6 +212,7 @@ function HandleRow({ handle }: { handle: DashboardNamespaceHandleViewOutput }) {
   return (
     <DisclosurePanel
       className="namespace-entry"
+      defaultOpen={expanded}
       summary={
         <Grid columns="single" gap="tight" className="namespace-entry-summary">
           <Cluster align="baseline" gap="normal" className="namespace-entry-head">
@@ -291,12 +296,25 @@ function NamespaceEntry({
 
 export function NamespaceContent({
   namespace,
+  binding,
   onOpen,
 }: {
   namespace: DashboardNamespaceViewOutput;
+  binding?: NamespaceBinding;
   onOpen: OpenCodeRun;
 }) {
   const { variables, functions, handles, removed } = namespace;
+  if (binding !== undefined) {
+    const matches = (item: { name: string }) => item.name === binding.publicPath;
+    if (binding.kind === "variable") {
+      const variable = variables.find(matches);
+      if (variable !== undefined) return <VariableRow expanded variable={variable} totalBytes={namespace.total_bytes} oversizedThreshold={namespace.oversized_resident_bytes} onOpen={onOpen} />;
+    } else {
+      const handle = handles.find(matches);
+      if (handle !== undefined) return <HandleRow expanded handle={handle} />;
+    }
+    return <Text role="supporting">{t("workbench.namespace.gone")}</Text>;
+  }
   if (variables.length + functions.length + handles.length + removed.length === 0) {
     return (
       <Text as="p" role="supporting">
@@ -387,6 +405,7 @@ export function ContextNamespacePanel({
   embedded = false,
   quietEmpty = false,
   codeRunId,
+  binding,
 }: {
   api: ApiClient | null;
   target: ContextTarget;
@@ -394,6 +413,7 @@ export function ContextNamespacePanel({
   embedded?: boolean;
   quietEmpty?: boolean;
   codeRunId?: string;
+  binding?: NamespaceBinding;
 }) {
   const query = useContextNamespace(api, target, codeRunId);
   const open: OpenCodeRun = (ref) =>
@@ -403,6 +423,7 @@ export function ContextNamespacePanel({
       { kind: "code_run", codeRunId: ref.code_run_id },
     );
 
+  if (query.error instanceof ApiError && query.error.status === 404 && codeRunId !== undefined) return <Text role="supporting">{t("workbench.namespace.gone")}</Text>;
   if (quietEmpty) {
     if (query.status !== "success") return null;
     const { variables, functions, handles } = query.data;
@@ -411,7 +432,7 @@ export function ContextNamespacePanel({
 
   const content = (
     <ContextQueryView connectionId={target.connectionId} query={query}>
-      {(namespace) => <NamespaceContent namespace={namespace} onOpen={open} />}
+      {(namespace) => <NamespaceContent namespace={namespace} binding={binding} onOpen={open} />}
     </ContextQueryView>
   );
   if (embedded) return content;

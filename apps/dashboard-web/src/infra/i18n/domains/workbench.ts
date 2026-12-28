@@ -13,6 +13,7 @@ export const workbench = {
     earlier: "Load earlier requests",
   },
   codeRun: {
+    gone: "This CodeRun is no longer available.",
     heading: "Code run",
     previous: "Previous code run",
     next: "Next code run",
@@ -112,6 +113,7 @@ export const workbench = {
     change: "Changes to {path}",
   },
   namespace: {
+    gone: "This namespace entry is no longer available.",
     heading: "What its code holds now",
     empty: "Its code holds no variables, functions or Handles.",
     variables: "Variables",

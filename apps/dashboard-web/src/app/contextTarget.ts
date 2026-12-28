@@ -16,7 +16,7 @@ const CONTEXT_PAGES: readonly ContextPage[] = ["progress", "applications", "conv
 export const HISTORY_RANGES = ["today", "week", "month", "all"] as const;
 
 const historySelectionShape = {
-  filter: z.enum(["all", "work", "plan", "code_runs", "events", "results", "decisions", "replies", "inferences"]),
+  filter: z.preprocess(value => value === "steps" ? "code_runs" : value, z.enum(["all", "work", "plan", "code_runs", "events", "results", "decisions", "replies", "inferences"])),
   range: z.enum(HISTORY_RANGES),
   // Inclusive local days; a workspace's Activity reads these instead of a named range.
   dates: z.object({ from: z.string().min(1), through: z.string().min(1) }).nullable().optional(),
@@ -31,13 +31,16 @@ const historySelectionSchema = z.object(historySelectionShape).refine((selection
 
 export type WorkHistorySelection = z.infer<typeof historySelectionSchema>;
 
+const bindingSchema = z.object({ kind: z.enum(["variable", "handle"]), publicPath: z.string().min(1) });
+export type NamespaceBinding = z.infer<typeof bindingSchema>;
+
 const contextFocusSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("history"), ...historySelectionShape }),
   z.object({ kind: z.literal("memory_index") }),
   z.object({ kind: z.literal("memory"), path: z.string().min(1) }),
   z.object({ kind: z.literal("event"), eventId: z.string().min(1), activityId: z.string().nullable() }),
   z.object({ kind: z.literal("inference") }),
-  z.object({ kind: z.literal("code_run"), codeRunId: z.string().min(1), returnTo: historySelectionSchema.optional() }),
+  z.object({ kind: z.literal("code_run"), codeRunId: z.string().min(1), binding: bindingSchema.optional(), returnTo: historySelectionSchema.optional() }),
   z.object({ kind: z.literal("receipt"), workItemId: z.string().min(1) }),
   z.object({ kind: z.literal("submission"), submissionId: z.string().min(1) }),
   z.object({ kind: z.literal("resource"), resourceId: z.string().min(1) }),
@@ -90,6 +93,13 @@ export function readContextFocus(raw: string | null, target: ContextTarget | nul
   try {
     const value: unknown = JSON.parse(raw);
     let normalized = typeof value === "object" && value !== null && "kind" in value && value.kind === "run" ? { ...value, kind: "inference" } : value;
+    if (typeof normalized === "object" && normalized !== null && "kind" in normalized && "stepId" in normalized) {
+      if (normalized.kind === "step") {
+        normalized = { ...normalized, kind: "code_run", codeRunId: normalized.stepId };
+      } else if (normalized.kind === "variable" || normalized.kind === "handle") {
+        normalized = { kind: "code_run", codeRunId: normalized.stepId, binding: normalized };
+      }
+    }
     if (typeof normalized === "object" && normalized !== null && "kind" in normalized && normalized.kind === "history" && "recordKey" in normalized && typeof normalized.recordKey === "string" && normalized.recordKey.startsWith("run:")) {
       normalized = { ...normalized, recordKey: `inference:${normalized.recordKey.slice(4)}` };
     }
@@ -111,4 +121,3 @@ export function normalizeContextPage(value: string | null): ContextPage {
 export function canonicalContextPage(page: ContextPage, focus: ContextFocus | null): ContextPage {
   return page === "records" && focus?.kind === "event" && focus.activityId === null ? "triggers" : page;
 }
-
