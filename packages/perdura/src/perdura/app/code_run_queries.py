@@ -351,7 +351,6 @@ class CodeRunQueries:
                 return request_view(
                     positioned,
                     inference_id=inference_public_id(admission.origin),
-                    rows=rows,
                 )
 
             return await self._port.read(call, context_id, view)

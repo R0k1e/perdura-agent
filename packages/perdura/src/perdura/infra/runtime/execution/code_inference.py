@@ -78,6 +78,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import (
+    ContextEntry,
     PromptChange,
     PromptRoom,
     PromptSending,
@@ -173,7 +174,7 @@ class RegistryCodeInference:
         model_id: str,
         snapshot: AgentPromptSnapshot,
         facts: InferenceFacts | None = None,
-        input_ids: tuple[MessageId, ...] = (),
+        inputs: tuple[tuple[MessageId, ContextEntry], ...] = (),
         inference_id: OperationId,
         goal_revision: int,
         deadline: Callable[[], LocalDeadline],
@@ -296,7 +297,7 @@ class RegistryCodeInference:
                         sending=sending,
                         snapshot=snapshot,
                         facts=facts,
-                        input_ids=input_ids,
+                        inputs=inputs,
                         prefix=options.get("prompt_cache_directive"),
                         inline=inline,
                         full=full,

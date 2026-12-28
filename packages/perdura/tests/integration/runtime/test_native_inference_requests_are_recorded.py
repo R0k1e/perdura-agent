@@ -484,6 +484,9 @@ async def test_a_secret_in_a_request_is_masked_in_its_record(
             recorded = json.dumps(request)
             assert "The key is <secret:agent-input> today" in recorded
             assert SCRIPTED_PROVIDER_API_KEY not in recorded
+            (input_record,) = request["inputs"]
+            assert "The key is <secret:agent-input> today" in input_record["text"]
+            assert input_record["message_id"] in input_record["text"]
     assert not any(
         SCRIPTED_PROVIDER_API_KEY in section
         for section in _stored_sections(tmp_path, context)

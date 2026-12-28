@@ -52,6 +52,10 @@ class PromptParts(BaseModel):
 
     sections: tuple[tuple[str, int], ...]
     input_ids: tuple[MessageId, ...]
+    # Message number and bounds in the masked text, in input order.
+    input_spans: tuple[tuple[int, int, int], ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     current_message: int
     guides: tuple[tuple[int, int], ...]
     memory_hits: tuple[tuple[int, int], ...]

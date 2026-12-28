@@ -291,6 +291,7 @@ class RenderedInference:
     snapshot: AgentPromptSnapshot
     sending: PromptSending
     steps_left: int
+    inputs: tuple[tuple[MessageId, ContextEntry], ...]
     # Tail entries.
     omitted: tuple[str, ...] = ()
 
@@ -1128,6 +1129,7 @@ def render_inference_prompt(
             block=block,
         ),
         steps_left=max(0, observation_window_ceiling - len(steps)),
+        inputs=tuple(named.entries.items()),
         omitted=omitted,
     )
 

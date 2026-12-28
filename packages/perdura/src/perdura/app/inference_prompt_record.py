@@ -12,6 +12,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.provider import LLMMessage, PromptCacheDirective
 from perdura.app.code_run_submission import CodeSubmissionWriter
 from perdura.kernel.context.context_sections import (
+    ContextEntry,
     PromptChange,
     PromptRoom,
     PromptSending,
@@ -111,7 +112,7 @@ def _parts(
     facts: InferenceFacts | None,
     sending: PromptSending | None,
     prefix: object,
-    input_ids: tuple[MessageId, ...],
+    inputs: tuple[tuple[MessageId, ContextEntry], ...],
     secrets: Mapping[str, str],
 ) -> PromptParts | None:
     segments = snapshot.context_segments
@@ -146,9 +147,21 @@ def _parts(
                 end = start
         return tuple(reversed(ranges))
 
+    # Locate each named entry in the masked request. A message left out of
+    # the request has no text to show here.
+    contents = tuple(_text(message["content"]) for message in messages[2 : current + 1])
+    shown = []
+    for identity, entry in inputs:
+        masked = str(_masked(entry.text, secrets))
+        for index, content in enumerate(contents, start=2):
+            start = content.find(masked)
+            if start >= 0:
+                shown.append((identity, index, start, start + len(masked)))
+                break
     return PromptParts(
         sections=tuple(sections.items()),
-        input_ids=input_ids,
+        input_ids=tuple(item[0] for item in shown),
+        input_spans=tuple(item[1:] for item in shown),
         current_message=current,
         guides=spans(facts.guides) if facts is not None else (),
         memory_hits=spans(tuple(render_memory_lines(facts.recalled)[1:]))
@@ -175,7 +188,7 @@ async def record_inference_prompt(
     room: PromptRoom | None,
     snapshot: AgentPromptSnapshot,
     facts: InferenceFacts | None,
-    input_ids: tuple[MessageId, ...],
+    inputs: tuple[tuple[MessageId, ContextEntry], ...],
     prefix: object,
     tools: Sequence[Mapping[str, object]] = (),
     sending: PromptSending | None = None,
@@ -230,7 +243,7 @@ async def record_inference_prompt(
                         facts,
                         sending,
                         prefix,
-                        input_ids,
+                        inputs,
                         secret_values,
                     ),
                     tools=offered,

@@ -352,11 +352,7 @@ class ContextCodeInferenceExecutor:
                     model_id=model_id,
                     snapshot=rendered.snapshot,
                     facts=facts,
-                    input_ids=tuple(
-                        dict.fromkeys(
-                            (asked.work_input, *admission.additional_input_ids)
-                        )
-                    ),
+                    inputs=rendered.inputs,
                     sending=rendered.sending,
                     steps_left=rendered.steps_left,
                     inference_id=origin.operation_id,
