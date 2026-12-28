@@ -383,3 +383,29 @@ pass""",
     call = "await show(notes, offset=3, limit=15000)"
     assert call in json.dumps(deferred)
     assert call in json.dumps(second["shown"])
+
+
+async def test_discarded_tool_results_carry_the_authored_gist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Start the commands.",
+            """session = await shell.new_session()
+await session.spawn(["printf", "alpha"])
+await session.spawn(["printf", "beta"])
+pass""",
+        ),
+        code_tool_turn("Check the history.", "await session.history()\npass"),
+        "Read.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            await converse(
+                host, await permitted_workspace_context(host), "Check the history"
+            )
+    result = _tool_result(inference.received_payloads[2])
+    assert isinstance(result["gists"], list)
+    (history,) = [op for op in result["gists"] if op["name"].endswith(".history")]
+    assert history["gist"]["items"] == 2
+    assert history["gist"]["last"]["command"] == ["printf", "beta"]

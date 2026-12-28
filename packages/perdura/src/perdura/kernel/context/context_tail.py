@@ -10,6 +10,8 @@ raw records: every input is the committed message or the current state.
 
 from __future__ import annotations
 
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
+from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import (
     ENDED_WITH_ITS_CODE,
     CodeRunSettlement,
@@ -21,8 +23,12 @@ from perdura.kernel.context.context_sections import (
     ContextSections,
     context_entry_id,
 )
-from perdura.kernel.context.entry_text import entry_showing
+from perdura.kernel.context.entry_text import entry_showing, read_whole
+from perdura.kernel.context.rows import CODE_RUN_RECORD, OPERATION
 from perdura.kernel.execution.workspace_changes import render_workspace_changes
+from perdura.kernel.messaging.rows import RowReader
+from perdura.primitive.json import canonical_json
+from perdura.primitive.text import MAILBOX_ITEM_TEXT_CHAR_LIMIT, Keep, fold_text
 
 MESSAGE_KIND = "message"
 THOUGHT_KIND = "thought"
@@ -51,7 +57,43 @@ def settlement_extra_detail(settlement: CodeRunSettlement) -> str | None:
     return settlement.detail
 
 
-def settlement_text(settlement: CodeRunSettlement) -> str:
+def tool_gists(
+    rows: RowReader, settlement: CodeRunSettlement
+) -> tuple[JsonObject, ...]:
+    """Read the tool's report once per invocation. A shown page has its own display."""
+    record = rows.get(CODE_RUN_RECORD, str(settlement.claim.code_run_id))
+    calls = rows.where(OPERATION, "claim", str(settlement.claim.claim_id))
+    shown = (
+        {item.operation_id for item in record.shown} if record is not None else set()
+    )
+    shown_calls = {
+        op.request.invocation_key for op in calls if op.operation_id in shown
+    }
+    gists: list[JsonObject] = []
+    for op in calls:
+        if (
+            op.request.name != TOOL_OUTCOME_SYSCALL
+            or op.request.invocation_key in shown_calls
+            or op.result is None
+            or op.result.value is None
+        ):
+            continue
+        value = op.result.value
+        text = canonical_json(value)
+        if len(text) > MAILBOX_ITEM_TEXT_CHAR_LIMIT:
+            value = fold_text(
+                text,
+                limit=MAILBOX_ITEM_TEXT_CHAR_LIMIT,
+                keep=Keep.BOTH,
+                where=read_whole(op.operation_id),
+            ).text
+        gists.append({"name": op.request.tool_name, "gist": value})
+    return tuple(gists)
+
+
+def settlement_text(
+    settlement: CodeRunSettlement, gists: tuple[JsonObject, ...] = ()
+) -> str:
     lines = [f"{settlement.claim.code_run_id} {settlement.outcome.value}"]
     if settlement.value_excerpt is not None:
         value = settlement.value_excerpt
@@ -75,6 +117,7 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
             else operation.ending
         )
         lines.append(f"operation {operation.name}: {outcome}")
+    lines.extend(canonical_json(gist) for gist in gists)
     if settlement.workspace_changes is not None:
         lines.append(
             "changed while this code ran: "
@@ -85,11 +128,13 @@ def settlement_text(settlement: CodeRunSettlement) -> str:
     return "\n".join(lines)
 
 
-def settlement_entry(settlement: CodeRunSettlement) -> ContextEntry:
+def settlement_entry(
+    settlement: CodeRunSettlement, gists: tuple[JsonObject, ...] = ()
+) -> ContextEntry:
     return entry_showing(
         fact_entry_id(SETTLEMENT_KIND, str(settlement.claim.code_run_id)),
         SETTLEMENT_KIND,
-        settlement_text(settlement),
+        settlement_text(settlement, gists),
         sources=(str(settlement.claim.code_run_id),),
     )
 

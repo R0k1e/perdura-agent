@@ -87,6 +87,7 @@ from perdura.kernel.context.context_tail import (
     CODE_KIND,
     fact_entry_id,
     settlement_entry,
+    tool_gists,
 )
 from perdura.kernel.context.events.firing_rows import (
     firing_chain,
@@ -332,7 +333,7 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     release_inputs(tx, fact.unread_answers)
     shown = tx.get(SECTION_ENTRY, fact_entry_id(CODE_KIND, str(submission.code_run_id)))
     if fact.wakes or (shown is not None and shown.segment is ContextSegment.TAIL):
-        append_to_tail(tx, settlement_entry(fact))
+        append_to_tail(tx, settlement_entry(fact, tool_gists(tx, fact)))
         if not fact.claimed_inline:
             for entry in shown_entries(tx, fact):
                 append_to_tail(tx, entry)

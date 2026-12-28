@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 from typing import Protocol
 
 import anyio
@@ -41,7 +42,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
 )
-from perdura.kernel.context.context_tail import settlement_extra_detail
+from perdura.kernel.context.context_tail import settlement_extra_detail, tool_gists
 from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import CODE_RUN_SETTLEMENT
@@ -169,12 +170,24 @@ async def settled_outside_window(
     return None if settled is None or settled.claimed_inline else settled
 
 
-async def settled_code_run_shown(
-    access: CodeRunReads, context_id: ContextId, settlement: CodeRunSettlement
-) -> tuple[ShownPages, ...]:
-    """What the code of a CodeRun settled inline showed, for its tool result."""
+@dataclass(frozen=True)
+class CodeObservations:
+    shown: tuple[ShownPages, ...] = ()
+    gists: tuple[JsonObject, ...] = ()
 
-    return await access.read(context_id, lambda rows: code_run_shown(rows, settlement))
+
+_EMPTY_OBSERVATIONS = CodeObservations()
+
+
+async def settled_code_observations(
+    access: CodeRunReads, context_id: ContextId, settlement: CodeRunSettlement
+) -> CodeObservations:
+    return await access.read(
+        context_id,
+        lambda rows: CodeObservations(
+            code_run_shown(rows, settlement), tool_gists(rows, settlement)
+        ),
+    )
 
 
 async def messages_waiting(
@@ -314,7 +327,7 @@ def render_code_tool_result(
     settlement: CodeRunSettlement | None,
     collisions: tuple[CodeRunNameCollision, ...] = (),
     calls_not_run: int = 0,
-    shown: tuple[ShownPages, ...] = (),
+    observations: CodeObservations = _EMPTY_OBSERVATIONS,
     skill_update: str = "",
     waiting: tuple[MessageId, ...] = (),
     ended: CodeRunSettlement | None = None,
@@ -403,8 +416,10 @@ def render_code_tool_result(
         ]
     # At most a limit of images; the request that carries this result decides
     # whether they fit, and an inference that ran full hands them on.
-    delivery = shown_delivery(shown)
-    if shown:
+    if observations.gists:
+        body["gists"] = observations.gists
+    delivery = shown_delivery(observations.shown)
+    if observations.shown:
         body["shown"] = delivery.view()
     if settlement.progress_limited:
         body["note"] = (
@@ -432,6 +447,6 @@ __all__ = [
     "messages_waiting",
     "render_code_tool_result",
     "render_rejected_answer",
-    "settled_code_run_shown",
+    "settled_code_observations",
     "settled_outside_window",
 ]

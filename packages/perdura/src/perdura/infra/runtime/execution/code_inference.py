@@ -46,6 +46,7 @@ from perdura.app.code_tool_contract import (
     code_tools,
 )
 from perdura.app.code_tool_loop import (
+    CodeObservations,
     CodeRunReads,
     answer_messages,
     await_code_result,
@@ -54,7 +55,7 @@ from perdura.app.code_tool_loop import (
     one_before_the_limit,
     render_code_tool_result,
     render_rejected_answer,
-    settled_code_run_shown,
+    settled_code_observations,
     settled_outside_window,
 )
 from perdura.app.code_windows import CodeWindows
@@ -463,10 +464,10 @@ class RegistryCodeInference:
             collisions = await code_run_name_collisions(
                 self.state_access, self.context_id, receipt
             )
-            shown = (
-                ()
+            observations = (
+                CodeObservations()
                 if settlement is None
-                else await settled_code_run_shown(
+                else await settled_code_observations(
                     self.state_access, self.context_id, settlement
                 )
             )
@@ -495,7 +496,7 @@ class RegistryCodeInference:
                     settlement,
                     collisions,
                     calls_not_run(completion),
-                    shown,
+                    observations,
                     "\n\n".join(change.render() for change in inline),
                     waiting,
                     ended,
