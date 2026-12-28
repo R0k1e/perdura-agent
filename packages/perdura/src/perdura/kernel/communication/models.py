@@ -152,7 +152,7 @@ class InteractionRequestContent(BaseModel):
         ):
             raise ValueError("A subscription raises only approval requests")
         if self.in_flight_operation_id is not None and not (
-            self.from_code and isinstance(self.request, ApprovalRequest)
+            self.run_id is None and isinstance(self.request, ApprovalRequest)
         ):
             raise ValueError("Only a call of code waits on an approval in flight")
         if (

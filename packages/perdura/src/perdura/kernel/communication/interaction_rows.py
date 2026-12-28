@@ -79,6 +79,7 @@ from perdura.kernel.context.authorization import (
 from perdura.kernel.context.call_source import require_live_call
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.declaration_commands import write_secret_decision
+from perdura.kernel.context.events.subscription_reads import firing_subscription
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permissions import level_covers
 from perdura.kernel.context.rows import (
@@ -141,15 +142,15 @@ def admit_permission_approval(
             "Permission admission requires one current requirement vector"
         )
     among: tuple[MessageId, ...] | None = None
-    if content.from_code:
+    if content.from_code or data.operation_id is not None:
         _require_code_call(tx, data, content, request)
-        if request.waits_for_decision and data.operation_id is not None:
+        if (
+            request.waits_for_decision
+            and data.operation_id is not None
+            and content.subscription_id is None
+        ):
             # Allow once admits one call, so no other call waits on its card.
             among = cards_of_call(tx, data.operation_id)
-    elif data.operation_id is not None:
-        raise ContextCommandRefused(
-            "A subscription's approval is not an authorization wait"
-        )
     permission = request.permissions[0]
     # A retained card keeps its id; None marks what this card still has to ask.
     # Requirement order is the canonical selection.
@@ -234,11 +235,21 @@ def _require_code_call(
     if (
         claim is None
         or tx.get(CODE_RUN, str(claim.code_run_id)) is None
-        or str(claim.code_run_id) != data.post.message.code_run_id
+        or (
+            content.subscription_id is None
+            and str(claim.code_run_id) != data.post.message.code_run_id
+        )
     ):
         raise ContextCommandRefused(
             "An approval without a Run requires the live call of running code"
         )
+    if content.subscription_id is not None:
+        subscription = firing_subscription(tx, claim.claim_id)
+        if (
+            subscription is None
+            or subscription.subscription_id != content.subscription_id
+        ):
+            raise ContextCommandRefused("Approval belongs to another subscription")
     require_live_call(
         tx,
         operation,

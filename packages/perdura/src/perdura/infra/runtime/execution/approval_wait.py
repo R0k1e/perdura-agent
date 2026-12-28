@@ -35,6 +35,7 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.kernel.communication.card_queries import (
     approval_answer,
     approval_card,
+    approval_still_applies,
     covered_by_a_standing_grant,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -157,6 +158,12 @@ async def finish_posted_approvals(
         """Each card that waits no more; None for one the grants in force cover."""
 
         validate_source(rows)
+        for message_id in pending:
+            card = approval_card(rows.get(MESSAGE, str(message_id)))
+            if card is None or not approval_still_applies(
+                rows, rows.context, card.content, message_id
+            ):
+                raise ContextCommandRefused("The approval is no longer available")
         return {
             message_id: answer
             for message_id in pending

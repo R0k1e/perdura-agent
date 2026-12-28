@@ -530,7 +530,6 @@ class RunInteractionOperations:
         # through that card.
         in_flight = (
             isinstance(request, ApprovalRequest)
-            and subscription_id is None
             and authorizes_call
             and request.waits_for_decision
             and operation.phase is OperationPhase.EXECUTING
@@ -562,7 +561,7 @@ class RunInteractionOperations:
         if isinstance(request, ApprovalRequest) and authorizes_call:
             # The call is what proves a card of code.
             authorization_message_id = None
-            if request.waits_for_decision and subscription_id is None:
+            if request.waits_for_decision:
                 if self.source.goal_epoch != request.goal_epoch:
                     raise ContextCommandRefused(
                         "Authorization wait belongs to an expired task goal"
@@ -583,9 +582,7 @@ class RunInteractionOperations:
                     data=AdmitPermissionApproval(
                         context_id=self.context.context_id,
                         post=post,
-                        operation_id=operation.operation_id
-                        if subscription_id is None
-                        else None,
+                        operation_id=operation.operation_id,
                         authorization_message_id=authorization_message_id,
                         needs_its_code=self.context.needs_its_code,
                         notices=()
@@ -1166,9 +1163,7 @@ class RunInteractionOperations:
             sharing = () if asker is None else chats_sharing_a_request(rows, asker)
             return (
                 held,
-                identity is None
-                and waits_for_decision
-                and _note_missing(rows, self._operation(rows), held),
+                waits_for_decision and _note_missing(rows, self._operation(rows), held),
                 channel_id,
                 reader,
                 None if asked is None else (context_now(rows), asked),

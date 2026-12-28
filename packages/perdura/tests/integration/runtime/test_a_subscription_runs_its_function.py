@@ -27,6 +27,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.wire_recording_origin import WireRecordingOrigin
+from perdura.abi.execution.syscall import OperationAuthorizationState, OperationOutcome
 from perdura.abi.plugin.events import FIRE_EVENT_TIMER, FireEventTimer
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.sandbox.shell import PersistentShell
@@ -128,16 +129,173 @@ async def _requests_settle(inference: QueuedInferenceServer) -> int:
     return inference.request_count
 
 
+def _outside(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    outside = home / ".ssh" / "report"
+    outside.parent.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    return outside
+
+
+def _waiting_or_ended(view: ContextView) -> bool:
+    return len(view.code_run_ends) > 1 or any(
+        call.authorization is not None
+        and call.authorization.state is OperationAuthorizationState.AWAITING
+        for call in view.open_operations
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("decision", ["approve", "deny", "cancel"])
+async def test_a_firing_waits_for_the_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    outside = _outside(tmp_path, monkeypatch)
+    outside.write_text("ledger")
+    program = f"""async def check(event):
+    try:
+        return open({str(outside)!r}).read()
+    except PermissionError:
+        return "refused"
+
+await events.subscribe(events.source.timer.every(60), check, name="Ledger", notify="never")"""
+    root = tmp_path / "instance"
+    async with (
+        scripted_inference(
+            root,
+            monkeypatch,
+            (execute_python_turn("Check", program), "Ready.", "Noted.", "Noted."),
+        ),
+        open_lane_host(root) as host,
+    ):
+        runtime, context = await _open_workspace(host, "late-answer")
+        opened = await _subscribed(host, context)
+        person = Person(host)
+        server = host_server_state(host.app)
+        await _fire(runtime, context, 1, name="Ledger")
+        first = await wait_for_context_state(
+            server,
+            context_id=str(context),
+            predicate=_waiting_or_ended,
+            what="the first call to wait or finish",
+        )
+        [card] = await person.asked(str(context))
+        assert not _subscription_runs(first, opened)
+        [call] = first.open_operations
+        assert call.authorization is not None
+        assert call.authorization.request_message_ids == (card["message_id"],)
+        if decision != "cancel":
+            for ordinal in range(2, 5):
+                await _fire(runtime, context, ordinal, name="Ledger")
+        waiting = await view_context(runtime, context)
+        assert not _subscription_runs(waiting, opened)
+        assert [item["message_id"] for item in await person.cards(str(context))] == [
+            card["message_id"]
+        ]
+        [subscription] = waiting.waiting_timers
+        assert subscription.hold is None
+        if decision == "cancel":
+            await person.change(
+                "POST",
+                f"/ui-api/v1/contexts/{context}/events/{subscription.subscription.subscription_id}/cancel",
+            )
+            ended = await wait_for_context_state(
+                server,
+                context_id=str(context),
+                predicate=lambda view: not view.open_code_runs
+                and not view.open_operations,
+                what="the cancelled subscription to release its wait",
+            )
+            assert not await person.cards(str(context))
+            assert (
+                ended.operation(call.operation_id).outcome
+                is not OperationOutcome.SUCCEEDED
+            )
+            return
+        await person.approve(str(context), card, decision=decision)
+        ended = await wait_for_context_state(
+            server,
+            context_id=str(context),
+            predicate=lambda view: len(_subscription_runs(view, opened)) >= 2
+            and not view.open_code_runs,
+            what="the original and next firing to finish",
+        )
+        expected = "ledger" if decision == "approve" else "refused"
+        assert all(
+            run.value_excerpt == repr(expected)
+            for run in _subscription_runs(ended, opened)
+        )
+        assert ended.operation(call.operation_id).outcome is (
+            OperationOutcome.SUCCEEDED
+            if decision == "approve"
+            else OperationOutcome.FAILED
+        )
+        assert not await person.cards(str(context))
+        assert ended.waiting_timers[0].hold is None
+
+
+@pytest.mark.anyio
+async def test_the_wait_survives_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _outside(tmp_path, monkeypatch)
+    program = f"""async def check(event):
+    from pathlib import Path
+    Path({str(outside)!r}).mkdir()
+
+await events.subscribe(events.source.timer.every(3600), check, name="Ledger", notify="never")"""
+    root = tmp_path / "instance"
+    async with scripted_inference(
+        root,
+        monkeypatch,
+        (execute_python_turn("Check", program), "Ready.", "Noted.", "Noted.", "Noted."),
+    ):
+        async with open_lane_host(root) as host:
+            runtime, context = await _open_workspace(host, "restart-wait")
+            await _subscribed(host, context)
+            await _fire(runtime, context, 1, name="Ledger")
+            waiting = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context),
+                predicate=_waiting_or_ended,
+                what="the directory call to wait or finish",
+            )
+            [card] = await Person(host).asked(str(context))
+            assert not outside.exists()
+        async with open_lane_host(root) as restarted:
+            person = Person(restarted)
+            assert [
+                item["message_id"] for item in await person.cards(str(context))
+            ] == [card["message_id"]]
+            assert not outside.exists()
+            [call] = waiting.open_operations
+            assert (
+                await view_context(
+                    host_server_state(restarted.app).services.runtime, context
+                )
+            ).operation(call.operation_id).outcome is None
+            await person.approve(str(context), card)
+            ended = await wait_for_context_state(
+                host_server_state(restarted.app),
+                context_id=str(context),
+                predicate=lambda view: view.operation(call.operation_id).outcome
+                is not None,
+                what="the original directory call to finish",
+            )
+            assert (
+                ended.operation(call.operation_id).outcome is OperationOutcome.SUCCEEDED
+            )
+            assert outside.is_dir()
+            assert not await person.cards(str(context))
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("access", ["shell", "file", "network"])
 async def test_a_subscription_asks_once_for_its_own_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access: str
 ) -> None:
-    home = tmp_path / "home"
-    outside = home / ".ssh" / "report"
-    outside.parent.mkdir(parents=True)
+    outside = _outside(tmp_path, monkeypatch)
     outside.write_text("ledger")
-    monkeypatch.setenv("HOME", str(home))
     command = ["bash", "-c", "echo x >> /ledger/report; exit 0"]
     spawn = PersistentShell.spawn_with_env
     writes: list[bool] = []
