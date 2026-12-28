@@ -254,6 +254,46 @@ async def test_a_failed_closing_says_so_and_goes_on(
         assert not client.public
 
 
+@pytest.mark.parametrize("after_login", [False, True])
+async def test_a_rejected_opening_survives_reads_until_the_next_attempt(
+    client: Client, tmp_path: Path, after_login: bool
+) -> None:
+    client.file("fail_enable").touch()
+    if after_login:
+        client.file("in").unlink()
+    async with _host(tmp_path / "remote-access.json") as host:
+        if after_login:
+            pending = await host.service.start_remote_access_login(local_url=_LOCAL)
+            assert pending.authorization_url == "https://login.tailscale.com/a/ledger"
+            client.file("in").touch()
+        else:
+            await host.anywhere()
+        for _ in range(2):
+            view = await host.look()
+            assert view.phase is DashboardRemoteAccessPhase.FAILED
+            assert view.mapping == "closed"
+            assert view.reason.kind is RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
+            assert view.reason.detail == "Funnel is not enabled on this tailnet"
+            assert view.primary_action is DashboardRemoteAccessAction.ENABLE
+        assert not client.public
+        client.file("fail_enable").unlink()
+        await host.anywhere()
+        assert client.public
+        assert (await host.look()).mapping == "open"
+
+
+async def test_signing_out_does_not_erase_evidence_of_public_access(
+    client: Client, tmp_path: Path
+) -> None:
+    async with _host(tmp_path / "remote-access.json") as host:
+        await host.anywhere()
+        client.file("in").unlink()
+        client.file("fail_status").touch()
+        view = await host.look()
+        assert view.mapping == "unknown"
+        assert view.primary_action is DashboardRemoteAccessAction.DISABLE
+
+
 async def test_nothing_is_said_to_be_public_that_was_never_opened(
     client: Client, tmp_path: Path
 ) -> None:

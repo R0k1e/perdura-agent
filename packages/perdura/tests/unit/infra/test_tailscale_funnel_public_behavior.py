@@ -202,6 +202,7 @@ async def test_controller_enable_retries_after_funnel_authorization() -> None:
         (124, "", "authorize at https://login.tailscale.com/a/funnel"),
         (0, '{"Web": {}}', ""),
         (0, '{"Web": {}}', ""),
+        (0, '{"Web": {}}', ""),
         (0, "", ""),
         (0, _status_json(8765), ""),
     ]
@@ -226,8 +227,10 @@ async def test_controller_enable_retries_after_funnel_authorization() -> None:
     )
 
     pending = await controller.enable()
+    observed = await controller.refresh()
     enabled = await controller.enable()
 
+    assert observed == pending
     assert pending.authorization_url == "https://login.tailscale.com/a/funnel"
     assert enabled == TailscaleFunnelState(
         mapping=FunnelMapping.OPEN,
@@ -251,6 +254,7 @@ async def test_controller_enable_projects_command_failure() -> None:
 
     state = await controller.enable()
 
+    assert await controller.refresh() == state
     assert state.failure == RemoteAccessReason(
         kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
         detail="permission denied",

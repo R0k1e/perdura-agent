@@ -188,7 +188,18 @@ _BAD = "funnel-status-malformed"
         ),
         pytest.param(_DOWN, "exit 1", "daemon-not-running", "setup", id="no-daemon"),
         pytest.param(
-            _SIGNED_OUT, "exit 1", _UNKNOWN, "disable", id="idle-listener-failure"
+            _SIGNED_OUT,
+            "exit 1",
+            "device-not-signed-in",
+            "login",
+            id="idle-listener-failure",
+        ),
+        pytest.param(
+            _SIGNED_OUT,
+            "echo broken",
+            "device-not-signed-in",
+            "login",
+            id="idle-malformed",
         ),
         pytest.param(
             _RUNNING, _MIXED, "funnel-port-conflict", "disable", id="mixed-conflict"
@@ -285,6 +296,9 @@ fi
                 if reason in (_UNKNOWN, _BAD)
                 else "closed"
             )
+            if status == _SIGNED_OUT:
+                assert access["phase"] == "signed-out"
+                assert access["reason"]["detail"] is None
             assert access["mapping"] == expected_mapping
             if action == "disable":
                 closed = await client.post(

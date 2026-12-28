@@ -61,6 +61,43 @@ it("uses the same selected owner for backend reads, access actions and footer, a
   } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); container.remove(); }
 });
 
+it("follows a stopped daemon that starts while Connection is open", async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  let current = DEMO_BACKEND_SECTIONS["daemon-not-running"];
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
+    if (String(input).includes("/health")) return Response.json({ profile: "quick", status: "ok", items: [] });
+    if (String(input).includes("/pending")) return Response.json([]);
+    return Response.json(current);
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
+  function AccessSurface() {
+    const section = useBackendSectionQuery();
+    return <><output>{section.data?.access.primary_action}</output><ConnectionsGroup anchorId="connections" sectionQuery={section} /></>;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><AccessSurface /></QueryClientProvider>));
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(container.querySelector("output")?.textContent).toBe("setup");
+    current = DEMO_BACKEND_SECTIONS.disabled;
+    await act(async () => vi.advanceTimersByTimeAsync(5001));
+    expect(container.querySelector("output")?.textContent).toBe("enable");
+    current = DEMO_BACKEND_SECTIONS.enabled;
+    await act(async () => vi.advanceTimersByTimeAsync(5001));
+    expect(container.querySelector("output")?.textContent).toBe("disable");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    container.remove();
+  }
+});
+
 it("keeps an access acknowledgment with its dispatched connection after selection changes", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   selected = remote;

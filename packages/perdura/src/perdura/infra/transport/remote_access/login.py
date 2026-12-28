@@ -219,7 +219,7 @@ def login_state_from_observation(
                 else None
             ),
         )
-    if current.phase is RemoteLoginPhase.WAITING:
+    if current.phase in (RemoteLoginPhase.WAITING, RemoteLoginPhase.FAILED):
         return current
     if observation.state is not TailscaleAuthenticationState.NEEDS_LOGIN:
         reason = {

@@ -1,6 +1,6 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { CheckCircle, CopySimple, Plus, Trash } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   useQueries,
@@ -345,13 +345,22 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const unknown = liveAccess === null || maybePublic;
   const canRetry = projectedAction === "enable" || liveAccess?.reason.kind === "funnel-closing-unconfirmed";
   const canClose = projectedAction === "disable" || (maybePublic && canRetry);
-  const remoteChosen = !unknown && (remoteEnabled || remoteOpening || choosingRemote);
-  const localChosen = !unknown && !remoteChosen;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;
   const status = resolveAccessStatusDisplay({
     access: liveAccess,
     queryError: sectionQuery.error,
   });
+  const choosingPrerequisite = choosingRemote && !canRetry && !status.isFailure;
+  const remoteChosen = !unknown && (remoteEnabled || remoteOpening || choosingPrerequisite);
+  const localChosen = !unknown && !remoteChosen;
+  const { refetch } = sectionQuery;
+  useEffect(() => {
+    if (remoteOpening || busy || liveAccess?.paired_device != null) return;
+    const timer = window.setInterval(() => {
+      void refetch({ cancelRefetch: false });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [busy, liveAccess?.paired_device, refetch, remoteOpening]);
   const guideCommand = liveAccess?.guide?.[0] ?? null;
   const showsNextStep = maybePublic || choosingRemote || remoteOpening || status.isFailure || localError !== null;
   // The raw CLI command is a way forward, so it appears only while remote access
@@ -400,9 +409,10 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             // The first answer says what choosing it does; a choice before it would be dropped.
             disabled={busy || loading || (unknown && !canRetry)}
             onClick={() => {
-              if (!remoteChosen || (status.isFailure && canRetry)) {
+              if (!remoteChosen) {
                 setChoosingRemote(true);
                 if (canRetry) void runAction("enable");
+                else if (status.isFailure && projectedAction === "login") void runAction("login");
               }
             }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}
@@ -451,7 +461,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
           </Row>
         </ConnectionRow>
       ) : null}
-      {liveAccess?.host_login_name != null && remoteChosen ? (
+      {liveAccess?.host_login_name != null && (remoteChosen || (choosingRemote && !unknown)) ? (
         <ConnectionRow identity={<IdentityValue>{liveAccess.host_login_name}</IdentityValue>} label={t("settings.backendSection.access.signedInAsLabel")} />
       ) : null}
       {remoteEnabled && liveAccess.remote_url != null ? <PublicUrlRow url={liveAccess.remote_url} /> : null}

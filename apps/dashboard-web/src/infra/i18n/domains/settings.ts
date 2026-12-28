@@ -219,7 +219,7 @@ export const settings = {
         daemonNotRunning:
           "Access from anywhere is installed but not running.",
         deviceNotSignedIn: "This host is not signed in for access from anywhere.",
-        daemonReady: "Access from anywhere is ready.",
+        daemonReady: "Tailscale is running. Choose Anywhere to enable access.",
         funnelAuthorizationRequired:
           "Authorize HTTPS with the link, then enable access from anywhere again.",
         deviceAuthorizationRequired:

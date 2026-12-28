@@ -51,6 +51,9 @@ class BackendServeState(Protocol):
     def failure(self) -> RemoteAccessReason | None: ...
 
     @property
+    def has_history(self) -> bool: ...
+
+    @property
     def mapping(self) -> FunnelMapping: ...
 
 
@@ -555,6 +558,19 @@ class BackendSurfaceService:
         # every branch below that requires a session overrides it.
         reason = RemoteAccessReason(kind=RemoteAccessReasonKind.DEVICE_NOT_SIGNED_IN)
         mapping = listener_state.mapping
+        if (
+            login_state.phase is RemoteLoginPhase.IDLE
+            and not listener_state.has_history
+            and listener_failure is not None
+            and listener_failure.kind
+            in (
+                RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
+                RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+            )
+        ):
+            # A signed-out client with no history has no public address to check.
+            listener_failure = None
+            mapping = FunnelMapping.CLOSED
         if listener_failure is not None:
             phase = (
                 DashboardRemoteAccessPhase.CONFLICT

@@ -42,6 +42,7 @@ _UNREACHABLE_LOGIN = RemoteLoginState(
     ),
 )
 _STALE_SERVE_FAILURE = TailscaleFunnelState(
+    has_history=True,
     mapping=FunnelMapping.UNKNOWN,
     failure=RemoteAccessReason(
         kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,

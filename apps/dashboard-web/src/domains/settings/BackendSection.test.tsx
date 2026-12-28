@@ -176,6 +176,7 @@ function buttonWithText(
 
 type MountedSurface = {
   container: HTMLElement;
+  refresh: () => Promise<void>;
   unmount: () => Promise<void>;
 };
 
@@ -196,7 +197,14 @@ async function mountConnections(): Promise<MountedSurface> {
   await act(async () => {
     await Promise.resolve();
   });
-  return { container, unmount: () => unmountRoot(root) };
+  const refresh = async () => {
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        <ConnectionsGroupHarness />
+      </QueryClientProvider>,
+    ));
+  };
+  return { container, refresh, unmount: () => unmountRoot(root) };
 }
 
 async function unmountRoot(root: Root): Promise<void> {
@@ -423,7 +431,7 @@ describe("BackendSection remote access phases", () => {
       expect(nextStep(container) !== null).toBe(contract.nextStepBeforeChoice);
       await chooseRemote(container);
       expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe(
-        String(accessView.mapping !== "unknown"),
+        String(accessView.mapping !== "unknown" && accessView.primary_action !== "enable"),
       );
       expect(nextStep(container) !== null).toBe(contract.nextStep);
 
@@ -627,15 +635,20 @@ describe("BackendSection remote access phases", () => {
   });
 
   it.each(["approval-required", "failed"] as const)(
-    "keeps the choice during %s when the mapping is confirmed off",
+    "reports a closed mapping during %s and retries on the next click",
     async (phase) => {
-      const { container, unmount } = await mountConnections();
+      const { container, refresh, unmount } = await mountConnections();
       accessView = { ...DEMO_BACKEND_SECTIONS[phase].access, mapping: "closed" };
       enableRemoteAccess.mockResolvedValue(accessView);
       await chooseRemote(container);
+      await refresh();
       const { local, remote } = scopeOptions(container);
-      expect(remote.getAttribute("aria-pressed")).toBe("true");
+      expect(remote.getAttribute("aria-pressed")).toBe("false");
       expect(nextStep(container)?.textContent).not.toContain(t("settings.backendSection.access.maybePublic"));
+      expect(nextStep(container)?.textContent).not.toContain("Access from anywhere is ready.");
+      expect(nextStep(container)?.textContent).toContain(t(WALKTHROUGH_CONTRACT[phase].reasonKey));
+      await act(async () => remote.click());
+      expect(enableRemoteAccess).toHaveBeenCalledTimes(2);
       await act(async () => {
         await vi.waitFor(() => expect(local.disabled).toBe(false), untilObserved);
       });
@@ -645,6 +658,24 @@ describe("BackendSection remote access phases", () => {
       await unmount();
     },
   );
+
+  it("retries Anywhere after a sign-in ends with closed access", async () => {
+    accessView = DEMO_BACKEND_SECTIONS["signed-out"].access;
+    const { container, refresh, unmount } = await mountConnections();
+    await chooseRemote(container);
+    const login = buttonWithText(container, t("settings.backendSection.access.actions.login"));
+    loginRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
+    await act(async () => login.click());
+    expect(loginRemoteAccess).toHaveBeenCalledTimes(1);
+    accessView = DEMO_BACKEND_SECTIONS.disabled.access;
+    await refresh();
+    expect(scopeOptions(container).remote.getAttribute("aria-pressed")).toBe("false");
+    expect(container.textContent).not.toContain("Access from anywhere is ready.");
+    enableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.enabled.access);
+    await act(async () => scopeOptions(container).remote.click());
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(1);
+    await unmount();
+  });
 
   it("offers exactly one control that turns remote access off", async () => {
     accessView = DEMO_BACKEND_SECTIONS.enabled.access;

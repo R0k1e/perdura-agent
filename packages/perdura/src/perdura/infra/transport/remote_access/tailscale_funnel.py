@@ -83,6 +83,7 @@ class TailscaleFunnelState(BaseModel):
     authorization_url: str | None = None
     failure: RemoteAccessReason | None = None
     mapping: FunnelMapping = FunnelMapping.CLOSED
+    has_history: bool = False
 
 
 class RemoteAccessRecord(BaseModel):
@@ -290,6 +291,7 @@ class TailscaleFunnelController:
         self._given_runner = command_runner
         self._command_runner = command_runner or run_tailscale_command
         self._was_open = False
+        self._used = False
         self._origin_probe = origin_probe
         self._state = TailscaleFunnelState()
         self._lifecycle = TailscaleFunnelLifecycle()
@@ -367,6 +369,7 @@ class TailscaleFunnelController:
             logger.warning("[remote-access] the record is unreadable: {}", error)
             record = RemoteAccessRecord(closing=(self._target,), was_open=True)
         self._was_open = record.was_open
+        self._used = record.was_open or bool(record.closing)
         self._set_closing(record.closing)
         if record.closing:
             self._closing_asked.set()
@@ -385,7 +388,7 @@ class TailscaleFunnelController:
         if path is None:
             return
         try:
-            if self._closing or self._opening:
+            if self._closing or self._opening or self._was_open:
                 record = RemoteAccessRecord(
                     closing=self._closing,
                     was_open=self._was_open,
@@ -447,9 +450,11 @@ class TailscaleFunnelController:
             payload = json.loads(stdout)
             if not isinstance(payload, Mapping):
                 raise ValueError
-            self._was_open = bool(
-                self._still_open(payload, (self._target, *self._closing))
-            )
+            was_open = bool(self._still_open(payload, (self._target, *self._closing)))
+            if was_open != self._was_open:
+                self._was_open = was_open
+                self._keep_record()
+            self._used |= was_open
         except ValueError as exc:
             return RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
@@ -476,6 +481,7 @@ class TailscaleFunnelController:
             self._state = TailscaleFunnelState(
                 mapping=FunnelMapping.UNKNOWN,
                 authorization_url=self._state.authorization_url,
+                has_history=self._used,
                 failure=status,
             )
 
@@ -495,6 +501,15 @@ class TailscaleFunnelController:
             return self._state
         if not status.enabled or status.origin_url is None:
             self._origin_wait_started = None
+            failure = self._state.failure
+            if (
+                failure is not None
+                and failure.kind is RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
+            ):
+                self._state = TailscaleFunnelState(
+                    mapping=status.mapping, failure=failure
+                )
+                return self._state
             self._state = TailscaleFunnelState(
                 mapping=status.mapping,
                 authorization_url=self._state.authorization_url,
@@ -568,6 +583,7 @@ class TailscaleFunnelController:
         if current.enabled or not self._open_wanted:
             return current
         self._was_open = True
+        self._used = True
         self._note_opening(True)
         try:
             returncode, stdout, stderr = await self._command_runner(

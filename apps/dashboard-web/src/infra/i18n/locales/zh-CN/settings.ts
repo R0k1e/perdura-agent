@@ -209,7 +209,7 @@ export const zhCNSettings = {
         "clientNotInstalled": "这台电脑还没装随处访问。",
         "daemonNotRunning": "此主机已安装随处访问，但尚未运行。",
         "deviceNotSignedIn": "此主机尚未登录随处访问。",
-        "daemonReady": "随处访问已就绪。",
+        "daemonReady": "Tailscale 正在运行。选择“随处访问”以开启远程访问。",
         "funnelAuthorizationRequired": "请先用该链接授权 HTTPS，然后重新开启随处访问。",
         "deviceAuthorizationRequired": "请用登录链接授权此设备。",
         "loginStartFailed": "无法在此主机上启动随处访问登录。",

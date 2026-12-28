@@ -300,13 +300,20 @@ async def test_completed_login_does_not_report_a_private_ip() -> None:
 
 
 async def test_failed_login_keeps_process_output_as_verbatim_evidence() -> None:
+    async def signed_out() -> TailscaleAuthenticationObservation:
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.NEEDS_LOGIN
+        )
+
     process = _FakeProcess(["Access denied: checkprefs access denied"], 1)
     async with anyio.create_task_group() as task_group:
         controller = RemoteLoginController(
             task_group=task_group,
             process_factory=_factory(process),
+            status_reader=signed_out,
         )
         state = await controller.start_login()
+        assert await controller.refresh() == state
 
     assert state.phase is RemoteLoginPhase.FAILED
     assert state.failure is not None
