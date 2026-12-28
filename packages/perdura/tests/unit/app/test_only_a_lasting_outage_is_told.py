@@ -120,3 +120,16 @@ async def test_the_wait_for_a_retry_is_not_time_the_source_was_up(
     retries.started()
     clock.now += LASTING_SECONDS
     assert retries.failed() == FIRST
+
+
+async def test_a_source_that_stays_away_caps_its_retry_delay_at_five_minutes(
+    clock: DrivenClock, a_host: Callable[[], SourceNotices]
+) -> None:
+    notices = a_host()
+    waits = []
+    end = clock.now + HOUR
+    while clock.now < end:
+        waits.append(await notices.failed("closed"))
+        clock.now += waits[-1]
+    assert waits[-3:] == [300.0] * 3
+    assert max(waits) == 300.0

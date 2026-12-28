@@ -563,7 +563,7 @@ exactly one of three ways:
    failed, an inbound consumer that died, a connection that could not be
    restored at Host start -- is retried in the background with
    `SOURCE_RETRY_BACKOFF` (`primitive/backoff.py`, doubling from one second to
-   60 seconds, the one bound the Host and provider adapters wait by) until it
+   five minutes, the one bound the Host and provider adapters wait by) until it
    starts. A source that was up for a minute is tried again after one second.
    The first failure after the source has been away for a minute tells each
    Context subscribed to it, through `event.source_unavailable`, that it is
