@@ -34,9 +34,8 @@ class DashboardRemoteAccessPhase(StrEnum):
 class RemoteLoginPhase(StrEnum):
     """Where the host's own access-client session stands.
 
-    UNAVAILABLE is the single representation of "the daemon is not answering":
-    the state a login session cannot leave until the daemon is started, and the
-    prerequisite every Funnel observation depends on.
+    UNAVAILABLE means the daemon is down or its status could not be read.
+    The reason distinguishes a stopped daemon from uncertain access.
     """
 
     UNAVAILABLE = "unavailable"

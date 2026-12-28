@@ -77,7 +77,7 @@ REMOTE_ACCESS_REASON_SENTENCES: Mapping[RemoteAccessReasonKind, str] = {
         "Access-from-anywhere status could not be read. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
-        "Access-from-anywhere status was not readable JSON. This computer may still be reachable."
+        "Tailscale returned an invalid access status. This computer may still be reachable."
     ),
     RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED: (
         "Enabling access from anywhere failed."
