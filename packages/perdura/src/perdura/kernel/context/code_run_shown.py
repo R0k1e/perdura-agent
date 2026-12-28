@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import Message, revalidate_closed_frozen_model
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.plugin.file_shown import (
@@ -164,7 +164,7 @@ class ShownDelivery:
             for item in self.left_out
             if item.text is not None
         )
-        media = [
+        media: list[JsonValue] = [
             item.path or item.shown for item in self.left_out if item.media is not None
         ]
         if media:
