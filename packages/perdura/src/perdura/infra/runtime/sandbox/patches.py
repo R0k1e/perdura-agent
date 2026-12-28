@@ -976,13 +976,13 @@ def _build_patch_open_code(
         if _captures_agent_read(ctx):
             captured = ctx.capture_read_content(resolved)
             if captured is not None:
-                content_hash, byte_size, structured = captured
+                content_hash, byte_size, _ = captured
                 ctx.record_captured_read(
                     op_name=FILE_READ_OP_OPEN_READ,
                     path=resolved,
                     content_hash=content_hash,
                     byte_size=byte_size,
-                    structured=structured,
+                    structured=False,
                 )
         return real_open_code(resolved)
 

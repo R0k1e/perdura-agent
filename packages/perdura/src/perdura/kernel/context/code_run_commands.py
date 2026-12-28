@@ -187,7 +187,9 @@ from perdura.primitive.identities import (
     SubscriptionId,
     WorkItemId,
 )
+from perdura.primitive.text import clip_list
 
+UNSHOWN_STRUCTURED_INPUT_LIMIT = 5
 _FINISHED = frozenset({CodeRunOutcome.SUCCEEDED, CodeRunOutcome.NEEDS_DECISION})
 
 
@@ -752,8 +754,12 @@ def _unshown_inputs(
         )
         if known is not None and not known.sampled:
             paths[read.path] = None
-    return tuple(
-        f"Read without a sample. Check with await show(path={path!r})" for path in paths
+    if not paths:
+        return ()
+    calls = [f"await show(path={path!r})" for path in paths]
+    return (
+        "Read without a sample. Check with "
+        + clip_list(calls, UNSHOWN_STRUCTURED_INPUT_LIMIT),
     )
 
 
