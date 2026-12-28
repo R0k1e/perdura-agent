@@ -22,6 +22,7 @@ from perdura.contracts.dashboard.backend import (
     DashboardPendingDeviceView,
     DashboardRemoteAccessAction,
     DashboardRemoteAccessPhase,
+    FunnelMapping,
     RemoteAccessReason,
     RemoteAccessReasonKind,
     RemoteLoginPhase,
@@ -50,7 +51,7 @@ class BackendServeState(Protocol):
     def failure(self) -> RemoteAccessReason | None: ...
 
     @property
-    def was_open(self) -> bool: ...
+    def mapping(self) -> FunnelMapping: ...
 
 
 class BackendRemoteListener(Protocol):
@@ -165,13 +166,22 @@ class BackendServerState(Protocol):
 # Installing Tailscale is not something this host can do for the operator, so
 # an absent client projects no action; a stopped daemon is exactly what the
 # Setup action starts.
-_PREREQUISITE_ACTIONS: Mapping[
-    RemoteAccessReasonKind, DashboardRemoteAccessAction | None
+_PREREQUISITES: Mapping[
+    RemoteAccessReasonKind, tuple[DashboardRemoteAccessAction | None, FunnelMapping]
 ] = {
-    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: None,
-    RemoteAccessReasonKind.DAEMON_NOT_RUNNING: DashboardRemoteAccessAction.SETUP,
-    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: DashboardRemoteAccessAction.DISABLE,
-    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: DashboardRemoteAccessAction.DISABLE,
+    RemoteAccessReasonKind.CLIENT_NOT_INSTALLED: (None, "closed"),
+    RemoteAccessReasonKind.DAEMON_NOT_RUNNING: (
+        DashboardRemoteAccessAction.SETUP,
+        "closed",
+    ),
+    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE: (
+        DashboardRemoteAccessAction.DISABLE,
+        "unknown",
+    ),
+    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED: (
+        DashboardRemoteAccessAction.DISABLE,
+        "unknown",
+    ),
 }
 
 
@@ -427,6 +437,7 @@ class BackendSurfaceService:
         local_url: str,
         phase: DashboardRemoteAccessPhase,
         reason: RemoteAccessReason,
+        mapping: FunnelMapping,
         primary_action: DashboardRemoteAccessAction | None,
     ) -> BackendAccessView:
         """Report what stands in the way, and nothing that depends on it.
@@ -441,6 +452,7 @@ class BackendSurfaceService:
             remote_url=None,
             authorization_url=None,
             phase=phase,
+            mapping=mapping,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
             primary_action=primary_action if actions_allowed else None,
@@ -512,36 +524,15 @@ class BackendSurfaceService:
             login_phase=login_state.phase,
             login_failure=login_state.failure,
         )
-        if (
-            listener_failure is not None
-            and listener_failure.kind
-            is RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
-            and (
-                unmet_prerequisite is None
-                or (
-                    listener_state.was_open
-                    and _PREREQUISITE_ACTIONS[unmet_prerequisite.kind]
-                    is DashboardRemoteAccessAction.DISABLE
-                )
-            )
-        ):
-            # A known stop outranks a remembered opening. An unreadable status
-            # cannot settle a pending close.
-            return self._dead_end_view(
-                actions_allowed=actions_allowed,
-                local_url=local_url,
-                phase=DashboardRemoteAccessPhase.FAILED,
-                reason=listener_failure,
-                primary_action=DashboardRemoteAccessAction.DISABLE,
-            )
         if unmet_prerequisite is not None:
-            action = _PREREQUISITE_ACTIONS[unmet_prerequisite.kind]
+            action, mapping = _PREREQUISITES[unmet_prerequisite.kind]
             return self._dead_end_view(
                 actions_allowed=actions_allowed,
                 local_url=local_url,
                 phase=DashboardRemoteAccessPhase.FAILED
                 if action is DashboardRemoteAccessAction.DISABLE
                 else DashboardRemoteAccessPhase.UNAVAILABLE,
+                mapping=mapping,
                 reason=unmet_prerequisite,
                 primary_action=action,
             )
@@ -563,6 +554,7 @@ class BackendSurfaceService:
         # the default reason names the sign-in that is actually missing, and
         # every branch below that requires a session overrides it.
         reason = RemoteAccessReason(kind=RemoteAccessReasonKind.DEVICE_NOT_SIGNED_IN)
+        mapping = listener_state.mapping
         if listener_failure is not None:
             phase = (
                 DashboardRemoteAccessPhase.CONFLICT
@@ -574,16 +566,14 @@ class BackendSurfaceService:
             )
             reason = listener_failure
             primary_action = (
-                DashboardRemoteAccessAction.DISABLE
-                if listener_failure.kind
+                DashboardRemoteAccessAction.ENABLE
+                if reason.kind
                 in (
-                    RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
-                    RemoteAccessReasonKind.FUNNEL_STATUS_MALFORMED,
+                    RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
+                    RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT,
                 )
-                else DashboardRemoteAccessAction.ENABLE
-                if phase is DashboardRemoteAccessPhase.FAILED
                 else DashboardRemoteAccessAction.DISABLE
-                if phase is DashboardRemoteAccessPhase.OPENING
+                if phase is not DashboardRemoteAccessPhase.CONFLICT or mapping == "open"
                 else None
             )
         elif listener_state.enabled:
@@ -596,6 +586,8 @@ class BackendSurfaceService:
                 kind=RemoteAccessReasonKind.FUNNEL_AUTHORIZATION_REQUIRED
             )
             primary_action = DashboardRemoteAccessAction.ENABLE
+        elif login_state.phase is RemoteLoginPhase.IDLE:
+            remote_url = authorization_url = None
         elif login_state.phase is RemoteLoginPhase.WAITING:
             phase = DashboardRemoteAccessPhase.APPROVAL_REQUIRED
             reason = RemoteAccessReason(
@@ -624,6 +616,7 @@ class BackendSurfaceService:
             remote_url=remote_url,
             authorization_url=authorization_url if actions_allowed else None,
             phase=phase,
+            mapping=mapping,
             reason=reason,
             guide=remote_access_diagnostic(reason).guide,
             primary_action=primary_action if actions_allowed else None,

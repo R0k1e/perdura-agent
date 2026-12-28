@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from perdura.contracts.dashboard.instance_diagnostics import (
     DashboardRuntimeAccountUsageView,
@@ -176,6 +176,9 @@ class DashboardDeviceRenameRequest(BaseModel):
     label: str = Field(min_length=1, max_length=120)
 
 
+FunnelMapping = Literal["closed", "open", "unknown"]
+
+
 class BackendAccessView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -183,6 +186,7 @@ class BackendAccessView(BaseModel):
     remote_url: str | None
     authorization_url: str | None
     phase: DashboardRemoteAccessPhase
+    mapping: FunnelMapping
     reason: RemoteAccessReason
     guide: tuple[str, ...]
     primary_action: DashboardRemoteAccessAction | None = None
@@ -211,6 +215,7 @@ __all__ = [
     "DashboardPendingDeviceView",
     "DashboardRemoteAccessAction",
     "DashboardRemoteAccessPhase",
+    "FunnelMapping",
     "RemoteAccessDiagnostic",
     "RemoteAccessReason",
     "RemoteAccessReasonKind",

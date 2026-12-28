@@ -1153,6 +1153,15 @@
             "title": "Local Url",
             "type": "string"
           },
+          "mapping": {
+            "enum": [
+              "closed",
+              "open",
+              "unknown"
+            ],
+            "title": "Mapping",
+            "type": "string"
+          },
           "paired_device": {
             "anyOf": [
               {
@@ -1206,6 +1215,7 @@
           "remote_url",
           "authorization_url",
           "phase",
+          "mapping",
           "reason",
           "guide"
         ],

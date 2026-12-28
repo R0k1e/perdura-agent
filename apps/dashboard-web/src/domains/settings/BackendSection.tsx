@@ -311,7 +311,6 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   // Choosing anywhere access before the Host can open it is a choice this surface
   // holds, so the next step shows only once a person asks for it.
   const [choosingRemote, setChoosingRemote] = useState(false);
-  const [chosenEarly, setChosenEarly] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const pairings = usePendingPairings();
 
@@ -342,28 +341,19 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const remoteEnabled = liveAccess?.phase === "enabled";
   const remoteOpening = liveAccess?.phase === "opening";
   const projectedAction = liveAccess?.primary_action ?? null;
-  const scopeCommand =
-    projectedAction === "enable" || projectedAction === "disable"
-      ? projectedAction
-      : null;
-  // A choice made before the Host could enable access stops reading as selected
-  // once it can (or once auto-enable failed), so choosing it again enables it.
-  if (
-    choosingRemote &&
-    chosenEarly &&
-    (liveAccess?.phase === "disabled" || liveAccess?.phase === "failed") &&
-    scopeCommand === "enable"
-  ) {
-    setChoosingRemote(false);
-    setChosenEarly(false);
-  }
+  const maybePublic = liveAccess !== null && liveAccess.mapping !== "closed" && !remoteEnabled;
+  const unknown = liveAccess === null || (maybePublic && !remoteOpening);
+  const canRetry = projectedAction === "enable" || liveAccess?.reason.kind === "funnel-closing-unconfirmed";
+  const canClose = projectedAction === "disable" || (maybePublic && canRetry);
+  const remoteChosen = !unknown && (remoteEnabled || remoteOpening || choosingRemote);
+  const localChosen = !unknown && !remoteChosen;
   const loginLink = liveAccess?.phase === "approval-required" ? liveAccess.authorization_url : null;
   const status = resolveAccessStatusDisplay({
     access: liveAccess,
     queryError: sectionQuery.error,
   });
   const guideCommand = liveAccess?.guide?.[0] ?? null;
-  const showsNextStep = choosingRemote || remoteOpening || status.isFailure || localError !== null;
+  const showsNextStep = maybePublic || choosingRemote || remoteOpening || status.isFailure || localError !== null;
   // The raw CLI command is a way forward, so it appears only while remote access
   // is not running, and only when the host projects nothing in-app (e.g. tailscale
   // not installed) or as a fallback after a failure (e.g. needs root).
@@ -375,14 +365,6 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
       ? guideCommand
       : null;
   const loading = sectionQuery.isLoading;
-  // Until the closing is confirmed the computer may be public, so "Local only"
-  // does not read as reached and can be chosen again.
-  const maybePublic = liveAccess?.reason.kind === "funnel-closing-unconfirmed";
-  const unknown = (liveAccess === null && sectionQuery.error !== null)
-    || liveAccess?.reason.kind === "funnel-status-unavailable"
-    || liveAccess?.reason.kind === "funnel-status-malformed";
-  const remoteChosen = !unknown && (remoteEnabled || remoteOpening || maybePublic || choosingRemote);
-  const localChosen = !unknown && !remoteChosen;
   // A projected scope command is expressed by the option it makes selectable.
   const actionLabelKey = projectedAction === null ? null : ACCESS_ACTION_BUTTON_LABEL_KEYS[projectedAction];
   const heading = { label: t("settings.backendSection.access.groupTitle"), labelId: "settings-connections-dashboard-access" };
@@ -399,11 +381,10 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
           <Button
             aria-pressed={localChosen}
             className={`settings-scope-option${localChosen ? " is-active" : ""}`}
-            disabled={remoteEnabled && scopeCommand === null}
+            disabled={busy || loading || (liveAccess !== null && (remoteEnabled || unknown) && !canClose)}
             onClick={() => {
               if (localChosen) return;
               setChoosingRemote(false);
-              setChosenEarly(false);
               setLocalError(null);
               void runAction("disable");
             }}
@@ -416,13 +397,11 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             aria-pressed={remoteChosen}
             className={`settings-scope-option${remoteChosen ? " is-active" : ""}`}
             // The first answer says what choosing it does; a choice before it would be dropped.
-            disabled={busy || loading || unknown}
+            disabled={busy || loading || (unknown && !canRetry)}
             onClick={() => {
-              if (!remoteChosen || (status.isFailure && scopeCommand !== null && !remoteEnabled)) {
+              if (!remoteChosen || (status.isFailure && canRetry)) {
                 setChoosingRemote(true);
-                const canEnable = scopeCommand === "enable" || maybePublic;
-                setChosenEarly(!canEnable);
-                if (canEnable) void runAction("enable");
+                if (canRetry) void runAction("enable");
               }
             }}
             {...hint(t("settings.backendSection.access.remoteDetail"))}
@@ -442,6 +421,7 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
             ) : (
               <Text as="p" role="prose" tone="secondary" className="settings-inline-note">{status.sentence}</Text>
             )}
+            {maybePublic ? <FailureNote failure={t(canClose ? "settings.backendSection.access.maybePublic" : "settings.backendSection.access.publicUnconfirmed")} /> : null}
             {setupCommand !== null ? <Text as="p" role="prose" tone="secondary" className="settings-inline-note">{t("settings.backendSection.access.runCommand")} <code className="settings-setup-command">{setupCommand}</code></Text> : null}
             {loginLink ? <a className="settings-setup-link" href={loginLink} rel="noopener noreferrer" target="_blank">{loginLink}</a> : null}
             {status.detail !== null ? <ReadonlyPanel label={t("settings.backendSection.access.hostOutputLabel")} value={status.detail} /> : null}
