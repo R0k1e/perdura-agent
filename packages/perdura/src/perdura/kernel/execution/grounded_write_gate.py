@@ -25,6 +25,7 @@ class GroundedWriteVersion(GroundedWriteGrant):
     """A known byte version and the bound required to reuse its observation."""
 
     byte_size: int | None = None
+    sampled: bool = False
 
 
 def _over_threshold(byte_size: object, threshold_bytes: int | None) -> bool:
@@ -226,7 +227,14 @@ def operation_grounded_write_versions(
     else:
         return ()
     return (
-        (GroundedWriteVersion(path=path, sha256=digest, byte_size=byte_size),)
+        (
+            GroundedWriteVersion(
+                path=path,
+                sha256=digest,
+                byte_size=byte_size,
+                sampled=str(operation.request.name) != "file.read",
+            ),
+        )
         if digest
         else ()
     )
@@ -243,11 +251,21 @@ def merge_grounded_write_versions(
     for grant in observed:
         key = (grant.path, grant.sha256)
         previous = known.get(key)
-        if previous is not None and (
-            previous.byte_size is None
-            or (grant.byte_size is not None and previous.byte_size <= grant.byte_size)
-        ):
-            continue
+        if previous is not None:
+            smaller = (
+                previous
+                if previous.byte_size is None
+                or (
+                    grant.byte_size is not None
+                    and previous.byte_size <= grant.byte_size
+                )
+                else grant
+            )
+            grant = smaller.model_copy(
+                update={"sampled": previous.sampled or grant.sampled}
+            )
+            if grant == previous:
+                continue
         known[key] = grant
         changed = True
     return tuple(known.values()) if changed else existing

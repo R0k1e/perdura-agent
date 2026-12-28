@@ -22,7 +22,7 @@ ROWS: dict[str, PersistedStructure] = {
         digest="24dd8a4ae30321307678416abf9f62e6a090da8675aceff558f71874a5173b7d"  # pragma: allowlist secret
     ),
     "grounded_write_version": PersistedStructure(
-        digest="bed7a842b8963d369b022297627ced4d17f3e5a346fb63427ef6b6b475eefc8a"  # pragma: allowlist secret
+        digest="b62e1305f6c63c44c6cc27d6da01d234a988b36d6e40291250977b16015e42ff"  # pragma: allowlist secret
     ),
 }
 

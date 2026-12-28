@@ -49,7 +49,7 @@ STRUCTURES: dict[MessageName, PersistedStructure] = {
         digest="23fb351f9a9b0f1f91fabe535d131f32730c1ce7e37bdaa68e552ff2ce32a3f3"
     ),
     MessageName("step.exit_recorded"): PersistedStructure(
-        digest="428473255f3b207ec565e4e27092015c11b7288dafe6217ad6eb7be09e50f434"  # pragma: allowlist secret
+        digest="f668b7662349bce0bd394082b5d0ae2f0f1ac834ce040d9ea3ebb251dc268e99"  # pragma: allowlist secret
     ),
     MessageName("step.started"): PersistedStructure(
         digest="8ae2f7e2c6b462b776a25c07d07f3486955b779daaf4d08728477993f7975b7f"  # pragma: allowlist secret

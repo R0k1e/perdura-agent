@@ -14,6 +14,8 @@ here: every read produces one complete record.
 
 from __future__ import annotations
 
+import re
+
 from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import SyscallName
 from perdura.primitive.identities import OperationId
@@ -49,6 +51,19 @@ class CapturedFileRead(BaseModel):
     path: str = Field(min_length=1)
     content_hash: str = Field(min_length=1)
     byte_size: int = Field(ge=0)
+    structured: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+def looks_structured(raw: bytes) -> bool:
+    """Recognize nested data, key/value records and delimited rows from a prefix."""
+    prefix = raw[:4096].lstrip()
+    if not prefix or b"\0" in prefix:
+        return False
+    if prefix[:1] in b"{[<" or re.match(rb"[^\n:=]{1,128}[:=]\s*\S", prefix):
+        return True
+    first, _, rest = prefix.partition(b"\n")
+    separator = re.search(rb"[,;\t|]", first)
+    return separator is not None and separator.group() in rest.partition(b"\n")[0]
 
 
 # The Operation that records which versions of which files a CodeRun read.

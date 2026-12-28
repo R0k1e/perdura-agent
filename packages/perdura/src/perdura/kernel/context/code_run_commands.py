@@ -132,12 +132,16 @@ from perdura.kernel.context.source_rows import edit_sources
 from perdura.kernel.context.stored_entries import code_reference, shown_entry
 from perdura.kernel.context.submitted_code import code_of, submitted_fact
 from perdura.kernel.context.work.operations import operation_work_item_id
-from perdura.kernel.execution.captured_file_operations import source_reads_record
+from perdura.kernel.execution.captured_file_operations import (
+    CapturedFileOperations,
+    source_reads_record,
+)
 from perdura.kernel.execution.current_state_rows import (
     StateReading,
     current_state_entries,
 )
 from perdura.kernel.execution.grounded_write_gate import (
+    GroundedWriteVersion,
     merge_grounded_write_versions,
     operation_grounded_write_versions,
 )
@@ -280,6 +284,12 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     fact, observed = _settlement(tx, data, submission, operations, ended)
     _record_files(tx, fact, data)
     fact = _apply_context_edit(tx, data, fact, submission)
+    if fact.captured_files is not None:
+        unseen = _unshown_inputs(tx, fact.captured_files)
+        if unseen:
+            fact = fact.model_copy(
+                update={"context_notes": (*fact.context_notes, *unseen)}
+            )
     settled = CodeRunSettled(code_run_id=claim.code_run_id)
     tx.fact(
         data.message_id,
@@ -725,6 +735,25 @@ def _changed_work(
         for operation in operations
         if (identity := operation_work_item_id(operation)) is not None
         and tx.get(WORK_ITEM, str(identity)) is not None
+    )
+
+
+def _unshown_inputs(
+    tx: ContextTransaction, captures: CapturedFileOperations
+) -> tuple[str, ...]:
+    """A read grounds a write, but only showing or writing the bytes supplies a sample."""
+    paths: dict[str, None] = {}
+    for read in captures.reads:
+        if not read.structured:
+            continue
+        version = GroundedWriteVersion(path=read.path, sha256=read.content_hash)
+        known = tx.get(
+            GROUNDED_WRITE_VERSION, *GROUNDED_WRITE_VERSION.identity(version)
+        )
+        if known is not None and not known.sampled:
+            paths[read.path] = None
+    return tuple(
+        f"Read without a sample. Check with await show(path={path!r})" for path in paths
     )
 
 

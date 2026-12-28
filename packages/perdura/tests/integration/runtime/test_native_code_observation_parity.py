@@ -24,7 +24,9 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceVariableView,
     DashboardNamespaceView,
 )
+from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -409,3 +411,51 @@ pass""",
     (history,) = [op for op in result["gists"] if op["name"].endswith(".history")]
     assert history["gist"]["items"] == 2
     assert history["gist"]["last"]["command"] == ["printf", "beta"]
+
+
+async def test_unsampled_structured_inputs_are_named_until_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        code_tool_turn(
+            "Read the inputs.",
+            """from pathlib import Path
+import csv, json
+folder = Path(me.workspace)
+await show(path=folder / "seen.csv")
+rows = list(csv.reader((folder / "rates.csv").open()))
+seen = list(csv.reader((folder / "seen.csv").open()))
+prices = json.loads((folder / "prices.json").read_text())
+note = (folder / "note.txt").read_text()""",
+        ),
+        code_tool_turn(
+            "Sample the inputs.",
+            """await show(path=folder / "rates.csv")
+await show(path=folder / "prices.json")
+pass""",
+        ),
+        code_tool_turn(
+            "Read again.",
+            """rows = list(csv.reader((folder / "rates.csv").open()))
+prices = json.loads((folder / "prices.json").read_text())""",
+        ),
+        "Read.",
+    )
+    async with scripted_inference(tmp_path, monkeypatch, script) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await permitted_workspace_context(host)
+            folder = context_workspace_root(tmp_path, ContextId(context))
+            for name in ("seen.csv", "rates.csv"):
+                (folder / name).write_text("unit,rate\nbox,5\n")
+            (folder / "prices.json").write_text('{"box": 5}')
+            (folder / "note.txt").write_text("One box costs five.")
+            await converse(host, context, "Compare the inputs")
+    first = _tool_result(inference.received_payloads[1])
+    later = _tool_result(inference.received_payloads[3])
+    assert first["outcome"] == later["outcome"] == "succeeded"
+    assert isinstance(first["context"], list)
+    assert [line[line.index("await show(") :] for line in first["context"]] == [
+        f"await show(path={str(folder / name)!r})"
+        for name in ("rates.csv", "prices.json")
+    ]
+    assert not later.get("context")
