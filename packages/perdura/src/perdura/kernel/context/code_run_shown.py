@@ -158,22 +158,36 @@ class ShownDelivery:
     def view(self) -> list[JsonObject]:
         """What the model reads: each carried item, then what was left out."""
 
-        return [
-            *(_page(item, displayed=True) for item in self.carried),
-            *(_page(item, displayed=False) for item in self.left_out),
+        lines = [_page(item, displayed=True) for item in self.carried]
+        lines.extend(
+            _page(item, displayed=False)
+            for item in self.left_out
+            if item.text is not None
+        )
+        media = [
+            item.path or item.shown for item in self.left_out if item.media is not None
         ]
+        if media:
+            lines.append(
+                {
+                    "left_out": len(media),
+                    "items": media,
+                    "note": "These were shown but not sent; show them again to see them.",
+                }
+            )
+        return lines
 
 
 def _page(item: CodeRunShown, *, displayed: bool) -> JsonObject:
     result: JsonObject = {"shown": item.shown}
     if item.text is None:
-        if not displayed:
-            result["show_again"] = item.path
         return result
     end = item.offset + len(item.text)
     result.update(offset=item.offset, end=end, total=item.total)
     if displayed:
         result["text"] = item.text
+        if item.next_offset is not None:
+            result["next_page_offset"] = item.next_offset
     offset = item.next_offset if displayed else item.offset
     if offset is not None:
         source = f"path={item.path!r}" if item.path is not None else item.shown
@@ -195,8 +209,12 @@ def shown_delivery(
     for batch in shown:
         remaining = OBSERVATION_TEXT_CHAR_LIMIT - batch.stdout_chars
         for index, item in enumerate(batch.items):
-            cost = media_chars if item.media is not None else len(item.text or "")
-            cost += len(item.shown) + _ITEM_OVERHEAD_CHARS
+            cost = (
+                media_chars + len(item.shown) + _ITEM_OVERHEAD_CHARS
+                if item.media is not None
+                else len(json.dumps(_page(item, displayed=True), ensure_ascii=False))
+                + 2
+            )
             if (item.media is not None and media == SHOWN_MEDIA_LIMIT) or (
                 room is not None and cost > room
             ):
