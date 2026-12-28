@@ -8,6 +8,7 @@ from perdura.contracts.dashboard.backend import (
     BackendAccessView,
     DashboardRemoteAccessAction,
     DashboardRemoteAccessPhase,
+    FunnelMapping,
     RemoteAccessReason,
     RemoteAccessReasonKind,
     RemoteLoginPhase,
@@ -41,7 +42,7 @@ _UNREACHABLE_LOGIN = RemoteLoginState(
     ),
 )
 _STALE_SERVE_FAILURE = TailscaleFunnelState(
-    mapping="unknown",
+    mapping=FunnelMapping.UNKNOWN,
     failure=RemoteAccessReason(
         kind=RemoteAccessReasonKind.FUNNEL_STATUS_UNAVAILABLE,
         detail=_SERVE_EVIDENCE,
@@ -71,7 +72,7 @@ class _Listener:
 
     async def enable(self) -> TailscaleFunnelState:
         self.current = TailscaleFunnelState(
-            mapping="open",
+            mapping=FunnelMapping.OPEN,
             enabled=True,
             remote_url="https://host.tailnet.ts.net/dashboard/ui",
         )
@@ -211,7 +212,7 @@ def _view(
         ),
         pytest.param(
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 authorization_url="https://login.tailscale.com/a/serve",
             ),
             _READY_LOGIN,
@@ -237,7 +238,7 @@ def _view(
         ),
         pytest.param(
             TailscaleFunnelState(
-                mapping="open",
+                mapping=FunnelMapping.OPEN,
                 enabled=True,
                 remote_url="https://host.tailnet.ts.net/dashboard/ui",
             ),
@@ -251,7 +252,7 @@ def _view(
         ),
         pytest.param(
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT
                 ),
@@ -266,7 +267,7 @@ def _view(
         ),
         pytest.param(
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED,
                     detail="Access denied: checkprefs access denied",
@@ -330,7 +331,7 @@ def test_a_recorded_serve_failure_never_outranks_an_unreachable_daemon() -> None
 def test_a_known_stop_outranks_a_stale_closing(installed: bool) -> None:
     view = _view(
         listener=TailscaleFunnelState(
-            mapping="open",
+            mapping=FunnelMapping.OPEN,
             failure=RemoteAccessReason(
                 kind=RemoteAccessReasonKind.FUNNEL_CLOSING_UNCONFIRMED
             ),
@@ -352,92 +353,92 @@ def test_a_known_stop_outranks_a_stale_closing(installed: bool) -> None:
         (
             TailscaleFunnelState(),
             _READY_LOGIN,
-            "closed",
+            FunnelMapping.CLOSED,
             DashboardRemoteAccessAction.ENABLE,
         ),
         (
             TailscaleFunnelState(
-                mapping="open",
+                mapping=FunnelMapping.OPEN,
                 remote_url="https://host.example.ts.net:8443/dashboard/ui",
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_NOT_READY
                 ),
             ),
             _READY_LOGIN,
-            "open",
+            FunnelMapping.OPEN,
             DashboardRemoteAccessAction.DISABLE,
         ),
         (
             TailscaleFunnelState(
-                mapping="open",
+                mapping=FunnelMapping.OPEN,
                 remote_url="https://host.example.ts.net:8443/dashboard/ui",
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT
                 ),
             ),
             _READY_LOGIN,
-            "open",
+            FunnelMapping.OPEN,
             DashboardRemoteAccessAction.ENABLE,
         ),
         (
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 authorization_url="https://login.tailscale.com/a/serve",
             ),
             _READY_LOGIN,
-            "unknown",
+            FunnelMapping.UNKNOWN,
             DashboardRemoteAccessAction.ENABLE,
         ),
         (
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_PORT_CONFLICT
                 ),
             ),
             _READY_LOGIN,
-            "unknown",
+            FunnelMapping.UNKNOWN,
             None,
         ),
         (
             TailscaleFunnelState(
-                mapping="unknown",
+                mapping=FunnelMapping.UNKNOWN,
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
                 ),
             ),
             _READY_LOGIN,
-            "unknown",
+            FunnelMapping.UNKNOWN,
             DashboardRemoteAccessAction.ENABLE,
         ),
         (
             _STALE_SERVE_FAILURE,
             _READY_LOGIN,
-            "unknown",
+            FunnelMapping.UNKNOWN,
             DashboardRemoteAccessAction.DISABLE,
         ),
         (
             _STALE_SERVE_FAILURE,
             _UNREACHABLE_LOGIN,
-            "closed",
+            FunnelMapping.CLOSED,
             DashboardRemoteAccessAction.SETUP,
         ),
         (
             _STALE_SERVE_FAILURE,
             _IDLE_LOGIN,
-            "unknown",
+            FunnelMapping.UNKNOWN,
             DashboardRemoteAccessAction.DISABLE,
         ),
         (
             TailscaleFunnelState(
-                mapping="open",
+                mapping=FunnelMapping.OPEN,
                 remote_url="https://host.example.ts.net:8443/dashboard/ui",
                 failure=RemoteAccessReason(
                     kind=RemoteAccessReasonKind.FUNNEL_ORIGIN_TIMEOUT
                 ),
             ),
             _IDLE_LOGIN,
-            "open",
+            FunnelMapping.OPEN,
             DashboardRemoteAccessAction.ENABLE,
         ),
     ],
@@ -508,7 +509,7 @@ def test_unreachable_daemon_without_recorded_evidence_still_carries_a_kind() -> 
 def test_actions_are_withheld_from_a_non_operator_principal() -> None:
     service, _state, _probe = _service(
         listener=TailscaleFunnelState(
-            mapping="open",
+            mapping=FunnelMapping.OPEN,
             enabled=True,
             remote_url="https://host.tailnet.ts.net/dashboard/ui",
         ),
@@ -545,7 +546,7 @@ async def test_a_refresh_retakes_the_serve_observation_even_when_unreachable() -
 
     service, state, _probe = _service(
         listener=TailscaleFunnelState(
-            mapping="open",
+            mapping=FunnelMapping.OPEN,
             enabled=True,
             remote_url="https://host.tailnet.ts.net/dashboard/ui",
         ),

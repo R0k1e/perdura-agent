@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated
 
 from perdura.contracts.dashboard.instance_diagnostics import (
     DashboardRuntimeAccountUsageView,
@@ -176,7 +176,10 @@ class DashboardDeviceRenameRequest(BaseModel):
     label: str = Field(min_length=1, max_length=120)
 
 
-FunnelMapping = Literal["closed", "open", "unknown"]
+class FunnelMapping(StrEnum):
+    CLOSED = "closed"
+    OPEN = "open"
+    UNKNOWN = "unknown"
 
 
 class BackendAccessView(BaseModel):
