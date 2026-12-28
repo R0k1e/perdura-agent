@@ -17,7 +17,7 @@ from helpers.conversation_runs import (
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
-from helpers.queued_inference import code_tool_turn, scripted_inference
+from helpers.queued_inference import code_tool_turn, request_text, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.security import secret_placeholder
 from perdura.contracts.dashboard.code_runs import (
@@ -368,10 +368,13 @@ await show(notes, offset=3, limit=15000)
 pass""",
         ),
         "Read.",
+        "Read again.",
     )
     async with scripted_inference(tmp_path, monkeypatch, script) as inference:
         async with open_lane_host(tmp_path) as host:
-            await converse(host, await personal_context_id(host), "Read the pages")
+            context = await personal_context_id(host)
+            await converse(host, context, "Read the pages")
+            await converse(host, context, "What did the pages say?")
     first = _tool_result(inference.received_payloads[1])
     second = _tool_result(inference.received_payloads[2])
     assert len(json.dumps(first["shown"])) <= 32000
@@ -386,6 +389,11 @@ pass""",
     call = "await show(notes, offset=3, limit=15000)"
     assert call in json.dumps(deferred)
     assert call in json.dumps(second["shown"])
+    retained = request_text(inference.received_payloads[-1])
+    assert "a" * 20000 in retained
+    assert "b" * 15000 not in retained
+    assert page["next"] in retained
+    assert retained.count(json.dumps({"next": call})[1:-1]) == 2
 
 
 async def test_discarded_tool_results_carry_the_authored_gist(

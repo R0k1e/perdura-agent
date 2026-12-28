@@ -313,7 +313,8 @@ and the budget set by the model's
 `kernel/instance/settings_models.py`). Before a measurement the Runtime
 uses three characters per token and the estimated factor. For each Context
 and model, the first answered request with a positive input token count
-sets the ratio of request characters to input tokens. Each later measurement
+sets the ratio of request characters to input tokens. Each image contributes
+4,800 characters to the request size and the measurement. Each later measurement
 contributes 30 percent of the updated ratio. The measured factor applies
 from the first measurement. A smaller allowance takes effect on the next
 request. An increase waits until Maintenance ends and the tail is chosen anew.

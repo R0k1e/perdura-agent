@@ -31,9 +31,8 @@ from perdura.app.code_run_submission import CodeSubmissionReceipt
 from perdura.app.code_windows import CodeWindows
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.kernel.context.code_run_shown import (
-    ShownPages,
+    ShownDelivery,
     code_run_shown,
-    shown_delivery,
 )
 from perdura.kernel.context.code_run_state import (
     ENDED_WITH_ITS_CODE,
@@ -170,9 +169,12 @@ async def settled_outside_window(
     return None if settled is None or settled.claimed_inline else settled
 
 
+_NO_SHOWINGS = ShownDelivery((), ())
+
+
 @dataclass(frozen=True)
 class CodeObservations:
-    shown: tuple[ShownPages, ...] = ()
+    shown: ShownDelivery = _NO_SHOWINGS
     gists: tuple[JsonObject, ...] = ()
 
 
@@ -414,12 +416,10 @@ def render_code_tool_result(
             }
             for item in settlement.operations
         ]
-    # At most a limit of images; the request that carries this result decides
-    # whether they fit, and an inference that ran full hands them on.
     if observations.gists:
         body["gists"] = observations.gists
-    delivery = shown_delivery(observations.shown)
-    if observations.shown:
+    delivery = observations.shown
+    if delivery.carried or delivery.left_out:
         body["shown"] = delivery.view()
     if settlement.progress_limited:
         body["note"] = (

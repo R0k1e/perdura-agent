@@ -1341,6 +1341,45 @@ async def test_a_page_leaves_room_to_finish(tmp_path: Path, case: str) -> None:
             assert "Batch 15" in text and "me.context.tail" in text
 
 
+@pytest.mark.parametrize("window", [8000, 10000, 32000])
+async def test_both_ends_of_long_output_leave_room_for_the_answer(
+    tmp_path: Path, window: int
+) -> None:
+    script = (
+        code_tool_turn("Print.", "print('alpha' + 'z' * 35000 + 'omega')"),
+        "Maintained.",
+        "Read.",
+    )
+    with UnmeasuredInferenceServer(script) as server:
+        await write_scripted_models(
+            tmp_path, server.port, (ScriptedModel(context_window=window),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Read the log")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda view: view.active_inference is None
+                and (
+                    view.inference_needing_attention is not None
+                    or len(view.inferences) >= 3
+                ),
+                what="the continued answer",
+            )
+        assert state.inference_needing_attention is None
+        assert _maintenance_runs(state) == [RunPhase.SUCCEEDED]
+        assert len(server.received_payloads) == 3
+        assert all(
+            _size(p) <= (window - p["max_tokens"]) * _CHARS_PER_TOKEN
+            for p in server.received_payloads
+        )
+        (result,) = state.code_run_ends
+        assert result.stdout_tail.startswith("alpha")
+        assert result.stdout_tail.endswith("omega\n")
+        assert str(result.claim.code_run_id) in str(server.received_payloads[-1])
+
+
 class _LimitedProvider(UnmeasuredInferenceServer):
     def _answer_outside_the_script(
         self, request: ProviderRequest
