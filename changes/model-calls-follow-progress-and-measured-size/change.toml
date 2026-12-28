@@ -13,7 +13,7 @@ statement = "Assigned by the coordinating Agent on 2026-12-27 to verify and repa
 
 [change.contract]
 version = 1
-approved_base = "afd59e31f7bf57d797d325a4cfecf011f7ca3f85" # pragma: allowlist secret
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
