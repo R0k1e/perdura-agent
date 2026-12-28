@@ -6,6 +6,7 @@ Runtime capabilities live on the separate contexts passed to demanded factories.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from types import ModuleType
 
 from perdura.abi.plugin.configuration import RegisteredPluginConfigProvider
@@ -263,7 +264,11 @@ class PluginContext:
             for declaration in document.providers:
                 self._registry.provider_registry.register(
                     provider_spec(
-                        declaration, runtime(declaration.factory, ProviderSpec), call
+                        declaration, runtime(declaration.factory, ProviderSpec)
+                    ),
+                    warmups=tuple(
+                        partial(call, reference)
+                        for reference in declaration.metadata.implementations
                     ),
                     owner=self._registration_owner,
                     scope=self._contribution_scope,

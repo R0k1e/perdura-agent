@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
+
+from perdura.abi.plugin.implementation import PluginImplementationReference
 
 from perdura.abi.plugin.context import PluginContext, PluginRuntimeContext
 from perdura.abi.plugin.declaration_document import (
@@ -30,7 +33,15 @@ from perdura.abi.plugin.provider import (
 from returns.result import Result, Success
 
 
+@runtime_checkable
+class Answer(Protocol):
+    def answer(self) -> str: ...
+
+
 class ExampleProviderService(ILLMService):
+    def __init__(self, implementation: Answer) -> None:
+        self.implementation = implementation
+
     async def complete(
         self,
         messages: Sequence[LLMMessage],
@@ -39,19 +50,11 @@ class ExampleProviderService(ILLMService):
         del messages, kwargs
         return Success(
             ModelCompletion(
-                content="example provider output",
+                content=self.implementation.answer(),
                 usage=UsageMetrics(),
                 finish_reason="stop",
             )
         )
-
-
-def _build_example_provider(
-    config: ProviderInferenceConfig,
-    model_name: str,
-) -> ILLMService:
-    del config, model_name
-    return ExampleProviderService()
 
 
 def _account_usage(
@@ -100,7 +103,12 @@ METADATA = PluginProviderMetadata(
 
 
 def build_provider(ctx: PluginRuntimeContext) -> ProviderSpec:
-    del ctx
+    reference = PluginImplementationReference(ctx.plugin_name, "answer", Answer)
+
+    def build(config: ProviderInferenceConfig, model_name: str) -> ILLMService:
+        del config, model_name
+        return ExampleProviderService(ctx.implementations.resolve(reference))
+
     capabilities = tuple(
         ProviderCapability(
             **metadata.model_dump(exclude={"runtime_methods"}),
@@ -113,7 +121,8 @@ def build_provider(ctx: PluginRuntimeContext) -> ProviderSpec:
             exclude={"capabilities", "sandbox_env_mutator", "implementations"}
         ),
         capabilities=capabilities,
-        factory=_build_example_provider,
+        factory=build,
+        implementations=(reference,),
     )
 
 

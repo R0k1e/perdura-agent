@@ -1079,7 +1079,7 @@ async def _open_host(
                             root_lease=root_lease,
                             process_registry=processes.registry,
                             runtime_diagnostic_sink=runtime_diagnostic_sink,
-                            provider_implementations=plugin_registry.provider_registry.implementations(
+                            provider_implementations=plugin_registry.provider_registry.warmups(
                                 chain=INSTANCE_CONFIGURATION_CHAIN
                             ),
                         )
