@@ -2,8 +2,10 @@
 
 from enum import StrEnum, unique
 
+from perdura.abi.execution.file_write_capture import CapturedFileChange
 from perdura.abi.plugin.events import EventSourceKind
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.primitive.identities import ChannelId, ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +67,16 @@ class ContextCompletionView(BaseModel):
 
     context_id: ContextId
     stop: ContextStop | None = None
+    own_usage: UsageMetrics = UsageMetrics()
+    usage: UsageMetrics = UsageMetrics()
+    model_calls: int = Field(default=0, ge=0)
+    own_code_run_count: int = Field(default=0, ge=0)
+    code_run_count: int = Field(default=0, ge=0)
+    duration_ms: float | None = Field(default=None, ge=0)
+    active_duration_ms: float = Field(default=0, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    changed_files: tuple[CapturedFileChange, ...] = ()
+    summary: str | None = None
     error: ContextFailureView | None = None
     question: ContextOpenQuestion | None = None
     remaining: tuple[ContextRemainingTrigger, ...] = ()

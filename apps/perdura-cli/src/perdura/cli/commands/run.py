@@ -338,8 +338,6 @@ async def _start(client: SessionClient, task: _Task) -> Result[_Started, BaseMod
 class _CompletionRow(BaseModel):
     """What the result repeats of a completion read of either transport."""
 
-    error: JsonObject | None
-    question: JsonObject | None
     remaining: tuple[JsonObject, ...]
 
 
@@ -479,15 +477,15 @@ async def _run_to_outcome(
     else:
         # Only a signal ends the wait before the work has stopped.
         outcome = ContextStop.CANCELLED if owns_host else _INTERRUPTED
-    view = _CompletionRow.model_validate(completion.model_dump())
+    report = completion.model_dump()
+    view = _CompletionRow.model_validate(report)
+    report.pop("stop")
     typer.echo(
         json.dumps(
             {
-                "context_id": started.context_id,
+                **report,
                 "outcome": str(outcome),
                 "answer": _last_answer(messages.unwrap(), started),
-                "error": view.error,
-                "question": view.question,
                 "remaining": [
                     {**trigger, "stops_with_run": owns_host}
                     for trigger in view.remaining
@@ -637,7 +635,8 @@ def run_command(
     work, can still bring it back. A trigger that repeats without an end does
     not hold the run; the result names it under remaining. The result holds
     context_id, outcome, answer (the Agent's last message), error, question
-    and remaining.
+    and remaining, plus usage, counts, times, retries, changed files and
+    the Context's summary.
 
     A command that never ends keeps the run waiting. Ctrl-C ends the run and
     prints the result with the answer so far; a local run stops its work, and

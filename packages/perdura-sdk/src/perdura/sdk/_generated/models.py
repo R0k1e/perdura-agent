@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
@@ -252,6 +252,29 @@ class BrowserWorkspacePermissionObject(BaseModel):
         Literal[PermissionObjectKind.BROWSER_WORKSPACE], Field(title="Kind")
     ] = PermissionObjectKind.BROWSER_WORKSPACE
     profile_identity: Annotated[str, Field(min_length=1, title="Profile Identity")]
+
+
+class OperationId(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1)]
+
+
+class CapturedFileChangeKind(StrEnum):
+    """
+    Which of two captured-write projection classes one recorded change is.
+
+    Lives here so a Kernel projection can build the same shape without
+    importing `perdura.app` -- an import the architecture DAG forbids
+    (`[tool.importlinter.contracts]` "Exact DAG: kernel imports only approved
+    owners" in `pyproject.toml`). `perdura.app.file_diffs` re-exports these
+    three names.
+    """
+
+    DIFF = "diff"
+    CHANGE_NO_DIFF = "change_no_diff"
 
 
 class CelCondition(BaseModel):
@@ -625,6 +648,14 @@ class ConfirmationResponse(BaseModel):
     intent: Annotated[Literal[InteractionIntent.CONFIRMATION], Field(title="Intent")]
 
 
+class DurationMs(RootModel[float]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[float, Field(ge=0.0, title="Duration Ms")]
+
+
 class Folder(RootModel[str]):
     model_config = ConfigDict(
         defer_build=True,
@@ -761,6 +792,20 @@ class ContextUnavailableCause(StrEnum):
     PARENT_UNAVAILABLE = "parent_unavailable"
     OWNER_FAILED = "owner_failed"
     BEING_CREATED = "being_created"
+
+
+class CostBasis(StrEnum):
+    """
+    How a reported cost was obtained.
+
+    A price-table figure and a local estimate answer different questions and
+    must never be summed as one number. NONE means the cost is unknown, which
+    is not the same as a cost of zero.
+    """
+
+    NONE = "none"
+    PRICE_TABLE = "price_table"
+    ESTIMATED = "estimated"
 
 
 class DataPlaneContentRoot(StrEnum):
@@ -1931,6 +1976,88 @@ class UnreadableRecord(BaseModel):
     kind: Annotated[str, Field(title="Kind")]
 
 
+class InputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Input Tokens")]
+
+
+class CachedInputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Cached Input Tokens")]
+
+
+class CacheWriteInputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Cache Write Input Tokens")]
+
+
+class OutputTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Output Tokens")]
+
+
+class TotalTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Total Tokens")]
+
+
+class ReasoningTokens(RootModel[int]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, title="Reasoning Tokens")]
+
+
+class UsageMetrics(BaseModel):
+    """
+    Token usage and cost returned by one provider call or aggregate.
+
+    input_tokens counts every input token including the cached ones, so a
+    cache-hit rate is comparable across providers. Adapters convert to this
+    convention at their boundary.
+
+    Every token field is ``None`` when a provider did not report it, or when
+    this adapter does not collect it -- distinct from an explicit provider-
+    reported ``0``. No adapter may substitute an estimate for a missing count.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    input_tokens: Annotated[InputTokens | None, Field(title="Input Tokens")] = None
+    cached_input_tokens: Annotated[
+        CachedInputTokens | None, Field(title="Cached Input Tokens")
+    ] = None
+    cache_write_input_tokens: Annotated[
+        CacheWriteInputTokens | None, Field(title="Cache Write Input Tokens")
+    ] = None
+    output_tokens: Annotated[OutputTokens | None, Field(title="Output Tokens")] = None
+    total_tokens: Annotated[TotalTokens | None, Field(title="Total Tokens")] = None
+    reasoning_tokens: Annotated[
+        ReasoningTokens | None, Field(title="Reasoning Tokens")
+    ] = None
+    total_cost: Annotated[float, Field(ge=0.0, title="Total Cost")] = 0.0
+    cost_basis: CostBasis = CostBasis.NONE
+
+
 class WebRequestAction(BaseModel):
     """
     The method and URL of one web request, as the Agent wrote them.
@@ -1978,6 +2105,24 @@ class WebhookHeader(BaseModel):
     )
     name: Annotated[str, Field(min_length=1, title="Name")]
     value: Annotated[str, Field(title="Value")]
+
+
+class WholeFileDiff(BaseModel):
+    """
+    Whole-file before and after text of one captured write.
+
+    `old_text` is `None` only when the captured write's before-state is a
+    genuine "no prior file" (never a stand-in for "unknown").
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    new_text: Annotated[str, Field(title="New Text")]
+    old_text: Annotated[str | None, Field(title="Old Text")]
+    path: Annotated[str, Field(title="Path")]
 
 
 class WorkItemDelegateRequest(BaseModel):
@@ -2076,6 +2221,25 @@ class WorkItemResultView(BaseModel):
     work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
 
 
+class WriteContentCaptureStatus(StrEnum):
+    """
+    Why a captured write's before/after side does or does not carry text.
+
+    Applies independently to the before side and the after side of one
+    `CapturedFileWrite`. `ABSENT` is a genuine fact (no prior file; or the
+    path no longer names a file after the write) and is never used to stand
+    in for a capture failure -- `OVER_THRESHOLD`/`NOT_UTF8` name that
+    separately, so "no prior file" stays distinguishable from "before-content
+    could not be captured".
+    """
+
+    CAPTURED = "captured"
+    ABSENT = "absent"
+    OVER_THRESHOLD = "over_threshold"
+    NOT_UTF8 = "not_utf8"
+    NOT_A_REGULAR_FILE = "not_a_regular_file"
+
+
 class Upload(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2088,20 +2252,6 @@ class Upload(BaseModel):
             title="File",
         ),
     ]
-
-
-class CostBasis(StrEnum):
-    """
-    How a reported cost was obtained.
-
-    A price-table figure and a local estimate answer different questions and
-    must never be summed as one number. NONE means the cost is unknown, which
-    is not the same as a cost of zero.
-    """
-
-    NONE = "none"
-    PRICE_TABLE = "price_table"
-    ESTIMATED = "estimated"
 
 
 class JsonObject(RootModel[dict[str, Any]]):
@@ -2118,88 +2268,6 @@ class JsonScalar(RootModel[bool | int | float | str | None]):
         frozen=True,
     )
     root: bool | int | float | str | None
-
-
-class InputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Input Tokens")]
-
-
-class CachedInputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Cached Input Tokens")]
-
-
-class CacheWriteInputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Cache Write Input Tokens")]
-
-
-class OutputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Output Tokens")]
-
-
-class TotalTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Total Tokens")]
-
-
-class ReasoningTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Reasoning Tokens")]
-
-
-class UsageMetrics(BaseModel):
-    """
-    Token usage and cost returned by one provider call or aggregate.
-
-    input_tokens counts every input token including the cached ones, so a
-    cache-hit rate is comparable across providers. Adapters convert to this
-    convention at their boundary.
-
-    Every token field is ``None`` when a provider did not report it, or when
-    this adapter does not collect it -- distinct from an explicit provider-
-    reported ``0``. No adapter may substitute an estimate for a missing count.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    input_tokens: Annotated[InputTokens | None, Field(title="Input Tokens")] = None
-    cached_input_tokens: Annotated[
-        CachedInputTokens | None, Field(title="Cached Input Tokens")
-    ] = None
-    cache_write_input_tokens: Annotated[
-        CacheWriteInputTokens | None, Field(title="Cache Write Input Tokens")
-    ] = None
-    output_tokens: Annotated[OutputTokens | None, Field(title="Output Tokens")] = None
-    total_tokens: Annotated[TotalTokens | None, Field(title="Total Tokens")] = None
-    reasoning_tokens: Annotated[
-        ReasoningTokens | None, Field(title="Reasoning Tokens")
-    ] = None
-    total_cost: Annotated[float, Field(ge=0.0, title="Total Cost")] = 0.0
-    cost_basis: CostBasis = CostBasis.NONE
 
 
 class AlwaysAllowEntry(BaseModel):
@@ -2254,6 +2322,30 @@ class AuthorizationReviewReceipt(BaseModel):
     rule_id: Annotated[str, Field(title="Rule Id")]
     status: AuthorizationReviewStatus = AuthorizationReviewStatus.OK
     writer_context_id: Annotated[str, Field(min_length=1, title="Writer Context Id")]
+
+
+class CapturedFileChange(BaseModel):
+    """
+    One path's classified change fact; a `WholeFileDiff` only sometimes.
+
+    `operation_ids` is the recorded Operation(s) this change fact is a
+    projection of. `no_diff_reason` is set only for `CHANGE_NO_DIFF`: the
+    `WriteContentCaptureStatus` responsible, or `None` for a record its
+    producer does not recognize. Always `None` for `DIFF`.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    diff: WholeFileDiff | None = None
+    kind: CapturedFileChangeKind
+    no_diff_reason: WriteContentCaptureStatus | None = None
+    operation_ids: Annotated[
+        list[OperationId], Field(title="Operation Ids", validate_default=True)
+    ] = Field(default_factory=list)
+    path: Annotated[str, Field(title="Path")]
 
 
 class Channel(BaseModel):
@@ -3069,13 +3161,29 @@ class ContextCompletionView(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    active_duration_ms: Annotated[float, Field(ge=0.0, title="Active Duration Ms")] = 0
+    changed_files: Annotated[
+        list[CapturedFileChange], Field(title="Changed Files", validate_default=True)
+    ] = Field(default_factory=list)
+    code_run_count: Annotated[int, Field(ge=0, title="Code Run Count")] = 0
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    duration_ms: Annotated[DurationMs | None, Field(title="Duration Ms")] = None
     error: ContextFailureView | None = None
+    model_calls: Annotated[int, Field(ge=0, title="Model Calls")] = 0
+    own_code_run_count: Annotated[int, Field(ge=0, title="Own Code Run Count")] = 0
+    own_usage: Annotated[UsageMetrics, Field(validate_default=True)] = cast(
+        "UsageMetrics", {"cost_basis": "none", "total_cost": 0.0}
+    )
     question: ContextOpenQuestion | None = None
     remaining: Annotated[
         list[ContextRemainingTrigger], Field(title="Remaining", validate_default=True)
     ] = Field(default_factory=list)
+    retry_count: Annotated[int, Field(ge=0, title="Retry Count")] = 0
     stop: ContextStop | None = None
+    summary: Annotated[str | None, Field(title="Summary")] = None
+    usage: Annotated[UsageMetrics, Field(validate_default=True)] = cast(
+        "UsageMetrics", {"cost_basis": "none", "total_cost": 0.0}
+    )
 
 
 class EventFiredView(BaseModel):

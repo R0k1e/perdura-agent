@@ -148,7 +148,7 @@ class _Cli:
                 status = await process.wait()
         assert received["stdout"], received["stderr"].decode("utf-8")[-4000:]
         result = json.loads(received["stdout"])
-        assert set(result) == _RESULT_KEYS
+        assert _RESULT_KEYS <= result.keys()
         return status, result
 
 
@@ -338,6 +338,7 @@ async def test_a_run_ends_after_the_work_its_agent_delegated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     inference = DelegatedWorkInference(
+        503,
         execute_python_turn(
             "Delegate it.",
             "child = await agents.create('Write reports')\n"
@@ -345,16 +346,44 @@ async def test_a_run_ends_after_the_work_its_agent_delegated(
             + return_expression("None"),
         ),
         *("Noted.",) * 8,
-        tasks={"write-report": "await item.complete(result='Written')"},
+        tasks={
+            "write-report": "(me.workspace / 'report.txt').write_text('Written')\nawait item.complete(result='Written')"
+        },
     )
     inference.answer_when(str(DELEGATION_SETTLED), _says("The report is written."))
-    async with _host(tmp_path, monkeypatch, inference) as (cli, _):
+    async with _host(tmp_path, monkeypatch, inference) as (cli, sdk):
         status, result = await cli.run()
+        report = (
+            (await sdk.contexts.completion(ContextId(str(result["context_id"]))))
+            .unwrap()
+            .model_dump(mode="json")
+        )
     assert (status, result["outcome"], result["answer"]) == (
         0,
         "completed",
         "The report is written.",
     )
+    assert result["usage"]["output_tokens"] == 5 * (inference.request_count - 1)
+    assert result["retry_count"] == 1
+    assert result["own_code_run_count"] == 2
+    assert result["code_run_count"] == 3
+    assert result["duration_ms"] > 0
+    assert result["active_duration_ms"] > 0
+    assert result["summary"] == result["answer"]
+    assert any(
+        change["path"].endswith("/report.txt") for change in result["changed_files"]
+    )
+    for field in (
+        "usage",
+        "retry_count",
+        "own_code_run_count",
+        "code_run_count",
+        "duration_ms",
+        "active_duration_ms",
+        "summary",
+        "changed_files",
+    ):
+        assert result[field] == report[field]
 
 
 @pytest.mark.parametrize(

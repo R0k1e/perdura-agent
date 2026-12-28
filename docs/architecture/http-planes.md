@@ -186,6 +186,15 @@ messages and delegations, and its creator may revise its instructions through
 the metadata write; the revision reaches the Agent as an Inbox input. Work and
 its settlement exist only as WorkItems.
 
+GET `/api/v1/contexts/{context_id}/completion` reports the stop and the
+Context's work to date. It includes its own usage and settled CodeRun count
+and the totals across the Context and its delegation receivers, recursively,
+counting each Context once. Retries are additional calls within a model request.
+Elapsed time spans the Context's recorded work. Active time adds the receipt
+time of each member. Changed files are the recorded Python writes. The summary
+is the Agent's latest text or caption on its operator Channel. `perdura run`
+includes this evidence alongside the answer from the run's conversation.
+
 User workspace lifecycle uses explicit `:archive`, `:restore` and `:delete`
 mutations on `/ui-api/v1/workspaces/{workspace_id}` and
 `/api/v1/workspaces/{workspace_id}`, archive and restore with an observed

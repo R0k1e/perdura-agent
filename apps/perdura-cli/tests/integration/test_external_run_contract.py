@@ -107,7 +107,7 @@ def _assert_contract_payload(stdout: str) -> dict[str, object]:
 
     payload = json.loads(stdout)
     assert isinstance(payload, dict)
-    assert set(payload.keys()) == _CONTRACT_RESULT_KEYS
+    assert _CONTRACT_RESULT_KEYS <= payload.keys()
     assert (payload["outcome"], payload["answer"]) == ("completed", "4"), payload
     assert payload["error"] is None
     assert payload["question"] is None

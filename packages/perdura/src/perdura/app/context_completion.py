@@ -12,11 +12,15 @@ starts the Context again.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from math import inf
 from time import monotonic
 from typing import Protocol
 
 import anyio
 from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
+from perdura.abi.execution.file_write_capture import CapturedFileChange
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscriptionOrigin,
@@ -33,7 +37,9 @@ from perdura.app.application_boundary import (
     TimeoutBoundaryError,
     boundary_result,
 )
+from perdura.app.context_receipt_period import ReceiptPeriodFacts
 from perdura.app.context_use_cases import ContextResultRuntime
+from perdura.app.file_diffs import captured_file_changes
 from perdura.contracts.public.context_completion import (
     ContextCompletionView,
     ContextFailureView,
@@ -41,9 +47,12 @@ from perdura.contracts.public.context_completion import (
     ContextRemainingTrigger,
     ContextStop,
 )
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
+    MediaMessageContent,
     PostedCommunicationMessage,
+    TextMessageContent,
 )
 from perdura.kernel.communication.transform import project_agent_interaction_request
 from perdura.kernel.context.code_run_state import InferenceAdmission, InferencePhase
@@ -51,18 +60,23 @@ from perdura.kernel.context.events.models import HeldSubscription
 from perdura.kernel.context.events.subscription_reads import sound_subscriptions
 from perdura.kernel.context.idle_rows import awaits_nothing
 from perdura.kernel.context.open_code import has_open_code
+from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import (
+    DELEGATION,
+    MESSAGE,
+    OPERATION,
     active_inference,
     context_of,
     last_ended_turn,
 )
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.agent_projection import interaction_request_headline
+from perdura.kernel.execution.usage import UsageTally
 from perdura.kernel.inbox.next_inference import forgotten_work, next_inference
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.rows import RowReader
+from perdura.kernel.messaging.rows import RowPage, RowReader, row_key
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import ContextId
 from returns.result import Failure, Result
@@ -190,6 +204,40 @@ def _question(message: PostedCommunicationMessage) -> ContextOpenQuestion:
     )
 
 
+@dataclass(frozen=True)
+class _Evidence:
+    period: ReceiptPeriodFacts
+    usage: UsageTally
+    delegates: tuple[ContextId, ...]
+    changes: tuple[CapturedFileChange, ...]
+    summary: str | None
+
+
+def _summary(rows: ContextRows) -> str | None:
+    owner = rows.context.context_id
+    sender = row_key(operator_channel_id(owner), context_endpoint_id(owner))
+    for _, message in rows.page(
+        MESSAGE, RowPage(lookup=("sender", sender), newest_first=True)
+    ):
+        match message.content:
+            case TextMessageContent(text=text):
+                return text
+            case MediaMessageContent(caption=caption):
+                return caption
+    return None
+
+
+def _evidence(rows: ContextRows) -> _Evidence:
+    period = ReceiptPeriodFacts.of(rows)
+    return _Evidence(
+        period=period,
+        usage=period.measures.usage(0.0, inf),
+        delegates=tuple(item.receiver_context_id for item in rows.all(DELEGATION)),
+        changes=captured_file_changes(rows.all(OPERATION)),
+        summary=_summary(rows),
+    )
+
+
 class ContextCompletionUseCases:
     def __init__(
         self,
@@ -198,6 +246,51 @@ class ContextCompletionUseCases:
     ) -> None:
         self._runtime = runtime
         self._definitions = definitions
+
+    async def _report(
+        self, call: BoundaryCallContext, view: ContextCompletionView
+    ) -> ContextCompletionView:
+        family = {
+            view.context_id: await self._runtime.read(call, view.context_id, _evidence)
+        }
+        pending = list(family[view.context_id].delegates)
+        for member in pending:
+            if member not in family:
+                family[member] = await self._runtime.read(call, member, _evidence)
+                pending.extend(family[member].delegates)
+        own = family[view.context_id]
+        usage = UsageTally()
+        observed_at = float(self._runtime.command_time())
+        active = 0.0
+        count = retries = 0
+        changes: list[CapturedFileChange] = []
+        for evidence in family.values():
+            measures = evidence.period.measures
+            usage.add_totals(evidence.usage.totals())
+            active += measures.seconds(0.0, observed_at)
+            count += measures.code_run_count(0.0, inf)
+            retries += sum(
+                len(calls) - 1 for _, calls in measures.sums.group(None).charges
+            )
+            changes.extend(evidence.changes)
+        spend = usage.spend()
+        start, end = own.period.earliest_recorded_at, own.period.latest_recorded_at
+        return view.model_copy(
+            update={
+                "own_usage": own.usage.spend().usage,
+                "usage": spend.usage,
+                "model_calls": spend.model_calls,
+                "own_code_run_count": own.period.measures.code_run_count(0.0, inf),
+                "code_run_count": count,
+                "duration_ms": None
+                if start is None or end is None
+                else (end - start) * 1000,
+                "active_duration_ms": active * 1000,
+                "retry_count": retries,
+                "changed_files": tuple(changes),
+                "summary": own.summary,
+            }
+        )
 
     async def observe(
         self,
@@ -238,15 +331,18 @@ class ContextCompletionUseCases:
                 stop, failure, remaining = await self._runtime.read(
                     call, context_id, stands
                 )
-            if stop is not ContextStop.FAILED:
-                failure = None
-            return ContextCompletionView(
-                context_id=context_id,
-                stop=stop,
-                error=None if failure is None else _failure_view(failure),
-                question=_question(pending[0]) if pending else None,
-                remaining=remaining,
-            )
+                if stop is not ContextStop.FAILED:
+                    failure = None
+                view = ContextCompletionView(
+                    context_id=context_id,
+                    stop=stop,
+                    error=None if failure is None else _failure_view(failure),
+                    question=_question(pending[0]) if pending else None,
+                    remaining=remaining,
+                )
+                if wait and stop is None:
+                    return view
+                return await self._report(call, view)
 
         if not wait:
             return await boundary_result(current)
