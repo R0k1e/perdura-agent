@@ -797,10 +797,10 @@ async def test_a_continued_inference_recalls_for_the_input_it_goes_on_with(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The fixed reference reader interpolates only two Message identity strings as Python literals; it starts no process or installation.",
+    reason="The fixed reference reader interpolates only three Message identity strings as Python literals; it starts no process or installation.",
 )
-def _reference_price_code(pinned_id: str, live_id: str) -> str:
-    if not isinstance(pinned_id, str) or not isinstance(live_id, str):
+def _reference_price_code(pinned_id: str, dashboard_id: str, live_id: str) -> str:
+    if not all(isinstance(value, str) for value in (pinned_id, dashboard_id, live_id)):
         raise ValueError("Reference identities must be strings")
     return f"""\
 from hashlib import sha256
@@ -810,7 +810,8 @@ def delivered(reference_id):
     directory = sha256(reference_id.encode()).hexdigest()
     return sorted(path.read_text(encoding="utf-8") for path in files if path.parent.name == directory)
 
-{{"pinned": delivered({pinned_id!r}), "live": delivered({live_id!r})}}
+{{"pinned": delivered({pinned_id!r}), "dashboard": delivered({dashboard_id!r}),
+ "live": delivered({live_id!r})}}
 """
 
 
@@ -899,6 +900,20 @@ async def test_code_opens_the_content_a_reference_names(
                 await _run_code(host, reader, "Pin the first price list")
             )
             assert isinstance(pinned_id, str)
+            pinned = await host.http.post(
+                f"/ui-api/v1/contexts/{reader}/references",
+                json={
+                    "source_context_id": source,
+                    "export_id": "prices",
+                    "mode": "pinned",
+                    "version": first_version,
+                    "label": "Pinned price list",
+                },
+                headers=headers("attach-pinned", "attach-pinned"),
+            )
+            assert pinned.status_code == 200, pinned.text
+            dashboard_id = pinned.json()["reference_id"]
+            assert dashboard_id != pinned_id
             attached = await host.http.post(
                 f"/ui-api/v1/contexts/{reader}/references",
                 json={
@@ -917,13 +932,15 @@ async def test_code_opens_the_content_a_reference_names(
             listed = await host.http.get(f"/ui-api/v1/contexts/{reader}/exports")
             assert listed.status_code == 200, listed.text
             assert reference in listed.json()["references"]
+            assert pinned.json() in listed.json()["references"]
             live_id = reference["reference_id"]
             await publish(b"bananas 2", first_version)
 
             inference.load(
                 (
                     code_tool_turn(
-                        "Read the list.", _reference_price_code(pinned_id, live_id)
+                        "Read the list.",
+                        _reference_price_code(pinned_id, dashboard_id, live_id),
                     ),
                     "Read.",
                 )
@@ -931,6 +948,7 @@ async def test_code_opens_the_content_a_reference_names(
             first_read = _value(await _run_code(host, reader, "Read the references"))
             assert first_read == {
                 "pinned": ["apples 4"],
+                "dashboard": ["apples 4"],
                 "live": ["bananas 2"],
             }
 
@@ -952,7 +970,7 @@ async def test_code_opens_the_content_a_reference_names(
                 (
                     code_tool_turn(
                         "Read the list again.",
-                        _reference_price_code(pinned_id, live_id),
+                        _reference_price_code(pinned_id, dashboard_id, live_id),
                     ),
                     "Read.",
                 )
