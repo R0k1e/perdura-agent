@@ -59,7 +59,7 @@ def _volatile(rendered: RenderedInference) -> str:
 def _tail(rendered: RenderedInference) -> str:
     segments = rendered.snapshot.context_segments
     assert segments is not None
-    return "".join(segments.tail)
+    return "".join(map(str, segments.tail))
 
 
 def _input(rendered: RenderedInference) -> dict[str, object]:

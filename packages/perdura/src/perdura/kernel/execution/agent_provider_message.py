@@ -19,6 +19,7 @@ from perdura.abi.plugin.provider import (
     ModelReasoningContinuity,
     ModelToolCall,
 )
+from perdura.kernel.context.context_sections import MEDIA_CHARS
 from perdura.kernel.execution.agent_prompt_media import (
     PromptContentSegment,
     interleaved_user_content,
@@ -182,9 +183,6 @@ def replayed_call_text(call: ModelToolCall) -> str:
     """
 
     return json.dumps(call.arguments, ensure_ascii=False)
-
-
-MEDIA_CHARS = 4_800
 
 
 def request_chars(messages: tuple[AgentProviderMessage, ...]) -> int:

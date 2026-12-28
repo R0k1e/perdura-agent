@@ -75,7 +75,7 @@ class ContextSegmentsPrompt(BaseModel):
     agent: str = Field(min_length=1)
     standing: str = Field(min_length=1)
     history: str = Field(min_length=1)
-    tail: tuple[str, ...] = ()
+    tail: tuple[str | tuple[JsonObject, ...], ...] = ()
     volatile: str = Field(min_length=1)
     # The images this inference's input carries, sent after the volatile text.
     media: tuple[MediaRefBlock, ...] = ()

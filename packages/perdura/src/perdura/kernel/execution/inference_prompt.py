@@ -15,6 +15,7 @@ from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
 )
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.agent_context import (
     AgentCapability,
     AgentDataPlane,
@@ -33,7 +34,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.catalog import capability_catalog
 from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.code_run_binding_rows import parent_channel_binding
-from perdura.kernel.context.code_run_shown import shown_delivery, undelivered_shown
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -470,6 +470,10 @@ def _unnamed_records(rows: RowReader, entries: Iterable[ContextEntry]) -> str:
 def _within(entry: ContextEntry, room: int) -> ContextEntry:
     if entry_chars(entry) <= room:
         return entry
+    if entry.media is not None:
+        entry = entry.model_copy(update={"media": None})
+        if entry_chars(entry) <= room:
+            return entry
     where = read_whole(entry.sources[0]) if entry.sources else whole_at("the tail")
     overhead = (
         entry_chars(entry)
@@ -507,32 +511,83 @@ def _notes_within(
 
 
 def entry_chars(entry: ContextEntry) -> int:
-    return len(entry.text) + len(entry.id) + len(entry.kind) + 6
+    return (
+        len(entry.text)
+        + len(entry.id)
+        + len(entry.kind)
+        + 6
+        + (MEDIA_CHARS if entry.media is not None else 0)
+    )
+
+
+def _left_out_media(paths: tuple[str, ...]) -> str:
+    if not paths:
+        return ""
+    return json.dumps(
+        {
+            "left_out": len(paths),
+            "items": paths,
+            "show": [f"await show(path={path!r})" for path in dict.fromkeys(paths)],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _omitted_media(entries: tuple[ContextEntry, ...]) -> str:
+    listed = _left_out_media(
+        tuple(e.media.source_path for e in entries if e.media is not None)
+    )
+    return SEGMENT_SEPARATOR + listed if listed else ""
 
 
 def tail_notice(tail: tuple[ContextEntry, ...], start: int) -> int:
     if not start:
         return 0
     line = _omission_line(tuple(e.id for e in tail[:start]), maintenance=False)
-    return len(line) + len("[Tail]\n") - len(SEGMENT_SEPARATOR)
+    return (
+        len(line)
+        + len(_omitted_media(tail[:start]))
+        + len("[Tail]\n")
+        - len(SEGMENT_SEPARATOR)
+    )
 
 
 def render_tail(
     tail: tuple[ContextEntry, ...], blocks: tuple[Block, ...]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Render the sealed blocks and name the earlier entries they leave out."""
+) -> tuple[tuple[str | tuple[JsonObject, ...], ...], tuple[str, ...]]:
+    """Keep each sealed addition together, with a text boundary after its images."""
     if not blocks:
         return (), ()
-    rendered = tuple(
-        _render_entries(tuple(_within(tail[i], length) for i, length in block))
-        for block in blocks
-    )
     first = {i for i, _ in blocks[0]}
     omitted = tuple(tail[i].id for i in range(max(first) + 1) if i not in first)
-    rendered = ("[Tail]\n" + rendered[0], *rendered[1:])
+    rendered: list[str | tuple[JsonObject, ...]] = []
     if omitted:
-        rendered = (_omission_line(omitted, maintenance=False), *rendered)
-    return rendered, omitted
+        earlier = _omission_line(omitted, maintenance=False)
+        rendered.append(
+            earlier
+            + _omitted_media(tuple(e for e in tail[: max(first)] if e.id in omitted))
+        )
+    header = "[Tail]\n"
+    for block in blocks:
+        lines = []
+        for i, length in block:
+            entry = _within(tail[i], length)
+            if entry.media is None:
+                lines.append(_render_entries((entry,)))
+                continue
+            caption, _, call = entry.text.partition("\n")
+            lines.append(f"[{entry.id} {entry.kind}]\n{caption}")
+            rendered.append(
+                (
+                    {"type": "text", "text": header + SEGMENT_SEPARATOR.join(lines)},
+                    entry.media.model_dump(mode="json"),
+                )
+            )
+            header = ""
+            lines = [call]
+        rendered.append(header + SEGMENT_SEPARATOR.join(lines))
+        header = ""
+    return tuple(rendered), omitted
 
 
 def _notes_room(
@@ -560,6 +615,10 @@ def _maintenance_page(
     else:
         return tail
     entry = tail[0]
+    if entry.media is not None:
+        entry = entry.model_copy(update={"media": None})
+        if entry_chars(entry) <= room:
+            return (entry,)
     where = next_call(f"next(e for e in me.context.tail if e['id'] == {entry.id!r})")
     limit = (
         room
@@ -606,7 +665,9 @@ def _continued_step(
     )
     if not page or (run := page[0][1].code_run_id) is None:
         return ()
-    return tuple(entry for entry in tail if str(run) in entry.sources)
+    return tuple(
+        entry for entry in tail if str(run) in entry.sources and entry.media is None
+    )
 
 
 def render_inference_prompt(
@@ -716,12 +777,15 @@ def render_inference_prompt(
     )
     anchor = None if head.prefix is None or head.refresh else head.prefix.state
 
+    folded_media = _left_out_media(head.folded_media) if not maintenance else ""
+
     def snapshot_state(room: int | None) -> str:
         body = _render_state(entries_within(state, room, place="me.context.state"))
         return SEGMENT_SEPARATOR.join(
             (
                 _section("Current state", body),
                 *(part.render() for part in contributed_state),
+                *((folded_media,) if folded_media else ()),
             )
         )
 
@@ -892,31 +956,6 @@ def render_inference_prompt(
     else:
         system = prefix.system
     fixed += len(system)
-    # What code showed that the input brings and no answered request carried
-    # goes with the input: as much as fits, in order, and the rest named so
-    # the model can show it again.
-    undelivered = (
-        ()
-        if maintenance
-        else tuple(
-            shown
-            for input_id in dict.fromkeys(
-                (origin.input_message_id, *execution.admission.additional_input_ids)
-            )
-            for shown in undelivered_shown(rows, input_id)
-        )
-    )
-    delivery = shown_delivery(
-        undelivered,
-        media_chars=MEDIA_CHARS,
-        room=None
-        if budget_chars is None
-        else budget_chars - fixed - asked - _LAYOUT_CHARS - _LEFT_OUT_RESERVE_CHARS,
-    )
-    if undelivered:
-        shown_text = "[Shown]\n" + json.dumps(delivery.view(), ensure_ascii=False)
-        changing = (*changing, shown_text)
-        fixed += len(shown_text) + len(delivery.media) * MEDIA_CHARS
     fixed += _LAYOUT_CHARS
     limit = window_chars
     blocks = () if maintenance else head.blocks
@@ -926,12 +965,15 @@ def render_inference_prompt(
         needed = min(sum(map(entry_chars, tail)), 2000)
         state_room = limit - fixed + len(state_text) - needed
         if state_room < len(state_text):
-            current_state = entries_within(
-                state,
-                state_room - len("[Current state]\n"),
-                place="me.context.state",
+            bounded = snapshot_state(
+                state_room
+                - len("[Current state]\n")
+                - len(folded_media)
+                - sum(
+                    len(part.render()) + len(SEGMENT_SEPARATOR)
+                    for part in contributed_state
+                )
             )
-            bounded = _section("Current state", _render_state(current_state))
             fixed += len(bounded) - len(state_text)
             state_text = bounded
             if not maintenance:
@@ -1016,7 +1058,7 @@ def render_inference_prompt(
         history=page_prefix.history,
         tail=(state_text, *rendered_blocks),
         volatile=SEGMENT_SEPARATOR.join(filter(None, (line, unnamed, *changing))),
-        media=(*facts.media, *delivery.media),
+        media=facts.media,
     )
     snapshot = AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
@@ -1054,7 +1096,9 @@ def render_inference_prompt(
             )
     if not maintenance and budget_chars is not None:
         whole_chars += (
-            len(unnamed) + (len(rendered_blocks[0]) if omitted else 0) - _LAYOUT_CHARS
+            len(unnamed)
+            + (tail_notice(tail, min(i for i, _ in blocks[0])) if omitted else 0)
+            - _LAYOUT_CHARS
         )
 
     steps = view.head.steps

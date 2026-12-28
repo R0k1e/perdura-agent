@@ -28,6 +28,7 @@ from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MediaRefBlock
 from perdura.abi.observability import FailedCallReason
+from perdura.abi.plugin.media_delivery import MediaDeliveryReport
 from perdura.abi.plugin.provider import (
     ModelCompletion,
     UsageMetrics,
@@ -898,6 +899,7 @@ class RequestFinish:
     reason: str
     usages: tuple[UsageMetrics | None, ...]
     failure_codes: tuple[FailedCallReason, ...] = ()
+    media: MediaDeliveryReport | None = None
 
     @classmethod
     def of_completion(cls, completion: ModelCompletion) -> RequestFinish:
@@ -906,6 +908,7 @@ class RequestFinish:
             completion.finish_reason,
             (*(attempt.usage for attempt in earlier), completion.usage),
             tuple(attempt.code for attempt in earlier),
+            completion.media_delivery,
         )
 
 

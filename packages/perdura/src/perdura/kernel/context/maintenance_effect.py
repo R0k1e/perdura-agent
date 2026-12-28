@@ -79,6 +79,12 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
         for entry in sections.tail
         if entry.id not in frozen and entry.id not in staged_ids and not entry.transient
     )
+    kept = {entry.id for entry in tail}
+    folded_media = tuple(
+        entry.media.source_path
+        for entry in sections.tail
+        if entry.media is not None and entry.id not in kept
+    )
     published, version = sections.bumped()
     return published.model_copy(
         update={
@@ -88,6 +94,7 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
             "head": published.head.model_copy(
                 update={
                     "maintenance": None,
+                    "folded_media": folded_media,
                     "published_version": version,
                     "steps": staged.kept_steps,
                     "pending": None,

@@ -28,6 +28,7 @@ from typing import TypedDict
 import httpx
 import pytest
 from helpers.context_completion import RunOutcomeStatus, run_outcome
+from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import (
     PARK_PROGRAM,
     parked,
@@ -35,6 +36,7 @@ from helpers.host_context_observation import (
 )
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
+from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     ExecutePythonTurn,
     ProviderRefusal,
@@ -558,3 +560,29 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
         ]
         assert len(standing_in) == 1
     assert _states_vision() is True
+
+
+@pytest.mark.anyio
+async def test_a_new_inference_remembers_the_provider_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = (
+        _show_turn("refused.png", _REFUSED_PNG, "refused_show"),
+        "Seen.",
+        "Next.",
+    )
+    with _Endpoint(script, refuses="refused.png") as endpoint:
+        await configure_local_provider(
+            tmp_path,
+            endpoint.port,
+            monkeypatch,
+            provider="responses",
+            model_name=_MODEL,
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Show the image.")
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context, "What happened?")
+        assert [r["refused"] for r in endpoint.requests] == [False, True, False, False]
+        assert any(_REFUSAL_MESSAGE in text for text in endpoint.requests[-1]["texts"])

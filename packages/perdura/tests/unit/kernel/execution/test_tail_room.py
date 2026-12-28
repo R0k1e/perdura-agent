@@ -77,7 +77,7 @@ def test_tail_across_publications_and_refusals() -> None:
                     e.id for i, e in enumerate(entries) if i not in shown
                 )
                 if omitted:
-                    line = rendered[0]
+                    line = str(rendered[0])
                     assert str(len(omitted)) in line and "me.context.tail" in line
                     assert omitted[0] in line and omitted[-1] in line
                 assert sum(shown.values()) <= max(
@@ -86,7 +86,7 @@ def test_tail_across_publications_and_refusals() -> None:
             else:
                 assert set(shown) == set(range(sealed, len(entries)))
             before = prefix
-            prefix = "\n".join(rendered).encode()
+            prefix = "\n".join(map(str, rendered)).encode()
             assert prefix.startswith(before)
             for i in (*messages, *step):
                 assert entries[i].text[:30].encode() in prefix
@@ -139,4 +139,4 @@ def test_many_messages_near_the_limit() -> None:
         assert entries[-1].text[:70] in rendered[-1]
         assert len(block) + len(omitted) == count
         assert all(e.id in omitted for e in entries[: len(omitted)])
-        assert rendered[-1].count("from the person:") == len(block)
+        assert str(rendered[-1]).count("from the person:") == len(block)

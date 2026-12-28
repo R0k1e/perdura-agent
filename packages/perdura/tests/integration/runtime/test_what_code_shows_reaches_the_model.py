@@ -1,4 +1,4 @@
-"""What native code shows reaches the model once, when its code ends.
+"""What native code shows stays in the sealed tail until Maintenance.
 
 Each test drives a native Host with a scripted provider and reads the images
 in the requests the provider received. Code that ends within the code tool's
@@ -143,6 +143,7 @@ async def test_an_image_code_shows_within_its_wait_is_in_the_tool_result(
         code_tool_turn("Show the photo.", _SHOW),
         "I see it.",
         "Nothing more.",
+        "Still here.",
     )
     async with scripted_inference(
         tmp_path, monkeypatch, script, provider=provider, model_name=_MODEL
@@ -151,6 +152,8 @@ async def test_an_image_code_shows_within_its_wait_is_in_the_tool_result(
             context = await personal_context_id(host)
             await converse(host, context, "Show me the photo")
             await converse(host, context, "Anything else?")
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context, "And after restart?")
             state = await _state(host, context)
         (settled,) = state.code_run_ends
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, (
@@ -159,13 +162,64 @@ async def test_an_image_code_shows_within_its_wait_is_in_the_tool_result(
         assert settled.value_excerpt == (
             "['media', 'media_boundary_error', True, True]"
         )
-        first, answer, later = inference.received_payloads
+        first, answer, later, restarted = inference.received_payloads
         # The catalog names show with its signature.
         assert "show(source: object = None" in json.dumps(first)
         assert _images(first) == []
-        # The photo, once; the image above the decoder limit, never.
+        # The accepted photo stays in the sealed tail across a restart.
         assert _images(answer) == [_PHOTO_DATA]
-        assert _images(later) == []
+        assert _images(later) == [_PHOTO_DATA]
+        assert _images(restarted) == [_PHOTO_DATA]
+
+
+async def test_a_text_page_stays_where_code_showed_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script: tuple[ScriptedTurn, ...] = (
+        code_tool_turn(
+            "Show the page.",
+            "page = me.workspace / 'page.txt'\n"
+            "page.write_text('orchid' + ' purple')\n"
+            "await show(path=str(page))",
+        ),
+        "I see it.",
+        "Seen again.",
+    )
+    async with scripted_inference(
+        tmp_path, monkeypatch, script, model_name=_MODEL
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Show the page.")
+            await converse(host, context, "And now?")
+        _, answer, later = inference.received_payloads
+        assert "orchid purple" in json.dumps(answer)
+        assert "orchid purple" in json.dumps(later)
+
+
+async def test_a_removed_photo_is_named_after_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script: tuple[ScriptedTurn, ...] = (
+        code_tool_turn("Show the photo.", _SHOW),
+        code_tool_turn("Maintain.", "await me.maintain('clear the tail')"),
+        "Requested.",
+        code_tool_turn("Clear the tail.", "me.context.tail[:] = []"),
+        "Maintained.",
+        "Seen again.",
+    )
+    async with scripted_inference(
+        tmp_path, monkeypatch, script, model_name=_MODEL
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Show the photo.")
+            await _all_settled(host, context, 2)
+            await converse(host, context, "And now?")
+        later = inference.received_payloads[-1]
+        assert not _images(later)
+        assert "photo.png" in json.dumps(later)
+        assert "await show(path=" in json.dumps(later)
 
 
 async def test_an_image_code_shows_in_the_background_comes_with_its_end(
@@ -175,6 +229,7 @@ async def test_an_image_code_shows_in_the_background_comes_with_its_end(
         code_tool_turn("Show the photo.", _SHOW, background=True),
         "Waiting for it.",
         "I see it.",
+        "Seen again.",
     )
     async with scripted_inference(
         tmp_path, monkeypatch, script, model_name=_MODEL
@@ -183,7 +238,9 @@ async def test_an_image_code_shows_in_the_background_comes_with_its_end(
             context = await personal_context_id(host)
             await post_directed_message(host, context, "Show me the photo")
             await _all_settled(host, context, 2)
-        submitted, told_running, woken = inference.received_payloads
+            await converse(host, context, "And now?")
+        submitted, told_running, woken, later = inference.received_payloads
+        assert _images(later) == [_PHOTO_DATA]
         assert _images(submitted) == []
         assert _images(told_running) == []
         assert _images(woken) == [_PHOTO_DATA]

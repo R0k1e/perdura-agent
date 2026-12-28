@@ -35,6 +35,7 @@ from perdura.kernel.context.code_run_definitions import (
     RecordInferenceRequest,
     RemindCodeRun,
 )
+from perdura.kernel.context.code_run_shown import shown_entries
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
     FAILED_REQUEST_FINISH_REASON,
@@ -184,6 +185,14 @@ def end_lifecycle(
             }
         )
     )
+    if not admission.maintenance:
+        for turn in tx.where(TURN, "inference", str(admission.origin.operation_id)):
+            if turn.code_run_id is None:
+                continue
+            settlement = tx.get(CODE_RUN_SETTLEMENT, str(turn.code_run_id))
+            if settlement is not None and settlement.claimed_inline:
+                for entry in shown_entries(tx, settlement):
+                    append_to_tail(tx, entry)
     close_maintenance(tx, admission.origin.operation_id, phase)
     end_inputs(tx)
     if not admission.maintenance and not phase.unanswered:
@@ -357,6 +366,7 @@ def record_prompt(tx: ContextTransaction, data: RecordInferencePrompt) -> None:
                     "prefix": sending.prefix,
                     "refresh": False,
                     "folded_refs": (),
+                    "folded_media": (),
                     "full": data.full,
                     "window": sending.window,
                     "half_budget": sending.half_budget,
@@ -621,16 +631,21 @@ def put_turn(
     """Keep what one model request cost and what it led to."""
 
     origin = admission.origin
+    head = sections_head(tx)
+    updated = head
     if not admission.maintenance and finished.reason != FAILED_REQUEST_FINISH_REASON:
-        head = sections_head(tx)
-        tx.put(
-            head.model_copy(
-                update={
-                    "steps": (*head.steps, head.step_start),
-                    "step_start": head.version + 1,
-                }
-            )
+        updated = head.model_copy(
+            update={
+                "steps": (*head.steps, head.step_start),
+                "step_start": head.version + 1,
+            }
         )
+    if finished.media is not None and finished.media.refused:
+        updated = updated.model_copy(
+            update={"refusals": (*head.refusals, finished.media)}
+        )
+    if updated is not head:
+        tx.put(updated)
     tx.put(
         InferenceTurnRecord(
             seq=next_number(tx, TURN, lambda row: row.seq),

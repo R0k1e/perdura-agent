@@ -75,3 +75,9 @@ action = "Show final failures through attention, completion and the message's de
 id = "STEP-010"
 requirements = ["REQ-001"]
 action = "Send contributed state by section changes and show the status counts of flat Handle containers."
+
+
+[[change.execution.steps]]
+id = "STEP-011"
+requirements = ["REQ-001"]
+action = "Keep the texts and images code shows in sealed blocks, charge the image size, name what to show again and check provider refusals across restarts."

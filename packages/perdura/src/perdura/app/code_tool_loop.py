@@ -43,7 +43,6 @@ from perdura.kernel.context.open_code import open_code_run
 from perdura.kernel.context.reads import ContextReads
 from perdura.kernel.context.rows import CODE_RUN_RECORD, CODE_RUN_SETTLEMENT
 from perdura.kernel.execution.agent_provider_message import (
-    MEDIA_CHARS,
     AgentProviderMessage,
     AgentProviderRole,
     required_reasoning,
@@ -405,7 +404,7 @@ def render_code_tool_result(
         ]
     # At most a limit of images; the request that carries this result decides
     # whether they fit, and an inference that ran full hands them on.
-    delivery = shown_delivery(shown, media_chars=MEDIA_CHARS)
+    delivery = shown_delivery(shown)
     if shown:
         body["shown"] = delivery.view()
     if settlement.progress_limited:

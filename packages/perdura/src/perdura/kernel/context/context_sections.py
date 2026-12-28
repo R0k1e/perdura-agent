@@ -18,6 +18,8 @@ from typing import ClassVar, Self
 from weakref import WeakValueDictionary
 
 from perdura.abi.execution.source_version import SourceRead, bounded_reads, latest_reads
+from perdura.abi.notice.message_transform import MediaRefBlock
+from perdura.abi.plugin.media_delivery import MediaDeliveryReport
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.hash import sha256_hex
@@ -29,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 # The kind of the standing context's read-only head: the Context's
 # instructions, which only the creator revises.
 INSTRUCTIONS_KIND = "instructions"
+MEDIA_CHARS = 4_800
 ENTRY_TEXT_CHARS = 200_000
 ENTRY_KIND_CHARS = 64
 ENTRY_SOURCE_LIMIT = 64
@@ -73,6 +76,9 @@ class ContextEntry(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     kind: str = Field(min_length=1, max_length=ENTRY_KIND_CHARS)
     text: str = Field(max_length=ENTRY_TEXT_CHARS)
+    media: MediaRefBlock | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     sources: tuple[str, ...] = Field(default=(), max_length=ENTRY_SOURCE_LIMIT)
     # The external sources the text rests on, each with the version it was
     # written from. A rewrite keeps them.
@@ -154,10 +160,12 @@ class StoredContextEntry(BaseModel):
 
     @property
     def chars(self) -> int:
-        """How long the text it shows is."""
+        """How much room this entry takes, including its image."""
 
         entry = self.entry
-        return len(entry.text) if isinstance(entry, ContextEntry) else entry.chars
+        if not isinstance(entry, ContextEntry):
+            return entry.chars
+        return len(entry.text) + (MEDIA_CHARS if entry.media is not None else 0)
 
 
 class StateOverride(BaseModel):
@@ -304,8 +312,14 @@ class ContextSectionsHead(BaseModel):
     # The version the latest Maintenance published, 0 before any.
     published_version: int = Field(default=0, ge=0)
     maintenance_end: int = 0
+    refusals: tuple[MediaDeliveryReport, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     prefix: PromptPrefix | None = None
     refresh: bool = False
+    folded_media: tuple[str, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     folded_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     full: bool = False
     step_start: int = 1

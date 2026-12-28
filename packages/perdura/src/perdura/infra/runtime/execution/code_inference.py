@@ -78,6 +78,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.context_sections import PromptChange, PromptSending
 from perdura.kernel.context.reads import ContextRows
 from perdura.kernel.context.rows import INFERENCE
+from perdura.kernel.context.section_rows import sections_head
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
 )
@@ -188,6 +189,13 @@ class RegistryCodeInference:
         # What each earlier request of this inference carried and what its
         # committed completion reported about that media, oldest first.
         sent_media: list[tuple[dict[str, int], MediaDeliveryReport | None]] = []
+        if self.state_access is not None:
+            reports = await self.state_access.read(
+                self.context_id, lambda rows: sections_head(rows).refusals
+            )
+            if reports:
+                shown_now = request_media_showings(messages)
+                sent_media.extend((shown_now, report) for report in reports)
         service = None
         tools_open = not progress_limited
         turn = 0

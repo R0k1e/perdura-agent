@@ -2,12 +2,13 @@
 
 A ``show`` call commits its fact as it runs. When the call belongs to a
 running CodeRun, what it showed is also kept on that CodeRun's record. The
-model reads it once, with the CodeRun's result: in the code tool result, or
-with the input that reports its end. A restarted Host reads the same record.
+model reads it with the CodeRun result and in the tail until Maintenance.
+A restarted Host reads the same record.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from perdura.abi.json import JsonObject
@@ -23,27 +24,18 @@ from perdura.abi.plugin.observation_shown import (
     ObservationShownFact,
 )
 from perdura.kernel.context.code_run_state import (
-    CODE_RUN_SETTLED,
-    INFERENCE_CONTEXT_FULL,
     CodeRunSettlement,
     CodeRunShown,
-    InferenceContextFull,
 )
+from perdura.kernel.context.context_sections import ContextEntry, context_entry_id
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
-    CODE_RUN_SETTLEMENT,
-    INPUT,
-    TURN,
 )
-from perdura.kernel.context.settled_code import settlement_of
 from perdura.kernel.messaging.rows import RowReader
-from perdura.primitive.identities import MessageId
 
 # The images and PDF pages one request carries of one CodeRun at most. The Step
 # path sets no such limit; the rest are named so the model can show them again.
 SHOWN_MEDIA_LIMIT = 20
-# What naming one shown item adds to a request beyond its content.
-_ITEM_OVERHEAD_CHARS = 40
 
 
 def shown_item(message: Message) -> CodeRunShown | None:
@@ -89,42 +81,43 @@ def code_run_shown(
     return () if record is None else record.shown
 
 
-def undelivered_shown(
-    rows: RowReader, input_message_id: MessageId
-) -> tuple[CodeRunShown, ...]:
-    """What an inference's input has shown that no answered request carried.
+def shown_entries(
+    rows: RowReader, settlement: CodeRunSettlement
+) -> tuple[ContextEntry, ...]:
+    """The same showings the tool result carries, in the order code showed them."""
 
-    A settlement brings what its code showed. An input that continues an
-    inference that ran full brings what that inference was given and never
-    sent in an answered request: what the code of its last answered call
-    showed inline, or, when no request of it was answered, what its own
-    input brought. A damaged input brings nothing: the prompt names it as lost.
-    """
-
-    entry = rows.sound_row(INPUT, str(input_message_id))
-    if entry is None:
+    shown = code_run_shown(rows, settlement)
+    if not shown:
         return ()
-    if entry.name == CODE_RUN_SETTLED:
-        return code_run_shown(rows, settlement_of(rows, entry.body))
-    if entry.name != INFERENCE_CONTEXT_FULL:
-        return ()
-    origin = InferenceContextFull.model_validate(entry.body).inference_origin
-    answered = [
-        turn
-        for turn in rows.where(TURN, "inference", str(origin.operation_id))
-        if turn.finish_reason != "error"
-    ]
-    if not answered:
-        return undelivered_shown(rows, origin.input_message_id)
-    last = max(answered, key=lambda turn: turn.turn)
-    settlement = (
-        None
-        if last.code_run_id is None
-        else rows.get(CODE_RUN_SETTLEMENT, str(last.code_run_id))
-    )
-    if settlement is None or not settlement.claimed_inline:
-        return ()
-    return code_run_shown(rows, settlement)
+    delivery = shown_delivery(shown)
+    entries = []
+    for index, (item, line) in enumerate(
+        zip(delivery.carried, delivery.view(), strict=False)
+    ):
+        text = json.dumps(line, ensure_ascii=False)
+        if item.media is not None:
+            text += f"\nTo see it again, await show(path={item.path!r})."
+        entries.append(
+            ContextEntry(
+                id=context_entry_id("shown", str(item.operation_id), str(index)),
+                kind="shown",
+                text=text,
+                media=item.media,
+                sources=(str(settlement.claim.code_run_id),),
+            )
+        )
+    if delivery.left_out:
+        entries.append(
+            ContextEntry(
+                id=context_entry_id(
+                    "shown", str(settlement.claim.code_run_id), "remaining"
+                ),
+                kind="shown",
+                text=json.dumps(delivery.view()[-1], ensure_ascii=False),
+                sources=(str(settlement.claim.code_run_id),),
+            )
+        )
+    return tuple(entries)
 
 
 @dataclass(frozen=True)
@@ -167,32 +160,16 @@ class ShownDelivery:
         return lines
 
 
-def shown_delivery(
-    shown: tuple[CodeRunShown, ...],
-    *,
-    media_chars: int,
-    room: int | None = None,
-) -> ShownDelivery:
-    """Carry shown items in order while they fit, at most ``SHOWN_MEDIA_LIMIT`` media.
+def shown_delivery(shown: tuple[CodeRunShown, ...]) -> ShownDelivery:
+    """One CodeRun may give the model at most twenty media items."""
 
-    ``room`` is the characters left in the request; an image takes
-    ``media_chars`` of it. The first item that does not fit ends the run.
-    """
-
-    carried: list[CodeRunShown] = []
     media = 0
-    for item in shown:
-        cost = media_chars if item.media is not None else len(item.text or "")
-        cost += len(item.shown) + _ITEM_OVERHEAD_CHARS
-        if (item.media is not None and media == SHOWN_MEDIA_LIMIT) or (
-            room is not None and cost > room
-        ):
-            break
-        carried.append(item)
-        media += item.media is not None
-        if room is not None:
-            room -= cost
-    return ShownDelivery(carried=tuple(carried), left_out=shown[len(carried) :])
+    for index, item in enumerate(shown):
+        if item.media is not None:
+            if media == SHOWN_MEDIA_LIMIT:
+                return ShownDelivery(shown[:index], shown[index:])
+            media += 1
+    return ShownDelivery(shown, ())
 
 
 __all__ = [
@@ -200,6 +177,6 @@ __all__ = [
     "ShownDelivery",
     "code_run_shown",
     "shown_delivery",
+    "shown_entries",
     "shown_item",
-    "undelivered_shown",
 ]

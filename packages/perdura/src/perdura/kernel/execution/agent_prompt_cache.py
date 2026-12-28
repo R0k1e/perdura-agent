@@ -203,7 +203,10 @@ def _segment_cache_prefix(snapshot: AgentPromptSnapshot) -> AgentPromptCachePref
 
     routing = len(segments.agent)
     extended = segments.standing_end
-    through = (stable, *segments.tail)
+    through = (
+        stable,
+        *(prompt_cache_leading_text(block) or "" for block in segments.tail),
+    )
     return AgentPromptCachePrefix(
         directive=PromptCacheDirective(
             message_index=1,

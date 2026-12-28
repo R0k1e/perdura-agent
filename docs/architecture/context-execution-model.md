@@ -494,22 +494,17 @@ With `notify="never"`
 the latter stays silent. A CodeRun has no absolute deadline;
 an Operation's own timeout raises `TimeoutError` inside the program.
 
-What a CodeRun's code shows reaches the model once, when the CodeRun ends.
-Each `plugin.tool-file.shown` and `observation.show` fact whose Operation
-belongs to a running CodeRun is also kept, in order, on that CodeRun's record.
-A settlement claimed inline gives the shown images and PDF pages as media
-blocks of the code tool result, after its text, which names each shown item
-and carries text pages. A background settlement gives them with the input
-that reports its end. Both read the record, so a restarted Host rebuilds the
-same content, and neither is delivered as a separate Inbox input. A request
-carries at most 20 images of one CodeRun.
-Each image counts against the request's context budget like the prompt's own
-media. A shown item counts as delivered only once a request that carried it
-was answered: when an inference runs full before that, the inference that
-continues after Maintenance carries what its last answered call showed inline,
-or what its own input brought when no request was answered. A prompt carries
-shown items in order while they fit, before the tail, and names the paths or
-labels of the rest so the model can show them again.
+The CodeRun record keeps each `plugin.tool-file.shown` and `observation.show`
+fact in order. An inline code result carries the text and media of the calls
+that showed them. At the end of the inference these join the tail. A background
+settlement puts them there with its result. A restart reads the same record.
+Each CodeRun contributes at most 20 images or PDF pages. Each image takes
+4,800 characters of room, including when choosing what to keep.
+
+The sealed blocks carry those texts and images until the next Maintenance
+ends. The new tail selection applies to them like any other entries.
+A missing image is named with the call to show it again. A provider refusal
+follows the image across requests and restarts for that model.
 
 All CodeRuns of one Context run concurrently as asyncio tasks on the event
 loop of one resident Python process and share its global namespace. Each has

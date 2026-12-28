@@ -52,6 +52,7 @@ from perdura.kernel.context.code_run_definitions import (
     SubmitCodeRun,
     with_refusals,
 )
+from perdura.kernel.context.code_run_shown import shown_entries
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_GOAL_CHANGED,
     CODE_RUN_SETTLED,
@@ -333,6 +334,9 @@ def settle_code_run(tx: ContextTransaction, data: SettleCodeRun) -> None:
     shown = tx.get(SECTION_ENTRY, fact_entry_id(CODE_KIND, str(submission.code_run_id)))
     if fact.wakes or (shown is not None and shown.segment is ContextSegment.TAIL):
         append_to_tail(tx, settlement_entry(fact))
+        if not fact.claimed_inline:
+            for entry in shown_entries(tx, fact):
+                append_to_tail(tx, entry)
     if observed is not None:
         tx.fact(
             derive_message_id(CommandId(str(data.message_id)), 2),

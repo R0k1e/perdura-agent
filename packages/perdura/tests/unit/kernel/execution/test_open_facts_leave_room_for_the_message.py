@@ -85,7 +85,7 @@ def _text(rendered: RenderedInference) -> str:
             segments.agent,
             segments.standing,
             segments.history,
-            *segments.tail,
+            *map(str, segments.tail),
             segments.volatile,
         )
     )
