@@ -341,8 +341,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
   const remoteEnabled = liveAccess?.phase === "enabled";
   const remoteOpening = liveAccess?.phase === "opening";
   const projectedAction = liveAccess?.primary_action ?? null;
-  const maybePublic = liveAccess !== null && liveAccess.mapping !== "closed" && !remoteEnabled;
-  const unknown = liveAccess === null || (maybePublic && !remoteOpening);
+  const maybePublic = liveAccess !== null && liveAccess.mapping !== "closed" && !remoteEnabled && !remoteOpening;
+  const unknown = liveAccess === null || maybePublic;
   const canRetry = projectedAction === "enable" || liveAccess?.reason.kind === "funnel-closing-unconfirmed";
   const canClose = projectedAction === "disable" || (maybePublic && canRetry);
   const remoteChosen = !unknown && (remoteEnabled || remoteOpening || choosingRemote);
@@ -386,7 +386,8 @@ function DashboardAccessGroup({ sectionQuery }: { sectionQuery: BackendSectionQu
               if (localChosen) return;
               setChoosingRemote(false);
               setLocalError(null);
-              void runAction("disable");
+              const waitingForLogin = liveAccess?.phase === "approval-required" && projectedAction === null;
+              if (canClose || liveAccess === null || waitingForLogin) void runAction("disable");
             }}
             {...hint(t("settings.backendSection.access.localOnlyDetail"))}
             variant="row"

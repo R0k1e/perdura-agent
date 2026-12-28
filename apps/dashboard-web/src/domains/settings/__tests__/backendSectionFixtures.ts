@@ -117,7 +117,7 @@ export const DEMO_BACKEND_SECTIONS: Readonly<
     remote_url: null,
     authorization_url: DEMO_LOGIN_URL,
     phase: "approval-required",
-    mapping: "unknown",
+    mapping: "closed",
     reason: { kind: "funnel-authorization-required" },
     guide: DEMO_NO_GUIDE,
     primary_action: "enable",
@@ -171,7 +171,7 @@ export const DEMO_BACKEND_SECTIONS: Readonly<
     remote_url: null,
     authorization_url: null,
     phase: "failed",
-    mapping: "unknown",
+    mapping: "closed",
     reason: {
       kind: "funnel-command-failed",
       detail: DEMO_SERVE_FAILURE_OUTPUT,

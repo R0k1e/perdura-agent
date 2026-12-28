@@ -222,8 +222,8 @@ export const zhCNSettings = {
         "funnelOriginTimeout": "公网入口仍未就绪，请检查网络后重试。",
         "funnelClosingUnconfirmed": "尚未确认公网访问已关闭，这台电脑可能仍可从公网访问。Perdura 会继续尝试关闭。"
       },
-      "maybePublic": "仍可能有人从互联网访问这台电脑。请选择“仅本机”尝试关闭远程访问，然后点击“重新检查”。",
-      "publicUnconfirmed": "仍可能有人从互联网访问这台电脑。请在 Tailscale 中检查映射，然后点击“重新检查”。",
+      "maybePublic": "这台电脑可能仍可从互联网访问。请选择“仅本机”尝试关闭远程访问，然后点击“重新检查”。",
+      "publicUnconfirmed": "这台电脑可能仍可从互联网访问。请在 Tailscale 中检查映射，然后点击“重新检查”。",
       "connectAnotherDevice": "连接新设备",
       "openDashboardQr": "打开 Perdura Dashboard",
       "pairingCodeLabel": "配对码 {code}",

@@ -117,11 +117,11 @@ def parse_tailscale_authentication_state(
     if backend_state != "Running":
         return TailscaleAuthenticationState.MALFORMED
     ips = payload.get("TailscaleIPs")
-    if (
-        not isinstance(ips, list)
-        or not ips
-        or not all(isinstance(address, str) and bool(address) for address in ips)
+    if not isinstance(ips, list) or not all(
+        isinstance(address, str) and bool(address) for address in ips
     ):
+        return TailscaleAuthenticationState.MALFORMED
+    if not ips:
         return TailscaleAuthenticationState.NEEDS_LOGIN
     return TailscaleAuthenticationState.AUTHENTICATED
 

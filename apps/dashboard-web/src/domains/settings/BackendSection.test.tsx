@@ -322,11 +322,11 @@ const WALKTHROUGH_CONTRACT: Readonly<
     setupCommand: null,
   },
   "approval-required": {
-    accountShown: false,
+    accountShown: true,
     hostOutput: null,
     loginHref: "https://login.tailscale.com/a/demo-authorization",
     nextStep: true,
-    nextStepBeforeChoice: true,
+    nextStepBeforeChoice: false,
     primaryKey: null,
     reasonKey: "settings.backendSection.access.reasons.funnelAuthorizationRequired",
     reasonIsFailure: false,
@@ -375,7 +375,7 @@ const WALKTHROUGH_CONTRACT: Readonly<
     setupCommand: null,
   },
   failed: {
-    accountShown: false,
+    accountShown: true,
     hostOutput: DEMO_SERVE_FAILURE_OUTPUT,
     loginHref: null,
     nextStep: true,
@@ -598,26 +598,53 @@ describe("BackendSection remote access phases", () => {
 
   it.each([
     ["opening", DEMO_BACKEND_SECTIONS.opening.access, true, true],
+    ["approval with mapping", { ...DEMO_BACKEND_SECTIONS["approval-required"].access, mapping: "open" }, false, true],
+    ["failure with mapping", { ...DEMO_BACKEND_SECTIONS.failed.access, mapping: "open" }, false, true],
     ["mixed conflict", { ...DEMO_BACKEND_SECTIONS.conflict.access, mapping: "open", primary_action: "disable" }, false, true],
     ["foreign conflict", DEMO_BACKEND_SECTIONS.conflict.access, false, false],
-    ["idle login with listener failure", { ...DEMO_BACKEND_SECTIONS.failed.access, reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, false, true],
-  ] as const)("keeps the possible exposure visible during %s", async (_state, access, selected, canClose) => {
+    ["idle login with listener failure", { ...DEMO_BACKEND_SECTIONS.failed.access, mapping: "unknown", reason: { kind: "funnel-status-unavailable" }, primary_action: "disable" }, false, true],
+  ] as const)("shows the mapping and available actions during %s", async (_state, access, selected, canClose) => {
     accessView = access;
+    enableRemoteAccess.mockResolvedValue(accessView);
     disableRemoteAccess.mockResolvedValue(DEMO_BACKEND_SECTIONS.disabled.access);
     const { container, unmount } = await mountConnections();
     const { local, remote } = scopeOptions(container);
     expect(local.getAttribute("aria-pressed")).toBe("false");
     expect(remote.getAttribute("aria-pressed")).toBe(String(selected));
     expect(local.disabled).toBe(!canClose);
-    expect(nextStep(container)?.textContent).toContain(t(canClose
+    const warning = t(canClose
       ? "settings.backendSection.access.maybePublic"
-      : "settings.backendSection.access.publicUnconfirmed"));
+      : "settings.backendSection.access.publicUnconfirmed");
+    expect(nextStep(container)?.textContent?.includes(warning)).toBe(!selected);
     await act(async () => remote.click());
-    expect(enableRemoteAccess).not.toHaveBeenCalled();
+    expect(enableRemoteAccess).toHaveBeenCalledTimes(access.primary_action === "enable" ? 1 : 0);
+    await act(async () => {
+      await vi.waitFor(() => expect(local.disabled).toBe(!canClose), untilObserved);
+    });
     await act(async () => local.click());
     expect(disableRemoteAccess).toHaveBeenCalledTimes(canClose ? 1 : 0);
     await unmount();
   });
+
+  it.each(["approval-required", "failed"] as const)(
+    "keeps the choice during %s when the mapping is confirmed off",
+    async (phase) => {
+      const { container, unmount } = await mountConnections();
+      accessView = { ...DEMO_BACKEND_SECTIONS[phase].access, mapping: "closed" };
+      enableRemoteAccess.mockResolvedValue(accessView);
+      await chooseRemote(container);
+      const { local, remote } = scopeOptions(container);
+      expect(remote.getAttribute("aria-pressed")).toBe("true");
+      expect(nextStep(container)?.textContent).not.toContain(t("settings.backendSection.access.maybePublic"));
+      await act(async () => {
+        await vi.waitFor(() => expect(local.disabled).toBe(false), untilObserved);
+      });
+      await act(async () => local.click());
+      expect(local.getAttribute("aria-pressed")).toBe("true");
+      expect(disableRemoteAccess).not.toHaveBeenCalled();
+      await unmount();
+    },
+  );
 
   it("offers exactly one control that turns remote access off", async () => {
     accessView = DEMO_BACKEND_SECTIONS.enabled.access;
@@ -744,6 +771,7 @@ describe("BackendSection remote access phases", () => {
         accessView = {
           ...DEMO_BACKEND_SECTIONS.failed.access,
           reason: { kind },
+          mapping: "unknown",
           primary_action: "disable",
         };
       }
@@ -779,6 +807,7 @@ describe("BackendSection remote access phases", () => {
   it("does not show Local only as reached until the closing is confirmed", async () => {
     accessView = {
       ...DEMO_BACKEND_SECTIONS.failed.access,
+      mapping: "unknown",
       reason: { kind: "funnel-closing-unconfirmed", detail: "access denied" },
       primary_action: "disable",
     };

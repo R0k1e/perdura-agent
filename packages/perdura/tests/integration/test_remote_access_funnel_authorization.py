@@ -127,7 +127,7 @@ async def test_enable_projects_funnel_authorization_instead_of_http_failure() ->
     access = result.unwrap()
     assert access.phase is DashboardRemoteAccessPhase.APPROVAL_REQUIRED
     assert access.authorization_url == "https://login.tailscale.com/a/funnel"
-    assert access.mapping == "unknown"
+    assert access.mapping == "closed"
 
 
 @pytest.mark.anyio
@@ -163,7 +163,7 @@ async def test_enable_projects_funnel_command_failure_for_dashboard_retry() -> N
     assert access.primary_action is DashboardRemoteAccessAction.ENABLE
     assert access.reason.kind is RemoteAccessReasonKind.FUNNEL_COMMAND_FAILED
     assert access.reason.detail == "permission denied"
-    assert access.mapping == "unknown"
+    assert access.mapping == "closed"
     assert access.guide == ()
 
 
