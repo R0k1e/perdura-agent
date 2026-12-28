@@ -126,12 +126,16 @@ async def test_a_bound_secret_ref_renders_as_its_placeholder(
             if call.name == "workspace.secrets.store"
         ]
         assert store_calls
-        # The Dashboard records the call's result as the reference it returned.
-        assert all(
-            json.loads(call.result_excerpt)
-            == {"kind": "opaque_secret_ref", "name": _SECRET_NAME}
-            for call in store_calls
-        ), [call.result_excerpt for call in store_calls]
+        # The operation returns the typed reference. Its call shows the
+        # placeholder that the Agent can use in code.
+        call, operation = sorted(store_calls, key=lambda item: not item.tool_call)
+        assert call.tool_call and not operation.tool_call
+        assert operation.parent_operation_id == call.operation_id
+        assert json.loads(call.result_excerpt) == _PLACEHOLDER
+        assert json.loads(operation.result_excerpt) == {
+            "kind": "opaque_secret_ref",
+            "name": _SECRET_NAME,
+        }
 
         list_calls = [
             call
