@@ -68,7 +68,7 @@ def _granted_write_roots(
     facts: FilesystemFacts,
     ownership: tuple[PermissionRequirement, ...],
 ) -> tuple[Path, ...]:
-    """The paths outside the writable roots a grant lets a scheduled command write.
+    """The paths outside the writable roots a grant lets a subscription write.
 
     Each is a path an Always-allow entry, a workspace grant or the subscription's
     own Allow once names, that exists as itself and lies outside protected

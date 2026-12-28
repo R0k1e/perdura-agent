@@ -192,7 +192,11 @@ def leaving_title(
         return _script_title(action, where) or f"Run a command {where}"
     if isinstance(action, WebRequestAction) and len(items) == 1:
         return "Send a web request while the network is off"
-    if isinstance(action, SubscriptionAction) and kind is EscalationKind.READ_PROTECTED:
+    if (
+        isinstance(action, SubscriptionAction)
+        and action.source is SubscriptionSourceKind.FILE
+        and kind is EscalationKind.READ_PROTECTED
+    ):
         return "Watch a protected folder"
     one, many = _LEAVING_TITLES[kind]
     title = one if len(items) == 1 else many.format(count=len(items))
@@ -200,7 +204,7 @@ def leaving_title(
         isinstance(action, SubscriptionAction)
         and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
     ):
-        return f"Scheduled command: {title}"
+        return f"Subscription: {title}"
     return title
 
 
@@ -235,10 +239,9 @@ def permission_action_lines(
     ):
         return "\n".join(
             (
-                f"Scheduled command: {action.subscription or action.target}",
-                f"Command: {action.target}",
-                "Allow once covers this scheduled command's later firings until "
-                "the subscription is cancelled.",
+                f"Subscription: {action.subscription or action.target}",
+                f"Action: {action.target}",
+                "Allow once covers this access until the subscription is cancelled.",
             )
         )
     if isinstance(action, SubscriptionAction):
@@ -324,22 +327,13 @@ def _requirement_lines(permission: PermissionRequest) -> str:
     )
 
 
-def _refused_by_a_scheduled_command(permission: PermissionRequest) -> bool:
-    action = permission.action
-    return (
-        isinstance(action, SubscriptionAction)
-        and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
-    )
-
-
 def permission_request_body(permissions: tuple[PermissionRequest, ...]) -> str:
     return "\n\n".join(
         (
-            # A scheduled command's card names the subscription and the
-            # exact access its firing was refused.
             f"{permission_action_lines(permission.action)}\n{_requirement_lines(permission)}"
             if permission.action is not None
-            and _refused_by_a_scheduled_command(permission)
+            and isinstance(permission.action, SubscriptionAction)
+            and permission.action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
             else permission_action_lines(permission.action)
             if permission.action is not None
             else _requirement_lines(permission)

@@ -1209,7 +1209,11 @@ class CommunicationIngressService:
                     str(error),
                     request_reference=_request_reference(envelope),
                 ) from error
-            if response.decision is ApprovalDecision.APPROVE and not card.asked_by_code:
+            if (
+                response.decision is ApprovalDecision.APPROVE
+                and not card.asked_by_code
+                and card.content.subscription_id is None
+            ):
                 # A call of code reads its own card's answer from the rows.
                 once_entries = sandbox_entries
                 request_epoch = request.goal_epoch

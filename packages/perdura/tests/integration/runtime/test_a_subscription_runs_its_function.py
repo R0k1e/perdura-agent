@@ -16,8 +16,9 @@ import pytest
 from helpers.context_view import ContextView, view_context
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.native_inference_inputs import native_current_inputs
+from helpers.person_at_the_host import Person
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
@@ -25,9 +26,13 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.plugin.events import FIRE_EVENT_TIMER, FireEventTimer
 from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.sandbox.shell import PersistentShell
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.permissions import current_allow_once
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.primitive.identities import CommandId, ContextId, MessageId
@@ -84,7 +89,8 @@ async def _subscribed(host, context: ContextId) -> ContextView:
 async def _fire(
     runtime: ContextHostRuntime, context: ContextId, ordinal: int, *, last: bool
 ) -> None:
-    (timer,) = (await view_context(runtime, context)).waiting_timers
+    timers = (await view_context(runtime, context)).waiting_timers
+    timer = sorted(timers, key=lambda item: item.due_at)[-1 if last else 0]
     await runtime.commands.submit(
         context,
         Command(
@@ -119,6 +125,129 @@ async def _requests_settle(inference: QueuedInferenceServer) -> int:
     )
     await anyio.sleep(1)
     return inference.request_count
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("access", ["shell", "file", "network"])
+async def test_a_subscription_asks_once_for_its_own_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    home = tmp_path / "home"
+    outside = home / ".ssh" / "report"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("ledger")
+    monkeypatch.setenv("HOME", str(home))
+    command = ["bash", "-c", "echo x >> /ledger/report; exit 0"]
+    spawn = PersistentShell.spawn_with_env
+    writes: list[bool] = []
+
+    async def run(shell, argv, timeout, **kwargs):
+        if list(argv) == command:
+            allowed = any(
+                item.target == "/ledger/report" for item in current_allow_once()
+            )
+            writes.append(allowed)
+            argv = (
+                ("true",)
+                if allowed
+                else (
+                    "bash",
+                    "-c",
+                    "echo 'bash: /ledger/report: Permission denied' >&2; exit 0",
+                )
+            )
+        return await spawn(shell, argv, timeout, **kwargs)
+
+    monkeypatch.setattr(PersistentShell, "spawn_with_env", run)
+    with WireRecordingOrigin() as origin:
+        call = {
+            "shell": f"await shell.spawn({command!r})",
+            "file": f"open({str(outside)!r}).read()",
+            "network": f"await web.request('GET', {origin.url('/get')!r})",
+        }[access]
+        program = f"""async def check(event):
+    return {call}
+
+await events.subscribe(events.source.timer.every(3600), check, name="Ledger", notify="never")
+await events.subscribe(events.source.timer.every(14400), check, name="Other", notify="never")"""
+        async with (
+            scripted_inference(
+                tmp_path / "instance",
+                monkeypatch,
+                (execute_python_turn("Check", program), "Ready.", "Noted.", "Noted."),
+            ),
+            open_lane_host(tmp_path / "instance") as host,
+        ):
+            runtime, context = await _open_workspace(host, "access-ledger")
+            opened = await _subscribed(host, context)
+            if access == "network":
+                response = await host.http.patch(
+                    "/ui-api/v1/settings/instance",
+                    headers=headers("network-off", "network-off"),
+                    json={"execution": {"network": False}},
+                )
+                assert response.status_code == 200, response.text
+            person = Person(host)
+            await _fire(runtime, context, 1, last=False)
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=str(context),
+                predicate=lambda view: bool(_subscription_runs(view, opened))
+                or any(
+                    isinstance(message.content, InteractionRequestContent)
+                    for message in view.messages
+                ),
+                what="the first firing to ask or end",
+            )
+            cards = [
+                message.content
+                for message in state.messages
+                if isinstance(message.content, InteractionRequestContent)
+            ]
+            assert len(cards) == 1
+            [card] = await person.asked(str(context))
+            assert "Ledger" in str(card)
+            await person.approve(str(context), card)
+            assert cards[0].subscription_id == next(
+                record.subscription.subscription_id
+                for record in opened.subscriptions
+                if record.subscription.name == "Ledger"
+            ), cards[0]
+            for ordinal in (1, 2):
+                if ordinal == 2:
+                    await _fire(runtime, context, ordinal, last=False)
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=str(context),
+                    predicate=lambda view, expected=ordinal: len(
+                        _subscription_runs(view, opened)
+                    )
+                    == expected
+                    or len(
+                        [
+                            m
+                            for m in view.messages
+                            if isinstance(m.content, InteractionRequestContent)
+                        ]
+                    )
+                    > 1,
+                    what="the approved firing to end without another card",
+                )
+                assert not await person.cards(str(context))
+                assert (
+                    _subscription_runs(state, opened)[-1].outcome
+                    is CodeRunOutcome.SUCCEEDED
+                ), state.code_run_ends[-1].detail
+            if access == "shell":
+                assert writes == [False, True]
+            if access == "file":
+                assert state.code_run_ends[-1].value_excerpt == repr("ledger")
+            if access == "network":
+                assert len(origin.requests_for("/get")) == 2
+            await _fire(runtime, context, 3, last=True)
+            [other] = await person.asked(str(context))
+            assert "Other" in str(other)
+            await person.approve(str(context), other, decision="deny")
 
 
 @pytest.mark.anyio

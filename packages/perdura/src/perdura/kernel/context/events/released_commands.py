@@ -8,19 +8,12 @@ from __future__ import annotations
 
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.plugin.events import EventFunctionAction, SubscriptionId
-from perdura.kernel.context.events.models import EventActionId, HeldSubscription
+from perdura.kernel.context.events.models import EventActionId
 from perdura.kernel.context.events.occurrences import EventOccurrence
 from perdura.kernel.context.events.registration import readable_action
-from perdura.kernel.context.events.subscription_reads import sound_subscription
-from perdura.kernel.context.rows import (
-    CODE_RUN,
-    CODE_RUN_CLAIM,
-    EVENT_OCCURRENCE,
-    OPERATION,
-)
+from perdura.kernel.context.rows import EVENT_OCCURRENCE, OPERATION
 from perdura.kernel.messaging.rows import RowPage, RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.primitive.identities import MessageId
 
 # The end of a failed command's error output that is shown.
 _STDERR_CHARS = 2000
@@ -35,28 +28,6 @@ def is_released_command(rows: RowReader, action_id: EventActionId | None) -> boo
     return isinstance(action, EventFunctionAction) and action.name.startswith(
         RELEASED_COMMAND_FUNCTION
     )
-
-
-def scheduled_command(rows: RowReader, claim_id: MessageId) -> HeldSubscription | None:
-    """The subscription this firing's command acts for."""
-    claim = rows.get(CODE_RUN_CLAIM, str(claim_id))
-    if claim is None:
-        return None
-    code = rows.get(CODE_RUN, str(claim.code_run_id))
-    if (
-        code is None
-        or code.subscription_id is None
-        or not is_released_command(rows, code.event_action)
-    ):
-        return None
-    record = sound_subscription(rows, code.subscription_id)
-    if (
-        record is None
-        or record.cancelled
-        or record.subscription.action != code.event_action
-    ):
-        return None
-    return record.subscription
 
 
 def released_command(
@@ -104,5 +75,4 @@ __all__ = [
     "is_released_command",
     "last_command_error",
     "released_command",
-    "scheduled_command",
 ]

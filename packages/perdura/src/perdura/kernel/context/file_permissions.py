@@ -49,7 +49,7 @@ class CurrentFilePolicy(BaseModel):
     # What the one subscription this policy observes for adds to the grants of
     # its lineage: the Allow once its registration took.
     granted: tuple[AlwaysAllowEntry, ...] = ()
-    # The scheduled command this policy launches for. Its process may write
+    # The subscription this policy launches for. Its process may write
     # the paths outside the writable roots a grant covers for it.
     subscription_id: str | None = None
 

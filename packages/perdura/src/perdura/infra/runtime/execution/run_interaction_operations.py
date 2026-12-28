@@ -19,7 +19,6 @@ from perdura.abi.execution.sandbox_policy import (
     allow_covers,
     boundary_refusal,
     command_runs_any_code,
-    command_text,
     kind_boundary,
     path_is_protected,
 )
@@ -29,7 +28,6 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
-    SyscallRequest,
 )
 from perdura.abi.execution.verified_route import GrantedObject, Refusal
 from perdura.abi.json import JsonObject, JsonValue
@@ -86,10 +84,8 @@ from perdura.abi.plugin.permission_presentation import (
     permission_level_label,
     permission_object_label,
 )
-from perdura.abi.plugin.permission_refusal import PermissionRefusal
 from perdura.abi.plugin.shell_denial import SHELL_BOUNDARY_DENIED
 from perdura.abi.tool.async_result import InteractionHandleError
-from perdura.abi.tool.shell_arguments import bind_shell_spawn
 from perdura.app.card_lifecycle import card_lifecycle
 from perdura.app.interaction_rendering import render_interaction_request
 from perdura.app.interaction_use_cases import agent_interaction_request_lifecycle
@@ -112,7 +108,7 @@ from perdura.infra.runtime.object_grant import grant_objects, unwrap_grant
 from perdura.kernel.communication.card_queries import (
     ApprovalCard,
     approval_answer,
-    approval_card,
+    authorizing_cards,
     cards_of_call,
     denied_card,
     pending_card,
@@ -152,7 +148,7 @@ from perdura.kernel.context.call_source import require_live_call
 from perdura.kernel.context.code_inference import inference_of_code
 from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.events.models import HeldSubscription
+from perdura.kernel.context.events.subscription_reads import firing_subscription
 from perdura.kernel.context.flag_rows import code_call_flags
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.now import ContextNow, context_now
@@ -190,8 +186,6 @@ from pydantic import (
 from returns.result import Result
 
 _INTERACTION_REQUEST = TypeAdapter(InteractionRequest)
-_REFUSALS = TypeAdapter(tuple[PermissionRefusal, ...])
-_REQUIREMENTS = TypeAdapter(tuple[PermissionRequirement, ...])
 _TAKEN_BACK = (
     "A permission this call started with was taken back before the call took "
     "effect, so the call was stopped. A new call can ask for it again."
@@ -476,62 +470,38 @@ class RunInteractionOperations:
             expected_members=prepared.members,
         )
 
-    async def scheduled_refusal(
-        self,
-        subscription: HeldSubscription,
-        request: SyscallRequest,
-        outcome: RecordedSyscallOutcome,
-    ) -> None:
-        """Ask for what a command met, independently of its exit status."""
-        requirements = _refused_access(outcome)
-        if not requirements:
+    async def refused_write(self, outcome: RecordedSyscallOutcome) -> None:
+        """Submit a shell boundary report to the same policy as a live write."""
+        if isinstance(outcome, RecordedSyscallSuccess):
+            details = outcome.result.value
+        elif (
+            isinstance(outcome, RecordedSyscallFailure)
+            and outcome.error.code == SHELL_BOUNDARY_DENIED
+        ):
+            details = outcome.error.details
+        else:
             return
-        decision = await self.live_permissions.resolve(requirements)
-        if not decision.missing or decision.structural:
-            return
-        identity = subscription.subscription_id
-
-        def missing(rows: ContextRows) -> tuple[PermissionRequirement, ...]:
-            return tuple(
-                item
-                for item in decision.missing
-                if denied_card(
-                    rows,
-                    item,
-                    goal_epoch=_goal_epoch(rows),
-                    subscription_id=identity,
-                    stands=partial(refusal_stands, rows),
-                )
-                is None
+        path = details.get("denied_path") if isinstance(details, dict) else None
+        if (
+            not isinstance(path, str)
+            or not Path(path).is_absolute()
+            or path_is_protected(
+                Path(path), home=Path.home(), instance_private_root=None
             )
-
-        wanted = await self.context.read(missing)
-        if not wanted or not isinstance(request.arguments, dict):
+        ):
             return
-        command = bind_shell_spawn(request.arguments)
-        permission = PermissionRequest(
-            requirements=wanted,
-            reason=", ".join(permission_object_label(item.object) for item in wanted),
-            boundaries=tuple(dict.fromkeys(item.kind for item in decision.asks)),
-            action=SubscriptionAction(
-                source=SubscriptionSourceKind.SCHEDULED_COMMAND,
-                target=command_text(command.command),
-                subscription=subscription.name or str(identity),
+        requirement = PermissionRequirement(
+            object=FilesystemPermissionObject(
+                instance_id=LOCAL_INSTANCE_ID,
+                namespace=FilesystemNamespace.HOST,
+                owner_context_id=None,
+                path=path,
+                extent=FilesystemObjectExtent.EXACT,
             ),
+            level=PermissionLevel.READ_WRITE,
         )
-        channel, _reader = await self.context.read(_operator)
         async with self.context.coordinator.held():
-            await self.post_request(
-                ask_for(
-                    permission,
-                    goal_epoch=self.source.goal_epoch,
-                    always_allow=decision.asks,
-                    scope_options=decision.scope_options,
-                ),
-                channel,
-                f"refused-command:{identity}",
-                subscription_id=identity,
-            )
+            await self._evaluate_permissions((requirement,), reason=path, reported=True)
 
     async def post_request(
         self,
@@ -702,17 +672,12 @@ class RunInteractionOperations:
     def _admit_own_answers(
         self, rows: RowReader, decision: ObjectPermissionDecision
     ) -> ObjectPermissionDecision:
-        """Admit what a person allowed once on this call's own cards.
-
-        Such an answer leaves no rule: it admits the one call of code that
-        asked, and no other.
-        """
+        """Admit the answers of this call or its subscription."""
 
         approved = {
             requirement
-            for message_id in cards_of_call(rows, self.source.operation_id)
-            if (card := approval_card(rows.get(MESSAGE, str(message_id)))) is not None
-            and (answer := approval_answer(rows, message_id)) is not None
+            for card in authorizing_cards(rows, self.source.operation_id)
+            if (answer := approval_answer(rows, card.message_id)) is not None
             and answer.decision is not ApprovalDecision.DENY
             and (
                 card.content.answered_each_time
@@ -820,6 +785,7 @@ class RunInteractionOperations:
         waits_for_decision: bool = True,
         scope_options: tuple[AlwaysAllowEntry, ...] = (),
         shared_by: tuple[ContextNow, tuple[RequesterConversation, ...]] | None = None,
+        subscription_id: SubscriptionId | None = None,
     ) -> MessageId:
         block_key = ",".join(block.rule_id for block in blocks)
         goal_epoch, (_flags, limit) = await self.context.read(
@@ -850,6 +816,7 @@ class RunInteractionOperations:
             expected_members=expected_members,
             disclosure=disclosure,
             shared_by=shared_by,
+            subscription_id=subscription_id,
         )
         return MessageId(str(result["request_message_id"]))
 
@@ -914,6 +881,7 @@ class RunInteractionOperations:
         refusal_aliases: FilesystemRefusalAliases = (),
         display: RequestDisplay | None = None,
         started_with: tuple[PermissionRequirement, ...] = (),
+        reported: bool = False,
     ) -> None:
         decision = await self.live_permissions.resolve(
             requirements, ownership=ownership, refusal_aliases=refusal_aliases
@@ -922,6 +890,10 @@ class RunInteractionOperations:
         decision, operator_denial = await self.context.read(
             partial(self._answered, decision=decision)
         )
+        if reported and (
+            decision.structural or operator_denial or not decision.missing
+        ):
+            return
         if decision.structural:
             raise PermissionDeniedError(
                 decision.denied or requirements,
@@ -1009,6 +981,8 @@ class RunInteractionOperations:
             waits_for_decision=True,
             scope_options=decision.scope_options,
         )
+        if reported:
+            return
         raise PermissionRequiredError(
             requirements=vector,
             request_message_ids=message_ids,
@@ -1024,9 +998,7 @@ class RunInteractionOperations:
         reason: str,
         display: RequestDisplay | None = None,
     ) -> None:
-        if await self.context.read(
-            partial(_pending_ids, requirements=vector)
-        ) or not await self.context.read(self._acts_for_its_code):
+        if not await self.context.read(self._acts_for_its_code):
             return
         kind_names = ", ".join(
             kind_boundary(entry.kind) for entry in decision.remediations
@@ -1052,9 +1024,15 @@ class RunInteractionOperations:
     ) -> tuple[ObjectPermissionDecision, str]:
         """The decision with what people answered, and a denial not asked again."""
 
-        decision = _honor_denied(rows, decision=self._admit_own_answers(rows, decision))
+        subscription = firing_subscription(rows, self.source.claim_message_id)
+        identity = None if subscription is None else subscription.subscription_id
+        decision = _honor_denied(
+            rows,
+            decision=self._admit_own_answers(rows, decision),
+            subscription_id=identity,
+        )
         for requirement in (*decision.missing, *decision.denied):
-            card = _denied(rows, requirement)
+            card = _denied(rows, requirement, identity)
             if card is not None:
                 return decision, _sentence_for_denied_card(card, requirement)
         return decision, ""
@@ -1140,6 +1118,21 @@ class RunInteractionOperations:
     ) -> tuple[MessageId, ...]:
         """Post one card for the vector, or reuse the card already pending."""
 
+        subscription = await self.context.read(
+            partial(firing_subscription, claim_id=self.source.claim_message_id)
+        )
+        identity = None if subscription is None else subscription.subscription_id
+        if subscription is not None:
+            permission = permission.model_copy(
+                update={
+                    "action": SubscriptionAction(
+                        source=SubscriptionSourceKind.SCHEDULED_COMMAND,
+                        target=permission.reason,
+                        subscription=subscription.name or str(identity),
+                    )
+                }
+            )
+
         def retained(rows: RowReader) -> tuple[MessageId, ...]:
             return _pending_ids(
                 rows,
@@ -1147,8 +1140,9 @@ class RunInteractionOperations:
                 blocks=blocks,
                 waits_for_decision=waits_for_decision,
                 among=cards_of_call(rows, self.source.operation_id)
-                if waits_for_decision
+                if waits_for_decision and identity is None
                 else None,
+                subscription_id=identity,
             )
 
         def before(
@@ -1172,7 +1166,9 @@ class RunInteractionOperations:
             sharing = () if asker is None else chats_sharing_a_request(rows, asker)
             return (
                 held,
-                waits_for_decision and _note_missing(rows, self._operation(rows), held),
+                identity is None
+                and waits_for_decision
+                and _note_missing(rows, self._operation(rows), held),
                 channel_id,
                 reader,
                 None if asked is None else (context_now(rows), asked),
@@ -1205,6 +1201,7 @@ class RunInteractionOperations:
             waits_for_decision=waits_for_decision,
             scope_options=scope_options,
             shared_by=shared if waits_for_decision else None,
+            subscription_id=identity,
         )
         posted = await self.context.read(retained)
         if not posted:
@@ -1341,7 +1338,11 @@ def missing_permission(
     )
 
 
-def _denied(rows: RowReader, requirement: PermissionRequirement) -> ApprovalCard | None:
+def _denied(
+    rows: RowReader,
+    requirement: PermissionRequirement,
+    subscription_id: SubscriptionId | None,
+) -> ApprovalCard | None:
     """The refusal that still answers for the work that asked."""
 
     return denied_card(
@@ -1349,18 +1350,22 @@ def _denied(rows: RowReader, requirement: PermissionRequirement) -> ApprovalCard
         requirement,
         goal_epoch=_goal_epoch(rows),
         stands=partial(refusal_stands, rows),
+        subscription_id=subscription_id,
     )
 
 
 def _honor_denied(
-    rows: RowReader, *, decision: ObjectPermissionDecision
+    rows: RowReader,
+    *,
+    decision: ObjectPermissionDecision,
+    subscription_id: SubscriptionId | None = None,
 ) -> ObjectPermissionDecision:
     """Deny what the person already refused while the work that asked lasts."""
 
     refused: list[PermissionRequirement] = []
     refusal = decision.refusal
     for requirement in decision.missing:
-        card = _denied(rows, requirement)
+        card = _denied(rows, requirement, subscription_id)
         if card is None:
             continue
         refused.append(requirement)
@@ -1455,49 +1460,6 @@ def _note_missing(
         or current.request_message_ids != tuple(dict.fromkeys(cards))
         or current.goal_epoch != _goal_epoch(rows)
     )
-
-
-def _refused_access(
-    outcome: RecordedSyscallOutcome,
-) -> tuple[PermissionRequirement, ...]:
-    if isinstance(outcome, RecordedSyscallSuccess):
-        details = outcome.result.value
-    elif isinstance(outcome, RecordedSyscallFailure):
-        details = outcome.error.details
-        if outcome.error.code != SHELL_BOUNDARY_DENIED:
-            return _REQUIREMENTS.validate_python(
-                details.get("requirements", ()) if isinstance(details, dict) else ()
-            )
-    else:
-        return ()
-    if not isinstance(details, dict):
-        return ()
-    requirements = [
-        item
-        for refusal in _REFUSALS.validate_python(details.get("permission_refusals", ()))
-        for item in refusal.to_exception().requirements
-    ]
-    path = details.get("denied_path")
-    if (
-        isinstance(path, str)
-        and Path(path).is_absolute()
-        and not path_is_protected(
-            Path(path), home=Path.home(), instance_private_root=None
-        )
-    ):
-        requirements.append(
-            PermissionRequirement(
-                object=FilesystemPermissionObject(
-                    instance_id=LOCAL_INSTANCE_ID,
-                    namespace=FilesystemNamespace.HOST,
-                    owner_context_id=None,
-                    path=path,
-                    extent=FilesystemObjectExtent.EXACT,
-                ),
-                level=PermissionLevel.READ_WRITE,
-            )
-        )
-    return tuple(dict.fromkeys(requirements))
 
 
 def _admitted_card(

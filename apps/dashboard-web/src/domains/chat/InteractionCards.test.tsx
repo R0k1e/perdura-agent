@@ -412,7 +412,7 @@ describe("InteractionCard", () => {
     }
   });
 
-  it.each([Locale.EN, Locale.ZH_CN])("names the scheduled command and the path it was refused in %s", async (locale) => {
+  it.each([Locale.EN, Locale.ZH_CN])("names the subscription and the path it was refused in %s", async (locale) => {
     setLocale(locale);
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -433,7 +433,7 @@ describe("InteractionCard", () => {
                   boundaries: ["write-outside"],
                   action: { kind: "subscription", source: "scheduled_command", target: command, subscription: "vault note" },
                 }],
-                title: "Scheduled command: Write a file outside the writable folders",
+                title: "Subscription: Write a file outside the writable folders",
                 allow_always: true, allow_task: true, scope_options: [], always_allow: [{ kind: "write-outside", target: note, extent: "exact" }], blocks: [], waits_for_decision: true,
                 allow_comment: true,
                 comment_placeholder: "",

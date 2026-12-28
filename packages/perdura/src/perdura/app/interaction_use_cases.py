@@ -404,6 +404,7 @@ class InteractionUseCases:
                 if (
                     reply.response.decision is ApprovalDecision.APPROVE
                     and not asked_by_code
+                    and content.subscription_id is None
                 ):
                     # A call of code reads its own card's answer from the rows.
                     once_entries = sandbox_entries

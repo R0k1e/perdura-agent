@@ -967,7 +967,8 @@ its justification and the script it pipes on standard input or passes as an
 interpreter's inline program (a secret on standard input is named, not shown),
 a web request its method and URL, and a file watch its
 folder. Allow once admits only the item shown, for the one Operation that
-takes it. Allow for this workspace records the chosen scope on the requesting
+takes it. A subscription card covers that access on later firings until
+cancellation. Allow for this workspace records the chosen scope on the requesting
 Context, where it covers every later call, CodeRun and subscription firing of
 that Context until the Context closes, across Host restarts. A child Agent
 starts with its parent's workspace grants as they stand at its creation; a

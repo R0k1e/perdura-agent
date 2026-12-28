@@ -187,8 +187,8 @@ facts it shows then. Authenticated ownership
 is the selected enabled profile, the admitted credential mapping, and the
 current revisions of this Context. A sandbox mode,
 an always-allow entry, and an all-objects grant do not authorize an account.
-A grant answered on a card is either once, for one Operation, or for the
-workspace. A workspace grant is durable state of the requesting Context,
+Allow once covers one Operation or the named subscription until cancellation.
+A workspace grant is durable state of the requesting Context,
 recorded through its normal records; its row is the only authority and every
 decision reads it. It survives Host restarts and ends when the Context closes or when a Context Command
 revokes that exact entry. Revoking a workspace grant commits before answering

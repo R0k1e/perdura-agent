@@ -2923,11 +2923,9 @@ class SubscriptionAction(BaseModel):
     """
     The subscription a card asks for, named by what it observes or runs.
 
-    A file watch asks at registration. A scheduled command asks when one of
-    its firings is refused, and the card's items name the refused access.
-    Allow once on a file watch covers that watch's own observations until it
-    is cancelled, also after a restart, and no other read. Allow once on a
-    scheduled command covers that subscription's later firings until cancelled.
+    A file watch asks at registration. A firing asks for access on the
+    subscription's card. Allow once covers the named access on later firings
+    of that subscription until cancellation, including across Host restarts.
     """
 
     model_config = ConfigDict(

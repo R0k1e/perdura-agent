@@ -6,12 +6,21 @@ it. A reader of several goes on with the others; its Agent is told of it once.
 
 from __future__ import annotations
 
-from perdura.kernel.context.events.models import EventSubscriptionRecord
+from perdura.kernel.context.events.models import (
+    EventSubscriptionRecord,
+    HeldSubscription,
+)
 from perdura.kernel.context.events.source_failure import SourceKind
-from perdura.kernel.context.rows import SUBSCRIPTION, UNAVAILABLE_SOURCE
+from perdura.kernel.context.rows import (
+    CODE_RUN,
+    CODE_RUN_CLAIM,
+    SUBSCRIPTION,
+    UNAVAILABLE_SOURCE,
+)
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.messaging.message_log import StoredRowInvalid
 from perdura.kernel.messaging.rows import RowPage, RowReader
+from perdura.primitive.identities import MessageId
 
 LIVE_SUBSCRIPTIONS = RowPage(lookup=SUBSCRIPTION.unfinished)
 PAUSED_SUBSCRIPTIONS = RowPage(lookup=("paused", "1"))
@@ -76,10 +85,29 @@ def sound_subscription(
     return None if isinstance(found, StoredRowInvalid) else found
 
 
+def firing_subscription(
+    rows: RowReader, claim_id: MessageId
+) -> HeldSubscription | None:
+    """The still active subscription whose action made this call."""
+    claim = rows.get(CODE_RUN_CLAIM, str(claim_id))
+    code = None if claim is None else rows.get(CODE_RUN, str(claim.code_run_id))
+    if code is None or code.subscription_id is None:
+        return None
+    record = sound_subscription(rows, code.subscription_id)
+    if (
+        record is None
+        or record.cancelled
+        or record.subscription.action != code.event_action
+    ):
+        return None
+    return record.subscription
+
+
 __all__ = [
     "LIVE_SUBSCRIPTIONS",
     "PAUSED_SUBSCRIPTIONS",
     "damaged_subscriptions",
+    "firing_subscription",
     "readable_subscription",
     "sound_subscription",
     "sound_subscriptions",

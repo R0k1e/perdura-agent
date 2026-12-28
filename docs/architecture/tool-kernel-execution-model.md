@@ -153,8 +153,9 @@ a real on-request permission decision or hide a non-waiting refusal.
 
 A leaving's item is exact: a path, a `host:port`, a package, or a one-shot
 command's argv in its cwd. Allow once admits that item for the one
-Operation whose call waits on the card, and for no other Operation. A
-subscription's observations and actions read the Context's workspace grants.
+Operation whose call waits on the card. On a subscription card it covers
+the same access for that subscription until cancellation. A subscription's
+observations and actions also read the Context's workspace grants.
 A workspace answer records the chosen scope (and grant timestamp) on the
 requesting Context. It covers that Context's later calls, inferences, CodeRuns
 and subscription firings, whatever its instructions say, across Host restarts

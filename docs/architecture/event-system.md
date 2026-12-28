@@ -391,10 +391,12 @@ A program an action runs through `shell` uses current Context authority, and
 a refusal is that Operation's result inside the action like in any other
 CodeRun.
 
-An upgraded scheduled command that meets a requestable refusal raises one
-approval card for its subscription even when the command exits successfully.
-The original firing keeps its result. Allow once covers later firings of that
-subscription until cancellation. A denial stands until a person changes it.
+When a firing needs permission, the card names the subscription and the
+access. A pending card covers repeated requests for that access. A call
+that can wait continues on approval. A shell command that reports a refused
+write keeps its exit status and asks for future firings. Allow once covers
+that access for the same subscription until cancellation, including across
+Host restarts. A denial stands until a person changes it.
 
 A subscription pauses after three failed firings in a row.
 A firing that could not start counts as failed. A successful firing

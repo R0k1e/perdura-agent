@@ -150,14 +150,13 @@ export function sandboxApprovalTitle(
   const places = new Set(actions.map(commandPlace));
   const place = commandPlace(actions[0]);
   if (items.length === 1 && actions.some(action => action?.kind === "command" && action.runs_as === "root")) return t("chat.interactionCards.sandbox.title.root", { place });
-  if (items.length === 1 && items[0]?.kind === "read-protected" && actions.some(action => action?.kind === "subscription")) return t("chat.interactionCards.sandbox.title.watchProtected");
+  if (items.length === 1 && items[0]?.kind === "read-protected" && actions.some(action => action?.kind === "subscription" && action.source === "file")) return t("chat.interactionCards.sandbox.title.watchProtected");
   const kinds = [...new Set(items.map(item => item.kind))];
   const [only] = kinds;
   const title = kinds.length !== 1 || only === undefined || (items.length > 1 && places.size > 1)
     ? t("chat.interactionCards.sandbox.titleMany.mixed", { count: items.length })
     : only === "shell-external" ? items.length === 1 ? t("chat.interactionCards.sandbox.title.shell-external", { place }) : t("chat.interactionCards.sandbox.titleMany.shell-external", { count: items.length, place })
     : items.length === 1 ? t(`chat.interactionCards.sandbox.title.${only}`) : t(`chat.interactionCards.sandbox.titleMany.${only}`, { count: items.length });
-  // A scheduled command's refused firing asks for what it lacked.
   return actions.some(action => action?.kind === "subscription" && action.source === "scheduled_command")
     ? t("chat.interactionCards.sandbox.title.scheduledCommand", { action: title })
     : title;

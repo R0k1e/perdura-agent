@@ -28,7 +28,10 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
 )
 from perdura.kernel.context.authorization import is_domain_authorization
-from perdura.kernel.context.events.subscription_reads import sound_subscription
+from perdura.kernel.context.events.subscription_reads import (
+    firing_subscription,
+    sound_subscription,
+)
 from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permission_match import (
     object_covers,
@@ -41,6 +44,7 @@ from perdura.kernel.context.rows import (
     OPERATION,
     PERMISSION_RULE,
     WORKSPACE_GRANTS,
+    context_of,
 )
 from perdura.kernel.messaging.rows import RowReader
 from perdura.kernel.operation.records import NativeOperationRecord
@@ -229,40 +233,43 @@ def code_waits_on_card(rows: RowReader, card_id: MessageId) -> bool:
     )
 
 
-def allowed_once_for_subscription(
-    rows: RowReader, subscription_id: SubscriptionId, goal_epoch: int
-) -> tuple[AlwaysAllowEntry, ...]:
-    """A scheduled command's card admits its later firings alone."""
-    return tuple(
-        entry
-        for card in cards_of_goal(rows, goal_epoch)
-        if card.content.subscription_id == subscription_id
-        and (answer := approval_answer(rows, card.message_id)) is not None
-        and answer.decision is ApprovalDecision.APPROVE
-        for entry in card.request.sandbox_entries_for(answer)
+def authorizing_cards(
+    rows: RowReader, operation_id: OperationId
+) -> tuple[ApprovalCard, ...]:
+    """One call's own cards and the answers held by its active subscription."""
+    operation = rows.get(OPERATION, str(operation_id))
+    if operation is None:
+        return ()
+    cards = tuple(
+        card
+        for identity in cards_of_call(rows, operation_id)
+        if (card := approval_card(rows.get(MESSAGE, str(identity)))) is not None
+    )
+    if not isinstance(operation.origin, CodeRunOperationOrigin):
+        return cards
+    subscription = firing_subscription(rows, operation.origin.claim_message_id)
+    if subscription is None:
+        return cards
+    return cards + tuple(
+        card
+        for card in cards_of_goal(rows, context_of(rows).permission_goal_epoch)
+        if card.content.subscription_id == subscription.subscription_id
     )
 
 
 def allowed_once_for_call(
     rows: RowReader, operation_id: OperationId
 ) -> tuple[AlwaysAllowEntry, ...]:
-    """The leavings a person allowed once on this call's own cards.
-
-    They admit traffic the call opens in another task, such as a browser
-    page's requests, as they admit the call itself.
-    """
-
-    entries: list[AlwaysAllowEntry] = []
-    for card_id in cards_of_call(rows, operation_id):
-        card = approval_card(rows.get(MESSAGE, str(card_id)))
-        answer = approval_answer(rows, card_id)
-        if (
-            card is not None
-            and answer is not None
+    """The leavings the call and its traffic may use."""
+    return tuple(
+        dict.fromkeys(
+            entry
+            for card in authorizing_cards(rows, operation_id)
+            if (answer := approval_answer(rows, card.message_id)) is not None
             and answer.decision is ApprovalDecision.APPROVE
-        ):
-            entries.extend(card.request.sandbox_entries_for(answer))
-    return tuple(dict.fromkeys(entries))
+            for entry in card.request.sandbox_entries_for(answer)
+        )
+    )
 
 
 def unspent_approval(
@@ -412,11 +419,11 @@ def approval_still_applies(
 __all__ = [
     "ApprovalCard",
     "allowed_once_for_call",
-    "allowed_once_for_subscription",
     "approval_answer",
     "approval_card",
     "approval_refusal",
     "approval_still_applies",
+    "authorizing_cards",
     "calls_waiting_on",
     "cards_of_call",
     "cards_of_goal",

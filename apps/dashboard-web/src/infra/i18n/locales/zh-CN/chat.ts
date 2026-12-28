@@ -67,7 +67,7 @@ export const zhCNChat = {
         "script": { one: "{place}运行 {program} 脚本（{count} 行）", other: "{place}运行 {program} 脚本（{count} 行）" },
         "rootScript": { one: "{place}以 root 身份运行 {program} 脚本（{count} 行）", other: "{place}以 root 身份运行 {program} 脚本（{count} 行）" },
         "watchProtected": "监视受保护的文件夹",
-        "scheduledCommand": "定时命令：{action}",
+        "scheduledCommand": "订阅：{action}",
         "workspace-folder": "在这个文件夹里打开工作区"
       },
       "titleMany": {
@@ -93,8 +93,8 @@ export const zhCNChat = {
       "onceCoversWatch": "允许一次只覆盖这次监视的触发，直到它被取消，不覆盖其他读取",
       "onceCoversPage": "允许一次即覆盖这个页面，直到它离开 {host}",
       "onceCoversFile": "允许一次即覆盖这个文件，直到它被关闭",
-      "scheduledCommand": "定时命令“{name}”运行 {command}",
-      "onceCoversScheduledCommand": "允许一次只覆盖定时命令的这一次触发，不覆盖之后的触发",
+      "scheduledCommand": "订阅“{name}”请求{command}",
+      "onceCoversScheduledCommand": "允许一次后，该订阅后续触发时也可使用此权限，直到取消订阅",
       "access": { "read": "读取", "read_write": "写入" },
       "allowOnce": "允许一次",
       "allowTicked": { one: "允许勾选的 {count} 项", other: "允许勾选的 {count} 项" },

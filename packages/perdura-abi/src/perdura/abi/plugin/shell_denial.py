@@ -54,7 +54,7 @@ class ShellBoundaryDenialDetails(BaseModel):
     Process output remains available on the failure. Only a refusal from the
     live permission boundary carries a validated automatic-request identity;
     stderr classification supplies no permission object or approval request.
-    A scheduled command's refused firing names ``denied_path`` to the live
+    A subscription's refused firing names ``denied_path`` to the live
     policy as a write of that exact path; the policy, not stderr, decides
     whether a person is asked for it. ``refusal_kind`` names a recognised
     refusal shape, and ``route`` the surface that does what it refused.

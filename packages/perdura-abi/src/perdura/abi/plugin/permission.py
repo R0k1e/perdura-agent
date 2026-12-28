@@ -594,28 +594,25 @@ class SubscriptionSourceKind(StrEnum):
     """What a subscription a card asks for observes."""
 
     FILE = "file"
-    # A scheduled command: a timer subscription that runs a shell command.
+    # The wire name for an access requested by a subscription firing.
     SCHEDULED_COMMAND = "scheduled_command"
 
 
 class SubscriptionAction(BaseModel):
     """The subscription a card asks for, named by what it observes or runs.
 
-    A file watch asks at registration. A scheduled command asks when one of
-    its firings is refused, and the card's items name the refused access.
-    Allow once on a file watch covers that watch's own observations until it
-    is cancelled, also after a restart, and no other read. Allow once on a
-    scheduled command covers that subscription's later firings until cancelled.
+    A file watch asks at registration. A firing asks for access on the
+    subscription's card. Allow once covers the named access on later firings
+    of that subscription until cancellation, including across Host restarts.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[PermissionActionKind.SUBSCRIPTION] = PermissionActionKind.SUBSCRIPTION
     source: SubscriptionSourceKind
-    # The folder a file watch observes, or the command a scheduled command runs.
+    # The watched folder or the action that requested access.
     target: str = Field(min_length=1)
-    # The subscription a scheduled command's card names: its label for
-    # people, or its id when it has none.
+    # The subscription label or its id.
     subscription: str | None = Field(default=None, min_length=1)
 
 
