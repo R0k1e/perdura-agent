@@ -352,7 +352,7 @@ def _operation_outcomes(operations: list[Json]) -> list[tuple[object, object, ob
         (item["name"], item["outcome"], item["error_summary"])
         for call in operations
         if call["operation_id"] not in parents
-        for item in call["effects"] or [call]
+        for item in _ROWS.validate_python(call["effects"]) or [call]
     ]
 
 
