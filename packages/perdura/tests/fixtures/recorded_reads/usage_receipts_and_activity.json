@@ -1317,22 +1317,6 @@
     "operations": [
      {
       "operation_id": "<operation 10>",
-      "parent_operation_id": "<parent_operation 11>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 1,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1345,26 +1329,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 11>",
+        "parent_operation_id": "<operation 10>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 1,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 2,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1377,26 +1363,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 13>",
+        "parent_operation_id": "<operation 12>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 2,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 3,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -1409,26 +1397,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 15>",
+        "parent_operation_id": "<operation 14>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 3,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 4,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -1441,7 +1431,25 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 17>",
+        "parent_operation_id": "<operation 16>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 4,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      }
     ],
     "work_item_transitions": [
@@ -1512,22 +1520,6 @@
     "operations": [
      {
       "operation_id": "<operation 19>",
-      "parent_operation_id": "<parent_operation 20>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-      "error_summary": null,
-      "source_line": 1,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 20>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -1540,26 +1532,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 20>",
+        "parent_operation_id": "<operation 19>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+        "error_summary": null,
+        "source_line": 1,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 21>",
-      "parent_operation_id": "<parent_operation 22>",
-      "name": "work.item.cancel",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-      "error_summary": null,
-      "source_line": 2,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 22>",
       "parent_operation_id": null,
       "name": "work.item.cancel",
       "outcome": "succeeded",
@@ -1572,7 +1566,25 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 22>",
+        "parent_operation_id": "<operation 21>",
+        "name": "work.item.cancel",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+        "error_summary": null,
+        "source_line": 2,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      }
     ],
     "work_item_transitions": [
@@ -2140,22 +2152,6 @@
     "operations": [
      {
       "operation_id": "<operation 10>",
-      "parent_operation_id": "<parent_operation 11>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 1,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2168,26 +2164,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 11>",
+        "parent_operation_id": "<operation 10>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 1,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 2,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2200,26 +2198,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 13>",
+        "parent_operation_id": "<operation 12>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 2,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 3,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2232,26 +2232,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 15>",
+        "parent_operation_id": "<operation 14>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 3,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 4,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2264,7 +2266,25 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 17>",
+        "parent_operation_id": "<operation 16>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 4,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      }
     ],
     "work_item_transitions": [
@@ -2470,22 +2490,6 @@
     "operations": [
      {
       "operation_id": "<operation 10>",
-      "parent_operation_id": "<parent_operation 11>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 1,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 11>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2498,26 +2502,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 11>",
+        "parent_operation_id": "<operation 10>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 1,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 12>",
-      "parent_operation_id": "<parent_operation 13>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 2,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 13>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2530,26 +2536,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 13>",
+        "parent_operation_id": "<operation 12>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 2,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 14>",
-      "parent_operation_id": "<parent_operation 15>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-      "error_summary": null,
-      "source_line": 3,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 15>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2562,26 +2570,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 15>",
+        "parent_operation_id": "<operation 14>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+        "error_summary": null,
+        "source_line": 3,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 16>",
-      "parent_operation_id": "<parent_operation 17>",
-      "name": "work.item.complete",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-      "error_summary": null,
-      "source_line": 4,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 17>",
       "parent_operation_id": null,
       "name": "work.item.complete",
       "outcome": "succeeded",
@@ -2594,7 +2604,25 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 17>",
+        "parent_operation_id": "<operation 16>",
+        "name": "work.item.complete",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+        "error_summary": null,
+        "source_line": 4,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      }
     ],
     "work_item_transitions": [
@@ -2800,22 +2828,6 @@
     "operations": [
      {
       "operation_id": "<operation 19>",
-      "parent_operation_id": "<parent_operation 20>",
-      "name": "work.create",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
-      "tool_call": false,
-      "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-      "error_summary": null,
-      "source_line": 1,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 20>",
       "parent_operation_id": null,
       "name": "work.create",
       "outcome": "succeeded",
@@ -2828,26 +2840,28 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 20>",
+        "parent_operation_id": "<operation 19>",
+        "name": "work.create",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+        "tool_call": false,
+        "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+        "error_summary": null,
+        "source_line": 1,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      },
      {
       "operation_id": "<operation 21>",
-      "parent_operation_id": "<parent_operation 22>",
-      "name": "work.item.cancel",
-      "outcome": "succeeded",
-      "certainty": "terminal_result",
-      "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
-      "tool_call": false,
-      "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-      "error_summary": null,
-      "source_line": 2,
-      "requested_at": "<time>",
-      "duration_ms": "<time>",
-      "external_effect": false,
-      "committed_message_ids": []
-     },
-     {
-      "operation_id": "<parent_operation 22>",
       "parent_operation_id": null,
       "name": "work.item.cancel",
       "outcome": "succeeded",
@@ -2860,7 +2874,25 @@
       "requested_at": "<time>",
       "duration_ms": "<time>",
       "external_effect": false,
-      "committed_message_ids": []
+      "committed_message_ids": [],
+      "effects": [
+       {
+        "operation_id": "<operation 22>",
+        "parent_operation_id": "<operation 21>",
+        "name": "work.item.cancel",
+        "outcome": "succeeded",
+        "certainty": "terminal_result",
+        "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+        "tool_call": false,
+        "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+        "error_summary": null,
+        "source_line": 2,
+        "requested_at": "<time>",
+        "duration_ms": "<time>",
+        "external_effect": false,
+        "committed_message_ids": []
+       }
+      ]
      }
     ],
     "work_item_transitions": [
@@ -2980,22 +3012,6 @@
    "operations": [
     {
      "operation_id": "<operation 10>",
-     "parent_operation_id": "<parent_operation 11>",
-     "name": "work.create",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
-     "tool_call": false,
-     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-     "error_summary": null,
-     "source_line": 1,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 11>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3008,26 +3024,28 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 11>",
+       "parent_operation_id": "<operation 10>",
+       "name": "work.create",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"initial_refs\":[]}",
+       "tool_call": false,
+       "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+       "error_summary": null,
+       "source_line": 1,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     },
     {
      "operation_id": "<operation 12>",
-     "parent_operation_id": "<parent_operation 13>",
-     "name": "work.create",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
-     "tool_call": false,
-     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-     "error_summary": null,
-     "source_line": 2,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 13>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3040,26 +3058,28 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 13>",
+       "parent_operation_id": "<operation 12>",
+       "name": "work.create",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"initial_refs\":[]}",
+       "tool_call": false,
+       "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+       "error_summary": null,
+       "source_line": 2,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     },
     {
      "operation_id": "<operation 14>",
-     "parent_operation_id": "<parent_operation 15>",
-     "name": "work.item.complete",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
-     "tool_call": false,
-     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
-     "error_summary": null,
-     "source_line": 3,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 15>",
      "parent_operation_id": null,
      "name": "work.item.complete",
      "outcome": "succeeded",
@@ -3072,26 +3092,28 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 15>",
+       "parent_operation_id": "<operation 14>",
+       "name": "work.item.complete",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"result\":{\"value\":\"The report\"},\"title\":null,\"work_item_id\":\"<work_item 2>\"}",
+       "tool_call": false,
+       "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the report\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 2>\"}",
+       "error_summary": null,
+       "source_line": 3,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     },
     {
      "operation_id": "<operation 16>",
-     "parent_operation_id": "<parent_operation 17>",
-     "name": "work.item.complete",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
-     "tool_call": false,
-     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
-     "error_summary": null,
-     "source_line": 4,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 17>",
      "parent_operation_id": null,
      "name": "work.item.complete",
      "outcome": "succeeded",
@@ -3104,7 +3126,25 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 17>",
+       "parent_operation_id": "<operation 16>",
+       "name": "work.item.complete",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"context_id\":\"<context 1>\",\"files\":[],\"title\":null,\"work_item_id\":\"<work_item 3>\"}",
+       "tool_call": false,
+       "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is written.\"],\"goal\":\"Write the index\",\"phase\":\"completed\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 3>\"}",
+       "error_summary": null,
+       "source_line": 4,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     }
    ],
    "work_item_transitions": [
@@ -3217,22 +3257,6 @@
    "operations": [
     {
      "operation_id": "<operation 19>",
-     "parent_operation_id": "<parent_operation 20>",
-     "name": "work.create",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
-     "tool_call": false,
-     "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-     "error_summary": null,
-     "source_line": 1,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 20>",
      "parent_operation_id": null,
      "name": "work.create",
      "outcome": "succeeded",
@@ -3245,26 +3269,28 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 20>",
+       "parent_operation_id": "<operation 19>",
+       "name": "work.create",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"initial_refs\":[]}",
+       "tool_call": false,
+       "result_excerpt": "{\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"active\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+       "error_summary": null,
+       "source_line": 1,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     },
     {
      "operation_id": "<operation 21>",
-     "parent_operation_id": "<parent_operation 22>",
-     "name": "work.item.cancel",
-     "outcome": "succeeded",
-     "certainty": "terminal_result",
-     "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
-     "tool_call": false,
-     "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
-     "error_summary": null,
-     "source_line": 2,
-     "requested_at": "<time>",
-     "duration_ms": "<time>",
-     "external_effect": false,
-     "committed_message_ids": []
-    },
-    {
-     "operation_id": "<parent_operation 22>",
      "parent_operation_id": null,
      "name": "work.item.cancel",
      "outcome": "succeeded",
@@ -3277,7 +3303,25 @@
      "requested_at": "<time>",
      "duration_ms": "<time>",
      "external_effect": false,
-     "committed_message_ids": []
+     "committed_message_ids": [],
+     "effects": [
+      {
+       "operation_id": "<operation 22>",
+       "parent_operation_id": "<operation 21>",
+       "name": "work.item.cancel",
+       "outcome": "succeeded",
+       "certainty": "terminal_result",
+       "args_excerpt": "{\"context_id\":\"<context 1>\",\"result\":\"abandoned\",\"work_item_id\":\"<work_item 4>\"}",
+       "tool_call": false,
+       "result_excerpt": "{\"active_subscriptions\":[],\"context_id\":\"<context 1>\",\"done_when\":[\"It is checked.\"],\"goal\":\"Check the report\",\"phase\":\"cancelled\",\"progress\":null,\"ref_displays\":[],\"ref_records\":[],\"result\":null,\"waiting_for\":null,\"work_item_id\":\"<work_item 4>\"}",
+       "error_summary": null,
+       "source_line": 2,
+       "requested_at": "<time>",
+       "duration_ms": "<time>",
+       "external_effect": false,
+       "committed_message_ids": []
+      }
+     ]
     }
    ],
    "work_item_transitions": [
