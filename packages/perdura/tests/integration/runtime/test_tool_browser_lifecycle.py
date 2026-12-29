@@ -86,7 +86,7 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission_refusal import DeniedPermissionRefusal
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.api.http.deps import HostServerState
-from perdura.contracts.dashboard.code_runs import DashboardOperationView
+from perdura.contracts.dashboard.code_runs import DashboardOperationRecordView
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
@@ -165,7 +165,7 @@ async def _run_steps(store_root: Path, run: RunOutcome):
     return await read_test_context_steps(store_root, ContextId(run.context_id))
 
 
-def _recorded_calls(steps: list[RecordedStep]) -> list[DashboardOperationView]:
+def _recorded_calls(steps: list[RecordedStep]) -> list[DashboardOperationRecordView]:
     """Check the operation links and return the calls in their own order."""
 
     records = [item for step in steps for item in step.tool_calls]

@@ -102,7 +102,7 @@ class DashboardWorkItemTransitionView(_CodeRunView):
     transition: DashboardWorkTransitionKind
 
 
-class DashboardOperationView(_CodeRunView):
+class DashboardOperationRecordView(_CodeRunView):
     """One external action a CodeRun committed, as the ledger records it."""
 
     operation_id: str
@@ -125,6 +125,12 @@ class DashboardOperationView(_CodeRunView):
     external_effect: bool
     # Messages it sent, in commit order.
     committed_message_ids: tuple[MessageId, ...] = ()
+
+
+class DashboardOperationView(DashboardOperationRecordView):
+    """One call, with the effects it raised in request order."""
+
+    effects: tuple[DashboardOperationRecordView, ...] = ()
 
 
 class DashboardTurnUsageView(_CodeRunView):
@@ -378,6 +384,7 @@ __all__ = [
     "DashboardNamespaceHandleView",
     "DashboardNamespaceVariableView",
     "DashboardNamespaceView",
+    "DashboardOperationRecordView",
     "DashboardOperationView",
     "DashboardPromptRole",
     "DashboardProviderMessageView",

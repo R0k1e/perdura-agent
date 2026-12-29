@@ -350,8 +350,9 @@ def _operation_outcomes(operations: list[Json]) -> list[tuple[object, object, ob
     parents = {item["parent_operation_id"] for item in operations}
     return [
         (item["name"], item["outcome"], item["error_summary"])
-        for item in operations
-        if item["operation_id"] not in parents
+        for call in operations
+        if call["operation_id"] not in parents
+        for item in call["effects"] or [call]
     ]
 
 

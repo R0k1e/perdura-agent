@@ -284,14 +284,12 @@ async def test_a_synthetic_secret_reference_is_displayed_by_name_and_placeholder
         assert variables["ref"].excerpt == repr(_PLACEHOLDER)
         assert variables["nested"].excerpt == repr({"k": _PLACEHOLDER})
         operations = detail.code_run.operations
-        store_call, store = sorted(
-            (op for op in operations if op.name == "workspace.secrets.store"),
-            key=lambda op: not op.tool_call,
+        (store_call,) = (
+            op for op in operations if op.name == "workspace.secrets.store"
         )
-        list_call, listed = sorted(
-            (op for op in operations if op.name == "workspace.secrets.list"),
-            key=lambda op: not op.tool_call,
-        )
+        (list_call,) = (op for op in operations if op.name == "workspace.secrets.list")
+        (store,) = store_call.effects
+        (listed,) = list_call.effects
         for call, operation in ((store_call, store), (list_call, listed)):
             assert call.tool_call and not operation.tool_call
             assert operation.parent_operation_id == call.operation_id

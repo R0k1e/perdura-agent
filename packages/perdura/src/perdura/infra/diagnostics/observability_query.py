@@ -1042,8 +1042,10 @@ def _add_code_run(work: _CodeWork, spent: int | None, *, failed: bool) -> None:
 
 
 def _stated_calls(rows: RowReader, fact: CodeRunFact) -> Iterator[_Call]:
-    for operation in stated_operations(rows, fact):
-        if operation.outcome is not None:
+    for call in stated_operations(rows, fact):
+        for operation in call.effects or (call,):
+            if operation.outcome is None:
+                continue
             yield _Call(
                 operation.name,
                 operation.outcome is OperationOutcome.SUCCEEDED,

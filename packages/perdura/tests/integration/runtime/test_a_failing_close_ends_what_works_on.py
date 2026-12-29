@@ -122,11 +122,8 @@ async def test_a_command_and_a_waiting_call_end_with_the_workspace(
                     for item in operations
                     if item["name"] == name and item["tool_call"]
                 )
-                (operation,) = (
-                    item
-                    for item in operations
-                    if item["parent_operation_id"] == call["operation_id"]
-                )
+                (operation,) = call["effects"]
+                assert operation["parent_operation_id"] == call["operation_id"]
                 assert (operation["name"], operation["outcome"]) == (name, outcome)
             assert run["status"] == "succeeded"
             assert await person.cards(agent) == []

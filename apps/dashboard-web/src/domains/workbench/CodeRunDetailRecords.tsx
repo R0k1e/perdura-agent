@@ -1,6 +1,6 @@
 import { Cluster, Grid, Inline, Row, Text } from "@/primitives/StyleUtilities";
 import { useState, type ReactNode } from "react";
-import type { DashboardCodeRunPromptViewOutput, DashboardCodeRunViewOutput, DashboardOperationViewOutput, DashboardProviderMessageViewOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunPromptViewOutput, DashboardCodeRunViewOutput, DashboardOperationRecordViewOutput, DashboardOperationViewOutput, DashboardProviderMessageViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import { formatLifecycleParts } from "@/primitives/timeFormat";
 import { Button } from "@/primitives/Button";
@@ -57,6 +57,32 @@ function OperationPayload({ excerpt }: { excerpt: string }) {
   return parsed === undefined ? <RecordedOutput className="code-run-operation-raw" text={excerpt} /> : <RecordedValue value={parsed} />;
 }
 
+function OperationDetails({ operation, expanded, showName }: { operation: DashboardOperationRecordViewOutput; expanded: boolean; showName: boolean }) {
+  const sourceLine = operation.source_line ?? null;
+  const result = operation.result_excerpt ?? null;
+  return <>
+    <Cluster as="span" wrap="nowrap" align="baseline" gap="normal">
+      {showName ? <span className="code-run-operation-name">{operation.name}</span> : null}
+      <Text role="tag" weight="regular" className={`code-run-operation-outcome is-${operation.outcome ?? "pending"}`}>{operation.outcome === null ? t(operation.certainty === "running" ? "workbench.codeRun.operationRunning" : "workbench.codeRun.operationPending") : operationOutcomeLabel(operation.outcome)}</Text>
+      {operation.outcome === null || operation.certainty !== "may_have_run" ? null : <Text role="tag" weight="regular" className="code-run-operation-outcome is-unknown">{t("workbench.codeRun.operationMayHaveRun")}</Text>}
+      <Inline as="span" gap="tight" className="code-run-operation-meta">
+        {sourceLine === null ? null : <span>{t("workbench.codeRun.atLine", { line: sourceLine })}</span>}
+        {operation.duration_ms == null ? null : <span>{formatMeasuredWallTime(operation.duration_ms)}</span>}
+      </Inline>
+    </Cluster>
+    <Grid as="span" columns="implicit" gap="tight-normal" className="code-run-operation-excerpts">
+      {operation.tool_call && operation.args_excerpt === "{}" ? null : <>
+        <span>{t("workbench.codeRun.operationArgs")}</span>
+        {expanded ? <OperationPayload excerpt={operation.args_excerpt} /> : <code>{operation.args_excerpt}</code>}
+      </>}
+      {result === null ? null : <>
+        <span>{t(operation.tool_call ? "workbench.codeRun.toolResult" : "workbench.codeRun.operationResult")}</span>
+        {expanded ? <OperationPayload excerpt={result} /> : <code>{result}</code>}
+      </>}
+    </Grid>
+  </>;
+}
+
 /**
  * One Operation as a card: its name, how it ended, its line and duration, and
  * the excerpts it was called with and answered. Pressing the card opens the
@@ -65,7 +91,6 @@ function OperationPayload({ excerpt }: { excerpt: string }) {
 function OperationCard({ operation, selected, onLocate }: { operation: DashboardOperationViewOutput; selected: boolean; onLocate: (line: number) => void }) {
   const [expanded, setExpanded] = useState(false);
   const sourceLine = operation.source_line ?? null;
-  const result = operation.result_excerpt ?? null;
   return (
     <Grid columns="implicit" className={`code-run-operation${selected ? " is-selected" : ""}`} data-operation={operation.operation_id}>
       <Grid as="button" columns="implicit" gap="tight"
@@ -78,27 +103,15 @@ function OperationCard({ operation, selected, onLocate }: { operation: Dashboard
         }}
         type="button"
       >
-        <Cluster as="span" wrap="nowrap" align="baseline" gap="normal">
-          <span className="code-run-operation-name">{operation.name}</span>
-          <Text role="tag" weight="regular" className={`code-run-operation-outcome is-${operation.outcome ?? "pending"}`}>{operation.outcome === null ? t(operation.certainty === "running" ? "workbench.codeRun.operationRunning" : "workbench.codeRun.operationPending") : operationOutcomeLabel(operation.outcome)}</Text>
-          {operation.outcome === null || operation.certainty !== "may_have_run" ? null : <Text role="tag" weight="regular" className="code-run-operation-outcome is-unknown">{t("workbench.codeRun.operationMayHaveRun")}</Text>}
-          <Inline as="span" gap="tight" className="code-run-operation-meta">
-            {sourceLine === null ? null : <span>{t("workbench.codeRun.atLine", { line: sourceLine })}</span>}
-            {operation.duration_ms == null ? null : <span>{formatMeasuredWallTime(operation.duration_ms)}</span>}
-          </Inline>
-        </Cluster>
-        <Grid as="span" columns="implicit" gap="tight-normal" className="code-run-operation-excerpts">
-          {operation.tool_call && operation.args_excerpt === "{}" ? null : <>
-            <span>{t("workbench.codeRun.operationArgs")}</span>
-            {expanded ? <OperationPayload excerpt={operation.args_excerpt} /> : <code>{operation.args_excerpt}</code>}
-          </>}
-          {result === null ? null : <>
-            <span>{t(operation.tool_call ? "workbench.codeRun.toolResult" : "workbench.codeRun.operationResult")}</span>
-            {expanded ? <OperationPayload excerpt={result} /> : <code>{result}</code>}
-          </>}
-        </Grid>
+        <OperationDetails operation={operation} expanded={expanded} showName />
       </Grid>
       {operation.error_summary == null ? null : <RecordedOutput className="code-run-operation-error" text={operation.error_summary} tone={RecordedOutputTone.Error} />}
+      {expanded ? operation.effects.map((effect) => (
+        <Grid key={effect.operation_id} columns="implicit" gap="tight" className="code-run-operation-effect" data-operation={effect.operation_id}>
+          <OperationDetails operation={effect} expanded showName={effect.name !== operation.name} />
+          {effect.error_summary == null ? null : <RecordedOutput className="code-run-operation-error" text={effect.error_summary} tone={RecordedOutputTone.Error} />}
+        </Grid>
+      )) : null}
     </Grid>
   );
 }

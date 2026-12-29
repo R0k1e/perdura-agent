@@ -199,14 +199,20 @@ describe("CodeRunDetailBody", () => {
     it("shows the tool result beside both underlying answers, without an empty arguments object", async () => {
       const detail = DashboardCodeRunDetailView.parse({ ...recordedCodeRunDetail(), code_run: {
         ...recordedCodeRunDetail().code_run, operations: [
-          recordedOperation({ operation_id: "one", parent_operation_id: "sum", result_excerpt: "7" }),
-          recordedOperation({ operation_id: "two", parent_operation_id: "sum", result_excerpt: "12" }),
-          { ...recordedOperation({ operation_id: "sum", result_excerpt: "19" }), tool_call: true },
+          recordedOperation({
+            operation_id: "sum", result_excerpt: "19", tool_call: true, effects: [
+              recordedOperation({ operation_id: "one", parent_operation_id: "sum", result_excerpt: "7" }),
+              recordedOperation({ operation_id: "two", parent_operation_id: "sum", result_excerpt: "12" }),
+            ],
+          }),
         ],
       } });
       await render({ detail });
       expect(operation("sum")?.textContent).toContain("19");
       expect(operation("sum")?.textContent).not.toContain("{}");
+      expect(host.querySelectorAll(".code-run-operation-name")).toHaveLength(1);
+      await act(async () => operation("sum")?.querySelector("button")?.click());
+      expect(host.querySelectorAll(".code-run-operation-name")).toHaveLength(1);
       expect(operation("one")?.textContent).toContain("7");
       expect(operation("two")?.textContent).toContain("12");
     });

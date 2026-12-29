@@ -36,16 +36,17 @@ await second.cancel()"""
             calls = [item for item in operations if item["name"] == "work.create"]
             assert {item["source_line"] for item in calls} == {1, 2}
             for line in (1, 2):
-                on_line = [item for item in calls if item["source_line"] == line]
-                (parent,) = (
-                    item for item in on_line if item["parent_operation_id"] is None
-                )
+                (parent,) = (item for item in calls if item["source_line"] == line)
+                assert parent["parent_operation_id"] is None
                 assert parent["tool_call"]
                 assert "WorkItemHandle" in parent["result_excerpt"]
-                assert any(
-                    item["parent_operation_id"] == parent["operation_id"]
-                    for item in on_line
-                )
+                (effect,) = parent["effects"]
+                assert effect["parent_operation_id"] == parent["operation_id"]
+                assert effect["source_line"] == line
+                assert effect["name"] == parent["name"]
+                assert effect["operation_id"] != parent["operation_id"]
+                assert not effect["tool_call"]
+            assert len({call["effects"][0]["operation_id"] for call in calls}) == 2
 
 
 async def test_changes_show_both_sides_of_namespace_edits(

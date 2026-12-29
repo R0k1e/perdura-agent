@@ -124,7 +124,12 @@ async def test_every_reader_says_that_a_stopped_call_had_started(
     assert isinstance(request, dict)
     shown = json.loads(request["messages"][-1]["content"])["operations"]
     assert page.status_code == 200, page.text
-    for calls in (shown, page.json()["code_run"]["operations"]):
+    displayed = [
+        effect
+        for call in page.json()["code_run"]["operations"]
+        for effect in call["effects"] or [call]
+    ]
+    for calls in (shown, displayed):
         assert {
             (call["name"], call["outcome"])
             for call in calls

@@ -16,7 +16,7 @@ export function parseRecordedJson(text: string): unknown {
 /** A settled CodeRun still waits while an Operation it raised has no outcome. */
 export function codeRunIsWaiting(codeRun: Pick<DashboardCodeRunViewOutput, "status" | "operations">): boolean {
   return (codeRun.status === "queued" || codeRun.status === "succeeded")
-    && codeRun.operations?.some((operation) => operation.outcome === null);
+    && codeRun.operations?.some((operation) => operation.outcome === null || operation.effects.some((effect) => effect.outcome === null));
 }
 
 export type CodeRunListFilter = "all" | "failed" | "waiting";

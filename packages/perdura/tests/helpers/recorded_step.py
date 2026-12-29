@@ -23,7 +23,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunPromptView,
     DashboardCodeRunStatus,
     DashboardCodeRunView,
-    DashboardOperationView,
+    DashboardOperationRecordView,
 )
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -69,8 +69,12 @@ class RecordedStep(BaseModel, frozen=True):
         return self.code_run.status
 
     @property
-    def tool_calls(self) -> tuple[DashboardOperationView, ...]:
-        return self.code_run.operations
+    def tool_calls(self) -> tuple[DashboardOperationRecordView, ...]:
+        return tuple(
+            record
+            for call in self.code_run.operations
+            for record in (call, *call.effects)
+        )
 
     @property
     def error(self) -> str | None:

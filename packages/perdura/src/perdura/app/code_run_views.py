@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 from perdura.abi.execution.run_owned_operations import WorkOperation
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.json import JsonObject
@@ -41,6 +43,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardNamespaceHandleView,
     DashboardNamespaceVariableView,
     DashboardNamespaceView,
+    DashboardOperationRecordView,
     DashboardOperationView,
     DashboardRemovedVariable,
     DashboardVariableChange,
@@ -203,7 +206,7 @@ def code_run_view(rows: RowReader, fact: CodeRunFact) -> DashboardCodeRunView:
 def stated_operations(
     rows: RowReader, fact: CodeRunFact
 ) -> tuple[DashboardOperationView, ...]:
-    """The Operations one CodeRun committed, each stated once, in order."""
+    """One entry per call. Its effects retain their own arguments and outcomes."""
 
     archived = archived_code_run(rows, str(fact.code_run_id))
     if archived is not None:
@@ -215,17 +218,37 @@ def stated_operations(
         if operation.request.name == TOOL_OUTCOME_SYSCALL
         and operation.request.invocation_key is not None
     }
-    return tuple(
-        operation_view(
-            operation,
-            parent_operation_id=calls.get(
-                operation.request.parent_invocation_key
-                if operation.request.name == TOOL_OUTCOME_SYSCALL
-                else operation.request.invocation_key
-            ),
-        )
-        for operation in operations
-    )
+    effects: dict[str, list[DashboardOperationRecordView]] = defaultdict(list)
+    entries: list[DashboardOperationView] = []
+    for operation in operations:
+        request = operation.request
+        if request.name == TOOL_OUTCOME_SYSCALL:
+            entries.append(
+                operation_view(
+                    operation,
+                    parent_operation_id=calls.get(request.parent_invocation_key),
+                )
+            )
+        elif (parent := calls.get(request.invocation_key)) is not None:
+            effects[parent].append(
+                operation_view(operation, parent_operation_id=parent)
+            )
+        else:
+            entries.append(operation_view(operation))
+    for index, entry in enumerate(entries):
+        if raised := effects.get(entry.operation_id):
+            entries[index] = entry.model_copy(
+                update={
+                    "effects": tuple(raised),
+                    "external_effect": any(effect.external_effect for effect in raised),
+                    "committed_message_ids": tuple(
+                        message
+                        for effect in raised
+                        for message in effect.committed_message_ids
+                    ),
+                }
+            )
+    return tuple(entries)
 
 
 def work_transitions(

@@ -264,6 +264,12 @@ details[open] > .plugin-capability-item-summary .plugin-capability-item-descript
   cursor: pointer;
 }
 
+.code-run-operation-effect {
+  min-width: 0;
+  padding: var(--spacing-normal);
+  border-top: 1px solid var(--line-soft);
+}
+
 .code-run-operation-main:focus-visible {
   box-shadow: var(--focus-ring);
   outline: 0;

@@ -11444,7 +11444,7 @@
         "title": "DashboardNamespaceView",
         "type": "object"
       },
-      "DashboardOperationView": {
+      "DashboardOperationRecordView": {
         "additionalProperties": false,
         "description": "One external action a CodeRun committed, as the ledger records it.",
         "properties": {
@@ -11475,6 +11475,142 @@
               }
             ],
             "title": "Duration Ms"
+          },
+          "error_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Summary"
+          },
+          "external_effect": {
+            "title": "External Effect",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Operation Id"
+          },
+          "requested_at": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested At"
+          },
+          "result_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Excerpt"
+          },
+          "source_line": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Line"
+          },
+          "tool_call": {
+            "default": false,
+            "title": "Tool Call",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operation_id",
+          "name",
+          "outcome",
+          "certainty",
+          "args_excerpt",
+          "external_effect"
+        ],
+        "title": "DashboardOperationRecordView",
+        "type": "object"
+      },
+      "DashboardOperationView": {
+        "additionalProperties": false,
+        "description": "One call, with the effects it raised in request order.",
+        "properties": {
+          "args_excerpt": {
+            "title": "Args Excerpt",
+            "type": "string"
+          },
+          "certainty": {
+            "$ref": "#/components/schemas/OperationOutcomeCertainty"
+          },
+          "committed_message_ids": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Committed Message Ids",
+            "type": "array"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "effects": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DashboardOperationRecordView"
+            },
+            "title": "Effects",
+            "type": "array"
           },
           "error_summary": {
             "anyOf": [
