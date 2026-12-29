@@ -1336,7 +1336,9 @@ class _Binding:
             return
         written = self._read_path.with_suffix(".new")
         try:
-            self._read_path.parent.mkdir(parents=True, exist_ok=True)
+            # A late census may finish after the Context store has gone away.
+            # The watcher owns runtime-state, never its ancestors.
+            self._read_path.parent.mkdir(exist_ok=True)
             written.write_text("{} {}".format(*read_ns), encoding="ascii")
             written.replace(self._read_path)
         except OSError as error:

@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from helpers.context_view import ContextView, view_context
 from helpers.conversation_runs import post_directed_message
+from helpers.held_schedule_clock import HeldScheduleClock
 from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -110,6 +111,23 @@ async def _reached(
         context_id=context_id,
         predicate=predicate,
         what=what,
+    )
+
+
+async def _run_next_command(
+    host: LaneHost, context_id: str, clock: HeldScheduleClock, previous: ContextView
+) -> ContextView:
+    """Advance one regular tick only after the previous command has settled."""
+
+    due = _command(previous).waits_until
+    assert due is not None
+    count = len(_runs(previous)) + 1
+    clock.move_to(due)
+    return await _reached(
+        host,
+        context_id,
+        lambda view: len(_runs(view)) == count and _all_ran(view),
+        f"command {count} to settle",
     )
 
 
@@ -563,6 +581,7 @@ async def test_a_paused_command_stays_paused_until_it_is_resumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, context_id = _released(tmp_path, "paused_trigger")
+    clock = HeldScheduleClock(monkeypatch)
     async with scripted_inference(root, monkeypatch, ["Seen."] * 8):
         async with open_lane_host(root) as host:
             opened = await _reached(
@@ -581,11 +600,11 @@ async def test_a_paused_command_stays_paused_until_it_is_resumed(
             ran = await _reached(
                 host,
                 context_id,
-                lambda view: bool(_runs(view))
-                and _command(view).status is not EventSubscriptionStatus.ACTIVE
-                and not view.open_code_runs,
-                "the resumed command to stop after repeated failures",
+                lambda view: _command(view).status is EventSubscriptionStatus.ACTIVE,
+                "the command to resume",
             )
+            for _ in range(3):
+                ran = await _run_next_command(host, context_id, clock, ran)
     assert _command(ran).status is EventSubscriptionStatus.PAUSED
     assert len(_runs(ran)) == 3, [
         (end.progress.streak if end.progress else None, end.progress_limited)
@@ -599,6 +618,7 @@ async def test_a_firing_selected_while_paused_runs_once_after_the_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, context_id = _released(tmp_path, "pending_command")
+    clock = HeldScheduleClock(monkeypatch)
     # The resume also lets the paused Task answer once.
     async with scripted_inference(root, monkeypatch, ["Seen."] * 4):
         async with open_lane_host(root) as host:
@@ -625,10 +645,12 @@ async def test_a_firing_selected_while_paused_runs_once_after_the_resume(
             done = await _reached(
                 host,
                 context_id,
-                lambda view: _command(view).status is EventSubscriptionStatus.EXHAUSTED
-                and _all_ran(view),
-                "the command to use its last firing",
+                lambda view: len(_runs(view)) == 1 and _all_ran(view),
+                "the selected firing to settle",
             )
+            for _ in range(3):
+                done = await _run_next_command(host, context_id, clock, done)
+            assert _command(done).status is EventSubscriptionStatus.EXHAUSTED
             _, shown = await _shown(
                 host, context_id, str(_command(done).subscription.subscription_id)
             )

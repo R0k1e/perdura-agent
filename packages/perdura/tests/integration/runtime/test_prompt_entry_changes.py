@@ -6,12 +6,13 @@ from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from helpers.context_view import ContextView
 from helpers.conversation_runs import (
     converse,
     first_turn_ends,
     permitted_workspace_context,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import parked, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.lived_instance import PackedInstance
@@ -21,6 +22,8 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from helpers.tool_sandbox_lane_support import allow_instance_leavings
+from perdura.abi.execution.workdir import AGENT_INSTRUCTIONS_FILENAME
+from perdura.abi.plugin.events import EventSubscriptionOrigin, FileEventSource
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_workspace_root,
@@ -94,6 +97,42 @@ async def _workspace(host: LaneHost, root: Path) -> str:
     return context
 
 
+async def _wait_for_instruction_change(
+    host: LaneHost, context: str, count: int
+) -> None:
+    """Let the workspace watch deliver this edit before starting other work."""
+
+    def answered_change(view: ContextView) -> bool:
+        watch = next(
+            (
+                record
+                for record in view.subscriptions
+                if record.subscription.origin is EventSubscriptionOrigin.RUNTIME
+                and isinstance(record.subscription.source, FileEventSource)
+                and record.subscription.source.paths == (AGENT_INSTRUCTIONS_FILENAME,)
+            ),
+            None,
+        )
+        if watch is None or watch.fire_count != count:
+            return False
+        firing = view.last_firing(watch.subscription.subscription_id)
+        return (
+            firing is not None
+            and any(
+                inference.lifecycle is not None
+                for inference in view.inferences_reading(firing)
+            )
+            and parked(view)
+        )
+
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context,
+        predicate=answered_change,
+        what=f"the Agent to answer instruction change {count}",
+    )
+
+
 async def test_only_changed_instructions_reach_the_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -129,28 +168,28 @@ async def test_only_changed_instructions_reach_the_tail(
         shared = context_workspace_root(store, ContextId(context)) / "AGENTS.md"
         private.write_text(_PRIVATE)
         shared.write_text(_SHARED)
-        await converse(host, context, "Read the files.")
+        await _wait_for_instruction_change(host, context, 1)
         start = inference.received_payloads[-1]
         await converse(host, context, "Sort the receipts.")
         await wait_for_context_state(
             host_server_state(host.app),
             context_id=context,
             predicate=lambda view: len(view.code_run_ends) == 1
-            and view.active_inference is None
-            and len(view.inferences) >= 4,
+            and len(view.inferences) >= 4
+            and parked(view),
             what="the answer to the background activation",
         )
         activated = inference.received_payloads[-1]
         shared.write_text(_REVISED)
-        await converse(host, context, "Read the change.")
+        await _wait_for_instruction_change(host, context, 2)
         revised = inference.received_payloads[-1]
         await converse(host, context, "Finish sorting.")
         await wait_for_context_state(
             host_server_state(host.app),
             context_id=context,
             predicate=lambda view: len(view.code_run_ends) == 2
-            and view.active_inference is None
-            and len(view.inferences) >= 7,
+            and len(view.inferences) >= 7
+            and parked(view),
             what="the answer to the background deactivation",
         )
         disabled = inference.received_payloads[-1]

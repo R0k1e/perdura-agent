@@ -76,6 +76,28 @@ def _without_slot_change(report: Output) -> None:
             before[figure] = 0
 
 
+def _check_system_size(observability: Output, request: object) -> None:
+    """The system section includes the Agent's platform-specific sandbox notice."""
+
+    assert isinstance(request, dict)
+    messages = request["messages"]
+    system, stable = messages[:2]
+    assert system["role"] == "system"
+    assert stable["role"] == "user"
+    turns = observability["turns"]
+    assert isinstance(turns, list)
+    (turn,) = turns
+    sections = turn["sections"]
+    # The first two messages hold exactly system, standing and history.
+    assert sections["system"] == (
+        len(system["content"])
+        + len(stable["content"])
+        - sections["standing"]
+        - sections["history"]
+    )
+    sections["system"] = "<size>"
+
+
 async def _work_outputs(host: LaneHost, context_id: str) -> dict[str, Output]:
     """The reads of one Context that show its work rather than one sum."""
 
@@ -132,8 +154,12 @@ async def test_every_output_answers_as_recorded(
             await converse(host, workspace, "Write the report and its index")
             await converse(host, workspace, "Drop the check")
             refused = await converse(host, workspace, "Say it once more")
+            usage = await host_usage_outputs(host, workspace, refused)
+            _check_system_size(
+                usage["inference_observability"], inference.received_payloads[-1]
+            )
             reads: dict[str, object] = {
-                **await host_usage_outputs(host, workspace, refused),
+                **usage,
                 **await _work_outputs(host, workspace),
                 **{
                     f"unpriced {name}": output
