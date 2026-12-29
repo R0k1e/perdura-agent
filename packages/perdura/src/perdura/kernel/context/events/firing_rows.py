@@ -248,8 +248,9 @@ def fire_timer(tx: ContextTransaction, data: FireEventTimer) -> None:
         else None
     )
     skip_action = any(
-        pending.subscription_id == record.subscription.subscription_id
-        for pending in tx.where(EVENT_OCCURRENCE, *EVENT_OCCURRENCE.unfinished)
+        tx.found_by(EVENT_OCCURRENCE, number, "subscription")
+        == record.subscription.subscription_id
+        for number, _key in tx.keys(EVENT_OCCURRENCE, *EVENT_OCCURRENCE.unfinished)
     )
     _fire(
         tx,
