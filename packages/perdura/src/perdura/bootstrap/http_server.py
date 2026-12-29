@@ -168,14 +168,17 @@ async def open_host_server_state(
             watchdog.start()
             task_group.start_soon(watchdog.heartbeat)
             install_task_dump_signal(asyncio.get_running_loop())
-            async with factory.open_http(
-                config=None,
-                store_root=paths.instance_dir,
-                shutdown_deadline=shutdown_deadline,
-                shutdown_clock=shutdown_clock,
-                backend_server_state=backend_server_state,
-                auto_install_dependencies=auto_install_dependencies,
-            ) as opened:
+            async with (
+                factory.open_http(
+                    config=None,
+                    store_root=paths.instance_dir,
+                    shutdown_deadline=shutdown_deadline,
+                    shutdown_clock=shutdown_clock,
+                    backend_server_state=backend_server_state,
+                    auto_install_dependencies=auto_install_dependencies,
+                ) as opened,
+                anyio.create_task_group() as closing_tasks,
+            ):
                 http_ready = active_startup().start(RuntimeStartupPhaseName.HTTP_READY)
                 try:
                     with anyio.CancelScope(shield=True):
@@ -191,7 +194,7 @@ async def open_host_server_state(
                         instance_remote_access_path(paths.instance_dir),
                         opened.process_registry,
                     )
-                    task_group.start_soon(remote_listener.finish_closing)
+                    closing_tasks.start_soon(remote_listener.finish_closing)
                     http_ready.stop()
                     settle_process_startup()
                     active_startup().emit_host_spans()
@@ -217,6 +220,8 @@ async def open_host_server_state(
                         await run_sync(watchdog.stop)
                         if opened.root_lease.available():
                             await run_sync(api_token.flush_devices)
+                    # Join the retry before the services close its process broker.
+                    closing_tasks.cancel_scope.cancel()
         finally:
             with anyio.CancelScope(shield=True):
                 await run_sync(watchdog.stop)

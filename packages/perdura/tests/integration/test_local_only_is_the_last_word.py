@@ -254,6 +254,25 @@ async def test_a_failed_closing_says_so_and_goes_on(
         assert not client.public
 
 
+async def test_shutdown_joins_a_closing_retry_before_releasing_the_broker(
+    client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "8765")
+    client.file("on").write_text(_LOCAL)
+    client.file("fail_off").touch()
+    async with open_lane_host(root) as host:
+        await _choose(host, "disable")
+        assert client.public
+        client.hold("funnel_status")
+        await client.reached("funnel_status")
+    assert _commands_of(client) == []
+    client.release("funnel_status")
+    client.file("fail_off").unlink()
+    async with open_lane_host(root):
+        await _until(lambda: not client.public)
+
+
 @pytest.mark.parametrize("after_login", [False, True])
 async def test_a_rejected_opening_survives_reads_until_the_next_attempt(
     client: Client, tmp_path: Path, after_login: bool
