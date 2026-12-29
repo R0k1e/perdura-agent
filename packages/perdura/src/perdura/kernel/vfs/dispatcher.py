@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from functools import partial
@@ -75,12 +76,36 @@ class _OperationLimit:
         )
 
     @asynccontextmanager
-    async def hold(self) -> AsyncIterator[None]:
+    async def hold(self) -> AsyncIterator[Callable[[], None] | None]:
         async with self._slots or nullcontext():
-            if self._rate is not None:
-                await self._rate.acquire()
-                asyncio.get_running_loop().call_later(self._window, self._rate.release)
-            yield
+            rate = self._rate
+            if rate is None:
+                yield None
+                return
+            await rate.acquire()
+            started = False
+
+            def start_window() -> None:
+                nonlocal started
+                started = True
+                loop = asyncio.get_running_loop()
+                deadline = time.monotonic() + self._window
+
+                def release_when_due() -> None:
+                    # A loop timer can fire early at the clock's resolution.
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        loop.call_later(remaining, release_when_due)
+                    else:
+                        rate.release()
+
+                loop.call_later(self._window, release_when_due)
+
+            try:
+                yield start_window
+            finally:
+                if not started:
+                    rate.release()
 
 
 class VFSDispatcher:
@@ -254,10 +279,18 @@ class VFSDispatcher:
                 )
         try:
             limit = self._limits.get(name)
-            async with limit.hold() if limit is not None else nullcontext():
+            async with (
+                limit.hold() if limit is not None else nullcontext()
+            ) as start_window:
                 with bound_secret_arguments(resolved):
                     value = await self._call_masked(
-                        request, ctx, declaration, prepared, resolved, entry
+                        request,
+                        ctx,
+                        declaration,
+                        prepared,
+                        resolved,
+                        entry,
+                        start_window,
                     )
                 if isinstance(value, HandleWork):
                     if entry is None or not isinstance(prepared, PreparedHandleWork):
@@ -281,10 +314,11 @@ class VFSDispatcher:
         prepared: PreparedEffectPort,
         resolved: ResolvedSecretArguments | None,
         entry: EffectEntry | None,
+        start_window: Callable[[], None] | None,
     ) -> SyscallResult | HandleWork:
         try:
             return await self._call_under_timeout(
-                request, ctx, declaration, prepared, entry
+                request, ctx, declaration, prepared, entry, start_window
             )
         except Exception as error:
             if resolved is None:
@@ -298,6 +332,7 @@ class VFSDispatcher:
         declaration: KernelOperationRegistration,
         prepared: PreparedEffectPort,
         entry: EffectEntry | None,
+        start_window: Callable[[], None] | None,
     ) -> SyscallResult | HandleWork:
         """Admit the effect and run its provider inside the call's limit.
 
@@ -364,6 +399,8 @@ class VFSDispatcher:
             with starting_under_the_syscall_ceiling():
                 if entry is not None:
                     await entry.start(work)
+            if start_window is not None:
+                start_window()
             started = True
 
         async def claim() -> None:

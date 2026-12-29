@@ -390,8 +390,11 @@ projection from canonical Instance settings. Settings, Dashboard scoped
 settings, setup, and CLI provider listing all reuse it.
 `runtime.syscall_limits` maps an operation name such as `shell.spawn` to
 `max_concurrent` and `rate` per sliding `window_secs` (60 seconds by default).
-Zero disables the corresponding limit. Calls across the Host wait for a place
-before admission and hold it until the provider's work ends.
+Zero disables the corresponding limit. Calls across the Host reserve their
+places before admission. A concurrent place stays occupied until the provider's
+work ends. A rate window starts when the call's start commits, including for
+queued work that has just left the queue. A call that never starts returns its
+reservation immediately.
 
 The Host's `runtime.execution.maintenance_idle_seconds` configuration
 defaults to 1800 seconds. It measures from the latest committed inference or

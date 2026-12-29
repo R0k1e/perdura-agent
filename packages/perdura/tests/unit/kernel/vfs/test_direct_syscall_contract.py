@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import anyio
 import pytest
+from helpers.held_loop_clock import held_loop_clock
 from helpers.live_step_contexts import live_step_contexts
 from helpers.native_filesystem_views import HeldViewLookup
 from helpers.run_owned_operations import UnexpectedRunOwnedOperations
@@ -95,6 +96,7 @@ from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.persistence.context.layout import context_runtime_root
 from perdura.infra.runtime.effects.driver_call import DriverCall
+from perdura.kernel.config import SyscallLimitConfig
 from perdura.kernel.context.filesystem import (
     ContextFilesystemRoots,
     build_context_filesystem_projection,
@@ -787,6 +789,56 @@ class _Entry:
 
     def measured(self, interval: object) -> None:
         raise AssertionError("This work is no shell command")
+
+
+async def test_waiting_for_admission_spends_none_of_the_rate_window() -> None:
+    """Another Context cannot use the same rate slot during a slow admission."""
+
+    factory = VFSDispatcher.factory(
+        {"tool.limited": SyscallLimitConfig(rate=1, window_secs=8)}
+    )
+    admitting = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    class HeldEntry(_Entry):
+        async def start(self, work: object) -> None:
+            admitting.set()
+            await release.wait()
+            await super().start(work)
+
+    async def provider(arguments: dict[str, object], context: _Context) -> object:
+        calls.append(str(arguments["name"]))
+        return {"done": True}
+
+    def dispatch(name: str, entry: _Entry):
+        dispatcher = factory()
+        dispatcher.register_kernel_op(
+            _prepared_operation("tool.limited", provider), owner=_OWNER
+        )
+        return dispatcher.dispatch(
+            SyscallRequest(
+                name=SyscallName("tool.limited"),
+                result_authority=MessageAuthority.RUNTIME,
+                arguments={"name": name},
+            ),
+            _Context(),
+            entry,
+        )
+
+    with held_loop_clock() as clock:
+        first = asyncio.create_task(dispatch("first", HeldEntry()))
+        await admitting.wait()
+        second = asyncio.create_task(dispatch("second", _Entry()))
+        try:
+            clock.advance(8)
+            release.set()
+            await first
+            await asyncio.sleep(0)
+            assert calls == ["first"]
+        finally:
+            second.cancel()
+            await asyncio.gather(second, return_exceptions=True)
 
 
 async def test_a_cancel_while_the_driver_returns_its_work_still_stops_the_work() -> (
