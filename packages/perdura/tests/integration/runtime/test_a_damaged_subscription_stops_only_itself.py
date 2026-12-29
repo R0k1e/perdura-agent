@@ -86,9 +86,13 @@ async def test_the_other_triggers_and_the_agent_go_on(
             await person.write(context, "Watch everything")
             told = await person.told(context, "Watching in ")
             folder = Path(told.removeprefix("Watching in "))
+            original = await person.rows(events)
+            (watch,) = (row for row in original if row["origin"] == "runtime")
+            assert watch["source"]["paths"] == ["AGENTS.md"]
             ids = {
                 str(row["name"]): str(row["event_id"])
-                for row in await person.rows(events)
+                for row in original
+                if row["origin"] == "agent"
             }
             await _fires(host, events, "bell", context)
 
@@ -109,8 +113,16 @@ async def test_the_other_triggers_and_the_agent_go_on(
 
                     await person.until(heard, "both damages told", context=None)
                     await _fires(host, events, "bell", context)
-                    listed = {row["event_id"] for row in await person.rows(events)}
-                    assert listed == {ids["bell"], ids["folder"]}
+                    listed = {row["event_id"]: row for row in await person.rows(events)}
+                    assert listed.keys() == {
+                        ids["bell"],
+                        ids["folder"],
+                        watch["event_id"],
+                    }
+                    retained = listed[watch["event_id"]]
+                    assert retained["origin"] == "runtime"
+                    assert retained["source"] == watch["source"]
+                    assert retained["status"] == "active"
                     marked = await person.rows(f"{events}/unreadable")
                     assert {row["event_id"] for row in marked} == set(harmed)
                     before = await _count(person, events, "folder")

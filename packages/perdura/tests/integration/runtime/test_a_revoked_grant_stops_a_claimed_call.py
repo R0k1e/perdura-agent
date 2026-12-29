@@ -33,6 +33,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.host_ports import PreparedEffect
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
@@ -317,7 +318,10 @@ async def test_paused_context_between_claim_and_commit_registers_no_subscription
         assert settled.outcome is CodeRunOutcome.SUCCEEDED, settled.traceback
         excerpt = settled.value_excerpt or ""
         assert "PermissionError" in excerpt or "OperationFailed" in excerpt, excerpt
-        assert state.subscriptions == ()
+        assert state.agent_subscriptions == ()
+        (watch,) = state.subscriptions
+        assert watch.subscription.origin is EventSubscriptionOrigin.RUNTIME
+        assert state.subscriptions == current.subscriptions
         failed = [
             op
             for op in state.operations

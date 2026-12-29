@@ -11,7 +11,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
-from perdura.abi.plugin.events import EventSubscriptionStatus
+from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscriptionStatus
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -98,7 +98,7 @@ async def _ended(host: LaneHost, context: str, note: str) -> ContextView:
 def _next_due(state: ContextView) -> float:
     (record,) = [
         item
-        for item in state.subscriptions
+        for item in state.agent_subscriptions
         if item.status is EventSubscriptionStatus.ACTIVE
     ]
     (pending,) = [
@@ -141,9 +141,14 @@ async def test_a_native_subscription_handle_reads_current_committed_state(
         async with open_lane_host(tmp_path) as host:
             owner = await _create(host, "Read owned subscription state")
             registered = await _ended(host, owner, "The timers are registered.")
-            (timer,) = [
+            (watch,) = (
                 item
                 for item in registered.subscriptions
+                if item.subscription.origin is EventSubscriptionOrigin.RUNTIME
+            )
+            (timer,) = [
+                item
+                for item in registered.agent_subscriptions
                 if item.status is EventSubscriptionStatus.ACTIVE
             ]
             for note in ("The first firing is read.", "The last firing is read."):
@@ -151,6 +156,7 @@ async def test_a_native_subscription_handle_reads_current_committed_state(
                 registered = await _ended(host, owner, note)
 
             stored = registered.subscription(timer.subscription.subscription_id)
+            assert registered.subscription(watch.subscription.subscription_id) == watch
             assert stored.fire_count == 2
             assert stored.status is EventSubscriptionStatus.EXHAUSTED
             runs = registered.code_run_ends

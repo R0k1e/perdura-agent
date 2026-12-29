@@ -22,6 +22,7 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.syscall import SyscallErrorCode
+from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.abi.plugin.hooks import (
     HookInput,
     HookPhase,
@@ -120,7 +121,13 @@ async def _settled(
 
 async def _timers(host: LaneHost, context_id: str) -> list[str | None]:
     state = await view_context(host_server_state(host.app).services.runtime, context_id)
-    return [item.subscription.name for item in state.subscriptions]
+    (watch,) = (
+        item
+        for item in state.subscriptions
+        if item.subscription.origin is EventSubscriptionOrigin.RUNTIME
+    )
+    assert not watch.cancelled
+    return [item.subscription.name for item in state.agent_subscriptions]
 
 
 async def test_a_hook_refuses_a_call_of_code_before_its_effect(

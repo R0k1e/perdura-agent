@@ -22,7 +22,6 @@ from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.phase_inference import PhaseInferenceServer, start_phase_models
 from helpers.queued_inference import execute_python_turn, return_expression
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.plugin.events import RUNTIME_INSTRUCTION_WATCH_ID_PREFIX
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     WORKSPACE_DELETION_RESOURCE,
@@ -30,7 +29,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -114,18 +112,6 @@ async def _create(host: LaneHost, instructions: str, key: str) -> str:
     )
     assert created.status_code == 200, created.text
     return str(created.json()["context_id"])
-
-
-def _timers(state: ContextView) -> list[EventSubscriptionRecord]:
-    """The subscriptions the workspace's Agent made, without host-owned watches."""
-
-    return [
-        record
-        for record in state.subscriptions
-        if not str(record.subscription.subscription_id).startswith(
-            RUNTIME_INSTRUCTION_WATCH_ID_PREFIX
-        )
-    ]
 
 
 async def _current(host: LaneHost, context_id: str) -> ContextView:
@@ -217,7 +203,7 @@ async def test_personal_operates_a_workspace_the_person_created(
             subscribed = await _until(
                 host,
                 workspace_id,
-                lambda state: bool(state.subscriptions)
+                lambda state: bool(state.agent_subscriptions)
                 and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the person's workspace subscribed",
             )
@@ -333,7 +319,7 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
                 lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the sibling settled",
             )
-            before = (await _current(host, sibling_id)).record
+            before = await _current(host, sibling_id)
             intruder["R5-intruder"] = execute_python_turn(
                 "Reach the sibling.", _sibling_attempts(sibling_id)
             )
@@ -357,9 +343,10 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
             assert "done" not in outcomes.values(), outcomes
             after = await _current(host, sibling_id)
             assert (after.record.title, after.record.instructions) == (
-                before.title,
-                before.instructions,
+                before.record.title,
+                before.record.instructions,
             )
-            assert [record.cancelled for record in _timers(after)] == [False]
+            assert [record.cancelled for record in after.agent_subscriptions] == [False]
+            assert after.subscriptions == before.subscriptions
             directory = host_server_state(host.app).services.runtime.state.contexts
             assert directory.tombstone(ContextId(sibling_id)) is None
