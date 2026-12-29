@@ -372,8 +372,9 @@ class TailscaleFunnelController:
         self._used = record.was_open or bool(record.closing)
         self._set_closing(record.closing)
         if record.closing:
-            self._closing_asked.set()
             await self.refresh()
+            if self._closing:
+                self._closing_asked.set()
 
     def _note_opening(self, opening: bool) -> None:
         self._opening = opening
@@ -422,10 +423,11 @@ class TailscaleFunnelController:
             self._closing_asked = anyio.Event()
             delay = _CLOSING_FIRST_RETRY_SECONDS
             while self._closing:
-                await self.refresh()
-                if self._closing:
-                    await anyio.sleep(delay)
-                    delay = min(delay * 2, _CLOSING_LAST_RETRY_SECONDS)
+                await anyio.sleep(delay)
+                async with self._observation_lock:
+                    if self._closing:
+                        await self._close()
+                delay = min(delay * 2, _CLOSING_LAST_RETRY_SECONDS)
 
     async def refresh(self) -> TailscaleFunnelState:
         async with self._observation_lock:
@@ -605,9 +607,12 @@ class TailscaleFunnelController:
             self._open_wanted = False
             if self._target not in self._closing:
                 self._set_closing((*self._closing, self._target))
-            self._closing_asked.set()
             async with self._observation_lock:
-                return await self._current()
+                try:
+                    return await self._current()
+                finally:
+                    if self._closing:
+                        self._closing_asked.set()
 
     async def _close(self) -> TailscaleFunnelState:
         """Close what is asked to be closed; it stays asked until confirmed."""
