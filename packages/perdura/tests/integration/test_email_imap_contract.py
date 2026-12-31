@@ -1460,6 +1460,56 @@ _HOSTILE_MAILBOX = {uid: head + b"\r\nbody\r\n" for uid, head in _HOSTILE.items(
 }
 
 
+async def test_a_complete_header_at_the_limit_is_read_in_full() -> None:
+    start = _FROM + b"Subject: Complete\r\nX-Trace: "
+    end = b"\r\n\r\n"
+    raw = start + b"x" * (1024 * 1024 - len(start) - len(end)) + end + b"body"
+    with ScriptedIMAPServer(mailbox={1: raw}) as server:
+        adapter = loopback_adapter_for(server.port, watch_folders=())
+        try:
+            detail = await adapter.get_message(folder="INBOX", imap_uid="1")
+        finally:
+            await adapter.disconnect()
+    assert detail.subject == "Complete"
+    assert detail.unreadable == ()
+
+
+async def test_a_long_header_keeps_the_sender_and_the_reply_chain() -> None:
+    padding = b"X-Trace: first\r\n" + (b" " + b"x" * 74 + b"\r\n") * 14_000
+    raw = (
+        padding
+        + _FROM
+        + b"Subject: Re: Invoice\r\n"
+        + b"Message-ID: <second@example.test>\r\n"
+        + b"In-Reply-To: <first@example.test>\r\n"
+        + b"References: <first@example.test>\r\n\r\nbody\r\n"
+    )
+    with (
+        ScriptedSMTPServer() as smtp,
+        ScriptedIMAPServer(unseen_uids=("1",), message_for={"1": raw}) as server,
+    ):
+        adapter = loopback_adapter_for(
+            server.port, smtp_port=smtp.port, watch_folders=("INBOX",)
+        )
+        await adapter.connect()
+        try:
+            async with _watching(adapter) as watched:
+                (event,) = await watched.at_least(1)
+            detail = await adapter.get_message(folder="INBOX", imap_uid="1")
+        finally:
+            await adapter.disconnect()
+    assert not event.refusal
+    assert detail.text.strip() == "body"
+    for message in (event, detail):
+        assert message.sender is not None
+        assert message.sender.address == "person@example.test"
+        assert message.subject == "Re: Invoice"
+        assert message.rfc_message_id == "<second@example.test>"
+        assert message.in_reply_to == "<first@example.test>"
+        assert message.references == ("<first@example.test>",)
+        assert message.unreadable
+
+
 async def test_a_mail_that_cannot_be_read_in_full_stops_only_itself() -> None:
     with ScriptedIMAPServer(mailbox=_HOSTILE_MAILBOX) as server:
         rows = await _list(server, limit=20)
