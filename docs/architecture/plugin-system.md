@@ -778,7 +778,10 @@ part also lists effective MCP servers from `tool-mcp` and enabled Plugin
 packages (connect id, description, and `(waiting for authorization)` when a
 credential or authorization is missing), bounded at 24 lines of at most 320
 characters ordered by connect id, omitting callable servers already listed under
-`[MCP servers connected ahead]`. An ACTIVE binding pins the exact
+`[MCP servers connected ahead]`. When a new name displaces an item from
+either list, the update marks it `unlisted` and the full inventory still
+includes it. Removing a listed item produces a `withdrawn` update. An item
+that returns to the list shows its line again. An ACTIVE binding pins the exact
 package version, digest, Resource, and member. `skill://` resolves only that
 binding through a verified immutable Sandbox binding snapshot and never exposes source
 or Catalog Host paths.

@@ -14,6 +14,16 @@ class PromptEntry(BaseModel):
 
     name: str
     text: str
+    # A count can stand for names still in the inventory but outside the list.
+    unlisted: tuple[str, ...] = ()
+
+    @classmethod
+    def remainder(cls, names: tuple[str, ...], inventory: str) -> "PromptEntry":
+        return cls(
+            name="more",
+            text=f"{len(names)} more: await {inventory}",
+            unlisted=names,
+        )
 
 
 @dataclass(frozen=True)
@@ -34,14 +44,28 @@ class PromptSection:
             entry.text for entry in self.entries
         )
 
+    def key(self, name: str) -> str:
+        return f"[{self.title}] {name}"
+
 
 def named_entries(sections: tuple[PromptSection, ...]) -> dict[str, str]:
     grouped: dict[str, list[str]] = defaultdict(list)
     for section in sections:
         for entry in section.entries:
-            name = f"[{section.title}] {entry.name}"
+            name = section.key(entry.name)
             grouped[name].append(f"[{section.title}]\n{entry.text}")
     return {name: "\n\n".join(texts) for name, texts in grouped.items()}
+
+
+def unlisted_names(sections: tuple[PromptSection, ...]) -> frozenset[str]:
+    """Names counted by a list without being shown individually."""
+
+    return frozenset(
+        section.key(name)
+        for section in sections
+        for entry in section.entries
+        for name in entry.unlisted
+    )
 
 
 def changes(

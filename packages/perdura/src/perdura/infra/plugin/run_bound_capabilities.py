@@ -61,10 +61,9 @@ def format_mcp_server_lines(
         else:
             label = server.connect_id
         lines.append(PromptEntry(name=server.connect_id, text=f"{label}{suffix}"))
-    if left_out := len(listed) - len(lines):
-        lines.append(
-            PromptEntry(name="more", text=f"{left_out} more: await mcp.list()")
-        )
+    unlisted = tuple(server.connect_id for server in listed[len(lines) :])
+    if unlisted:
+        lines.append(PromptEntry.remainder(unlisted, "mcp.list()"))
     return tuple(lines)
 
 
@@ -141,10 +140,9 @@ class RunBoundCapabilities:
             )
             for skill in skills[:INACTIVE_SKILL_LIMIT]
         ]
-        if left_out := len(skills) - len(lines):
-            lines.append(
-                PromptEntry(name="more", text=f"{left_out} more: await skill.list()")
-            )
+        unlisted = tuple(skill.name for skill in skills[len(lines) :])
+        if unlisted:
+            lines.append(PromptEntry.remainder(unlisted, "skill.list()"))
         return tuple(lines)
 
     def effective_mcp_servers(

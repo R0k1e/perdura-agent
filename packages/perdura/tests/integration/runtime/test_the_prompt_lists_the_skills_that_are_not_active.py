@@ -10,7 +10,7 @@ import pytest
 from helpers.context_view import view_context
 from helpers.conversation_runs import converse, first_turn_ends
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
@@ -63,7 +63,11 @@ def _listed(payload: object) -> tuple[dict[str, str], int]:
     for section in _text(payload).split("[Skills not active]")[1:]:
         body = section.split("\n\n", 1)[0]
         if body.startswith(" "):
-            lines.pop(body.split()[0])
+            removed = body.split()[0]
+            if removed == "more":
+                left_out = 0
+            else:
+                lines.pop(removed)
             continue
         lines.update(re.findall(r"^([a-z0-9-]+): (.+)$", body, re.MULTILINE))
         if more := re.search(r"^(\d+) more: ", body, re.MULTILINE):
@@ -131,3 +135,71 @@ async def test_a_skill_is_listed_in_each_prompt_until_it_is_active(
         assert _text(payloads[2]).count(before[name]) == 1
     assert left_out_after == left_out - 1
     assert _listed(payloads[3]) == (after, left_out_after)
+
+
+async def test_a_skill_displaced_from_the_list_is_still_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses = (
+        execute_python_turn("Put it back.", 'await skill.deactivate("vendor-00")'),
+        "Deactivated.",
+        "Read the list.",
+        execute_python_turn("Use it.", 'await skill.activate("vendor-00")'),
+        "Activated.",
+        "Read the list again.",
+        "The package is gone.",
+    )
+    store = tmp_path / "instance"
+    async with (
+        scripted_inference(store, monkeypatch, responses) as inference,
+        open_lane_host(store) as host,
+    ):
+        created = await host.sdk.contexts.create(
+            ContextCreateRequest(
+                instructions="Work with the vendors.",
+                spec=ContextCreateSpec(
+                    model_id=SCRIPTED_MODEL_ID,
+                    plugins=[_package(tmp_path / "vendors")],
+                    skill_eager_activation=["vendor-00"],
+                    mcp_servers=[],
+                ),
+            ),
+            idempotency_key=IdempotencyKey("displaced-skill"),
+        )
+        assert isinstance(created, Success), created
+        context = str(created.unwrap().context_id)
+        await first_turn_ends(host, context)
+        opening = inference.received_payloads[0]
+        await converse(host, context, "What is available now?")
+        displaced = inference.received_payloads[-1]
+        await converse(host, context, "Use the first Skill again.")
+        await converse(host, context, "Which Skills are left?")
+        restored = inference.received_payloads[-1]
+        path = f"/ui-api/v1/contexts/{context}/plugins"
+        current = await host.http.get(path)
+        assert current.status_code == 200, current.text
+        removed = await host.http.patch(
+            f"{path}/vendors/binding",
+            json={
+                "expected_revision": current.json()["revision"],
+                "decision": "disable",
+            },
+            headers=headers("disable-vendors", "disable-vendors"),
+        )
+        assert removed.status_code == 200, removed.text
+        await converse(host, context, "Which Skills remain after removal?")
+        withdrawn = inference.received_payloads[-1]
+
+    before, count = _listed(opening)
+    after, remaining = _listed(displaced)
+    assert len(before) == len(after) == 24
+    assert remaining == count + 1
+    (last,) = before.keys() - after.keys()
+    assert last in _INSTALLED
+    assert after.keys() - before.keys() == {"vendor-00"}
+    assert _listed(restored) == (before, count)
+    assert last not in _listed(withdrawn)[0]
+    for payload in (displaced, restored, withdrawn):
+        assert payload["messages"][:2] == opening["messages"][:2]
+    statuses = re.findall(rf"\[Skills not active\] {last} (\w+)", _text(withdrawn))
+    assert statuses == ["unlisted", "withdrawn"]

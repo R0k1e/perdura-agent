@@ -410,7 +410,7 @@ async def test_mcp_list_bounds_count_and_preserves_not_callable_on_long_descript
 ) -> None:
     store_root = tmp_path / "instance"
     async with (
-        scripted_inference(store_root, monkeypatch, ("Okay.",)) as inference,
+        scripted_inference(store_root, monkeypatch, ("Okay.",) * 5) as inference,
         open_lane_host(store_root) as host,
     ):
         context_id = await permitted_workspace_context(host)
@@ -442,6 +442,25 @@ async def test_mcp_list_bounds_count_and_preserves_not_callable_on_long_descript
             values={"servers": many_servers, "credentials": []},
             key="mcp-many-config",
         )
+        await converse(host, context_id, "Which servers are listed?")
+        initial = inference.received_payloads[-1]
+        first = {**many_servers[0], "name": "ahead"}
+        await _patch_mcp_config(
+            host,
+            context_id,
+            values={"servers": [first, *many_servers], "credentials": []},
+            key="mcp-insert-first",
+        )
+        await converse(host, context_id, "What changed after the insertion?")
+        displaced = inference.received_payloads[-1]
+        await _patch_mcp_config(
+            host,
+            context_id,
+            values={"servers": many_servers, "credentials": []},
+            key="mcp-remove-first",
+        )
+        await converse(host, context_id, "What changed after removal?")
+        restored = inference.received_payloads[-1]
         await _remove_secret(
             host,
             context_id,
@@ -451,11 +470,30 @@ async def test_mcp_list_bounds_count_and_preserves_not_callable_on_long_descript
         await converse(host, context_id, "Check bounded list.")
         payload = inference.received_payloads[-1]
 
-    listed = _section_lines(payload, "MCP servers")
+    listed = _section_lines(payload, "MCP servers")[
+        len(_section_lines(restored, "MCP servers")) :
+    ]
     entries = [line for line in listed if re.match(r"^srv-\d{2}:", line)]
     assert len(entries) == 24
     assert all(line.endswith("… (waiting for authorization)") for line in entries), (
         entries[0]
     )
     assert all(len(line) <= 320 for line in entries)
-    assert any(line.startswith("4 more: ") for line in listed), listed
+    assert any(
+        line.startswith("4 more: ") for line in _section_lines(payload, "MCP servers")
+    ), listed
+    first_lines = _section_lines(initial, "MCP servers")
+    assert any(line.startswith("4 more: ") for line in first_lines)
+    displaced_lines = _section_lines(displaced, "MCP servers")[len(first_lines) :]
+    restored_lines = _section_lines(restored, "MCP servers")[
+        len(first_lines) + len(displaced_lines) :
+    ]
+    assert any(line.startswith("5 more: ") for line in displaced_lines)
+    assert any(line.startswith("4 more: ") for line in restored_lines)
+    (last,) = [line for line in first_lines if line.startswith("srv-23:")]
+    assert [line for line in restored_lines if line.startswith("srv-23:")] == [last]
+    assert (
+        _agent_segment(initial) == _agent_segment(displaced) == _agent_segment(restored)
+    )
+    statuses = re.findall(r"\[MCP servers\] (srv-23|ahead) (\w+)", _user_text(restored))
+    assert statuses == [("srv-23", "unlisted"), ("ahead", "withdrawn")]

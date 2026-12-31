@@ -116,6 +116,7 @@ from perdura.kernel.execution.agent_prompt_sections import (
     changes,
     me_binding,
     named_entries,
+    unlisted_names,
 )
 from perdura.kernel.execution.agent_provider_message import MEDIA_CHARS, request_chars
 from perdura.kernel.execution.current_state_rows import (
@@ -1170,13 +1171,24 @@ def _freeze(
         )
         return prefix.after(changes({}, parts)), ()
     updates = changes(dict(previous.told), parts)
+    unlisted = unlisted_names(sections)
     entries = []
     rows = []
     for change in updates:
         if change.name.startswith(f"[{current.title}] "):
             rows.append(change.render().removeprefix(f"[{current.title}]").lstrip())
         else:
-            entries.extend(change.entries(view.head.version + len(entries)))
+            # Only visible lines have a digest. A name returning to the list
+            # must show its line again, even if the description is unchanged.
+            notice = (
+                PromptChange(
+                    name=change.name,
+                    text=f"{change.name} unlisted (still in the full list)",
+                )
+                if change.text is None and change.name in unlisted
+                else change
+            )
+            entries.extend(notice.entries(view.head.version + len(entries)))
     if rows and previous.state is not None:
         update = PromptChange(
             name=current.title, text=_section(current.title, "\n".join(rows))
