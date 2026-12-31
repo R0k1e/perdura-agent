@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from helpers.context_execution import responsible_descriptor
+from helpers.context_store import open_context_store
 from helpers.held_contexts import HeldContext
 from helpers.lived_context import open_lived_context
 from helpers.stored_context import StoredContext
@@ -30,13 +32,15 @@ from perdura.infra.diagnostics.observability_query import (
     InstanceReports,
     ObservabilityQueryProvider,
 )
+from perdura.infra.persistence.message_log.context_row_reads import ContextRowReader
 from perdura.infra.telemetry.usage_file import OutsideCalls
 from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     InferenceTurnRecord,
 )
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingAnswers
+from perdura.kernel.context.rows import TURN
 from perdura.kernel.execution.usage import ModelCall, ModelPrices
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
@@ -194,7 +198,9 @@ async def test_native_filtered_reads_preserve_exact_owner() -> None:
 
 
 @pytest.mark.asyncio
-async def test_instance_reports_streams_workspace_outside_and_total_tallies() -> None:
+async def test_instance_reports_streams_workspace_outside_and_total_tallies(
+    tmp_path: Path,
+) -> None:
     personal = ContextId("personal")
     workspace = ContextId("workspace")
     child = ContextId("child")
@@ -261,6 +267,8 @@ async def test_instance_reports_streams_workspace_outside_and_total_tallies() ->
     )
 
     class _InstanceReads(_Reads):
+        input_price = 1000.0
+
         async def read[AnswerT](
             self, context_id: ContextId, question: Callable[[ContextRows], AnswerT]
         ) -> AnswerT:
@@ -274,7 +282,7 @@ async def test_instance_reports_streams_workspace_outside_and_total_tallies() ->
                     "m1": ProviderModelMetadata(
                         model_name="m1",
                         provider="openai",
-                        input_price_per_1m=1000.0,
+                        input_price_per_1m=self.input_price,
                         output_price_per_1m=2000.0,
                     )
                 }
@@ -331,3 +339,54 @@ async def test_instance_reports_streams_workspace_outside_and_total_tallies() ->
     assert len(single.workspaces) == 1
     assert single.workspaces[0].context_id == workspace
     assert single.workspaces[0].context_count == 1
+
+    # Read the same child from a store that keeps answers between questions.
+    (turn,) = held[child].ask(lambda rows: rows.all(TURN))
+    path = tmp_path / "child.db"
+    store = await open_context_store(path, turn, context_id=child)
+    try:
+        with closing(ContextRowReader(path, child)) as reader:
+            answers = StandingAnswers()
+            reads: list[ContextId] = []
+
+            class _RecurringReads(_InstanceReads):
+                async def read[AnswerT](
+                    self,
+                    context_id: ContextId,
+                    question: Callable[[ContextRows], AnswerT],
+                ) -> AnswerT:
+                    assert context_id == child
+                    kept = answers.find(question)
+                    if kept is not None:
+                        return kept.answer
+                    reads.append(context_id)
+                    return reader.read(question, answers)
+
+            source = _RecurringReads()
+            recurring = InstanceReports(
+                reads=source,
+                directory=lambda: directory,
+                buckets=no_buckets,
+                samples=no_samples,
+            )
+            assert (
+                await recurring.instance_usage(context_id=child, since=None) == single
+            )
+            source.input_price = 2000.0
+            repriced = await recurring.instance_usage(context_id=child, since=None)
+            assert repriced.total.input_tokens == 250
+            assert repriced.total.total_cost == pytest.approx(0.52)
+            assert reads == [child]
+
+            added = turn.model_copy(
+                update={"seq": 1, "message_id": MessageId("next"), "turn": 1}
+            )
+            await store.step(lambda tx: tx.put(added))
+            answers = answers.after({TURN.name}, store.position)
+            latest = await recurring.instance_usage(context_id=child, since=None)
+            assert latest.total.model_call_count == 2
+            assert latest.total.input_tokens == 500
+            assert latest.total.total_cost == pytest.approx(1.04)
+            assert reads == [child, child]
+    finally:
+        await store.log.close()

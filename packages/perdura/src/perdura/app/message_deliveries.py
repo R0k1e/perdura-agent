@@ -57,10 +57,6 @@ class InferencesAtArrival:
     def __init__(
         self, rows: RowReader, messages: tuple[PostedCommunicationMessage, ...]
     ) -> None:
-        times = tuple(message.occurred_at for message in messages)
-        self._ran = (
-            tuple(_running_between(rows, min(times), max(times))) if times else ()
-        )
         self.received = {
             message.message_id: sound_input(rows, message.message_id)
             for message in messages
@@ -81,6 +77,11 @@ class InferencesAtArrival:
                     for input_id in _input_ids(entry)
                 ),
             )
+        )
+        # The time scan can reuse the holders and readers named above.
+        times = tuple(message.occurred_at for message in messages)
+        self._ran = (
+            tuple(_running_between(rows, min(times), max(times))) if times else ()
         )
         numbers = [
             number

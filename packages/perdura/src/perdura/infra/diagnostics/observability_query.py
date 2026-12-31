@@ -69,7 +69,7 @@ from perdura.kernel.context.code_run_state import (
     InferenceTurnRecord,
     inference_public_id,
 )
-from perdura.kernel.context.reads import ContextRows
+from perdura.kernel.context.reads import ContextRows, StandingQuestion
 from perdura.kernel.context.request_rows import recorded_requests
 from perdura.kernel.context.rows import (
     CODE_RUN_ARCHIVE,
@@ -347,6 +347,7 @@ def _iso(at: float) -> str:
     return render_iso_timestamp(at, timezone_name="UTC")
 
 
+@StandingQuestion
 def _context_usage_totals(rows: ContextRows) -> tuple[UsageTotal, ...]:
     tally = UsageTally()
     for request in recorded_requests(rows):

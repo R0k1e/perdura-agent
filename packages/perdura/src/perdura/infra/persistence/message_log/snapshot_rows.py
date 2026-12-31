@@ -119,7 +119,7 @@ class SnapshotRows(SQLiteRows):
         rows = super()._raw_page(kind, page)
         if page.after is None and page.before is None:
             return self._hold(kind, page, rows)
-        return rows
+        return self._reuse(kind, rows)
 
     def _raw_kinds(self, kinds: tuple[str, ...]) -> Iterable[tuple[str, RawRow]]:
         unread = tuple(kind for kind in kinds if (kind, RowPage()) not in self._pages)
@@ -153,10 +153,14 @@ class SnapshotRows(SQLiteRows):
                 found[kind, (name, value)].append((number, key, body, checksum))
         return found
 
+    def _reuse(self, kind: str, rows: Sequence[RawRow]) -> list[RawRow]:
+        """Reuse named rows without retaining the rest of a scan."""
+        return [self._by_name.get((kind, row[1])) or row for row in rows]
+
     def _hold(
         self, kind: str, page: RowPage, rows: Sequence[RawRow]
     ) -> Sequence[RawRow]:
-        held = [self._by_name.get((kind, row[1])) or row for row in rows]
+        held = self._reuse(kind, rows)
         self._pages[kind, page] = held
         self._by_name.update(((kind, row[1]), row) for row in held)
         return held

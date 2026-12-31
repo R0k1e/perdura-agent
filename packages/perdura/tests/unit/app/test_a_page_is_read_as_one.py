@@ -13,8 +13,9 @@ from perdura.app.channel_views import message_views
 from perdura.app.directory_rows import directory_facts
 from perdura.infra.persistence.message_log.context_row_reads import ContextRowReader
 from perdura.kernel.context.reads import ContextRows, StandingAnswers
-from perdura.kernel.context.rows import MESSAGE
+from perdura.kernel.context.rows import INFERENCE, MESSAGE
 from perdura.kernel.execution.models import ErrorCategory
+from perdura.kernel.messaging.rows import RowPage, RowSet
 from perdura.kernel.run.failure import RunFailure
 
 
@@ -77,6 +78,39 @@ async def test_a_conversation_is_asked_for_once_however_many_messages_it_shows(
     ]
     # Where its Inferences begin is found by halving: a step for each doubling.
     assert many - few <= (9).bit_length() - (2).bit_length()
+
+
+async def test_a_bounded_page_reuses_the_inference_it_already_read(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "context.db"
+    context = await open_lived_context(path)
+    try:
+        keys = []
+        for text in ("first", "second", "third"):
+            inference = await context.answers(await context.hears(text))
+            await context.concludes(inference)
+            keys.append(str(inference.origin.operation_id))
+
+        def pages(rows: ContextRows) -> None:
+            rows.read_ahead(RowSet(rows=((INFERENCE, keys[1]),)))
+            named = rows.get(INFERENCE, keys[1])
+            assert named is not None
+            number = rows.number(INFERENCE, keys[1])
+            assert number is not None
+            newer = rows.page(INFERENCE, RowPage(after=number - 1, limit=2))
+            older = rows.page(
+                INFERENCE, RowPage(before=number + 1, limit=2, newest_first=True)
+            )
+            for page, expected in ((newer, keys[1:]), (older, keys[1::-1])):
+                assert [str(row.origin.operation_id) for _, row in page] == expected
+                assert page[0] == (number, named)
+                assert page[0][1] is named
+
+        with closing(ContextRowReader(path, CONTEXT)) as reader:
+            reader.read(pages)
+    finally:
+        await context.close()
 
 
 async def test_a_standing_failure_is_redacted_when_it_is_shown(tmp_path: Path) -> None:
