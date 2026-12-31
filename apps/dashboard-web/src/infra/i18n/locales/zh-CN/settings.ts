@@ -348,6 +348,10 @@ export const zhCNSettings = {
   },
   "permissions": {
     "title": "权限",
+    "prohibitions": "工作区禁止项",
+    "noProhibitions": "此工作区没有生效的禁止项。",
+    "localProhibition": "本工作区",
+    "inheritedProhibition": "继承自 {workspace}",
     "presets": {
       "auto": "工作区可写",
       "readOnly": "只读",

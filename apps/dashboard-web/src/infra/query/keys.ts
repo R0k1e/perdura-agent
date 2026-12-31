@@ -16,6 +16,7 @@ export const queryKeys = {
   workspaceApplications: (connectionId: string) => ["contexts", connectionId, "applications"] as const,
   contextSearch: (connectionId: string, query: string, contextId: string | null) => ["contexts", connectionId, "search", query, contextId] as const,
   contextScope: contextScopeKey,
+  contextPermissions: (connectionId: string, contextId: string, inferenceId: string | null) => [...contextScopeKey(connectionId, contextId), "permissions", inferenceId] as const,
   contextActivity: (connectionId: string, contextId: string, filter: string, range: string, workItemId: string | null = null, eventId: string | null = null) => [...contextScopeKey(connectionId, contextId), "activity", filter, range, workItemId, eventId] as const,
   globalActivity: (connectionId: string | null, filter: string, range: string, limit: number, workspaceId?: string) => ["contexts", connectionId, "activity", "global", filter, range, limit, workspaceId] as const,
   // Aggregate over Contexts: no Context owns it, so a change naming any Context refreshes it.

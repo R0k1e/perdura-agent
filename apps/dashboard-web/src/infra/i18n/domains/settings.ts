@@ -364,6 +364,10 @@ export const settings = {
   },
   permissions: {
     title: "Permissions",
+    prohibitions: "Workspace prohibitions",
+    noProhibitions: "No prohibitions apply to this workspace.",
+    localProhibition: "This workspace",
+    inheritedProhibition: "Inherited from {workspace}",
     presets: {
       auto: "Workspace writable",
       readOnly: "Read-only",
