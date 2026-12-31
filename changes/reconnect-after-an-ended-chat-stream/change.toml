@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "reconnect-after-an-ended-chat-stream"
+
+[change.source]
+kind = "human_direction"
+summary = "A Plugin can end its inbound chat stream normally and leave an account marked ready without a receiver. Restore that account through the existing connection failure path."
+
+[change.approval]
+actor = "Repository owner"
+recorded_at = 2026-12-31
+statement = "The owner authorized repairs and integration of the remaining runtime faults. The assigned scope is an unexpected end of a live chat stream."
+
+[change.contract]
+version = 1
+approved_base = "debcdf1eab6054c1580bb3cb70e869eee07d39cf" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An unexpected end of a ready chat receiver starts the same supervised reconnect as an inbound failure. An intentional disconnect or Host stop ends reception without another attempt."
+acceptance = ["Exercise normal exhaustion and failure through the public IM runtime, including a failed retry and an eventual restoration. Check outage notices, receiver release and the restored profile.", "Check that an explicit disconnect stops the retry and that the Host stop does not report an outage or start another receiver."]
+
+[change.contract.autonomy]
+allowed = ["Repair the IM consumer and its existing supervision path, extend the gateway tests and update the connection description."]
+requires_confirmation = ["Change account configuration, delivery rules, Plugin interfaces or mailbox recovery."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the silent end with a finite adapter, route the unexpected end through the existing failure owner, and verify the stop and reconnect boundaries."
