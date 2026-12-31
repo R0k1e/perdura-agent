@@ -144,6 +144,16 @@ async function verifyFirstConversation(width, height, locale, theme) {
   const greeting = page.locator(".personal-first-use-guide h1");
   const composer = page.locator(".task-chat-textarea:visible");
   const viewport = page.locator(".agent-thread-viewport:visible");
+  const waitForFirstMessageAtTop = async () => {
+    await page.waitForFunction(() => {
+      const first = document.querySelector(".agent-thread-viewport .chat-bubble-row--user");
+      const thread = first?.closest(".agent-thread-viewport");
+      if (!thread || thread.scrollTop >= 5 || thread.scrollHeight - thread.clientHeight <= 100) return false;
+      const row = first.getBoundingClientRect();
+      const box = thread.getBoundingClientRect();
+      return row.height > 0 && row.bottom > box.top && row.top < box.bottom;
+    });
+  };
   const status = page.locator(".personal-agent-heading .agent-status-line:visible");
   const navigation = page.locator(".personal-product-navigation-toggle");
   const sidebar = page.locator(".personal-sidebar");
@@ -193,8 +203,14 @@ async function verifyFirstConversation(width, height, locale, theme) {
     await page.evaluate(() => window.dispatchEvent(new Event("fixture:first-replies")));
     await page.locator('[data-chat-message-id="first-reply-23"]:visible').waitFor();
     await composer.fill("Draft across the layout change");
-    await viewport.evaluate(node => { node.scrollTop = 0; });
-    await firstMessage.waitFor();
+    // The first row may already be mounted outside the reader's viewport.
+    await viewport.evaluate(async node => {
+      if (node.scrollTop === 0) return;
+      const scrolled = new Promise(resolve => node.addEventListener("scroll", resolve, {once:true}));
+      node.scrollTop = 0;
+      await scrolled;
+    });
+    await waitForFirstMessageAtTop();
     await page.evaluate(() => window.dispatchEvent(new Event("fixture:first-workspace")));
     await home.locator(homeBlockRows("working")).first().waitFor();
     if (width === 390) {
@@ -205,6 +221,8 @@ async function verifyFirstConversation(width, height, locale, theme) {
     await page.locator('.workspace-aside[data-inline="false"] .task-chat-textarea:visible').waitFor();
     check(name + " the first workspace brings back Home and the conversation beside it", await home.getByRole("searchbox").isVisible()
       && await inline.count() === 0 && await composer.inputValue() === "Draft across the layout change");
+    // The composer mounts before the virtual rows finish restoring their anchor.
+    await waitForFirstMessageAtTop();
     check(name + " the conversation keeps its earlier reading position", await firstMessage.isVisible()
       && await viewport.evaluate(node => node.scrollTop < 5 && node.scrollHeight - node.clientHeight > 100));
     await capture("workspace");
