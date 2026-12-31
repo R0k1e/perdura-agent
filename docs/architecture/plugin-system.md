@@ -986,6 +986,12 @@ before it can become an unauthenticated session. The D transport keeps ownership
 of actual HTTP/SSE session opening and must call this guard without introducing
 a second credential or session authority.
 
+On Streamable HTTP close the SDK sends a session DELETE before cancelling its
+streams. Its connect, pool, write and read timeouts are each capped at two
+seconds and keep a shorter configured timeout. A server that never replies
+cannot keep the streams open for the ordinary connection timeout. This cleanup
+uses the current session credential without renewing it or asking for new authority.
+
 ## Decisions, specifications, and active plans
 
 [Tool execution](tool-kernel-execution-model.md) owns callable dispatch.

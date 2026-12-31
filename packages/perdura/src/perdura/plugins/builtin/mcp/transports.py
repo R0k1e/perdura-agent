@@ -28,6 +28,8 @@ from perdura.abi.plugin.runtime_settings import McpTransport
 from perdura.plugins.builtin.mcp.session_credentials import SessionCredentials
 from pydantic import ValidationError
 
+_SESSION_TERMINATION_TIMEOUT_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class McpTransportStreams:
@@ -153,6 +155,8 @@ async def _http_status_normalized(connect_id: str) -> AsyncIterator[None]:
 
 def _request_guard(
     authorize: Callable[[], Awaitable[None]] | None,
+    *,
+    termination_timeout: httpx.Timeout | None = None,
 ) -> dict[str, list[Callable[[httpx.Request], Awaitable[None]]]]:
     """Event hooks that re-prove authority before every HTTP request leaves.
 
@@ -161,12 +165,15 @@ def _request_guard(
     `authorize` fails the request before any byte is sent.
     """
 
-    if authorize is None:
+    if authorize is None and termination_timeout is None:
         return {}
 
     async def before_request(request: httpx.Request) -> None:
         # Ending the server session on close is cleanup, never new traffic.
-        if request.method != "DELETE":
+        if request.method == "DELETE":
+            if termination_timeout is not None:
+                request.extensions["timeout"] = termination_timeout.as_dict()
+        elif authorize is not None:
             await authorize()
 
     return {"request": [before_request]}
@@ -242,13 +249,19 @@ async def open_mcp_transport(
     )
     if config.transport is McpTransport.STREAMABLE_HTTP:
         timeout = httpx.Timeout(timeout_seconds)
+        # The SDK waits for DELETE before cancelling the session's streams.
+        termination_timeout = httpx.Timeout(
+            min(timeout_seconds, _SESSION_TERMINATION_TIMEOUT_SECONDS)
+        )
         async with (
             _http_status_normalized(config.name),
             httpx.AsyncClient(
                 headers=dict(config.headers),
                 auth=renewed,
                 timeout=timeout,
-                event_hooks=_request_guard(authorize),
+                event_hooks=_request_guard(
+                    authorize, termination_timeout=termination_timeout
+                ),
             ) as client,
             streamable_http_client(
                 config.url,
