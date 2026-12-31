@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "bound-mcp-session-close"
+
+[change.source]
+kind = "human_direction"
+summary = "Bound Streamable HTTP session cleanup when a server ignores DELETE. The SDK currently waits for the connection timeout before releasing the session."
+
+[change.approval]
+actor = "coordinating Agent"
+recorded_at = 2026-12-31
+statement = "The owner authorized pre-delivery repairs and their delegation. This assignment covers only MCP HTTP session cleanup."
+
+[change.contract]
+version = 1
+approved_base = "debcdf1eab6054c1580bb3cb70e869eee07d39cf" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A Streamable HTTP session attempts remote termination once and releases local resources within a short cleanup budget even when the server never replies."
+acceptance = ["Use a stateful local MCP server to observe the tool result, the termination request and the client disconnect on a held clock.", "Check successful cleanup, ordinary requests, permission and credential handling through the existing transport and session tests."]
+
+[change.contract.autonomy]
+allowed = ["Bound the HTTP termination request, extend its integration coverage and update the current transport contract."]
+requires_confirmation = ["Change ordinary request deadlines, session authorization or public interfaces."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the unanswered request at the HTTP boundary, constrain cleanup in the existing transport and verify the affected paths."
