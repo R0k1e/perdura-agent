@@ -1214,6 +1214,8 @@ class IMAdapterRuntime(IMTransportControlPort):
                     and isinstance(live.adapter, TypingCapableAdapter)
                 ):
                     live.adapter.begin_typing(event.chat_id)
+            if not live.cancel_scope.cancel_called and not provider_stop_marked():
+                raise ConnectionError("The inbound chat stream ended unexpectedly")
         except Exception as error:
             logger.opt(exception=error).critical(
                 "[gateway-runtime] consumer escaped platform={!r} profile={!r} "

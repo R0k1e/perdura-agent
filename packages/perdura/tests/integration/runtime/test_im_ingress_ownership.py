@@ -23,7 +23,7 @@ from perdura.abi.plugin.gateway import (
 )
 from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
 from perdura.abi.plugin.ownership import IMProfileOwner
-from perdura.abi.plugin.provider_stream_liveness import bind_provider_stop
+from perdura.abi.plugin.provider_stream_liveness import ProviderStop, bind_provider_stop
 from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     IMAccountLacksDependencies,
     IMAdapterRuntime,
@@ -222,8 +222,9 @@ async def test_store_failure_disconnects_without_acknowledging() -> None:
 
 @dataclass
 class _DyingAdapter:
-    """A connection whose inbound stream fails as a whole once it is ready."""
+    """A connection whose inbound stream ends as soon as it is ready."""
 
+    ends_normally: bool = False
     closed: anyio.Event = field(default_factory=anyio.Event)
 
     async def connect(self) -> None:
@@ -233,6 +234,8 @@ class _DyingAdapter:
         self.closed.set()
 
     async def events(self) -> AsyncIterator[IMEvent]:
+        if self.ends_normally:
+            return
         raise ConnectionError("provider websocket closed")
         yield
 
@@ -261,10 +264,11 @@ async def _until(facts: NotedContexts, count: int) -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("ends_normally", [False, True], ids=["error", "exhausted"])
 async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_again(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ends_normally: bool
 ) -> None:
-    """A ready connection whose stream fails is stated, reconnected and restored.
+    """A ready connection whose receiver ends is stated, reconnected and restored.
 
     Every routed Context is told it is unavailable; a background reconnect
     from the same profile builds a fresh adapter, and once it is ready the
@@ -272,7 +276,7 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
     """
 
     record_source_delays(monkeypatch)
-    dying = _DyingAdapter()
+    dying = _DyingAdapter(ends_normally=ends_normally)
     healthy = _Adapter()
     builder = _SequenceBuilder([dying, OSError("provider still down"), healthy])
     facts = NotedContexts(routed=(ContextId("routed-a"), ContextId("routed-b")))
@@ -280,6 +284,8 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
         builder=builder, ingress=_Ingress(), source_failures=facts
     ) as runtime:
         await runtime.connect(_PROFILE)
+        await anyio.wait_all_tasks_blocked()
+        assert dying.closed.is_set()
         await _until(facts, 4)
         assert (
             facts.handlings()
@@ -294,7 +300,6 @@ async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_ag
             runtime.profile_status(_PROFILE.profile_id)
             is GatewayProfileRuntimeStatus.READY
         )
-        assert dying.closed.is_set()
 
 
 _AWAY, _BACK = SourceHandling.UNAVAILABLE, SourceHandling.RESTORED
@@ -509,13 +514,14 @@ async def test_a_connection_that_comes_and_goes_waits_longer_each_time(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("ends_normally", [False, True], ids=["error", "exhausted"])
 async def test_a_disconnect_stops_the_background_reconnect(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ends_normally: bool
 ) -> None:
     """A person disconnecting a failed connection ends its reconnect."""
 
     record_source_delays(monkeypatch, seconds=3600)
-    builder = _SequenceBuilder([_DyingAdapter(), _Adapter()])
+    builder = _SequenceBuilder([_DyingAdapter(ends_normally=ends_normally), _Adapter()])
     facts = NotedContexts(routed=(ContextId("routed-a"),))
     async with IMAdapterRuntime(
         builder=builder, ingress=_Ingress(), source_failures=facts
@@ -534,3 +540,33 @@ async def test_a_disconnect_stops_the_background_reconnect(
             await runtime.disconnect(platform="example", name="main")
     assert builder.builds == 1
     assert facts.handlings() == [SourceHandling.UNAVAILABLE]
+
+
+@pytest.mark.anyio
+async def test_stopping_a_waiting_receiver_does_not_report_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    record_source_delays(monkeypatch)
+    stop = ProviderStop()
+    adapter = _Adapter()
+    builder = _SequenceBuilder([adapter, _Adapter()])
+    facts = NotedContexts(routed=(_FIRST,))
+    ingress = _Ingress()
+    ingress.release.set()
+    with bind_provider_stop(stop):
+        async with IMAdapterRuntime(
+            builder=builder, ingress=ingress, source_failures=facts
+        ) as runtime:
+            await runtime.connect(_PROFILE)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await adapter.acknowledged.wait()
+            await anyio.wait_all_tasks_blocked()
+            stop.set()
+            await anyio.wait_all_tasks_blocked()
+            assert (
+                runtime.profile_status(_PROFILE.profile_id)
+                is GatewayProfileRuntimeStatus.READY
+            )
+    assert adapter.cleanup_count == 1
+    assert builder.builds == 1
+    assert facts.handlings() == []

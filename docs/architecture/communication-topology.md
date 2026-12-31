@@ -358,10 +358,12 @@ marks the profile failed without publishing a live adapter.
 
 `IMAdapterRuntime` follows the [source supervision
 contract](event-system.md#source-supervision) for a connection that fails as a
-whole after it was ready: its inbound stream ends with an error or ingress
-fails. The profile is marked failed through its Instance failure fact, and each
-Context it routes to -- every Context with a channel membership on one of its
-endpoints, and the owning Context of a Context-scoped profile -- receives
+whole after it was ready: its inbound stream ends unexpectedly or ingress
+fails. An unexpected end includes normal exhaustion of the stream while the
+account is still connected. The profile is marked failed through its Instance
+failure fact, and each Context it routes to -- every Context with a channel
+membership on one of its endpoints, and the owning Context of a Context-scoped
+profile -- receives
 `event.source_unavailable` once, if the outage lasts a minute
 (`CommunicationIngressService.source`). The
 runtime then reconnects in the background with `SOURCE_RETRY_BACKOFF`,
