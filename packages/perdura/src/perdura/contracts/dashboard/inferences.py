@@ -74,6 +74,10 @@ class DashboardInferenceSummaryView(BaseModel):
 
     context_id: ContextId
     inference_id: InferenceAddress
+    # Only a continuation after a full context names its first part.
+    first_inference_id: InferenceAddress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The display name: a recorded name, else the caller's, else the
     # trigger excerpt. `name_source` is set only for a recorded name.
     name: str

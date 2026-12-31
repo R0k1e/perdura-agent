@@ -10108,6 +10108,18 @@
               }
             ]
           },
+          "first_inference_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Inference Id"
+          },
           "inference_id": {
             "minLength": 1,
             "title": "Inference Id",

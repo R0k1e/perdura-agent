@@ -174,6 +174,9 @@ def _summary(
     return DashboardInferenceSummaryView(
         context_id=admission.context_id,
         inference_id=inference_public_id(admission.origin),
+        first_inference_id=None
+        if display.first_part is None
+        else inference_public_id(display.first_part),
         name=display.name,
         name_source=None
         if display.recorded is None

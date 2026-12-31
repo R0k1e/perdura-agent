@@ -8,6 +8,7 @@ import { createDashboardTestFetch } from "@/__tests__/dashboardTestFetch";
 import { createApiClient } from "@/infra/platform/apiClient";
 import { t } from "@/infra/i18n/t";
 import { WorkspaceShellStoreProvider } from "@/app/workspaceShellStore";
+import { inferenceLabels } from "@/domains/workbench/inferenceParts";
 import { RunDetailPanel } from "./RunDetailPanel";
 import { ContextDetailPanel } from "./ContextDetailPanel";
 
@@ -84,6 +85,8 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
                   code_run_title: "Run check",
                   operation_count: 1,
                   failed_operation_count: 0,
+                  sections: { tail: 75, current: 100, future: 3 },
+                  section_changes: { tail: -5, current: 15 },
                 },
               ],
               total_turns: 1,
@@ -136,6 +139,12 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
     await act(async () => {
       band?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
+    const names = [...container.querySelectorAll("dt")].map(term => term.textContent);
+    expect(names).not.toContain("tail");
+    expect(names).not.toContain("current");
+    expect(names).toContain("future");
+    expect(container.textContent).toContain(`${t("workbench.codeRun.characters", { count: 75 })} (-5)`);
+    expect(container.textContent).toContain(`${t("workbench.codeRun.characters", { count: 100 })} (+15)`);
     expect(openContext).toHaveBeenCalledWith(
       { connectionId: "local", contextId: "ctx-1", inferenceId: "inf-1" },
       "records",
@@ -155,11 +164,27 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
         vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
           const url = new URL(String(input));
           if (url.pathname.endsWith("/contexts/ctx-1/observability")) {
+            const later = url.searchParams.has("after");
+            const first = {
+              context_id: "ctx-1",
+              inference_id: "inf-1",
+              status: "succeeded",
+              admitted_at: 100,
+              usage,
+              operations: { call_count: 1, succeeded_count: 1, failed_count: 0, by_name: [] },
+              compute_ms: 1_900,
+              model_ms: 1_200,
+              code_ms: 700,
+              code_run_count: 1,
+              failed_code_run_count: 0,
+              warning_count: 0,
+              error_count: 0,
+            };
             return Response.json({
               context_id: "ctx-1",
-              inference_count: 1,
+              inference_count: 3,
               code_run_count: 1,
-              failed_inference_count: 0,
+              failed_inference_count: 1,
               failed_code_run_count: 0,
               usage,
               operations: { call_count: 1, succeeded_count: 1, failed_count: 0, by_name: [] },
@@ -170,24 +195,11 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
               state_bytes: { bytes: 1024, sampled_at: "2026-12-25T00:00:00Z" },
               subtree_state_bytes: { bytes: 1024, sampled_at: "2026-12-25T00:00:00Z" },
               subtree_context_count: 1,
-              inferences: [
-                {
-                  context_id: "ctx-1",
-                  inference_id: "inf-1",
-                  status: "succeeded",
-                  admitted_at: 100,
-                  usage,
-                  operations: { call_count: 1, succeeded_count: 1, failed_count: 0, by_name: [] },
-                  compute_ms: 1_900,
-                  model_ms: 1_200,
-                  code_ms: 700,
-                  code_run_count: 1,
-                  failed_code_run_count: 0,
-                  warning_count: 0,
-                  error_count: 0,
-                },
-              ],
-              next_after: null,
+              inferences: later ? [
+                { ...first, inference_id: "maintenance", admitted_at: 200, usage: { ...usage, input_tokens: 5_000 } },
+                { ...first, inference_id: "inf-2", admitted_at: 300, status: "failed", usage: { ...usage, input_tokens: 8_000 } },
+              ] : [first],
+              next_after: later ? null : 100,
             });
           }
           if (url.pathname.endsWith("/contexts/ctx-1/namespace")) {
@@ -249,6 +261,7 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const onSelectRun = vi.fn();
+    const continued = { context_id: "ctx-1", inference_id: "inf-2", name: "Check ledger", phase: "failed" as const, admitted_at: 300, first_inference_id: "inf-1" };
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -261,7 +274,11 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
               contextId="ctx-1"
               onSelectAttention={vi.fn()}
               onSelectRun={onSelectRun}
-              runLabels={[]}
+              runLabels={inferenceLabels([
+                continued,
+                { context_id: "ctx-1", inference_id: "maintenance", name: "Check ledger", phase: "succeeded", maintenance: true, admitted_at: 200 },
+                { context_id: "ctx-1", inference_id: "inf-1", name: "Check ledger", phase: "succeeded", admitted_at: 100 },
+              ])}
             />
           </WorkspaceShellStoreProvider>
         </QueryClientProvider>,
@@ -280,6 +297,22 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
       band?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(onSelectRun).toHaveBeenCalledWith("inf-1");
+    const firstLabel = band?.getAttribute("aria-label");
+    await act(async () => container.querySelector<HTMLButtonElement>(".observability-axis-paging button")?.click());
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll(".observability-axis-band")).toHaveLength(3);
+    }, untilObserved);
+    const bands = [...container.querySelectorAll(".observability-axis-band")];
+    expect(bands[0]?.getAttribute("aria-label")).toBe(firstLabel);
+    expect(firstLabel).toContain("Part 1 of 2");
+    expect(bands[1]?.getAttribute("aria-label")).toContain(t("personal.activityLine.trigger.maintenance"));
+    expect(bands[2]?.getAttribute("aria-label")).toContain("Part 2 of 2");
+    const rows = [...container.querySelectorAll<HTMLElement>(".observability-run-row")];
+    expect(rows[0]?.textContent).toContain("Part 2 of 2");
+    expect(rows[0]?.textContent).toContain("8.0K / 777");
+    expect(rows[1]?.textContent).toContain("10.0K / 777");
+    await act(async () => rows[0]?.click());
+    expect(onSelectRun).toHaveBeenLastCalledWith("inf-2");
 
     await act(async () => {
       root.unmount();

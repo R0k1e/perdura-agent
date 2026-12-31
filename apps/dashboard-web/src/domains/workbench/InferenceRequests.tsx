@@ -14,9 +14,20 @@ import { ProductSection } from "@/shell/ProductPage";
 import { ReadState } from "./CodeRunDetailBody";
 import { PromptMessages } from "./CodeRunDetailRecords";
 import { useInferenceRequest, useInferenceRequests } from "./codeRunQueries";
+import { requestSectionLabel } from "./format";
 
-function requestLabel(request: DashboardInferenceRequestRefOutput): string {
-  return request.purpose === "naming" ? t("workbench.inferenceRequest.naming") : t("workbench.inferenceRequest.turn", { number: request.turn + 1 });
+function requestLabels(items: DashboardInferenceRequestRefOutput[]) {
+  // The list is newest first. Count sendings in the order they happened.
+  const sent = new Map<string, number>();
+  return [...items].reverse().map(request => {
+    const key = `${request.purpose}:${request.turn}`;
+    const number = (sent.get(key) ?? 0) + 1;
+    sent.set(key, number);
+    const label = request.purpose === "naming"
+      ? t("workbench.inferenceRequest.naming")
+      : t(request.purpose === "maintenance" ? "workbench.inferenceRequest.maintenance" : "workbench.inferenceRequest.turn", { number: request.turn + 1 });
+    return { request, label: number === 1 ? label : t("workbench.inferenceRequest.repeated", { label, number }) };
+  }).reverse();
 }
 
 function TurnEvidence({ target, request }: { target: ContextTarget; request: DashboardInferenceRequestViewOutput }) {
@@ -25,7 +36,7 @@ function TurnEvidence({ target, request }: { target: ContextTarget; request: Das
     {parts == null ? <Text role="metadata">{t("workbench.inferenceRequest.unavailable")}</Text> : <>
       <Grid columns="implicit" gap="tight" as="dl" className="code-run-meta-grid">
         {Object.entries(parts).map(([section, count]) => <div key={section}>
-          <dt>{section}</dt><dd>{t("workbench.codeRun.characters", { count })}</dd>
+          <dt>{requestSectionLabel(section)}</dt><dd>{t("workbench.codeRun.characters", { count })}</dd>
         </div>)}
       </Grid>
       {request.inputs.map(item => <RecordedOutput key={item.message_id} text={item.text} />)}
@@ -51,13 +62,13 @@ function TurnEvidence({ target, request }: { target: ContextTarget; request: Das
   </Grid>;
 }
 
-function InferenceRequest({ target, request }: { target: ContextTarget; request: DashboardInferenceRequestRefOutput }) {
+function InferenceRequest({ target, request, label }: { target: ContextTarget; request: DashboardInferenceRequestRefOutput; label: string }) {
   const { api } = useConnectionApi(target.connectionId);
   const [open, setOpen] = useState(false);
   const content = useInferenceRequest(api, target, request.request_id, open);
   return <section>
     <Row align="baseline" gap="normal">
-      <Button aria-expanded={open} onClick={() => setOpen((value) => !value)} size="sm" variant="link">{requestLabel(request)}</Button>
+      <Button aria-expanded={open} onClick={() => setOpen((value) => !value)} size="sm" variant="link">{label}</Button>
       <Text role="metadata">{formatAbsoluteInstant(request.requested_at)} · {request.model_id}</Text>
     </Row>
     {open ? <><ReadState connectionId={target.connectionId} read={content} />{content.data === undefined ? null : <TurnEvidence target={target} request={content.data} />}</> : null}
@@ -73,7 +84,7 @@ export function InferenceRequests({ target }: { target: ContextTarget }) {
   return <ProductSection title={t("workbench.codeRun.promptHeading")}>
     {requested ? <Grid columns="single" gap="tight">
       <ReadState connectionId={target.connectionId} read={requests} />
-      {items === undefined ? null : items.length === 0 ? <Text as="p" role="supporting">{t("workbench.inferenceRequest.none")}</Text> : items.map((request) => <InferenceRequest key={request.request_id} request={request} target={target} />)}
+      {items === undefined ? null : items.length === 0 ? <Text as="p" role="supporting">{t("workbench.inferenceRequest.none")}</Text> : requestLabels(items).map(({ request, label }) => <InferenceRequest key={request.request_id} request={request} label={label} target={target} />)}
       {requests.hasNextPage ? <Button disabled={requests.isFetchingNextPage} onClick={() => { void requests.fetchNextPage(); }} size="sm" variant="secondary">{t("workbench.inferenceRequest.earlier")}</Button> : null}
     </Grid> : <Button onClick={() => setRequested(true)} size="sm" variant="secondary">{t("workbench.codeRun.loadPrompt")}</Button>}
   </ProductSection>;

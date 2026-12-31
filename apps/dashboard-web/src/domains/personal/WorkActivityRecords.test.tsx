@@ -69,6 +69,60 @@ async function render(selection: WorkHistorySelection = { filter: "all", range: 
 const rowKind = (row: Element) => row.classList.contains("records-day") ? "day" : row.querySelector(".records-row--group") !== null ? "replies" : row.querySelector(".records-run") !== null ? "run" : "fact";
 const memberRows = () => [...container.querySelectorAll<HTMLButtonElement>(".records-group-members .records-row")];
 
+it.each([Locale.EN, Locale.ZH_CN])("groups just the context-full parts in %s and opens each exact inference", async (locale) => {
+  const initial = getLocale();
+  setLocale(locale);
+  try {
+    const part = (id: string, offset: number) => run(id, "Review both bills", 10 * DAY + offset, "succeeded");
+    hooks.inferences.mockReturnValue({ data: { items: [
+      part("retry", 6),
+      { ...run("last", "Review both bills", 10 * DAY + 5, "failed", "Failed request"), first_inference_id: "first" },
+      { ...part("cleanup", 4), maintenance: true },
+      { ...part("middle", 3), first_inference_id: "first" },
+      part("first", 2),
+      part("recovered", 1),
+    ] } });
+    hooks.activity.mockReturnValue(query([]));
+    const { navigate } = await render({ filter: "inferences", range: "all", workItemId: null, eventId: null });
+    const rows = [...container.querySelectorAll(".records-entry")];
+    expect(rows).toHaveLength(4);
+    expect(rows[1]?.textContent).toContain("Review both bills");
+    expect(rows[1]?.textContent).toContain(t("personal.runPhase.failed"));
+    expect(rows[2]?.textContent).toContain(t("personal.activityLine.trigger.maintenance"));
+    await act(async () => rows[1]?.querySelector("button")?.click());
+    const members = memberRows();
+    expect(members).toHaveLength(3);
+    expect(members[0]?.textContent).toContain(t("personal.runPhase.failed"));
+    expect(new Set(members.map(member => member.textContent)).size).toBe(3);
+    for (const [index, id] of ["last", "middle", "first"].entries()) {
+      await act(async () => members[index]?.click());
+      expect(navigate).toHaveBeenLastCalledWith({ ...target, inferenceId: id }, "records", { kind: "inference" });
+    }
+  } finally {
+    setLocale(initial);
+  }
+});
+
+it("keeps the code and hides earlier parts outside the selected range", async () => {
+  const at = 10 * DAY;
+  hooks.inferences.mockReturnValue({ data: { items: [
+    { ...run("next", "Review bills", at + 2, "succeeded"), first_inference_id: "first" },
+    run("first", "Review bills", at, "succeeded"),
+  ] } });
+  const code = codeRun("step", "first", 0, at + 1);
+  hooks.activity.mockReturnValue(query([code]));
+  await render();
+  expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(1);
+  expect(container.querySelector(".records-row--group")).not.toBeNull();
+  hooks.activity.mockReturnValue(query([], false, at + 1));
+  const { navigate } = await render();
+  expect(container.querySelector(".records-row--group")).toBeNull();
+  const visible = container.querySelectorAll<HTMLButtonElement>(".records-run");
+  expect(visible).toHaveLength(1);
+  await act(async () => visible[0]?.click());
+  expect(navigate).toHaveBeenCalledWith({ ...target, inferenceId: "next" }, "records", { kind: "inference" });
+});
+
 it("offers a retry at the end of records whose creation evidence is unavailable", async () => {
   const activity = query([result("notes", 10 * DAY + 40)]);
   activity.data.pages[0]!.creation_evidence = "unavailable";

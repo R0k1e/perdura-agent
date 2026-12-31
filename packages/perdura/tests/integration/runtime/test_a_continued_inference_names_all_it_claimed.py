@@ -11,6 +11,8 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -22,6 +24,7 @@ from helpers.queued_inference import (
     execute_python_turn,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.sdk import (
     ChannelId,
     ContextCreateRequest,
@@ -112,9 +115,77 @@ async def test_a_continued_inference_names_every_message_it_had_taken(
                     _CONTINUED in _input(one) for one in inference.received_payloads
                 ):
                     await anyio.sleep(0.1)
+            context_id = str(opened.context_id)
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=lambda state: len(state.inference_facts) == 4
+                and state.latest_phase is RunPhase.SUCCEEDED,
+                what="the continued inference to finish after Maintenance",
+            )
+            url = f"/ui-api/v1/contexts/{context_id}/inferences"
+            listed = await host.http.get(url)
+            assert listed.status_code == 200, listed.text
+            continuation, maintenance, first, opening = listed.json()["items"]
+            detail = await host.http.get(f"{url}/{continuation['inference_id']}")
+            assert detail.status_code == 200, detail.text
 
     inputs = [_input(payload) for payload in inference.received_payloads]
     asked = [text for text in inputs if _MAINTENANCE not in text]
     assert any(all(one in text for one in sent) for text in asked), asked
     (continued,) = (text for text in asked if _CONTINUED in text)
     assert [one for one in sent if one not in continued] == [], continued
+    assert maintenance["maintenance"] is True
+    assert all(
+        item.get("first_inference_id") is None for item in (opening, first, maintenance)
+    )
+    assert continuation["first_inference_id"] == first["inference_id"]
+    assert detail.json()["inference"]["first_inference_id"] == first["inference_id"]
+
+
+async def test_retry_after_a_failed_continuation_starts_a_separate_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    progress = execute_python_turn("Check a bill.", 'print("Bill reviewed")')
+    with _MaintainingServer((progress, _OVERFLOW, _OVERFLOW, "Done.")) as inference:
+        await configure_local_provider(root, inference.port, monkeypatch)
+        async with open_lane_host(root) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Check both bills",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("check-bills"),
+            )
+            assert isinstance(created, Success), created
+            context_id = str(created.unwrap().context_id)
+            server = host_server_state(host.app)
+            await wait_for_context_state(
+                server,
+                context_id=context_id,
+                predicate=lambda state: state.inference_needing_attention is not None,
+                what="the continued inference to fail on its first request",
+            )
+            url = f"/ui-api/v1/contexts/{context_id}"
+            state = await host.http.get(f"{url}/state")
+            assert state.status_code == 200, state.text
+            retried = await host.http.post(
+                f"{url}:retry",
+                json={"expected_revision": state.json()["control_revision"]},
+                headers={"Idempotency-Key": "try-again"},
+            )
+            assert retried.status_code == 200, retried.text
+            await wait_for_context_state(
+                server,
+                context_id=context_id,
+                predicate=lambda state: state.latest_phase is RunPhase.SUCCEEDED,
+                what="the retry to finish",
+            )
+            listed = await host.http.get(f"{url}/inferences")
+            assert listed.status_code == 200, listed.text
+            retry, failed, maintenance, first = listed.json()["items"]
+            assert failed["phase"] == "failed"
+            assert failed["first_inference_id"] == first["inference_id"]
+            assert maintenance["maintenance"] is True
+            assert retry.get("first_inference_id") is None

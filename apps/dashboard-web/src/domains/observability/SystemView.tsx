@@ -1,5 +1,5 @@
 import { Grid, Stack } from "@/primitives/StyleUtilities";
-import { interactionTitle } from "@/infra/i18n/systemLabels";
+import { inferenceLabels } from "@/domains/workbench/inferenceParts";
 import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { t } from "@/infra/i18n/t";
 import { SplitSurfacePane, SplitSurface } from "@/primitives/SplitSurface";
@@ -48,10 +48,8 @@ export function SystemView({
   const context = contexts.find((entry) => entry.context_id === scope.contextId) ?? null;
   const run = runs.find((entry) => entry.inference_id === scope.inferenceId) ?? null;
   const contextLabel = context === null ? scope.contextId : displayContext(context);
-  const runLabel = run === null ? scope.inferenceId : interactionTitle(run.name);
-  const runLabels = new Map(
-    runs.map((entry) => [entry.inference_id, interactionTitle(entry.name) || entry.inference_id]),
-  );
+  const runLabels = inferenceLabels(runs);
+  const runLabel = run === null ? scope.inferenceId : runLabels.get(run.inference_id);
 
   const selectAttention = useSelectAttention(onSelectScope);
 
@@ -78,6 +76,7 @@ export function SystemView({
         >
           <RunsRailPane
             attention={backendAttention.data ?? []}
+            labels={runLabels}
             contextLabel={contextLabel ?? scope.contextId}
             onSelectRun={(inferenceId) => onSelectScope({ contextId: scope.contextId, inferenceId })}
             query={runsQuery}
@@ -97,7 +96,7 @@ export function SystemView({
                 onSelectRun={(inferenceId) =>
                   onSelectScope({ contextId: scope.contextId, inferenceId })
                 }
-                runLabels={runs}
+                runLabels={runLabels}
               />
             ) : (
               <RunDetailPanel

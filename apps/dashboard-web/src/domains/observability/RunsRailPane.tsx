@@ -1,5 +1,4 @@
 import { Stack, Text } from "@/primitives/StyleUtilities";
-import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { Database } from "@phosphor-icons/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { t } from "@/infra/i18n/t";
@@ -36,12 +35,14 @@ function rankRunSummaries(
 
 export function RunsRailPane({
   query,
+  labels,
   attention,
   contextLabel,
   selectedRunId,
   onSelectRun,
 }: {
   query: UseQueryResult<readonly DashboardInferenceSummaryViewOutput[]>;
+  labels: ReadonlyMap<string, string>;
   attention: DashboardAttentionListResponseOutput;
   contextLabel: string;
   selectedRunId: string | null;
@@ -70,7 +71,7 @@ export function RunsRailPane({
                     selected={selectedRunId === run.inference_id}
                     tone={open > 0 ? "danger" : "neutral"}
                   >
-                    <span className="observability-rail-row-name">{interactionTitle(run.name)}</span>
+                    <span className="observability-rail-row-name">{labels.get(run.inference_id)}</span>
                     {open > 0 ? (
                       <span className="chip is-blocked observability-rail-flag">{fmtNum(open)}</span>
                     ) : (

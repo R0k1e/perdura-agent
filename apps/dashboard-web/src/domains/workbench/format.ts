@@ -1,7 +1,23 @@
 import type { StatusTone } from "@/primitives/StatusDot";
 import type { DashboardCodeRunStatus, DashboardCodeRunViewOutput, OperationOutcome } from "@/generated/ui/schemas";
-import { t } from "@/infra/i18n/t";
+import { t, type TranslationKey } from "@/infra/i18n/t";
 import { formatSpan } from "@/primitives/span";
+
+const REQUEST_SECTIONS = new Map<string, TranslationKey>([
+  ["system", "workbench.inferenceRequest.sections.system"],
+  ["standing", "workbench.inferenceRequest.sections.standing"],
+  ["history", "workbench.inferenceRequest.sections.history"],
+  ["tail", "workbench.inferenceRequest.sections.tail"],
+  ["current", "workbench.inferenceRequest.sections.current"],
+  ["replay", "workbench.inferenceRequest.sections.replay"],
+]);
+
+/** A section added by another version keeps its recorded name. */
+export function requestSectionLabel(name: string): string {
+  const key = REQUEST_SECTIONS.get(name);
+  return key === undefined ? name : t(key);
+}
+
 // Compact token count for the task health line: 999 stays, 1000+ becomes "1.2k".
 export function formatTokenCount(tokens: number): string {
   if (tokens < 1000) {

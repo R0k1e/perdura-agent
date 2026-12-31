@@ -85,6 +85,17 @@ a cancellation note keep their normal direct navigation. Inference and CodeRun e
 times remain submission commit times. Snapshot observation times do not stand in
 for the last progress time.
 
+An Inference that continues after the context filled carries
+`first_inference_id` in its Dashboard summary. This names the first part of
+that request by its public address. A retry, recovery or Maintenance has its
+own identity, even when it inherits an earlier input. Activity folds the
+parts visible on one recorded day under the latest one, with each part's
+status and link. Diagnostics numbers parts from the complete Inference list
+while keeping each measurement, time, page and link with its own Inference.
+Request and turn detail name known prompt sections in the reader's language
+and show an unfamiliar section under its recorded name. A repeated sending
+of the same purpose and turn is numbered among the requests loaded so far.
+
 A failed Inference's Dashboard summary carries a `failure_cause` derived from its
 recorded failure origin and category (`limit_reached`,
 `model_request_failed`, `environment_failed`, `workspace_folder_missing`,

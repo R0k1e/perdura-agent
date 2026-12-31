@@ -28,6 +28,7 @@ import { useContextDirectoryQuery, useContextRunsQuery, usePersonalContextQuery 
 import { AvailabilityNotice, RetryableFailure, SourceUnavailable } from "./ContextQueryView";
 import { ANSWER_INTENTS, isLiveRun, runTone } from "./pageStatus";
 import { codeRunStatusLabel } from "@/domains/workbench/format";
+import { inferenceParts, type InferencePart } from "@/domains/workbench/inferenceParts";
 import { hint } from "@/primitives/tooltip";
 
 type Item = DashboardWorkActivityPageOutput["items"][number];
@@ -56,7 +57,7 @@ export function openActivityDetail(item: Item, connectionId: string, onNavigate:
 }
 
 type Entry =
-  | Readonly<{ kind: "inference"; at: number; key: string; run: DashboardInferenceSummaryViewOutput }>
+  | Readonly<{ kind: "inference"; at: number; key: string; run: DashboardInferenceSummaryViewOutput; part?: InferencePart; grouped: boolean }>
   | Readonly<{ kind: "item"; at: number; key: string; item: Item }>;
 
 /**
@@ -72,10 +73,19 @@ export function feedEntries(items: readonly Item[], runs: readonly DashboardInfe
   const listed = new Set((runs ?? []).map((run) => run.inference_id));
   const withCode = new Set(items.flatMap((item) => item.kind === "code_run" && item.inference_id != null ? [item.inference_id] : []));
   const entries: Entry[] = items.filter((item) => item.kind !== "inference_returned" || item.result_count > 0 || !listed.has(item.inference_id) && !withCode.has(item.inference_id) || activityIdentity(item) === recordKey).filter((item) => item.kind !== "code_run_outcome" || !codeRunIds.has(item.code_run_id) || activityIdentity(item) === recordKey).map((item) => ({ kind: "item", at: item.recorded_at, key: activityIdentity(item), item: item.kind === "code_run" && outcomes.has(item.code_run_id) ? { ...item, terminal: outcomes.get(item.code_run_id)! } : item }));
+  const parts = inferenceParts(runs ?? []);
+  const groupedIds = new Set<string>();
   for (const run of runs ?? []) {
-    if (loadedFrom !== null && run.admitted_at < loadedFrom) continue;
-    if (!everyInference && withCode.has(run.inference_id) && run.phase !== "failed" && run.phase !== "cancelled") continue;
-    entries.push({ kind: "inference", at: run.admitted_at, key: `inference:${run.inference_id}`, run });
+    if (groupedIds.has(run.inference_id) || loadedFrom !== null && run.admitted_at < loadedFrom) continue;
+    const part = parts.get(run.inference_id);
+    if (part === undefined && !everyInference && withCode.has(run.inference_id) && run.phase !== "failed" && run.phase !== "cancelled") continue;
+    // Keep the recorded day and the visible range intact. A partial group
+    // still names its parts, even if the earlier ones are outside this page.
+    const grouped = part !== undefined && part.members[0] === run && part.members.every(member =>
+      (loadedFrom === null || member.admitted_at >= loadedFrom) && dayOf(member.admitted_at) === dayOf(run.admitted_at));
+    if (grouped) for (const member of part.members) groupedIds.add(member.inference_id);
+    const id = grouped ? run.first_inference_id : run.inference_id;
+    entries.push({ kind: "inference", at: run.admitted_at, key: `inference:${id}`, run, part, grouped });
   }
   return entries.sort((left, right) => right.at - left.at);
 }
@@ -229,15 +239,34 @@ function FiringGroup({ event, count, members, open, onToggle, ownerLabels, onOpe
   </>;
 }
 
-function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels }: { run: DashboardInferenceSummaryViewOutput; observedAt: number; receivedAt: number; connectionId: string; onNavigate: Navigate; ownerLabels: ReadonlyMap<string, string> | undefined }) {
+type RunProps = { observedAt: number; receivedAt: number; connectionId: string; onNavigate: Navigate; ownerLabels: ReadonlyMap<string, string> | undefined };
+
+function RunEntry({ run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels, part, member = false }: RunProps & { run: DashboardInferenceSummaryViewOutput; part?: string; member?: boolean }) {
   const owner = { connectionId, contextId: run.context_id, inferenceId: run.inference_id };
-  return <FeedRow className="records-run" onClick={() => onNavigate(owner, "records", { kind: "inference" })}
+  const title = run.maintenance ? t("personal.activityLine.trigger.maintenance") : ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name);
+  return <FeedRow className={member ? "records-run records-row--member" : "records-run"} onClick={() => onNavigate(owner, "records", { kind: "inference" })}
     time={<Clock at={run.admitted_at} />} owner={ownerLabel(ownerLabels, run.context_id)}
     endingClassName="records-run-state" endingTone={runTone(run.phase)} ending={<>
       <StatusDot tone={runTone(run.phase)} />{t(`personal.runPhase.${run.phase}`)}{isLiveRun(run) ? <> · <RunningDuration startedAt={run.started_at ?? run.admitted_at} observedAt={observedAt} receivedAt={receivedAt} /></> : run.started_at != null && run.settled_at != null ? <> · {formatSpan(Math.max(0, run.settled_at - run.started_at))}</> : null}<DetailCaret />
     </>}>
-    <strong>{run.maintenance ? t("personal.activityLine.trigger.maintenance") : ANSWER_INTENTS.has(run.trigger_excerpt ?? "") ? t("personal.activityRunContinued") : interactionTitle(run.name)}</strong><span className="records-row-note">{t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
+    <strong>{member ? part : title}</strong><span className="records-row-note">{!member && part !== undefined ? part : t("personal.activityExecutionRecord")}</span>{run.failure == null ? null : <span className="records-row-note">{failureCause(run)}</span>}
   </FeedRow>;
+}
+
+function RunGroup({ run, members, ...props }: RunProps & { run: DashboardInferenceSummaryViewOutput; members: readonly DashboardInferenceSummaryViewOutput[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const count = members.length;
+  return <>
+    <FeedRow className="records-row--group" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+      time={<Clock at={run.admitted_at} />} owner={ownerLabel(props.ownerLabels, run.context_id)}
+      endingTone={runTone(run.phase)} ending={<>{t("workbench.inferenceRequest.parts", { count })}<StatusDot tone={runTone(run.phase)} />{t(`personal.runPhase.${run.phase}`)}</>}>
+      <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />
+      <strong>{interactionTitle(run.name)}</strong>
+    </FeedRow>
+    {expanded ? <ol className="records-group-members">{members.map((member, index) => <li key={member.inference_id}>
+      <RunEntry {...props} run={member} member part={t("workbench.inferenceRequest.part", { number: count - index, count })} />
+    </li>)}</ol> : null}
+  </>;
 }
 
 export function ActivityFeed({ items, runs = null, everyInference = false, observedAt = 0, receivedAt = 0, loadedFrom = null, connectionId, onNavigate, ownerLabels, recordKey }: {
@@ -277,7 +306,11 @@ export function ActivityFeed({ items, runs = null, everyInference = false, obser
         for (const key of keys) if (expanded) next.delete(key); else next.add(key);
         return next;
       })} />;
-    } else if (row.entry.kind === "inference") body = <RunEntry run={row.entry.run} observedAt={observedAt} receivedAt={receivedAt} connectionId={connectionId} onNavigate={onNavigate} ownerLabels={ownerLabels} />;
+    } else if (row.entry.kind === "inference") {
+      const { run, part, grouped } = row.entry;
+      const props = { run, observedAt, receivedAt, connectionId, onNavigate, ownerLabels };
+      body = grouped && part !== undefined ? <RunGroup {...props} members={part.members} /> : <RunEntry {...props} part={part?.label} />;
+    }
     else { const item = row.entry.item; body = <FactRow item={item} ownerLabels={ownerLabels} onOpen={() => open(item)} />; }
     return <Fragment key={row.key}>{header}<li className="records-entry" data-record-key={row.key} data-record-highlighted={row.key === recordKey || undefined}>{body}</li></Fragment>;
   })}</FeedList>{dialog}</>;

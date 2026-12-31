@@ -23,7 +23,10 @@ import re
 from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.code_run_state import InferenceAdmission
+from perdura.kernel.context.code_run_state import (
+    ContextInferenceOrigin,
+    InferenceAdmission,
+)
 from perdura.kernel.context.inference_parts import inference_parts
 from perdura.kernel.context.rows import (
     CODE_RUN_RECORD,
@@ -52,6 +55,7 @@ class RunDisplay:
     name: str
     excerpt: str | None
     recorded: RunNameRecord | None
+    first_part: ContextInferenceOrigin | None = None
 
 
 def _own_text(rows: RowReader, admission: InferenceAdmission) -> str | None:
@@ -120,14 +124,26 @@ class InferenceDisplays:
         self._served: dict[int, RunDisplay | None] = {}
 
     def of(self, admission: InferenceAdmission) -> RunDisplay:
+        # A retry or resume inherits an input, even one that records a full
+        # context. It starts a new chain while keeping the work's name.
+        display_for = admission
+        first = None
+        follows_full = admission.continued_from is None and not admission.maintenance
         parts = inference_parts(self._rows, admission.origin)
         next(parts)
         for part in parts:
             earlier = self._rows.sound_row(INFERENCE, str(part.operation_id))
-            if admission.name is not None or earlier is None:
+            if earlier is None:
                 break
-            admission = earlier
-        return self._of_one(admission)
+            if follows_full:
+                first = part
+                follows_full = earlier.continued_from is None
+            if display_for.name is None:
+                display_for = earlier
+            elif not follows_full:
+                break
+        display = self._of_one(display_for)
+        return display if first is None else replace(display, first_part=first)
 
     def _of_one(self, admission: InferenceAdmission) -> RunDisplay:
         own = _own_text(self._rows, admission)

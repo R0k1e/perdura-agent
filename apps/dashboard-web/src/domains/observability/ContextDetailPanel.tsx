@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { Grid, Text } from "@/primitives/StyleUtilities";
-import { interactionTitle } from "@/infra/i18n/systemLabels";
 import { Briefcase, ListChecks, Pulse, StackSimple } from "@phosphor-icons/react";
 import type {
-  DashboardInferenceSummaryViewOutput,
   ContextObservabilityViewOutput,
   DashboardAttentionListResponseOutput,
   InferenceObservabilitySummaryViewOutput,
@@ -97,12 +95,12 @@ function inferenceToAxisItem(
 
 export function ContextDetailPanel({
   contextId,
-  runLabels,
+  runLabels: labels,
   onSelectRun,
   onSelectAttention,
 }: {
   contextId: string;
-  runLabels: readonly DashboardInferenceSummaryViewOutput[];
+  runLabels: ReadonlyMap<string, string>;
   onSelectRun: (inferenceId: string) => void;
   onSelectAttention: (selection: AttentionSelection) => void;
 }) {
@@ -112,9 +110,6 @@ export function ContextDetailPanel({
   const contextQuery = useContextObservabilityQuery(contextId);
   const attentionQuery = useAttentionQuery({ contextId, inferenceId: null });
   const [channel, setChannel] = useState<ExecutionChannel>(ExecutionChannel.TOKENS);
-  const labels = new Map(
-    runLabels.map((run) => [run.inference_id, interactionTitle(run.name) || run.inference_id]),
-  );
   const firstPage = contextQuery.data?.pages[0];
   const namespaceTarget = { connectionId, contextId, inferenceId: null };
 

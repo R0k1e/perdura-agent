@@ -5,6 +5,7 @@ import { useAppServices } from "@/app/providers";
 import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { RunCodeRunRows } from "@/domains/personal/WorkCollections";
 import { useCodeRuns } from "@/domains/workbench/codeRunQueries";
+import { requestSectionLabel } from "@/domains/workbench/format";
 import { t } from "@/infra/i18n/t";
 import { Button } from "@/primitives/Button";
 import { AttentionList, type AttentionSelection } from "./AttentionPanel";
@@ -149,7 +150,7 @@ function FocusedTurnCard({
         {Object.entries(turn.sections).map(([name, size]) => {
           const change = turn.section_changes?.[name];
           return <div key={name}>
-            <dt>{name}</dt>
+            <dt>{requestSectionLabel(name)}</dt>
             <dd>{t("workbench.codeRun.characters", { count: size })}{change === undefined ? "" : ` (${change > 0 ? "+" : ""}${fmtNum(change)})`}</dd>
           </div>;
         })}
