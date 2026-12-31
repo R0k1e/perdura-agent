@@ -29,6 +29,7 @@ from anyio import (
     move_on_after,
     to_thread,
 )
+from anyio.abc import TaskGroup
 from loguru import logger
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
@@ -75,10 +76,7 @@ from perdura.app.context_secret_writes import (
     PersonalContextSecrets,
 )
 from perdura.app.diagnostics_queries import DiagnosticsQueries
-from perdura.app.email_connection_restore import (
-    restore_email_connections,
-    retry_email_restores,
-)
+from perdura.app.email_connection_restore import restore_email_connections
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
 from perdura.app.gateway_session_use_cases import end_runtimes_of_an_earlier_host
@@ -103,6 +101,7 @@ from perdura.app.runtime_availability import InstanceRootUnavailableError
 from perdura.app.schedule_executor import DurableScheduleExecutor
 from perdura.app.secret_reads import secrets_at_hand
 from perdura.app.setup_dashboard_service import SetupApplicationService
+from perdura.app.startup_recovery import StartupRecovery
 from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookUseCases
 from perdura.app.work_item_use_cases import WorkItemUseCases
@@ -1045,12 +1044,15 @@ async def _open_host(
                 max_records=tracing_config.retention_max_diagnostics * 20,
                 storage_guard=root_lease.require,
             )
-            async with open_trace_capture(
-                otel=validated.otel,
-                tracing=tracing_config,
-                instance_dir=paths.instance_dir,
-                capture_binding=trace_capture_binding,
-            ) as span_reader:
+            async with (
+                open_trace_capture(
+                    otel=validated.otel,
+                    tracing=tracing_config,
+                    instance_dir=paths.instance_dir,
+                    capture_binding=trace_capture_binding,
+                ) as span_reader,
+                create_task_group() as root_tasks,
+            ):
                 services = await _build_application_services(
                     host,
                     opening,
@@ -1060,31 +1062,31 @@ async def _open_host(
                     span_reader=span_reader,
                     runtime_diagnostic_store=runtime_diagnostic_store,
                     observation=observation,
+                    root_tasks=root_tasks,
                 )
-                async with create_task_group() as root_tasks:
-                    root_tasks.start_soon(release_on_root_loss)
-                    root_tasks.start_soon(observation.run)
-                    try:
-                        yield OpenedHttpApplication(
-                            services=services,
-                            webhook_authenticator=ConfiguredWebhookIngressAuthenticator(
-                                config=config_service,
-                                guard=WebhookIngressGuard(),
-                                runtime=services.runtime,
-                                secret_backend=secret_backend,
-                                context_configurations=opened.capabilities.context.configurations,
-                                im_accounts=opened.capabilities.scoped_im_runtime,
-                            ),
-                            public_base_url=bootstrap.public_base_url,
-                            root_lease=root_lease,
-                            process_registry=processes.registry,
-                            runtime_diagnostic_sink=runtime_diagnostic_sink,
-                            provider_implementations=plugin_registry.provider_registry.warmups(
-                                chain=INSTANCE_CONFIGURATION_CHAIN
-                            ),
-                        )
-                    finally:
-                        root_tasks.cancel_scope.cancel()
+                root_tasks.start_soon(release_on_root_loss)
+                root_tasks.start_soon(observation.run)
+                try:
+                    yield OpenedHttpApplication(
+                        services=services,
+                        webhook_authenticator=ConfiguredWebhookIngressAuthenticator(
+                            config=config_service,
+                            guard=WebhookIngressGuard(),
+                            runtime=services.runtime,
+                            secret_backend=secret_backend,
+                            context_configurations=opened.capabilities.context.configurations,
+                            im_accounts=opened.capabilities.scoped_im_runtime,
+                        ),
+                        public_base_url=bootstrap.public_base_url,
+                        root_lease=root_lease,
+                        process_registry=processes.registry,
+                        runtime_diagnostic_sink=runtime_diagnostic_sink,
+                        provider_implementations=plugin_registry.provider_registry.warmups(
+                            chain=INSTANCE_CONFIGURATION_CHAIN
+                        ),
+                    )
+                finally:
+                    root_tasks.cancel_scope.cancel()
     finally:
         store_recover.stop()
         try:
@@ -1413,30 +1415,22 @@ async def _open_live_host(
                     context_observers=context_observers,
                     enrich_committed_im_event=enrich_committed_im_event,
                 )
-                email_restore = partial(
-                    retry_email_restores,
-                    runtime=runtime,
-                    email=email,
-                    configuration=email_configuration,
-                    contexts=context.actors,
-                    connections=EmailConnectionUseCases(runtime),
-                    prepare_lease=prepare_email_lease,
-                )
-                unrestored_email = await restore_email_connections(
-                    runtime=runtime,
-                    email=email,
-                    configuration=email_configuration,
-                    contexts=context.actors,
-                    connections=EmailConnectionUseCases(runtime),
-                    prepare_lease=prepare_email_lease,
-                    source_failures=context.runtime,
-                )
                 async with (
                     execution,
                     context_observers,
                     scoped_im_runtime,
                     create_task_group() as context_tasks,
                 ):
+                    await restore_email_connections(
+                        runtime=runtime,
+                        email=email,
+                        configuration=email_configuration,
+                        contexts=context.actors,
+                        connections=EmailConnectionUseCases(runtime),
+                        prepare_lease=prepare_email_lease,
+                        source_failures=context.runtime,
+                        startup=StartupRecovery(context_tasks),
+                    )
                     await context_deletion.resume()
                     # Before the cascade, which closes only what is ready.
                     await recorded_creations.finish_all()
@@ -1472,8 +1466,6 @@ async def _open_live_host(
                     context_tasks.start_soon(webhook_deliveries.run)
                     context_tasks.start_soon(host.tree_discard.run)
                     context_tasks.start_soon(instance.dependency_installation.run)
-                    if unrestored_email:
-                        context_tasks.start_soon(email_restore, unrestored_email)
                     try:
                         yield _LiveHost(
                             instance=instance,
@@ -1553,6 +1545,7 @@ async def _build_application_services(
     span_reader: SpanFileReader | None,
     runtime_diagnostic_store: RuntimeDiagnosticFileStore,
     observation: HostObservation,
+    root_tasks: TaskGroup,
 ) -> ApplicationServices:
     context = live.context
     authorities = context.execution_authorities
@@ -1644,7 +1637,7 @@ async def _build_application_services(
         clock=lifecycle.command_time,
         deadline=lifecycle.new_deadline,
     )
-    await context_creation.reconcile()
+    await context_creation.reconcile(StartupRecovery(root_tasks))
 
     async def write_inference_archive(
         context_id: ContextId, inference_id: InferenceAddress, output: Path

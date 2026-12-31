@@ -2,11 +2,13 @@
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from json import dumps
 from pathlib import Path
+from weakref import WeakValueDictionary
 
+import anyio
 from loguru import logger
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.context_creation import (
@@ -53,6 +55,7 @@ from perdura.app.secret_operations import (
 )
 from perdura.app.secret_reads import off_the_event_loop
 from perdura.app.secret_writes import SecretValues, write_secrets
+from perdura.app.startup_recovery import StartupRecovery
 from perdura.app.workspace_folder import WorkspaceFolderPolicy
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.context_creation import (
@@ -152,6 +155,9 @@ class LocalExternalContextCreation:
     instance_root: Path
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
+    _activations: WeakValueDictionary[ContextId, anyio.Lock] = field(
+        default_factory=WeakValueDictionary, init=False, compare=False, repr=False
+    )
 
     async def create(
         self,
@@ -347,6 +353,17 @@ class LocalExternalContextCreation:
         intent: ContextProvisioningIntent,
         request: ContextCreateRequest,
     ) -> Result[ContextCreated, BoundaryError]:
+        # A retry of the original request can arrive during startup recovery.
+        # Only this creation waits, never the Instance admission it will need.
+        async with self._activations.setdefault(intent.context_id, anyio.Lock()):
+            return await self._finish_serialized(call, intent, request)
+
+    async def _finish_serialized(
+        self,
+        call: MutationCallContext,
+        intent: ContextProvisioningIntent,
+        request: ContextCreateRequest,
+    ) -> Result[ContextCreated, BoundaryError]:
         async with self.coordinator.hold():
             state = await self.reads.now(call.call, intent.context_id)
             if state.record.creation_message_id is not None:
@@ -354,8 +371,12 @@ class LocalExternalContextCreation:
         preparation = intent.creation_preparation
         if preparation is None:
             raise ValueError("Public Context has no retained creation preparation")
+        profile = await self._profile(intent)
+        if profile is not None:
+            async with self.coordinator.hold():
+                await self.configurations.require_context_access_held(intent.context_id)
         prepared = await self.bootstrap.prepare(
-            call, request, intent.context_id, im_profile=await self._profile(intent)
+            call, request, intent.context_id, im_profile=profile
         )
         if isinstance(prepared, Failure):
             return Failure(prepared.failure())
@@ -461,8 +482,8 @@ class LocalExternalContextCreation:
                 await self._created(await self.contexts.now(intent.context_id))
             )
 
-    async def reconcile(self) -> None:
-        """Complete retained creation preparation before Host publication."""
+    async def reconcile(self, startup: StartupRecovery | None = None) -> None:
+        """Resume retained preparations, each under its own activation gate."""
         entries = self.directory().entries
         for entry in entries:
             preparation = entry.intent.creation_preparation
@@ -502,15 +523,27 @@ class LocalExternalContextCreation:
                     self._input(entry.intent).declarations, from_attributes=True
                 ),
             )
-            result = await boundary_result_passthrough(
-                partial(self._finish, recovered, entry.intent, request)
+            finish = partial(self._recover, recovered, entry.intent, request)
+            if startup is None:
+                await finish()
+            else:
+                await startup.start(str(entry.intent.context_id), finish)
+
+    async def _recover(
+        self,
+        call: MutationCallContext,
+        intent: ContextProvisioningIntent,
+        request: ContextCreateRequest,
+    ) -> None:
+        result = await boundary_result_passthrough(
+            partial(self._finish, call, intent, request)
+        )
+        if isinstance(result, Failure):
+            logger.warning(
+                "[context-creation] preparation remains unavailable; context_id={context_id} failure={failure}",
+                context_id=intent.context_id,
+                failure=result.failure().kind,
             )
-            if isinstance(result, Failure):
-                logger.warning(
-                    "[context-creation] preparation remains unavailable; context_id={context_id} failure={failure}",
-                    context_id=entry.intent.context_id,
-                    failure=result.failure().kind,
-                )
 
     async def _profile(
         self, intent: ContextProvisioningIntent

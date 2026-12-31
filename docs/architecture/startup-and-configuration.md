@@ -194,6 +194,14 @@ Later activity advances exclude writes prepared during the current Host
 lifetime from interrupted-write recovery; see
 [Current state and recovery](current-state-and-recovery.md).
 
+At startup, interrupted operator creations share a five-second opening window.
+If a saved profile is still waiting for its credential, the Host serves other
+work while the same attempt continues under Host supervision. A retry of that
+creation joins its activation gate. The owner must still be open when the
+credential arrives, and the workspace cannot start inference before its
+activation is committed. Host stop cancels pending recovery before releasing
+its services. A later Host resumes any unfinished creation from its intent.
+
 A settings field no scope set explicitly holds its built-in default in the same
 `InstanceSettingsState` the runtime executes from, and the scoped settings
 document reports that value with source `builtin`. There is no second built-in

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from functools import partial
 
 import anyio
 from loguru import logger
@@ -17,6 +18,7 @@ from perdura.abi.plugin.email import (
 )
 from perdura.abi.plugin.provider_stream_liveness import (
     HostIsStopping,
+    provider_stop_marked,
     wait_for_provider_stop,
 )
 from perdura.app.context_runtime_queries import ContextQuestions
@@ -25,6 +27,7 @@ from perdura.app.plugin_host.runtime_config_binding import (
 )
 from perdura.app.source_retries import SourceNotices
 from perdura.app.source_supervision import SourceNoticeRuntime, email_source
+from perdura.app.startup_recovery import StartupRecovery
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 
@@ -57,15 +60,19 @@ async def restore_email_connections(
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
     ],
     source_failures: SourceNoticeRuntime,
+    startup: StartupRecovery | None = None,
 ) -> tuple[UnrestoredEmailConnection, ...]:
     """Reconcile retained Context ownership before opening any transport.
 
-    A connection that cannot be restored is returned for `retry_email_restores`,
-    which retries it in the background.
+    During startup each connection owns its attempt and retries. A caller
+    without a task group receives the failures to retry itself.
     """
 
     unrestored: list[UnrestoredEmailConnection] = []
-    for connection in runtime.state.gateways.email_connections:
+    stopping = False
+
+    async def restore(connection: EmailConnection) -> None:
+        nonlocal stopping
         try:
             await _restore_email_connection(
                 connection,
@@ -77,8 +84,11 @@ async def restore_email_connections(
                 prepare_lease=prepare_lease,
             )
         except HostIsStopping:
-            break
+            stopping = True
+            return
         except Exception as error:
+            if connection not in runtime.state.gateways.email_connections:
+                return
             reason = sanitize_diagnostic_text(str(error))
             logger.error(
                 "[email-restore] connection unavailable; connection_id={} exception_type={} reason={!r}",
@@ -88,7 +98,32 @@ async def restore_email_connections(
             )
             notices = SourceNotices(email_source(source_failures, connection))
             retry_in = await notices.failed(reason)
-            unrestored.append(UnrestoredEmailConnection(connection, notices, retry_in))
+            failed = UnrestoredEmailConnection(connection, notices, retry_in)
+            if startup is None:
+                unrestored.append(failed)
+            else:
+                startup.tasks.start_soon(
+                    partial(
+                        retry_email_restores,
+                        (failed,),
+                        runtime=runtime,
+                        email=email,
+                        configuration=configuration,
+                        contexts=contexts,
+                        connections=connections,
+                        prepare_lease=prepare_lease,
+                    )
+                )
+
+    for connection in runtime.state.gateways.email_connections:
+        if stopping or provider_stop_marked():
+            break
+        if startup is None:
+            await restore(connection)
+        else:
+            await startup.start(
+                str(connection.connection_id), partial(restore, connection)
+            )
     return tuple(unrestored)
 
 
@@ -131,6 +166,8 @@ async def retry_email_restores(
             except HostIsStopping:
                 return
             except Exception as error:
+                if failed.connection not in runtime.state.gateways.email_connections:
+                    continue
                 logger.warning(
                     "[email-restore] retry failed; connection_id={} exception_type={}",
                     failed.connection.connection_id,
@@ -162,6 +199,8 @@ async def _restore_email_connection(
         [EmailConnection, EmailOperationContext], Awaitable[Callable[[], None]]
     ],
 ) -> None:
+    if connection not in runtime.state.gateways.email_connections:
+        return
     if runtime.state.contexts.entry(connection.execution.context_id) is None:
         await release_email_connections(
             context_id=connection.execution.context_id,
@@ -196,6 +235,8 @@ async def _restore_email_connection(
             raise RuntimeError(
                 "Restored adapter differs from retained canonical Email connection metadata"
             )
+        if connection not in runtime.state.gateways.email_connections:
+            raise PermissionError("Retained Email acquisition is no longer current")
         adopt()
     except BaseException:
         with anyio.CancelScope(shield=True):

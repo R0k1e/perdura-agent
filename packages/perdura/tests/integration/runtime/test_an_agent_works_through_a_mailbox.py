@@ -18,7 +18,9 @@ from helpers.queued_inference import configure_local_provider, input_text
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.scripted_mail_servers import ScriptedIMAPServer, ScriptedSMTPServer
 from helpers.source_delays import tell_every_outage
+from helpers.waiting_secret_store import WaitingReads, reached, restart_while_waiting
 from perdura.abi.notice.message import MessageAuthority
+from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.kernel.communication.models import (
     TextMessageContent,
@@ -29,7 +31,7 @@ from perdura.kernel.execution.handle_authorities import (
     observe_communication_message_handle,
 )
 from perdura.kernel.inbox.lost_input_notice import INPUT_UNREADABLE
-from perdura.primitive.identities import ContextId
+from perdura.primitive.identities import ContextId, OperationId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -296,6 +298,74 @@ def _notices(store: Path, context: str) -> list[str]:
         ]
 
 
+async def _attach_mailbox(
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: AgentScript,
+    inbox: ScriptedIMAPServer,
+    outbox: ScriptedSMTPServer,
+) -> str:
+    await configure_local_provider(store, script.port, monkeypatch)
+    async with open_lane_host(store) as host:
+        person = Person(host)
+        context = await person.personal()
+        script.when("Set up the mailbox", _set_up(inbox.port, outbox.port))
+        await person.write(context, "Set up the mailbox")
+        await person.allows(context, "Set up.", "always")
+        script.when("Answer mail from now on", _TAKE_MAIL)
+        await person.write(context, "Answer mail from now on")
+        await person.allows(context, "Attached.", "always")
+        await person.rests(context)
+        return context
+
+
+@pytest.mark.parametrize("action", ["release", "withdraw", "stop"])
+async def test_a_waiting_password_delays_only_its_own_mailbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    root = tmp_path / "instance"
+    with (
+        AgentScript() as script,
+        ScriptedIMAPServer(mailbox={}, idle_silent=True) as inbox,
+        ScriptedSMTPServer() as outbox,
+    ):
+        await _attach_mailbox(root, monkeypatch, script, inbox, outbox)
+        accepted = outbox.accepted_connections
+        store = WaitingReads(monkeypatch, "agent-passphrase")
+        async with restart_while_waiting(root, store) as host:
+            await Person(host).get("/ui-api/v1/settings/instance")
+            leases = EmailConnectionUseCases(
+                host_server_state(host.app).services.runtime
+            )
+            (connection,) = leases.connections()
+            assert outbox.accepted_connections == accepted
+            assert not store.given.is_set()
+            if action == "withdraw":
+                (binding,) = leases.bindings(connection_id=connection.connection_id)
+                await leases.remove_binding(
+                    binding.binding_id, operation_id=OperationId("detach-mailbox")
+                )
+                await leases.remove(
+                    connection.connection_id,
+                    operation_id=OperationId("withdraw-mailbox"),
+                )
+                assert leases.connections() == ()
+            if action != "stop":
+                store.released.set()
+                await reached(store.given)
+            if action == "release":
+                await inbox.until(
+                    lambda: inbox.open_connections > 0, what="the mailbox to reconnect"
+                )
+                assert leases.connections() == (connection,)
+            if action == "withdraw":
+                await anyio.wait_all_tasks_blocked()
+                assert outbox.accepted_connections == accepted
+        await reached(store.given)
+        assert outbox.accepted_connections == accepted + (action == "release")
+        assert inbox.open_connections == outbox.open_connections == 0
+
+
 async def test_the_end_of_an_outage_is_told_by_a_later_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,17 +375,7 @@ async def test_the_end_of_an_outage_is_told_by_a_later_host(
         ScriptedIMAPServer(mailbox={}, idle_silent=True) as inbox,
         ScriptedSMTPServer() as outbox,
     ):
-        await configure_local_provider(store, script.port, monkeypatch)
-        async with open_lane_host(store) as host:
-            person = Person(host)
-            context = await person.personal()
-            script.when("Set up the mailbox", _set_up(inbox.port, outbox.port))
-            await person.write(context, "Set up the mailbox")
-            await person.allows(context, "Set up.", "always")
-            script.when("Answer mail from now on", _TAKE_MAIL)
-            await person.write(context, "Answer mail from now on")
-            await person.allows(context, "Attached.", "always")
-            await person.rests(context)
+        context = await _attach_mailbox(store, monkeypatch, script, inbox, outbox)
 
         async def told(*notices: str) -> None:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):

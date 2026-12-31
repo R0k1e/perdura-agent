@@ -434,6 +434,13 @@ because its owner is unavailable or the connection fails, is retried in the
 background with the same backoff until it is restored, released, or the Host
 stops, and its Context is told as of any other outage (`SourceNotices`). Restored Handles cannot adopt another execution's lease.
 
+The opening window for retained Email connections is five seconds for the
+whole pass. A mailbox still waiting for a credential continues in the Host's
+task group. Another connection can open independently. A request for the
+same lease waits for the current attempt and checks its transport. Recovery
+checks the latest permission and lease again after the credential read and
+confirms the lease before adoption. Withdrawal or Host stop ends recovery.
+
 Detail and watch FETCH use BODY.PEEK and leave server flags unchanged. Details
 and Handles report returned FLAGS; explicit mark_read alone sets Seen. Listing
 retains header-only UID batching in `plugins/builtin/email/adapter.py` and the

@@ -1,6 +1,9 @@
 """Stand-ins for a keychain that answers only after a person did."""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from threading import Event, get_ident
 
 import anyio
@@ -8,6 +11,7 @@ import httpx
 import pytest
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.secret_operations import SecretBindingKey
+from perdura.app.startup_recovery import RECOVERY_OPENING_SECONDS
 from perdura.infra.persistence.security.secrets.backend import LocalSecretBackend
 from perdura.infra.persistence.security.secrets.operation_backend import (
     REVISION_KEY_NAME,
@@ -15,6 +19,8 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.primitive.identities import SecretRevision
 
+from helpers.held_loop_clock import held_loop_clock, settle_without_elapsed_time
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 
@@ -71,6 +77,36 @@ class WaitingReads:
             return value
 
         monkeypatch.setattr(LocalSecretBackend, "get", waited)
+
+
+@asynccontextmanager
+async def restart_while_waiting(
+    root: Path, store: WaitingReads
+) -> AsyncIterator[LaneHost]:
+    """Let the opener's wait expire while the store still holds the answer."""
+    ready = asyncio.Event()
+    leave = asyncio.Event()
+    opened: list[LaneHost] = []
+
+    async def serve() -> None:
+        async with open_lane_host(root) as host:
+            opened.append(host)
+            ready.set()
+            await leave.wait()
+
+    try:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(serve)
+            await reached(store.asked)
+            with held_loop_clock() as clock:
+                clock.advance(RECOVERY_OPENING_SECONDS)
+                await settle_without_elapsed_time(ready.wait())
+            assert not store.given.is_set()
+            assert store.on_loop == 0
+            yield opened[0]
+            leave.set()
+    finally:
+        store.released.set()
 
 
 class LockedStore:
@@ -198,5 +234,6 @@ __all__ = [
     "left_behind",
     "page_showing",
     "reached",
+    "restart_while_waiting",
     "store_needs_the_admission",
 ]

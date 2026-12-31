@@ -8,6 +8,7 @@ import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+from weakref import WeakValueDictionary
 
 import anyio
 from loguru import logger
@@ -64,7 +65,7 @@ from perdura.infra.runtime.gateway.account_connection import (
     open_account,
     received_until_stop,
 )
-from perdura.primitive.identities import OperationId
+from perdura.primitive.identities import EmailConnectionId, OperationId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 from pydantic import TypeAdapter
 
@@ -257,6 +258,7 @@ class StandardEmailOperationPort(EmailOperationPort):
         self._delivery_transport = delivery_transport
         self._retained_transport = retained_transport
         self._delivery_configuration = delivery_configuration
+        self._opening: WeakValueDictionary[str, anyio.Lock] = WeakValueDictionary()
         self._adapters: dict[str, _LiveEmailConnection] = {}
         self._consumers: dict[str, asyncio.Task[None]] = {}
         self._binding_wakes: dict[str, asyncio.Event] = {}
@@ -435,6 +437,29 @@ class StandardEmailOperationPort(EmailOperationPort):
         retained: EmailConnection | None = None,
         transport: MaterializedEmailTransport | None = None,
     ) -> EmailConnectResult:
+        connection_id = (
+            retained.connection_id
+            if retained is not None
+            else email_connection_identity(
+                context.owner, name, context.execution, acquisition_id=acquisition_id
+            )
+        )
+        # A Handle can arrive while the opener still owns this lease. Wait
+        # only for that connection, then check its actual adapter and transport.
+        async with self._opening.setdefault(connection_id, anyio.Lock()):
+            return await self._connect(
+                name, context, connection_id, acquisition_id, retained, transport
+            )
+
+    async def _connect(
+        self,
+        name: str,
+        context: EmailOperationContext,
+        connection_id: EmailConnectionId,
+        acquisition_id: OperationId,
+        retained: EmailConnection | None,
+        transport: MaterializedEmailTransport | None,
+    ) -> EmailConnectResult:
         if self._stopped:
             raise RuntimeError(
                 "Email operation requires a live adapter; port is stopped and "
@@ -452,13 +477,6 @@ class StandardEmailOperationPort(EmailOperationPort):
             or selected.account.profile_name != name
         ):
             raise PermissionError("Email transport selection addresses another account")
-        connection_id = (
-            retained.connection_id
-            if retained is not None
-            else email_connection_identity(
-                context.owner, name, context.execution, acquisition_id=acquisition_id
-            )
-        )
         if connection_id in self._unavailable:
             raise RuntimeError(
                 "Email connection is unavailable: it is reconnecting in the background"

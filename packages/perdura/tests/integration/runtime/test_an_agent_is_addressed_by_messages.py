@@ -34,6 +34,7 @@ from helpers.queued_inference import (
 )
 from helpers.scripted_chat_vendors import TelegramPhone
 from helpers.scripted_vendors import ScriptedVendors
+from helpers.waiting_secret_store import WaitingReads, reached, restart_while_waiting
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
 from perdura.abi.json import JsonObject
 from perdura.app.application_boundary import (
@@ -559,13 +560,9 @@ async def _asked_for_updates(vendors: ScriptedVendors) -> bool | None:
     return any(item.path.endswith("/getUpdates") for item in vendors.requests) or None
 
 
-@pytest.mark.anyio
-async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "local-creation-secret-recovery"
-    phone = TelegramPhone()
-
+async def _interrupt_creation(
+    root: Path, monkeypatch: pytest.MonkeyPatch, phone: TelegramPhone
+) -> ContextId:
     async def interrupt(self, call, request, context_id, *, im_profile=None):
         del self, call, request, im_profile
         raise ContextRuntimeUnavailableError(context_id)
@@ -602,7 +599,16 @@ async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
             for row in directory.entries
             if row.intent.creation_preparation is not None
         ]
-        child_id = entry.intent.context_id
+        return entry.intent.context_id
+
+
+@pytest.mark.anyio
+async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "local-creation-secret-recovery"
+    phone = TelegramPhone()
+    child_id = await _interrupt_creation(root, monkeypatch, phone)
     # The finished creation connects its account.
     with ScriptedVendors(tmp_path / "vendors", {phone.host: phone.answer}) as vendors:
         vendors.route(monkeypatch)
@@ -615,6 +621,52 @@ async def test_a_restarted_host_finishes_a_creation_from_its_stored_profile(
             await Person(recovered).until(
                 lambda: _asked_for_updates(vendors), "the account to connect"
             )
+        assert vendors.refused == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_waiting_profile_delays_only_its_own_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: bool
+) -> None:
+    root = tmp_path / "waiting-profile"
+    phone = TelegramPhone()
+    child_id = await _interrupt_creation(root, monkeypatch, phone)
+    with ScriptedVendors(tmp_path / "vendors", {phone.host: phone.answer}) as vendors:
+        vendors.route(monkeypatch)
+        store = WaitingReads(monkeypatch, phone.token)
+        async with restart_while_waiting(root, store) as recovered:
+            server = host_server_state(recovered.app)
+            other = await recovered.http.post(
+                "/api/v1/contexts",
+                json={
+                    "instructions": "Work independently.",
+                    "spec": {"model_id": "model", "mcp_servers": []},
+                },
+                headers=headers("other-workspace", "other-workspace"),
+            )
+            assert other.status_code == 200, other.text
+            pending = await view_context(server.services.runtime, child_id)
+            assert pending.record.creation_message_id is None
+            assert not pending.inference_facts
+            assert not vendors.requests
+            assert not store.given.is_set()
+            if not stop:
+                store.released.set()
+                state = await wait_for_context_state(
+                    server,
+                    context_id=str(child_id),
+                    predicate=lambda state: state.record.creation_message_id
+                    is not None,
+                    what="the interrupted workspace to activate",
+                )
+                assert len(state.record.declarations.secret_bindings) == 1
+                await Person(recovered).until(
+                    lambda: _asked_for_updates(vendors), "the account to connect"
+                )
+        await reached(store.given)
+        if stop:
+            assert not vendors.requests
         assert vendors.refused == []
 
 
