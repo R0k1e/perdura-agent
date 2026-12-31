@@ -179,7 +179,8 @@ async def test_retry_after_a_failed_continuation_starts_a_separate_request(
             await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: state.latest_phase is RunPhase.SUCCEEDED,
+                predicate=lambda state: len(state.inference_facts) == 4
+                and state.latest_phase is RunPhase.SUCCEEDED,
                 what="the retry to finish",
             )
             listed = await host.http.get(f"{url}/inferences")

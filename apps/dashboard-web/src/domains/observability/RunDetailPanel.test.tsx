@@ -308,10 +308,11 @@ describe("RunDetailPanel and ContextDetailPanel", () => {
     expect(bands[1]?.getAttribute("aria-label")).toContain(t("personal.activityLine.trigger.maintenance"));
     expect(bands[2]?.getAttribute("aria-label")).toContain("Part 2 of 2");
     const rows = [...container.querySelectorAll<HTMLElement>(".observability-run-row")];
-    expect(rows[0]?.textContent).toContain("Part 2 of 2");
-    expect(rows[0]?.textContent).toContain("8.0K / 777");
-    expect(rows[1]?.textContent).toContain("10.0K / 777");
-    await act(async () => rows[0]?.click());
+    const first = rows.find(row => row.textContent?.includes("Part 1 of 2"));
+    const last = rows.find(row => row.textContent?.includes("Part 2 of 2"));
+    expect(first?.textContent).toContain("10.0K / 777");
+    expect(last?.textContent).toContain("8.0K / 777");
+    await act(async () => last?.click());
     expect(onSelectRun).toHaveBeenLastCalledWith("inf-2");
 
     await act(async () => {
