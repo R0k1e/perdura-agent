@@ -24,7 +24,7 @@ explains how a value is resolved.
 | `approval` | `ApprovalPolicy` | Whether leaving the sandbox asks the person or is refused. | instance | no |
 | `network` | `bool` | Whether network is inside the sandbox. Off makes network a leaving. | instance | no |
 | `interaction_mode` | `RunInteractionMode` | Whether a human is expected to answer this Context's requests. | context | no |
-| `code_program_timeout_seconds` | `float` | The deadline on this execution's own code.start programs. | instance (configuration file) | no |
+| `code_program_timeout_seconds` | `float` | The Host's timeout in seconds for operations such as admitting a command. A CodeRun has no absolute deadline. | instance (configuration file) | no |
 | `models` | `list[str]` | The ids of the models that can be selected. | instance | no |
 | `temperature` | `float` | Sampling temperature. | instance | no |
 | `seed` | `int` | Sampling seed. | instance | no |

@@ -229,7 +229,8 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
     SettingsField(
         "code_program_timeout_seconds",
         "float",
-        "The deadline on this execution's own code.start programs.",
+        "The Host's timeout in seconds for operations such as admitting a command. "
+        "A CodeRun has no absolute deadline.",
         _INSTANCE,
         bootstrap=True,
     ),

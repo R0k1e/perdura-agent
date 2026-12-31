@@ -94,12 +94,9 @@ class ExecutionSettings(BaseModel):
     sandbox: SandboxMode | None = None
     approval: ApprovalPolicy | None = None
     network: bool | None = None
-    # The effective deadline the runtime enforces on this Task's own
-    # `code.start` programs, read from the same configuration the enforcing
-    # port reads. Readable, but never patchable: it is instance configuration,
-    # not a Task-owned setting. There is no companion per-syscall number:
-    # what one syscall may run is `min(its declared class ceiling, what the
-    # Step has left)`, which is not a configured value.
+    # This historical name exposes the Instance's runtime_operation_timeout_seconds
+    # for reads. It bounds Host operations such as command admission. A CodeRun
+    # has no absolute deadline. The Agent sets operation_timeout separately.
     code_program_timeout_seconds: float | None = None
     # Whether a human is expected to answer this Job's requests. Stated at Job
     # scope only, by the operator's own command, and readable like the other

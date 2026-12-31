@@ -66,9 +66,10 @@ def instance_execution_settings_with_origin(
 ) -> ResolvedSettings:
     """Project the Instance-owned execution fields, each with what states it.
 
-    The deadline is bootstrap configuration. Sandbox, approval and network
-    use the instance value when that field is explicit, otherwise the config
-    default the caller passes. A field nobody stated has no origin.
+    The Host supplies its runtime operation timeout from bootstrap configuration.
+    Sandbox, approval and network use the instance value when that field is
+    explicit, otherwise the config default the caller passes. A field nobody
+    stated has no origin.
     """
 
     explicit = set(state.explicit_fields)

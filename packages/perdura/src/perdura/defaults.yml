@@ -11,19 +11,12 @@ runtime:
     task_environment_cache_keep: 2
     task_environment_uv_cache_max_bytes: 134217728
   execution:
-    # The compute phase's own fixed wall-clock cap (the sandboxed
-    # exec_step/exec_block call), separate from the decision phase's
-    # deadline: this bounds only sandboxed code execution. Work that cannot
-    # finish inside this budget belongs in a shell.spawn process, not a longer
-    # inline loop.
+    # Timeout in seconds for Host operations such as command admission.
+    # A CodeRun has no absolute deadline.
     runtime_operation_timeout_seconds: 60
-    # The non-streaming decision phase's total wall clock (the
-    # model-completion call). Stated independently of
-    # runtime_operation_timeout_seconds: streaming completions are idle-
-    # bounded and must not inherit
-    # compute's shorter default. An overlay that omits this key still
-    # resolves it to runtime_operation_timeout_seconds via
-    # ExecutionConfig's "before" validator.
+    # Total time allowed for a non-streaming model request. Streaming
+    # requests use the provider's idle limit. When this setting is absent,
+    # ExecutionConfig uses runtime_operation_timeout_seconds.
     decision_phase_timeout_seconds: 300
     # The most output tokens one model reply may use. A reply that degenerates
     # into repetition otherwise writes until the provider's own maximum. A

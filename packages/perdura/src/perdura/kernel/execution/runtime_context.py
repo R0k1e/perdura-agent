@@ -61,12 +61,9 @@ class StepContextBinding(BaseModel):
 class StepSettingsBinding(BaseModel):
     """The effective execution setting the Agent reads as an ambient value.
 
-    Exactly one field, and deliberately not a projection of the whole
-    ``ExecutionSettings``: the sandbox mode and the code-program budget are not
-    resident disclosure because a restart-required constant does not earn per-Step cost, and they
-    stay reachable only through ``workspace.settings.read()``. Adding one here
-    would disclose it as a rendering side effect, so the model shape is
-    what refuses it.
+    Only the timezone belongs here. The Agent reads the sandbox mode and the
+    Host's runtime operation timeout through ``workspace.settings.read()``.
+    The model rejects extra fields to keep those settings out of each prompt.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
