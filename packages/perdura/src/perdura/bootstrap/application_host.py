@@ -1566,6 +1566,7 @@ async def _build_application_services(
         store_usage=StoreUsageReader(
             instance_root=host.instance_root,
             directory=lambda: lifecycle.state.contexts,
+            stop_requested=opening.shutdown_clock.provider_stop.is_set,
             shared_task_environment_root=shared_task_environment_cache(
                 host.instance_root
             ).root,

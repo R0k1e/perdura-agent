@@ -11,16 +11,18 @@ from __future__ import annotations
 import datetime
 import os
 import stat
+import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from anyio import to_thread
+from anyio import from_thread, to_thread
 from perdura.abi.observability import (
     CacheRootUsageView,
     RuntimeStorageView,
     StoreBytesView,
 )
 from perdura.abi.temporal import render_iso_timestamp
+from perdura.app.runtime_availability import DiagnosisUnavailableError
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.kernel.instance.context_provisioning import (
@@ -33,7 +35,8 @@ type _Measured = int | str
 """A byte count, or the reason the measurement failed."""
 
 
-def _measure(root: Path) -> _Measured:
+def _measure(root: Path, check: Callable[[], None]) -> _Measured:
+    check()
     if not root.exists():
         return 0
     seen: set[tuple[int, int]] = set()
@@ -42,9 +45,11 @@ def _measure(root: Path) -> _Measured:
     directory = root
     try:
         while pending:
+            check()
             directory = pending.pop()
             with os.scandir(directory) as children:
                 for child in children:
+                    check()
                     metadata = child.stat(follow_symlinks=False)
                     if stat.S_ISDIR(metadata.st_mode):
                         pending.append(Path(child.path))
@@ -96,10 +101,30 @@ class StoreUsageReader:
         instance_root: Path,
         directory: Callable[[], ContextDirectory],
         shared_task_environment_root: Path,
+        stop_requested: Callable[[], bool] = lambda: False,
     ) -> None:
         self._instance_root = instance_root
         self._directory = directory
         self._shared_task_environment_root = shared_task_environment_root
+        self._stop_requested = stop_requested
+
+    async def _scan[T](self, measure: Callable[[Callable[[], None]], T]) -> T:
+        # Uvicorn can cancel the asyncio task directly, outside an AnyIO scope.
+        # Only the worker belonging to that request should stop in that case.
+        abandoned = threading.Event()
+
+        def check() -> None:
+            from_thread.check_cancelled()
+            if abandoned.is_set() or self._stop_requested():
+                raise DiagnosisUnavailableError("Storage measurement was interrupted.")
+
+        try:
+            result = await to_thread.run_sync(measure, check, abandon_on_cancel=True)
+            if self._stop_requested():
+                raise DiagnosisUnavailableError("Storage measurement was interrupted.")
+            return result
+        finally:
+            abandoned.set()
 
     async def context(
         self, context_id: ContextId
@@ -115,12 +140,14 @@ class StoreUsageReader:
                 if member in _live_contexts(directory)
             ),
         )
-        measured = await to_thread.run_sync(
-            lambda: tuple(
-                _measure(context_store_root(self._instance_root, member))
+
+        def measure(check: Callable[[], None]) -> tuple[_Measured, ...]:
+            return tuple(
+                _measure(context_store_root(self._instance_root, member), check)
                 for member in members
             )
-        )
+
+        measured = await self._scan(measure)
         sampled_at = _now()
         return (
             _view(measured[0], sampled_at),
@@ -132,23 +159,27 @@ class StoreUsageReader:
         contexts = _live_contexts(self._directory())
         cache = instance_cache_root(self._instance_root)
 
-        def measure() -> tuple[_Measured, tuple[tuple[str, _Measured], ...], _Measured]:
+        def measure(
+            check: Callable[[], None],
+        ) -> tuple[_Measured, list[tuple[str, _Measured]], _Measured]:
             state = _sum(
-                _measure(context_store_root(self._instance_root, context_id))
+                _measure(context_store_root(self._instance_root, context_id), check)
                 for context_id in contexts
             )
-            roots = (
-                tuple(
-                    (child.name, _measure(child))
-                    for child in sorted(cache.iterdir())
-                    if child.is_dir() and not child.is_symlink()
-                )
-                if cache.is_dir()
-                else ()
-            )
-            return state, roots, _measure(self._shared_task_environment_root)
+            roots: list[tuple[str, _Measured]] = []
+            check()
+            if cache.is_dir():
+                with os.scandir(cache) as children:
+                    for child in children:
+                        check()
+                        if child.is_dir(follow_symlinks=False):
+                            roots.append(
+                                (child.name, _measure(Path(child.path), check))
+                            )
+            shared = _measure(self._shared_task_environment_root, check)
+            return state, sorted(roots), shared
 
-        state, roots, shared = await to_thread.run_sync(measure)
+        state, roots, shared = await self._scan(measure)
         sampled_at = _now()
         return RuntimeStorageView(
             state_bytes=_view(state, sampled_at),
