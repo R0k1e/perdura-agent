@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers.builtin_plugins import builtin_implementations
+from helpers.granted_objects import granted
 from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.secret_resolver import secret_resolver_from_mapping
 from perdura.abi.plugin.mcp_oauth import (
@@ -139,7 +140,9 @@ def _remote_context(headers: dict[str, str]) -> MagicMock:
         instance_id="instance-mcp",
         run_id="run-1",
         context_id="context-1",
-        require_permissions=AsyncMock(),
+        require_permissions=AsyncMock(
+            side_effect=lambda requirements, **_: granted(requirements)
+        ),
     )
     context.resolve_runtime_config = AsyncMock(return_value=service)
     context.resolve_package_mcp_servers = AsyncMock(return_value=(package,))
