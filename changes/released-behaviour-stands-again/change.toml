@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 3
+version = 4
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -50,6 +50,16 @@ id = "REQ-007"
 outcome = "The joined line carries the 0.1.5 repairs, including reliable access retries, safe diagnostics, mail replies, timed wakes and recovery at shutdown."
 acceptance = ["Check each released behavior against the current runtime and both released store formats.", "Check the connection state on the Host and in both languages and refuse a bundle if required secrets are missing.", "Verify the dependency review, installation guidance and release notes."]
 
+[[change.contract.requirements]]
+id = "REQ-008"
+outcome = "A long mail header preserves the fields needed to identify and reply to a message within bounded reads. Model requests use the configured sampling temperature."
+acceptance = ["Compare listing, detail and watch on an oversized header with the sender and reply fields beyond the first MiB.", "Observe a nondefault temperature on ordinary requests to a local provider."]
+
+[[change.contract.requirements]]
+id = "REQ-009"
+outcome = "Address confirmed regressions in the candidate and reduce avoidable reading and request costs while preserving recorded evidence and stable prefixes."
+acceptance = ["Measure each optimized path against the same inputs and check its public behavior.", "Reproduce and check each corrected runtime or display failure through its public boundary."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -68,3 +78,8 @@ action = "Restore external dispatch, join the four remaining members in order, r
 id = "STEP-003"
 requirements = ["REQ-007"]
 action = "Carry the released repairs onto this line and verify the combined behavior and upgrade paths."
+
+[[change.execution.steps]]
+id = "STEP-004"
+requirements = ["REQ-008", "REQ-009"]
+action = "Reproduce the reported losses, repair their owners and compare the affected paths with the joined candidate."
