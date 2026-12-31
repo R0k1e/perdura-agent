@@ -22,7 +22,7 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import wait_for_context_state, wait_for_parked
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
@@ -837,11 +837,16 @@ async def test_a_backlog_keeps_its_shown_start_across_restart(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             await converse(host, context, "Write the parts")
+            # A full inference settles before Maintenance and its continuation.
+            # Each next message needs its own turn, including across restart.
+            await wait_for_parked(host_server_state(host.app), context_id=context)
             for i in range(4):
                 await converse(host, context, f"Read part {i}")
+                await wait_for_parked(host_server_state(host.app), context_id=context)
         async with open_lane_host(tmp_path) as host:
             for i in range(4, 8):
                 await converse(host, context, f"Read part {i}")
+                await wait_for_parked(host_server_state(host.app), context_id=context)
 
         previous = b""
         breaks = []
@@ -865,6 +870,13 @@ async def test_a_backlog_keeps_its_shown_start_across_restart(
         assert not server.unserved_turns
         assert not breaks and not oversized, (breaks, oversized, pages)
         assert pages >= 2
+        inputs = [
+            input_text(payload)
+            for payload in server.received_payloads
+            if _MAINTENANCE not in _input(payload)
+        ]
+        for i in range(8):
+            assert sum(f"Read part {i}" in text for text in inputs) == 1, i
 
 
 async def test_state_growth_leaves_room_for_the_answer(tmp_path: Path) -> None:
