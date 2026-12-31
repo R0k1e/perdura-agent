@@ -13,7 +13,7 @@ statement = "The owner authorized delegated repairs and integration of outstandi
 
 [change.contract]
 version = 1
-approved_base = "a5e0c9f45b3dbe5a63c1902968677fe64ff5fad7" # pragma: allowlist secret
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
