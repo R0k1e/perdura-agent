@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 6
+version = 7
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -115,6 +115,11 @@ id = "REQ-020"
 outcome = "The settings reference explains the retired program timeout while preserving its historical value and the current operation limit."
 acceptance = ["Compare generated settings with the source and check old configurations, effective values and the lifetime of running code."]
 
+[[change.contract.requirements]]
+id = "REQ-021"
+outcome = "A stopped Host or cancelled diagnostics request ends its storage scan without reporting a partial byte count."
+acceptance = ["Hold a storage read while stopping the Host or cancelling the request. Check the remaining entries, the unavailable response and a fresh subsequent reading."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -178,3 +183,8 @@ action = "Integrate workspace secret evidence and bounded recovery, then check t
 id = "STEP-012"
 requirements = ["REQ-018", "REQ-019", "REQ-020"]
 action = "Integrate request displays, prohibition details and the settings guidance. Check the affected Dashboard routes, configuration and upgrade paths together."
+
+[[change.execution.steps]]
+id = "STEP-013"
+requirements = ["REQ-021"]
+action = "Verify the storage reader at the HTTP boundary under shutdown and cancellation and retain the existing logical byte counts."
