@@ -13,7 +13,7 @@ statement = "The owner authorized repairs and integration of the remaining runti
 
 [change.contract]
 version = 1
-approved_base = "debcdf1eab6054c1580bb3cb70e869eee07d39cf" # pragma: allowlist secret
+approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
 id = "REQ-001"
