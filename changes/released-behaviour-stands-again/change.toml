@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 4
+version = 5
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -60,6 +60,36 @@ id = "REQ-009"
 outcome = "Address confirmed regressions in the candidate and reduce avoidable reading and request costs while preserving recorded evidence and stable prefixes."
 acceptance = ["Measure each optimized path against the same inputs and check its public behavior.", "Reproduce and check each corrected runtime or display failure through its public boundary."]
 
+[[change.contract.requirements]]
+id = "REQ-010"
+outcome = "A Streamable HTTP session attempts remote termination once and releases local resources within a short cleanup budget even when the server never replies."
+acceptance = ["Use a stateful local MCP server to observe the tool result, the termination request and the client disconnect on a held clock.", "Check successful cleanup, ordinary requests, permission and credential handling through the existing transport and session tests."]
+
+[[change.contract.requirements]]
+id = "REQ-011"
+outcome = "On compact screens scroll controls leave the visible conversation and approval controls unobstructed."
+acceptance = ["Exercise a pending approval in a real Dashboard at 390 by 844, scroll away from the latest message and return to it.", "Inspect compact and wide captures and preserve the existing unread navigation, reading position and approval submission checks."]
+
+[[change.contract.requirements]]
+id = "REQ-012"
+outcome = "The model can distinguish a name displaced from the visible inventory from a withdrawn Skill or server."
+acceptance = ["Insert a name before a full listing, remove a visible name and restore a displaced one through the Host for both inventories.", "Check that the first 24 lines, remaining count, unchanged prefix and incremental updates stay intact."]
+
+[[change.contract.requirements]]
+id = "REQ-013"
+outcome = "An unexpected end of a ready chat receiver starts the same supervised reconnect as an inbound failure. An intentional disconnect or Host stop ends reception without another attempt."
+acceptance = ["Exercise normal exhaustion and failure through the public IM runtime, including a failed retry and an eventual restoration. Check outage notices, receiver release and the restored profile.", "Check that an explicit disconnect stops the retry and that the Host stop does not report an outage or start another receiver."]
+
+[[change.contract.requirements]]
+id = "REQ-014"
+outcome = "A conversation page reuses the rows already read in its snapshot while preserving pagination, delivery evidence and damage reporting."
+acceptance = ["Compare current and older pages with the same stored messages and compare decode counts before and after.", "Exercise overlapping reads and unreadable rows without retaining a scan of the full history."]
+
+[[change.contract.requirements]]
+id = "REQ-015"
+outcome = "The instance usage report reuses unchanged Context totals and reflects new calls and price changes on the next read."
+acceptance = ["Check totals and costs before and after a call and a price change, including workspace grouping and unavailable Contexts.", "Compare repeated reads of identical stores and exercise invalidation across commits."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -83,3 +113,28 @@ action = "Carry the released repairs onto this line and verify the combined beha
 id = "STEP-004"
 requirements = ["REQ-008", "REQ-009"]
 action = "Reproduce the reported losses, repair their owners and compare the affected paths with the joined candidate."
+
+[[change.execution.steps]]
+id = "STEP-005"
+requirements = ["REQ-010"]
+action = "Reproduce the unanswered request at the HTTP boundary, constrain cleanup in the existing transport and verify the affected paths."
+
+[[change.execution.steps]]
+id = "STEP-006"
+requirements = ["REQ-011"]
+action = "Reproduce the overlap in the existing approval flow, separate the controls on compact screens and check the resulting layout and scroll behavior."
+
+[[change.execution.steps]]
+id = "STEP-007"
+requirements = ["REQ-012"]
+action = "Reproduce the notices through scripted provider requests, retain the distinction at the inventory boundary and validate the affected prompt paths."
+
+[[change.execution.steps]]
+id = "STEP-008"
+requirements = ["REQ-013"]
+action = "Reproduce the silent end with a finite adapter, route the unexpected end through the existing failure owner, and verify the stop and reconnect boundaries."
+
+[[change.execution.steps]]
+id = "STEP-009"
+requirements = ["REQ-014", "REQ-015"]
+action = "Reproduce duplicate reads, reuse named rows and per-Context totals, and verify the same outputs, damage handling and commit boundaries."
