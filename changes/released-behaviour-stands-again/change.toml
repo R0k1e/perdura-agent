@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 7
+version = 8
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -120,6 +120,11 @@ id = "REQ-021"
 outcome = "A stopped Host or cancelled diagnostics request ends its storage scan without reporting a partial byte count."
 acceptance = ["Hold a storage read while stopping the Host or cancelling the request. Check the remaining entries, the unavailable response and a fresh subsequent reading."]
 
+[[change.contract.requirements]]
+id = "REQ-022"
+outcome = "The Dashboard generator uses the fixed js-yaml 4.3.3 release through the root npm lock."
+acceptance = ["Reconcile the lock with the pinned npm toolchain, regenerate the Dashboard client and check the hosted dependency audit."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -188,3 +193,8 @@ action = "Integrate request displays, prohibition details and the settings guida
 id = "STEP-013"
 requirements = ["REQ-021"]
 action = "Verify the storage reader at the HTTP boundary under shutdown and cancellation and retain the existing logical byte counts."
+
+[[change.execution.steps]]
+id = "STEP-014"
+requirements = ["REQ-022"]
+action = "Override Orval's exact js-yaml pin, refresh the npm lock and verify the generated client and the affected build."
