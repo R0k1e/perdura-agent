@@ -70,8 +70,10 @@
 @media (max-width: 700px) {
   .records-row.btn { grid-template-columns: minmax(44px, max-content) minmax(0, 1fr) auto; gap: var(--spacing-normal); }
   .records-feed[data-owners] .records-row.btn { grid-template-columns: minmax(44px, max-content) 64px minmax(0, 1fr) auto; }
-  .records-row--group.btn { row-gap: 0; }
-  .records-row--group .records-row-end { grid-column: 2 / -1; padding-inline-start: var(--spacing-loose); }
+  .records-row--group.btn,
+  .records-run.btn { row-gap: 0; }
+  .records-row--group .records-row-end,
+  .records-run .records-run-state { grid-column: 2 / -1; padding-inline-start: var(--spacing-loose); }
 }
 .personal-work-card-actions { margin-inline-start: auto; }
 .personal-work-card-goal-wrap { padding-block: calc(1.5 * var(--spacing-normal)) calc(var(--spacing-page) - var(--spacing-tight) / 2); }
