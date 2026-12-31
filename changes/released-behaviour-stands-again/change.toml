@@ -12,7 +12,7 @@ recorded_at = 2026-12-28
 statement = "Assigned by the coordinating Agent on 2026-12-28. The repository owner has not confirmed this record separately."
 
 [change.contract]
-version = 5
+version = 6
 approved_base = "2d121eb2f5610421a0ba616bdd4cf5d172952ea2" # pragma: allowlist secret
 
 [[change.contract.requirements]]
@@ -90,6 +90,31 @@ id = "REQ-015"
 outcome = "The instance usage report reuses unchanged Context totals and reflects new calls and price changes on the next read."
 acceptance = ["Check totals and costs before and after a call and a price change, including workspace grouping and unavailable Contexts.", "Compare repeated reads of identical stores and exercise invalidation across commits."]
 
+[[change.contract.requirements]]
+id = "REQ-016"
+outcome = "A diagnosis and the Dashboard withhold text when the secret backend is missing after a recorded workspace binding."
+acceptance = ["Exercise direct and Plugin bindings, historical changes and configurations without bindings against both diagnostic scopes and page masking."]
+
+[[change.contract.requirements]]
+id = "REQ-017"
+outcome = "Host startup can finish while credentials for a saved IM creation or email connection wait for the person."
+acceptance = ["Hold the credential read through the opening window, then release it, withdraw the connection or stop the Host. Verify ownership, recovery and existing fast paths."]
+
+[[change.contract.requirements]]
+id = "REQ-018"
+outcome = "The Dashboard identifies a request and its continuations after a full context while preserving separate retries, costs and part details."
+acceptance = ["Exercise independent requests with the same name, multiple parts, failures, retries and pagination. Check the request and activity views in both languages."]
+
+[[change.contract.requirements]]
+id = "REQ-019"
+outcome = "Workspace settings show local and inherited prohibitions, their origins and their duration."
+acceptance = ["Verify the read-only view with and without prohibitions, on workspace switches and on narrow screens."]
+
+[[change.contract.requirements]]
+id = "REQ-020"
+outcome = "The settings reference explains the retired program timeout while preserving its historical value and the current operation limit."
+acceptance = ["Compare generated settings with the source and check old configurations, effective values and the lifetime of running code."]
+
 [change.contract.autonomy]
 allowed = ["Integrate the eight assigned members and repair their interactions, tests and current documentation", "Repair subscription dispatch and the Connection controls", "Port the 0.1.5 repairs and review the affected dependencies"]
 requires_confirmation = ["Change a third-party Plugin interface or add another member"]
@@ -138,3 +163,18 @@ action = "Reproduce the silent end with a finite adapter, route the unexpected e
 id = "STEP-009"
 requirements = ["REQ-014", "REQ-015"]
 action = "Reproduce duplicate reads, reuse named rows and per-Context totals, and verify the same outputs, damage handling and commit boundaries."
+
+[[change.execution.steps]]
+id = "STEP-010"
+requirements = ["REQ-001"]
+action = "Wait for the full continuation chain between sequential inputs in the backlog restart scenario and verify each request against the provider."
+
+[[change.execution.steps]]
+id = "STEP-011"
+requirements = ["REQ-016", "REQ-017"]
+action = "Integrate workspace secret evidence and bounded recovery, then check the missing backend and held credential cases across startup, shutdown and diagnostics."
+
+[[change.execution.steps]]
+id = "STEP-012"
+requirements = ["REQ-018", "REQ-019", "REQ-020"]
+action = "Integrate request displays, prohibition details and the settings guidance. Check the affected Dashboard routes, configuration and upgrade paths together."
