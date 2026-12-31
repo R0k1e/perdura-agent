@@ -325,6 +325,12 @@ shared Task-environment cache the Host resolves on its own line, attributed to
 no Context. A root that cannot be read is reported unavailable with its reason,
 never as zero, and no figure is persisted.
 
+The worker checks for Host shutdown and caller cancellation between directories
+and file entries. An interrupted walk publishes no partial totals. If shutdown
+interrupts the measurement while the request is still active, the system or
+Context request returns unavailable (HTTP 503). Cancelling a request stops
+only its own walk once the current filesystem call returns.
+
 Operation statistics have one derivation. They group the Operations a CodeRun's
 code called by exact name and state totals, outcomes, mean and nearest-rank p95
 duration. An Inference summary, its Context's summary and the CodeRun detail
