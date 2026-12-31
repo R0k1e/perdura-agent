@@ -15,12 +15,25 @@ from typing import Final, NamedTuple
 
 from perdura.app.secret_reads import off_the_event_loop
 from perdura.infra.config.paths import KEYRING_INDEX_FILENAME, instance_secrets_dir
-from perdura.infra.persistence.instance.store_layout import instance_message_log_path
+from perdura.infra.diagnostics.message_log_access import iter_context_roots
+from perdura.infra.persistence.instance.store_layout import (
+    DOMAIN_DB_NAME,
+    instance_message_log_path,
+)
+from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.persistence.security.secrets.factory import (
     LOCAL_SECRETS_FILENAME,
     stored_secret_values,
+)
+from perdura.kernel.context.plugin_commands import (
+    CONTEXT_PLUGIN_CONFIGURED,
+    ContextPluginConfigured,
+)
+from perdura.kernel.context.security_commands import (
+    CONTEXT_SECRET_CHANGED,
+    ContextSecretChanged,
 )
 from perdura.kernel.instance.settings_models import INSTANCE_SECRET_BINDING_SET_NAME
 
@@ -442,6 +455,48 @@ class SecretsUnreadable(RuntimeError):
     """What must be masked is not known, so no text may leave unmasked."""
 
 
+def _recorded_binding(path: Path) -> bool:
+    """Look up binding evidence by name, including credentials set with a Plugin."""
+
+    if not path.exists():
+        return False
+    try:
+        with closing(
+            sqlite3.connect(readonly_uri(path.resolve()), uri=True)
+        ) as connection:
+            for name, payload in connection.execute(
+                "SELECT name, data_json FROM message_log WHERE name IN (?, ?, ?)",
+                (
+                    INSTANCE_SECRET_BINDING_SET_NAME,
+                    CONTEXT_SECRET_CHANGED,
+                    CONTEXT_PLUGIN_CONFIGURED,
+                ),
+            ):
+                if name == INSTANCE_SECRET_BINDING_SET_NAME:
+                    return True
+                if name == CONTEXT_SECRET_CHANGED:
+                    change = ContextSecretChanged.model_validate_json(
+                        decode_payload_bytes(payload)
+                    )
+                    if change.binding is not None:
+                        return True
+                else:
+                    configured = ContextPluginConfigured.model_validate_json(
+                        decode_payload_bytes(payload)
+                    )
+                    if any(
+                        change.binding is not None
+                        for change in configured.secret_changes
+                    ):
+                        return True
+    except sqlite3.DatabaseError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
+            raise
+        # A non-database supplies no binding evidence. The bundle reports
+        # unreadable stores separately.
+    return False
+
+
 def _require_secret_store(store_root: Path) -> None:
     """A past binding can still appear in the logs after its removal."""
 
@@ -450,26 +505,13 @@ def _require_secret_store(store_root: Path) -> None:
         directory / KEYRING_INDEX_FILENAME
     ).exists():
         return
-    path = instance_message_log_path(store_root)
-    if not path.exists():
-        return
-    try:
-        with closing(
-            sqlite3.connect(readonly_uri(path.resolve()), uri=True)
-        ) as connection:
-            bound = connection.execute(
-                "SELECT 1 FROM message_log WHERE name = ? LIMIT 1",
-                (INSTANCE_SECRET_BINDING_SET_NAME,),
-            ).fetchone()
-    except sqlite3.DatabaseError as error:
-        if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
-            raise
-        # A non-database supplies no binding evidence. The bundle reports
-        # the unreadable Context directory as partial evidence separately.
-        return
-    if bound is not None:
+    if _recorded_binding(instance_message_log_path(store_root)) or any(
+        _recorded_binding(root / DOMAIN_DB_NAME)
+        for root in iter_context_roots(store_root)
+    ):
         raise SecretsUnreadable(
-            "The Instance recorded secrets, but the secret store is missing. "
+            "The Instance or a Context recorded secrets, but the secret store "
+            "is missing. "
             "The stored secrets could not be read for masking."
         )
 

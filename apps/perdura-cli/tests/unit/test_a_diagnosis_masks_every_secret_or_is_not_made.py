@@ -10,14 +10,37 @@ from zipfile import ZipFile
 
 import keyring
 import pytest
+from helpers.context_store import CONTEXT, SOURCE, open_context_store
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from keyring import backend
 from keyring.errors import KeyringLocked
+from perdura.abi.plugin.security import SecretLocalDecision
 from perdura.cli.composition.diagnostic import run_diagnose
 from perdura.infra.config.paths import build_instance_paths, instance_secrets_dir
 from perdura.infra.diagnostics.redaction import InstanceTextMask
+from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.persistence.security.secrets.factory import build_secret_backend
+from perdura.kernel.context.declaration_commands import DECLARATION_COMMANDS
+from perdura.kernel.context.models import ContextPluginConfiguration
+from perdura.kernel.context.plugin_commands import ConfigureContextPlugin
+from perdura.kernel.context.plugin_rows import CONFIGURE_PLUGIN, PLUGIN_COMMANDS
+from perdura.kernel.context.security_commands import (
+    CHANGE_CONTEXT_SECRET,
+    ChangeContextSecret,
+    ContextSecretChanged,
+)
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.plugin_configuration import ValidatedPluginConfig
+from perdura.primitive.identities import (
+    MessageId,
+    OccurredAt,
+    PluginContentDigest,
+    PluginName,
+    SecretBindingId,
+    SecretName,
+    SecretRevision,
+)
 from perdura.primitive.secrets import SecretBackendKind
 
 _SECRET = "a-stored-credential-value"  # pragma: allowlist secret
@@ -160,3 +183,128 @@ def test_missing_store_after_a_binding_stops_the_diagnosis(
 def test_no_secret_store_or_record_leaves_the_diagnosis_available(root: Path) -> None:
     code, output = _diagnose(root)
     assert (code, output.exists()) == (0, True)
+
+
+async def _record_workspace_change(
+    root: Path, *, plugin: bool, bind: bool, inherit_after_binding: bool = False
+) -> None:
+    path = context_store_path(root, CONTEXT)
+    path.parent.mkdir(parents=True)
+    store = await open_context_store(path)
+    name = SecretName("WORKSPACE_KEY")
+    binding = InstanceSecretBinding(
+        name=name,
+        binding_identity=SecretBindingId("workspace-binding"),
+        revision=SecretRevision("1"),
+    )
+    message = MessageId("workspace-change")
+    try:
+        if plugin:
+            change = ContextSecretChanged(
+                context_id=CONTEXT,
+                expected_revision=0,
+                name=name,
+                decision=SecretLocalDecision.BIND,
+                binding=binding,
+            )
+            await store.run(
+                PLUGIN_COMMANDS,
+                CONFIGURE_PLUGIN,
+                ConfigureContextPlugin(
+                    context_id=CONTEXT,
+                    expected_revision=0,
+                    configuration=ContextPluginConfiguration(
+                        name=PluginName("example"),
+                        configuration_message_id=message,
+                        config=ValidatedPluginConfig(
+                            content_digest=PluginContentDigest("a" * 64),
+                            values={"key": "${perdura.secret:WORKSPACE_KEY}"}
+                            if bind
+                            else {"region": "eu"},
+                        ),
+                    ),
+                    secret_changes=(change,) if bind else (),
+                    message_id=message,
+                    occurred_at=OccurredAt(1.0),
+                    source=SOURCE,
+                ),
+                command_id="configure",
+            )
+        else:
+            await store.run(
+                DECLARATION_COMMANDS,
+                CHANGE_CONTEXT_SECRET,
+                ChangeContextSecret(
+                    context_id=CONTEXT,
+                    expected_revision=0,
+                    name=name,
+                    decision=SecretLocalDecision.BIND
+                    if bind
+                    else SecretLocalDecision.DISABLE,
+                    binding=binding if bind else None,
+                    message_id=message,
+                    occurred_at=OccurredAt(1.0),
+                    source=SOURCE,
+                ),
+                command_id="change",
+            )
+        if inherit_after_binding:
+            await store.run(
+                DECLARATION_COMMANDS,
+                CHANGE_CONTEXT_SECRET,
+                ChangeContextSecret(
+                    context_id=CONTEXT,
+                    expected_revision=1,
+                    name=name,
+                    decision=SecretLocalDecision.INHERIT,
+                    binding=None,
+                    message_id=MessageId("inherit"),
+                    occurred_at=OccurredAt(2.0),
+                    source=SOURCE,
+                ),
+                command_id="inherit",
+            )
+    finally:
+        await store.log.close()
+
+
+@pytest.mark.parametrize("context_id", [None, str(CONTEXT)])
+@pytest.mark.parametrize(
+    ("plugin", "inherit_after_binding"), [(False, False), (True, False), (False, True)]
+)
+def test_missing_store_after_a_workspace_binding_stops_the_diagnosis(
+    root: Path,
+    context_id: str | None,
+    plugin: bool,
+    inherit_after_binding: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asyncio.run(
+        _record_workspace_change(
+            root, plugin=plugin, bind=True, inherit_after_binding=inherit_after_binding
+        )
+    )
+    build_secret_backend(SecretBackendKind.LOCAL, instance_secrets_dir(root)).set(
+        "key", _SECRET
+    )
+    mask = asyncio.run(InstanceTextMask(root).now())
+    assert mask(f"refused {_SECRET}") == "refused <secret:backend>"
+    (instance_secrets_dir(root) / "secrets.json").unlink()
+    code, output = _diagnose(root, context_id)
+    assert (code, output.exists()) == (1, False)
+    told = json.loads(capsys.readouterr().err)
+    assert told["error_code"] == "secrets_unreadable"
+    assert _SECRET not in told["reason"]
+    withheld = asyncio.run(InstanceTextMask(root).now())(f"refused {_SECRET}")
+    assert withheld.startswith("This text is withheld.")
+    assert _SECRET not in withheld
+
+
+@pytest.mark.parametrize("plugin", [False, True])
+def test_workspace_changes_without_bindings_leave_the_diagnosis_available(
+    root: Path, plugin: bool
+) -> None:
+    asyncio.run(_record_workspace_change(root, plugin=plugin, bind=False))
+    code, output = _diagnose(root)
+    assert (code, output.exists()) == (0, True)
+    assert asyncio.run(InstanceTextMask(root).now())("ordinary text") == "ordinary text"

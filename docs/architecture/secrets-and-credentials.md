@@ -181,7 +181,11 @@ capable. Diagnostics compose exact Instance API token, local-backend, keyring
 and environment replacements before heuristic redaction, including unlabelled
 occurrences in retained logs. When the token or a stored secret is there and
 cannot be read, no archive is written and the person is told why; a failure
-text of the Dashboard is withheld with that reason. A page does not wait
+text of the Dashboard is withheld with that reason. If both backend files are
+missing, the shared check looks for past bindings in the Instance and each
+retained Context, including bindings set with a Plugin configuration. A binding
+still counts after its removal. Disabling an unbound name does not establish
+that a value was stored. A page does not wait
 for a person: `InstanceTextMask` reads what must be masked beside the pages, once
 for all rows of a page. The pages give that read one second; then they withhold
 the text until the stored secrets can be read, and no later page waits for the
