@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "keep-approval-controls-clear"
+
+[change.source]
+kind = "human_direction"
+summary = "Keep approval cards usable on phones when the conversation shows its scroll controls. The floating buttons currently cover part of the card."
+
+[change.approval]
+actor = "Repository owner"
+recorded_at = 2026-12-31
+statement = "The owner authorized delegated repairs and integration of outstanding display defects. This member owns the compact conversation layout."
+
+[change.contract]
+version = 1
+approved_base = "a5e0c9f45b3dbe5a63c1902968677fe64ff5fad7" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "On compact screens scroll controls leave the visible conversation and approval controls unobstructed."
+acceptance = ["Exercise a pending approval in a real Dashboard at 390 by 844, scroll away from the latest message and return to it.", "Inspect compact and wide captures and preserve the existing unread navigation, reading position and approval submission checks."]
+
+[change.contract.autonomy]
+allowed = ["Adjust conversation layout and extend the existing browser flow."]
+requires_confirmation = ["Change the approval workflow or message navigation semantics."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the overlap in the existing approval flow, separate the controls on compact screens and check the resulting layout and scroll behavior."
