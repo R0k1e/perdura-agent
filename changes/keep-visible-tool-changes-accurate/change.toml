@@ -1,0 +1,33 @@
+[change]
+schema_version = 2
+id = "keep-visible-tool-changes-accurate"
+
+[change.source]
+kind = "human_direction"
+summary = "Correct misleading notices when a Skill or MCP server falls outside the bounded prompt listing but remains available."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-31
+statement = "The owner authorized coordinated repairs and integration of the outstanding runtime and presentation defects. This member owns accurate changes to the bounded Skill and MCP listings."
+
+[change.contract]
+version = 1
+approved_base = "debcdf1eab6054c1580bb3cb70e869eee07d39cf" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The model can distinguish a name displaced from the visible inventory from a withdrawn Skill or server."
+acceptance = [
+    "Insert a name before a full listing, remove a visible name and restore a displaced one through the Host for both inventories.",
+    "Check that the first 24 lines, remaining count, unchanged prefix and incremental updates stay intact.",
+]
+
+[change.contract.autonomy]
+allowed = ["Correct the prompt changes, exercise both inventory boundaries and document the resulting behavior."]
+requires_confirmation = ["Change the listing bounds or external Plugin contracts."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reproduce the notices through scripted provider requests, retain the distinction at the inventory boundary and validate the affected prompt paths."
