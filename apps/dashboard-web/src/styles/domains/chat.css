@@ -721,6 +721,14 @@
 }
 .agent-chat-action-rail > * { pointer-events: auto; }
 
+@container chatsurface (max-width: 720px) {
+  .agent-chat-action-rail {
+    position: static;
+    flex: none;
+    padding-inline: var(--spacing-normal);
+  }
+}
+
 .agent-next-pending-button {
   grid-column: 1;
   justify-self: start;

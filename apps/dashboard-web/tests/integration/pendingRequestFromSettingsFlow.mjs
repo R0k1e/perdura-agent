@@ -30,6 +30,61 @@ async function captureJourney() {
   await page.setViewportSize({ width: 1440, height: 900 });
   captured = true;
 }
+
+async function checkApprovalInConversation() {
+  const chat = underObservationBackstop(await browser.newPage({ locale, viewport: { width: 1440, height: 900 } }));
+  try {
+    const url = new URL("/dashboard/ui?center=work&connection=local&page=conversation", baseUrl);
+    url.searchParams.set("context", contextId);
+    await chat.goto(url.href, { waitUntil: "domcontentloaded" });
+    await authenticateDashboard(chat);
+    const viewport = chat.locator(".agent-thread-viewport:visible");
+    const card = viewport.locator(`[data-chat-message-id="${messageId}"]`);
+    const approve = card.locator('[data-decision="approve"]');
+    await approve.waitFor({ state: "visible" });
+    await chat.evaluate(() => document.fonts.ready);
+    for (const width of [1440, 390]) {
+      await chat.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const box = await viewport.boundingBox();
+      if (box === null) throw new Error("The conversation is not visible");
+      await chat.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const distance = await approve.evaluate(button => {
+        const area = button.closest(".agent-thread-viewport").getBoundingClientRect();
+        return button.getBoundingClientRect().bottom - area.bottom + area.height / 5;
+      });
+      await chat.mouse.wheel(0, distance);
+      const latest = chat.locator(".agent-scroll-bottom-button:not(.agent-jump-unread-button)");
+      await latest.waitFor({ state: "visible" });
+      await chat.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const overlap = await viewport.evaluate(node => {
+        const visible = node.getBoundingClientRect();
+        return [...node.parentElement.querySelectorAll(".agent-scroll-bottom-button")].some(control => {
+          const button = control.getBoundingClientRect();
+          return button.top < visible.bottom && button.bottom > visible.top;
+        });
+      });
+      if (overlap) throw new Error(`The scroll controls overlap the conversation at ${width}px`);
+      const visible = await approve.evaluate(button => {
+        const area = button.closest(".agent-thread-viewport").getBoundingClientRect();
+        const target = button.getBoundingClientRect();
+        return target.top >= area.top && target.bottom <= area.bottom;
+      });
+      if (!visible) throw new Error(`The approval button is clipped at ${width}px`);
+      await approve.click({ trial: true });
+      if (captureDirectory !== undefined) {
+        await chat.screenshot({ path: join(captureDirectory, `conversation-${width}.png`), animations: "disabled" });
+      }
+      await latest.click();
+      await chat.waitForFunction(() => {
+        const node = document.querySelector(".agent-thread-viewport");
+        return Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
+      });
+    }
+  } finally {
+    await chat.close();
+  }
+}
+
 try {
   const requestedPaths = [];
   page = underObservationBackstop(await browser.newPage({ viewport: { width: 1440, height: 900 }, locale }));
@@ -64,6 +119,7 @@ try {
     const approval = page.locator('[data-home-block="waiting"] .personal-inline-decision').filter({ has: page.locator('[data-decision="approve"]') });
     await approval.waitFor({ state: "visible" });
     await captureJourney();
+    await checkApprovalInConversation();
     const submitted = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/channels/messages/respond"));
     await approval.locator('[data-decision="approve"]').first().click();
     const response = await submitted;

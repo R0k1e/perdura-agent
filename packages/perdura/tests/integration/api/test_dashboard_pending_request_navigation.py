@@ -335,11 +335,13 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
 ) -> None:
     ask = execute_python_turn(
         "Request permission to control an optional connection.",
-        """approval = me.dashboard.request_approval(
+        """await me.dashboard.send("Review the connection settings. " * 60)
+approval = me.dashboard.request_approval(
     permissions=[{"requirements": [{"object": {
         "kind": "plugin_binding", "instance_id": "local",
         "context_id": me.context_id, "package_name": "email",
     }, "level": "read_write"}], "reason": "Control the optional connection"}])
+await me.dashboard.send("The connection will stay disabled until you approve it. " * 40)
 """
         + return_expression(),
     )
