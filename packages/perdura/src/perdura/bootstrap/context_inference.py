@@ -278,6 +278,7 @@ class ContextCodeInferenceExecutor:
             reader=self.reader,
             clock=self.clock,
             secret_values=self.secret_values,
+            temperature=configured.temperature,
             retry=configured.retry,
             state_access=self.contexts,
             code_windows=self.code_windows,

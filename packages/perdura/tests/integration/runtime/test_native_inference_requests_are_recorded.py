@@ -163,6 +163,20 @@ def _stored_sections(root: Path, context: str) -> list[str]:
         ]
 
 
+async def test_each_model_turn_uses_the_configured_temperature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await set_instance_settings(tmp_path, ("--temperature", "0.65"))
+    async with scripted_inference(
+        tmp_path, monkeypatch, (code_tool_turn("Add.", "1 + 2"), "Done.")
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Add one and two")
+        requests = [_dict(payload) for payload in inference.received_payloads]
+        assert [request["temperature"] for request in requests] == [0.65, 0.65]
+
+
 async def test_each_request_reads_back_as_sent_after_everything_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

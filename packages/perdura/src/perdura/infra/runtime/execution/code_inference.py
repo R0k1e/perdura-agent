@@ -148,6 +148,7 @@ class RegistryCodeInference:
     clock: Callable[[], OccurredAt]
     # Masked in the record each request leaves.
     secret_values: Callable[[], Mapping[str, str]]
+    temperature: float = 0.0
     retry: RetryConfig = field(default_factory=RetryConfig)
     # Reads the CodeRun queue for the tool window; absent, a code call ends
     # the inference.
@@ -309,6 +310,7 @@ class RegistryCodeInference:
                 try:
                     result = await service.complete(
                         messages,
+                        temperature=self.temperature,
                         deadline=deadline(),
                         stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
                         model_name=model_id,
