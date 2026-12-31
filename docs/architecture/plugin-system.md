@@ -491,10 +491,11 @@ A Tool whose signature begins with `await` returns its Handle once the submissio
 is committed, and one without returns the Handle at once, whatever the class
 inherits. The method a Handle declares for its result reads it, or the `get` of the
 class where the contract names none; a Handle that declares a result nothing reads
-is refused. A guide runs only on a Message that enters a model input, so one on
-`handle.ready` never runs, because a result is read by awaiting it. Admission and the
-Plugin detail page name each such guide: its advice belongs in the result the Tool
-or its Handle returns, or in the description of the Tool.
+is refused. A guide runs only on a Message that enters a model input. The end
+of a background call can reach the Agent as an input, but it never emits a
+`handle.ready` Message. Admission and the Plugin detail page name each guide
+on that retired Message. Its advice belongs in the result the Tool or its
+Handle returns, or in the description of the Tool.
 
 A name the Plugin interface had and a decision removed, `SuspendSignal` and
 `HandleNotReady`, raises an `ImportError` that says what to write instead. The
