@@ -44,6 +44,10 @@ _PACKED_IN = {
     "long": "released_long_conversations_1",
 }
 
+# Update the model the saved Contexts already use. Adding a new default leaves
+# their original model pointing at the port used when the store was recorded.
+_RELEASED_MODEL = ScriptedModel(model_id="default")
+
 
 # Where something of the release is no more, a text it holds, and why.
 _REASONS = (
@@ -246,8 +250,9 @@ async def test_every_offer_of_the_released_dashboard_is_there(
     before = dashboard_answers(name)
     stopped_at = float(packed.last_fact())
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    model = ScriptedModel() if name == "lived" else _RELEASED_MODEL
     with _Agreeing() as inference:
-        await write_scripted_models(packed.root, inference.port, (ScriptedModel(),))
+        await write_scripted_models(packed.root, inference.port, (model,))
         async with packed.opened() as host:
             now: dict[str, JsonValue] = {}
             for path in before:
@@ -307,7 +312,7 @@ async def test_every_open_card_is_answered_once_and_wakes_its_agent(
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
     kinds: set[str] = set()
     with _Agreeing() as inference:
-        await write_scripted_models(packed.root, inference.port, (ScriptedModel(),))
+        await write_scripted_models(packed.root, inference.port, (_RELEASED_MODEL,))
         async with packed.opened() as host:
             server = host_server_state(host.app)
             attention = (await host.http.get("/ui-api/v1/attention")).json()
